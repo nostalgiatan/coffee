@@ -100,7 +100,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
 | [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to include transitive local sources and portable libraries. SHA-256 covers the entire archive body. Both commands require a new destination. |
-| [`tea deploy EXE --to DIR` and `tea deploy EXE --check`](#publish-or-check-a-shared-linux-application) | Publish or verify a shared Linux executable and its required Coffee libraries. |
+| [`tea deploy EXE`](#publish-or-check-a-shared-linux-application) | Publish or verify a shared Linux application, optionally against a saved deployment manifest. |
 | [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
@@ -179,7 +179,7 @@ Tea reads `DT_NEEDED` and `RUNPATH` from the executable's ELF program
 headers. It requires `$ORIGIN` and at least one Coffee shared library. It
 checks each named provider beside the executable against the SHA-256 in
 its name and checks the native ELF tables. `--check` lists the verified
-providers without writing files. Neither operation executes the client,
+providers without writing files. Deployment never executes the client,
 invokes a compiler or reads a project manifest.
 
 `--to` stages the same verified bytes in a private directory and publishes
@@ -188,6 +188,35 @@ that directory as a unit. Older libraries, portable inputs, system libraries
 and unrelated files stay behind. An existing destination is never replaced.
 The rename gives atomic visibility. It does not guarantee durability after
 power loss.
+
+#### Pin a release for offline deployment
+
+`tea build --locked` checks build inputs against `coffee.lock`. To catch a
+different executable that still passes the ELF and library checks, record
+the outputs of a trusted build before copying them. Keep the deployment
+manifest separately and use a fresh filename for each release.
+
+```sh
+tea deploy target/build/client --write-manifest client-v1.manifest
+tea deploy target/build/client --to ../release-v1 --manifest client-v1.manifest
+tea deploy ../release-v1/client --check --manifest client-v1.manifest
+```
+
+`--write-manifest` creates a new file under an existing directory and
+refuses to replace anything. The first line is `coffee-deploy 1 sha256`.
+Each following line contains a lowercase SHA-256 digest, a space, the kind
+(`executable` first, then `shared`), a space and the file's basename.
+All lines end in LF. Libraries follow the executable's `DT_NEEDED` order.
+Moving the directory preserves the manifest. Renaming the executable
+changes it.
+
+`--manifest FILE` compares the entire file with a fresh inventory of the
+verified bytes. Tea never opens paths from the manifest. A mismatch stops
+`--to` before staging. On success Tea publishes the same bytes it checked.
+The manifest stays outside the published file set. Anyone who can change
+both the files and the manifest can replace the release.
+
+#### Limits and tests
 
 Use native Tea Linux builds with up to 32 MiB of executable and providers
 combined. Paths must be free of symlinks. Providers with their own
@@ -199,8 +228,8 @@ outside its scope.
 
 Run the [offline deployment test](tests/test_deploy.cf) with
 `tea test -j 1 tests/test_deploy.cf`. It rebuilds a bundle with direct and
-transitive shared inputs, relocates the published directory and exercises
-missing, altered and malformed runtime files.
+transitive shared inputs, checks manifest reproducibility after relocation,
+rejects altered files and stale manifests, and runs two releases side by side.
 
 ## Rebuild with portable dependencies offline
 

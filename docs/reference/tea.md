@@ -73,9 +73,16 @@ tables until the bundle records their selection.
 ## Deploy a shared application on Linux
 
 ```sh
-tea deploy target/build/client --to ../release
-tea deploy ../release/client --check
+tea deploy target/build/client --write-manifest client.manifest
+tea deploy target/build/client --to ../release --manifest client.manifest
+tea deploy ../release/client --check --manifest client.manifest
 ```
+
+The [optional manifest](../../coffee/tea/README.md#pin-a-release-for-offline-deployment)
+pins the executable and direct providers by name and SHA-256 in loader order.
+Create it once after a trusted build and keep it separately. A mismatch
+stops publication before staging. Omit both manifest options to check only
+the ELF and provider constraints.
 
 [Deployment](../../coffee/tea/README.md#publish-or-check-a-shared-linux-application)
 checks the executable's `$ORIGIN` run path, required Coffee libraries and

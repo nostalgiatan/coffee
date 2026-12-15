@@ -166,7 +166,7 @@ class Server:
         if method == "initialize" and not self.ready:
             workspace.roots = index_roots(body, &command_text(&workspace.cwd))
             self.ready = True
-            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}},\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
+            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}},\"workspaceSymbolProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
         elif not self.ready:
             rpc_error(&id, -32002, "Server not initialized")?
         elif self.stopped or method == "initialize":
@@ -174,13 +174,15 @@ class Server:
         elif method == "shutdown":
             self.stopped = True
             rpc_result(&id, "null")?
-        elif method == "textDocument/definition" or method == "textDocument/completion" or method == "textDocument/references" or method == "textDocument/prepareRename" or method == "textDocument/rename":
+        elif method == "workspace/symbol" or method == "textDocument/definition" or method == "textDocument/completion" or method == "textDocument/references" or method == "textDocument/prepareRename" or method == "textDocument/rename":
             inbox.begin(&id)
             try:
                 check_cancelled()
                 let params = json_field_object(body, "params")
                 let query = LspQuery.Definition
-                if method == "textDocument/completion":
+                if method == "workspace/symbol":
+                    query = LspQuery.WorkspaceSymbol
+                elif method == "textDocument/completion":
                     query = LspQuery.Completion
                 elif method == "textDocument/references":
                     query = LspQuery.References
@@ -188,7 +190,13 @@ class Server:
                     query = LspQuery.PrepareRename
                 elif method == "textDocument/rename":
                     query = LspQuery.Rename
-                let reply = self.at_position(args, &params, query)
+                let reply = ""
+                if query == LspQuery.WorkspaceSymbol:
+                    reply = workspace_query(args, "", query, -1, &json_field_str(&params, "query"))
+                    if len(reply) + len(id) + 64 > wire_body_limit:
+                        raise Error(-32803, "Workspace result exceeds LSP size limit")
+                else:
+                    reply = self.at_position(args, &params, query)
                 check_cancelled()
                 rpc_result(&id, &reply)
             except Error as err:

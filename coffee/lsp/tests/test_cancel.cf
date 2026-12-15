@@ -42,7 +42,7 @@ def failure(err: Error) -> int:
 def main() -> int:
     let out = FileWriter.create("requests")
     let fd = out.fd
-    send(fd, "\"id\":1,\"method\":\"initialize\"")
+    send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{\"workspaceFolders\":[]}")
     let src = "def jump() -> int: return 1\n# 😀\ndef main() -> int: return jump()\n"
     send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":" + doc + ",\"version\":1,\"text\":" + json_quote(&src) + "}}"))
     # The second edit splits a surrogate. The first must roll back and
@@ -65,6 +65,9 @@ def main() -> int:
     request(fd, "9", "completion", 3)
     request(fd, "12", "rename", 3)
     cancel(fd, "12")
+    send(fd, "\"id\":13,\"method\":\"workspace/symbol\",\"params\":{\"query\":\"jump\"}")
+    cancel(fd, "13")
+    send(fd, "\"id\":13,\"method\":\"workspace/symbol\",\"params\":{\"query\":\"jump\"}")
     cancel(fd, "false")
     send(fd, "\"id\":10,\"method\":\"$/cancelRequest\",\"params\":{\"id\":9}")
     send(fd, "\"id\":11,\"method\":\"shutdown\"")
@@ -96,6 +99,10 @@ def main() -> int:
     require(json_field_int(&again, "id") == 9 and contains(&json_field_array(&again, "result"), "jump"), &again)
     let rename = wire_read_fd(stream)
     require(json_field_int(&rename, "id") == 12 and json_field_int(&json_field_object(&rename, "error"), "code") == -32800, &rename)
+    let cancelled = wire_read_fd(stream)
+    require(json_field_int(&cancelled, "id") == 13 and json_field_int(&json_field_object(&cancelled, "error"), "code") == -32800, &cancelled)
+    let symbols = wire_read_fd(stream)
+    require(json_field_int(&symbols, "id") == 13 and contains(&json_field_array(&symbols, "result"), "\"name\":\"jump\""), &symbols)
     let invalid = wire_read_fd(stream)
     require(json_field_int(&invalid, "id") == 10 and json_field_int(&json_field_object(&invalid, "error"), "code") == -32601, &invalid)
     let done = wire_read_fd(stream)

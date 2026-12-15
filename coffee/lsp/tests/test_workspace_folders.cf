@@ -2,7 +2,7 @@
 # synchronization point, so the test needs neither polling nor sleeps.
 from wire import wire_write_fd, wire_read_fd, path_uri, json_quote
 from std.fs import write_file, read_file
-from std.json import json_field_int, json_field_object, json_field_array, json_field_bool, json_array
+from std.json import json_field_int, json_field_str, json_field_object, json_field_array, json_field_bool, json_array
 from std.strings import contains
 from std import eprintln
 from libc import getcwd, mkdir, remove, pipe, close, dup2, fork, execvp, _exit, waitpid of c
@@ -76,6 +76,12 @@ class Session:
         require(json_array(&result, -1)?.count == count, &result)?
         return result
 
+    def symbols(self, id: int, query: &str, count: int) -> str raises Error:
+        let reply = self.call(id, "workspace/symbol", &("{\"query\":" + json_quote(query) + "}"))?
+        let result = json_field_array(&reply, "result")?
+        require(json_array(&result, -1)?.count == count, &result)?
+        return result
+
     def reject(self, id: int, method: &str, uri: &str) -> void raises Error:
         let reply = self.query(id, method, uri)?
         let error = json_field_object(&reply, "error")?
@@ -92,6 +98,48 @@ class Session:
 
 def folder(uri: &str) -> str:
     return "{\"uri\":" + json_quote(uri) + ",\"name\":\"project\"}"
+
+def symbol_cases(server: &Session, doc: &str, peer: &str, owner: &str, other: &str) -> void raises Error:
+    # No document or cursor is needed. Nested and duplicate roots contribute
+    # each file once, but declarations with the same name remain distinct.
+    write_file("app/main.cf", "from missing import value as alias\n# def Wrong()\nlet label = \"class Wrong\"\n")?
+    let hits = server.symbols(40, "ALu", 2)?
+    require(contains(&hits, owner) and contains(&hits, &(other + "/leaf.cf")), &hits)?
+    let all = server.symbols(41, "", 5)?
+    require(contains(&all, peer) and not contains(&all, "Wrong") and not contains(&all, "alias"), &all)?
+    server.symbols(42, "notFound", 0)?
+    let invalid = ["{}", "{\"query\":1}", "{\"query\":null}"]
+    for i in 0..len(invalid):
+        let reply = server.call(43, "workspace/symbol", &invalid[i])?
+        require(json_field_int(&json_field_object(&reply, "error")?, "code")? == -32602, &reply)?
+
+    # A bad disk copy is never opened when the client owns the path.
+    write_file("app/main.cf", "\0")?
+    let text = "when build.test:\r\n    def Wrong() -> int: return 1\r\nelse:\r\n    def /* 😀 */ LiveValue() -> int:\r\n        let Wrong = 1\r\n        return Wrong\r\n"
+    server.open_doc(doc, &text)?
+    let live = json_array(&server.symbols(44, "LIVE", 1)?, 1)?
+    let symbol = live.item_object(0)?
+    require(json_field_str(&symbol, "name")? == "LiveValue" and json_field_int(&symbol, "kind")? == 12, &symbol)?
+    let loc = json_field_object(&symbol, "location")?
+    require(json_field_str(&loc, "uri")? == *doc and json_field_object(&loc, "range")? == "{\"start\":{\"line\":3,\"character\":17},\"end\":{\"line\":3,\"character\":26}}", &loc)?
+    server.symbols(45, "Wrong", 0)?
+    server.send(&("\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(doc) + ",\"version\":2},\"contentChanges\":[{\"text\":\"class NewType:\\n    n: int\\n\"}]}"))?
+    let changed = server.symbols(46, "NewType", 1)?
+    require(contains(&changed, "\"kind\":5"), &changed)?
+    server.symbols(47, "Live", 0)?
+    write_file("app/main.cf", "let diskOne = 1\n")?
+    server.symbols(48, "disk", 0)?
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(doc) + "}}"))?
+    let disk = server.symbols(49, "disk", 1)?
+    require(contains(&disk, "\"name\":\"diskOne\",\"kind\":13"), &disk)?
+    write_file("app/main.cf", "let diskTwo = 2\n")?
+    require(contains(&server.symbols(50, "disk", 1)?, "diskTwo"), "stale workspace symbol")?
+    server.folders("", &folder(other))?
+    require(contains(&server.symbols(51, "value", 1)?, owner), "removed root still searched")?
+    server.folders(&folder(other), "")?
+    write_file("app/main.cf", "\0")?
+    let bad = server.call(52, "workspace/symbol", "{\"query\":\"value\"}")?
+    require(json_field_int(&json_field_object(&bad, "error")?, "code")? == -32803 and not contains(&bad, "\"result\""), &bad)?
 
 def live_folders(server: &Session, cwd: &str, doc: &str, peer: &str, owner: &str, client: &str) -> void raises Error:
     let app = folder(&(cwd + "/app"))
@@ -197,8 +245,10 @@ def main() -> int:
     let server = Session.start()
     let init = server.call(1, "initialize", &("{\"rootUri\":" + json_quote(&cwd) + ",\"workspaceFolders\":[" + roots + "]}"))
     let caps = json_field_object(&json_field_object(&init, "result"), "capabilities")
+    require(json_field_bool(&caps, "workspaceSymbolProvider"), &init)
     let support = json_field_object(&json_field_object(&caps, "workspace"), "workspaceFolders")
     require(json_field_bool(&support, "supported") and json_field_bool(&support, "changeNotifications"), &init)
+    symbol_cases(&server, &doc, &peer, &owner, &other)
     server.open_doc(&doc, &client)
     let refs = server.refs(2, &doc, 6)
     require(contains(&refs, &owner) and contains(&refs, &peer) and not contains(&refs, &other), &refs)
@@ -262,6 +312,8 @@ def main() -> int:
     server.refs(18, &doc, 5)
     write_file("other/overflow.cf", "")
     server.reject(19, "rename", &doc)
+    let excess = server.call(53, "workspace/symbol", "{\"query\":\"value\"}")
+    require(json_field_int(&json_field_object(&excess, "error"), "code") == -32803, &excess)
     require(remove("other/overflow.cf") == 0, "remove overflow")
     server.refs(20, &doc, 5)
     for i in 0..510:

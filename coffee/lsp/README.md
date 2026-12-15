@@ -12,6 +12,10 @@ buffers and their dependencies without writing temporary source files.
 Pass `-I vendor/scale.cflib` directly or use `tea lsp` with a
 [static dependency](../../docs/architecture/cflib.md). The server reads the
 export index for type checks and completes explicit imports and aliases.
+For unaliased imports, completion identifies classes (7) and functions (3).
+It follows nested fields and class-valued call results using the same
+declarations as diagnostics. The binary index provides no source location
+for Go to Definition. The server does not advertise hover.
 It rechecks the file digest on the next request. A broken library yields
 a diagnostic and is retried on the next analysis. No file watcher is needed
 for a new request to see changes.
@@ -62,6 +66,7 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 |---|---|
 | `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, completion, references and rename with preparation. Send `shutdown` before `exit`. |
 | `workspace/didChangeWorkspaceFolders` | Update workspace folders between requests. The server advertises `workspace.workspaceFolders.changeNotifications = true`. |
+| `workspace/symbol` | Find top-level Coffee declarations by name across open buffers and workspace folders. The server advertises `workspaceSymbolProvider: true`. |
 | `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
@@ -89,6 +94,27 @@ ignores duplicate or older versions and empty batches.
 Opening, changing or closing a file rechecks its open direct and indirect
 importers once, including those that previously failed to find the file.
 External changes on disk alone do not trigger diagnostics.
+
+## Workspace symbols
+
+Send `{"jsonrpc":"2.0","id":7,"method":"workspace/symbol","params":{"query":"val"}}`
+to find names such as `value` and `LiveValue`. The required string matches a
+substring, ignoring ASCII case. An empty string lists all declarations.
+A missing or non-string query returns `-32602`.
+
+The [search](src/workspace_symbols.cf) needs no open document. It returns
+an array of `SymbolInformation` with a name, kind, URI and UTF-16 identifier
+range. Functions, classes, interfaces, enums, type aliases and top-level
+variables come from the driver's declaration index for the active build.
+Type aliases use the class kind. Same-named declarations in different
+files keep their own locations. Imports, members and locals are excluded.
+
+Each request reads open `.cf` buffers first, then the unopened sources in
+all current folders under the [discovery limits](#references-and-rename)
+below. Open buffers win even when the disk copy is unreadable. With no
+roots, only open buffers participate. Search never follows imports or
+loads libraries from `-I`. An incomplete scan, failed conditional selection
+or oversized result returns `-32803` without partial results.
 
 ## References and rename
 
@@ -193,7 +219,7 @@ an oversized reference or edit list gives `-32803`.
 ## Request cancellation
 
 [Cancellation](src/cancel.cf) is best effort for definition, completion,
-references, `prepareRename` and `rename`. IDs must match in type and value
+workspace symbols, references, `prepareRename` and `rename`. IDs must match in type and value
 (`1` and `"1"` differ). The server reads ahead without applying later edits
 early. It pauses read-ahead once it queues 128 messages or at least 16 MiB
 of bodies. A cancellation sent before its request does not carry over.
@@ -240,8 +266,8 @@ front-end crash requires restarting the server. Both use the compiler's
 [module search](../driver/src/flat.cf) and [declaration index](../driver/src/module_scope.cf).
 
 The [analysis cache](src/analysis_cache.cf) holds up to 32 replies for
-diagnostics (including errors), definition and completion. References and
-both rename requests bypass it. Each slot allows 256 KiB for
+diagnostics (including errors), definition and completion. Workspace symbols,
+references and both rename requests bypass it. Each slot allows 256 KiB for
 the reply, dependency probes and optional import index. It keys results by
 source content, path, search order, request kind and cursor offset. A hit
 rechecks unsaved and on-disk dependencies, including previously missing
@@ -281,7 +307,8 @@ declaration and a nested Unicode importer over stdio, including an unsaved
 overlay and restoration on close. The [multi-root session](tests/test_workspace_folders.cf)
 checks overlapping folders, cross-folder imports, same-named declarations,
 live folder changes, invalid batches and shared limits through a pair of
-pipes. The [cache test](tests/test_analysis_cache.cf) checks cold analysis
+pipes. It also checks symbol filters, active suites, exact UTF-16 ranges
+and overlay changes through close. The [cache test](tests/test_analysis_cache.cf) checks cold analysis
 after a root swap and cache retention after rejected or redundant events.
 
 To exercise the single-root session on Win64 under Wine, run its compiled

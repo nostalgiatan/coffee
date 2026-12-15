@@ -2,6 +2,21 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+## Modular validation and static replay · 2026-12-15
+
+The [seven-pair edit study](../architecture/performance-paths.md) fixes
+the source at `a4315cd`. Ordinary incremental builds took 161.4 ms for
+an entry edit and 147.6 ms for a helper that previously needed a full link.
+The other helper rose from 146.6 to 148.2 ms. Modular validation took
+48.1 ms unchanged and 205.6 ms for the entry edit.
+
+The Linux x86-64 compiler (`2af93e1e0f1a`) occupies 1,881,080 bytes,
+8,192 more than the preceding build. The native-only profile occupies
+1,566,624 bytes. The six static executables listed below total 3,641,504
+bytes. The 149 modular libraries occupy 10,398,758 bytes plus the
+7,927-byte manifest. [Bootstrap checks](../architecture/modular-bootstrap.md)
+compare the modular executables and the monolithic compiler separately.
+
 ## Optimizer scheduling and instruction selection · 2026-12-15
 
 The [eight-pair study](../architecture/optimizer.md) used a fixed

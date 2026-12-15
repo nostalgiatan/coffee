@@ -51,26 +51,29 @@ multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
 Compiler units still depend on a jointly checked program.
 
-The [performance investigations](performance-paths.md) use `3c78dca` as a common input for the paired builds.
+The [performance investigations](performance-paths.md) pin each input revision.
+The latest pairs use `a4315cd`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
+also works after removing all source files and local cache entries.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 20 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 28 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and owners with nested resources or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Check exception paths before accepting waits in `try`. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Check exception paths before accepting waits in `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
-| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
+| LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Seven paired edits](performance-paths.md) reduced median entry latency from
-198.7 to 158.3 ms. A change that also affected discarded code took 275.6 ms.
+[Seven paired edits](performance-paths.md) measured 161.4 ms for the entry
+point and 147.6 ms for a change that also affected discarded code.
+The modular no-change path fell from 146.2 to 48.1 ms.
 The 100 ms target remains open. Track source-free replay separately.
 
 The [optimizer study](optimizer.md) reduced optimization time from 491.0 to
-450.5 ms on a fixed compiler input. Count why module rewrites request another
-round before changing the budget. Guard cross-library folding with binding
+450.5 ms on a fixed compiler input. [Escape analysis](../../coffee/ir/OPT_REENTRY.md)
+now passes candidate information to the next optimizer run. Guard cross-library folding with binding
 identity and caller invalidation tests.
 
 [Four paired builds at `55015cf`](../explanation/performance.md#cfl2)
@@ -94,7 +97,7 @@ can replace an owned module while its previous
 generation and its transitive providers finish running. Tea can deploy mixed static and shared
 dependencies on Linux x86-64, AArch64 and RV64. A typed callback field can implement a
 shared interface requirement.
-Next, extend the layout contract to nested owners and user-defined destructors
+Next, extend the layout contract to replacing nested owners and user-defined destructors
 and validate independent compiler libraries. Keep deployment identity separate
 from the build lock. The Mac linker handles writable data and selected
 fixed-signature imports. Extend

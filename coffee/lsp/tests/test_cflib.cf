@@ -5,6 +5,8 @@ from analysis_cache import analyze, analysis_cache
 from args import parse_args, command_text
 from cflib_index import cfl_sum
 from cflib import put_u32
+from cflib_emit import build_portable_ast
+from parser import parse_flat
 from files import write_complete, remove_file
 from std.maps import StrMap
 from std.strings import contains
@@ -92,5 +94,23 @@ def main() -> int:
     require(contains(&rejected.reply, "scale.cflib"), &rejected.reply)
     let plain = analyze(&parse_args(&txt_of("cflsp\0-I\0.\0")), &path, &text, LspQuery.Diagnostics, -1)
     require(contains(&plain.reply, "scale.cfc"), &plain.reply)
+    # Only the library crosses into the workspace. The receiver is resolved
+    # from the imported class, including fields on the nested return path.
+    let src = "class Parcel:\n    item: Item\n    cost: int\nclass Item:\n    ready: bool\n    count: int\nc def price(p: Parcel) -> int:\n    return p.item.count\nc def wrap(take p: Parcel) -> Parcel:\n    return p\n"
+    let parcel = txt_of("parcels.cflib")
+    require(write_complete(&parcel, &build_portable_ast(parse_flat(src), 1)), "write class index")
+    let opts = parse_args(&txt_of("cflsp\0-I\0parcels.cflib\0"))
+    let head = "from parcels import Parcel, Item, price, wrap of c\ndef inspect(take p: Parcel) -> int:\n    return "
+    let chain = head + "p.item."
+    let fields = analyze(&opts, &path, &chain, LspQuery.Completion, len(chain))
+    require(contains(&fields.reply, "\"label\":\"count\",\"kind\":5") and contains(&fields.reply, "\"label\":\"ready\",\"kind\":5") and not contains(&fields.reply, "cost"), &fields.reply)
+    let call = head + "wrap(p)."
+    let result = analyze(&opts, &path, &call, LspQuery.Completion, len(call))
+    require(contains(&result.reply, "\"label\":\"item\"") and not contains(&result.reply, "count"), &result.reply)
+    let scalar = head + "price(p)."
+    require(analyze(&opts, &path, &scalar, LspQuery.Completion, len(scalar)).reply == "[]", "unexpected scalar fields")
+    let classes = analyze(&opts, &path, &head, LspQuery.Completion, len(head))
+    require(contains(&classes.reply, "\"label\":\"Parcel\",\"kind\":7") and contains(&classes.reply, "\"label\":\"price\",\"kind\":3"), &classes.reply)
+    remove_file(&parcel)
     say("portable library diagnostics, cache and completion passed\n")
     return 0

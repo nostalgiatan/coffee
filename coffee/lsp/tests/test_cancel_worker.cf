@@ -62,6 +62,17 @@ def main() -> int:
     if waitpid(-1, buf_ptr(status), 1) >= 0 or inbox.next() != body:
         return 9
 
+    # A workspace symbol query uses the same cancellable worker even with
+    # no entry document. Bypass dispatch's preflight cancellation check.
+    inbox.begin("2")
+    wire_write_fd(out, &body)
+    try:
+        let unexpected = workspace_query(&args, "", LspQuery.WorkspaceSymbol, -1, "main")
+        return 19
+    except Error as err:
+        if err.code != -32800 or waitpid(-1, buf_ptr(status), 1) >= 0 or inbox.next() != body:
+            return 20
+
     # Check cancellation before returning an existing cache entry and
     # before starting another worker. Neither may publish a new entry.
     for i in 0..2:

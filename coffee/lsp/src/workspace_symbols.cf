@@ -1,0 +1,117 @@
+# Collect only declarations in the bounded snapshot. Import expansion would
+# read outside the folders and make an unrelated missing import hide names.
+from args import Args
+from files import txt_of
+from token import Tk
+from flat import Flat, new_flat
+from module_scope import declaration_name, new_module_scope, lex_modules
+from conditions import may_have_when, select_suites
+from col import new_col
+from selection import suite_shifts
+from references import reference_range
+from workspace_index import WorkspaceIndex
+from std.maps import StrMap
+from std.strings import StringBuilder, ends_with
+from wire import WireCursor, json_quote, wire_matches, wire_body_limit
+
+# The name follows its declaration keyword even with c, packed or async.
+def symbol_kind(keyword: int) -> int:
+    if keyword == int(Tk.KwDef):
+        return 12
+    if keyword == int(Tk.KwLet):
+        return 13
+    if keyword == int(Tk.KwEnum):
+        return 10
+    if keyword == int(Tk.Ident):
+        return 11
+    # LSP has no separate kind for type aliases.
+    return 5
+
+def symbol_filter(query: &str) -> str:
+    let lower = str_alloc(len(query))
+    for i in 0..len(query):
+        let b = int(query[i])
+        if b >= 'A' and b <= 'Z':
+            b += 32
+        str_put(lower, i, b)
+    return lower
+
+class SymbolSearch:
+    filter: str
+    out: StringBuilder
+
+    def matches(self, name: &str) -> bool:
+        for i in 0..len(name) - len(self.filter) + 1:
+            if wire_matches(name, i, &self.filter):
+                return True
+        return False
+
+    def visit(mut self, fl: &mut Flat, path: &str, uri: &str, text: &str) -> str:
+        let shifts = new_col()
+        fl.out = txt_of(text)
+        if may_have_when(&fl.out):
+            let selected = select_suites(&fl.cfg, &fl.out, &txt_of(path))
+            if selected.n < 0:
+                return "incomplete"
+            shifts = suite_shifts(&fl.out, &selected)
+            fl.out = take selected
+
+        # Retain the exact identifier token alongside each driver row.
+        # A fresh scope per source keeps homonyms in different files.
+        let tk = lex_modules(fl)
+        let scope = new_module_scope()
+        let tokens = new_col()
+        for q in 0..tk.count:
+            if tk.col[q] != 1:
+                continue
+            let at = declaration_name(&fl.out, &tk, q)
+            if at >= 0:
+                scope.declare(fl, &tk, q, at, 0, tk.line[q])
+                tokens.push(at)
+
+        let cursor = WireCursor(offset=0, line=0, character=0)
+        let quoted = json_quote(uri)
+        for i in 0..scope.defs.n:
+            let name = scope.spelling(scope.defs.local[i])
+            if not self.matches(&name):
+                continue
+            let q = tokens.b[i]
+            let line = scope.defs.line[i]
+            let shift = 0
+            if line < shifts.n:
+                shift = shifts.b[line]
+            let span = reference_range(&mut cursor, text, tk.start[q] + shift, tk.end[q] + shift)
+            let kind = symbol_kind(tk.kind[q - 1])
+            let item = "{\"name\":" + json_quote(&name) + ",\"kind\":" + f"{kind}" + ",\"location\":{\"uri\":" + quoted + ",\"range\":" + span + "}}"
+            if self.out.size + len(item) + 256 >= wire_body_limit:
+                return "overflow"
+            if self.out.size > 0:
+                self.out.append(",")
+            self.out.append(&item)
+        return ""
+
+def workspace_symbols(args: &Args, query: &str) -> str:
+    let fl = new_flat()
+    # Select the build without opening file-valued -I arguments.
+    if not lsp_options(args, &mut fl, False):
+        return "incomplete"
+    let search = SymbolSearch(filter=symbol_filter(query), out=StringBuilder.new())
+    let opened = StrMap.new()
+    for i in 0..workspace.count:
+        let doc = &workspace.documents[i]
+        if not ends_with(&doc.path, ".cf") or not opened.put(&doc.path, ""):
+            continue
+        let error = search.visit(&mut fl, &doc.path, &doc.uri, &doc.text)
+        if len(error) > 0:
+            return error
+    let disk = WorkspaceIndex.new()
+    try:
+        disk.populate(&workspace.roots, "", &opened)
+    except Error as err:
+        return "incomplete"
+    for i in 0..disk.paths.len:
+        let path = &disk.paths.items[i]
+        let error = search.visit(&mut fl, path, &lsp_uri(path), &disk.sources.get(path))
+        if len(error) > 0:
+            return error
+    return "[" + search.out.build() + "]"

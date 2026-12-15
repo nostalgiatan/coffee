@@ -28,6 +28,44 @@ def run_client(code: int) -> void raises Error:
     if cmd.run()? != code:
         raise Error(1, f"expected relocated client to exit {code}")
 
+def provider_record(name: &str) -> str:
+    let data = command_text(&read_file(&txt_of(&f"moved/{name}")))
+    return f"{sha256(&data)} shared {name}\n"
+
+def manifest_case(fs: &StdFs, bin: &str, scale: &str, bias: &str) -> void raises Error:
+    # The child was visited first. DT_NEEDED order differs from directory order.
+    let expected = f"coffee-deploy 1 sha256\n{sha256(bin)} executable app\n"
+    expected += provider_record(scale) + provider_record(bias)
+    check("deploy moved/app --write-manifest relocated.lock", 0)?
+    check("deploy moved/app --check --manifest release.lock", 0)?
+    if not file_matches(&txt_of("release.lock"), &txt_of(&expected)) or not file_matches(&txt_of("relocated.lock"), &txt_of(&expected)):
+        raise Error(1, "wrong or location-dependent deployment manifest")
+    put("foreign", "keep")?
+    check("deploy moved/app --write-manifest foreign", 1)?
+    if not file_matches(&txt_of("foreign"), &txt_of("keep")):
+        raise Error(1, "replaced an unrelated file")
+    check("deploy moved/app --check --manifest missing", 1)?
+    absent("missing")?
+    put("bad.lock", &replace(&expected, " shared ", " SHARED "))?
+    check("deploy moved/app --check --manifest bad.lock", 1)?
+    put("bad.lock", &(expected + "\0"))?
+    check("deploy moved/app --to output/bad --manifest bad.lock", 1)?
+    absent("output/bad")?
+    move_path(fs, "moved/app", "moved/alt")?
+    check("deploy moved/alt --check --manifest release.lock", 1)?
+    move_path(fs, "moved/alt", "moved/app")?
+    # Appending a byte leaves the ELF headers, provider list and result intact.
+    put("moved/app", &(*bin + "x"))?
+    run_client(42)?
+    check("deploy moved/app --check", 0)?
+    check("deploy moved/app --check --manifest release.lock", 1)?
+    check("deploy moved/app --to output/bad --manifest release.lock", 1)?
+    absent("output/bad")?
+    put("moved/app", bin)?
+    check("deploy moved/app --check --manifest release.lock", 0)?
+    check("deploy moved/app --to unpinned", 0)?
+    check("deploy unpinned/app --check --manifest release.lock", 0)?
+
 def exercise_deploy() -> void raises Error:
     let fs = std_fs()?
     let root = f"deploy-{fs.pid}"
@@ -39,6 +77,10 @@ def exercise_deploy() -> void raises Error:
     check("deploy", 2)?
     check("deploy missing --to", 2)?
     check("deploy missing --check --to output", 2)?
+    check("deploy missing --write-manifest", 2)?
+    check("deploy missing --check --manifest", 2)?
+    check("deploy missing --write-manifest new --manifest old", 2)?
+    check("deploy missing --to output --manifest --check", 2)?
     let app = "[package]\nname=\"app\"\n[dependencies]\nchild=\"child\"\noffset={path=\"vendor dir/bias.cflib\",link=\"shared\"}\n"
     let child = "[package]\nname=\"child\"\n[dependencies]\nmath={path=\"../vendor dir/scale.cflib\",link=\"shared\"}\n"
     make_pkg(&fs, "project", &app, "main", "from child import number\nfrom bias import bias of c\ndef main() -> int:\n    return bias(number())\n")?
@@ -63,7 +105,8 @@ def exercise_deploy() -> void raises Error:
     put(&("built/" + old), "old")?
     put("built/libc.so.6", "never ship system libraries")?
     check("deploy built/app --check", 0)?
-    check("deploy built/app --to output/release", 0)?
+    check("deploy built/app --write-manifest release.lock", 0)?
+    check("deploy built/app --to output/release --manifest release.lock", 0)?
     check("deploy built/app --to output/release", 1)?
     let dir = StdFd(fd=syscall(fs.open_at, -100, int("output" as object), fs.directory, 0))
     if directory_names(&fs, dir.fd, "output")?.len != 1:
@@ -86,15 +129,23 @@ def exercise_deploy() -> void raises Error:
     let bin = command_text(&read_file(&txt_of("moved/app")))
     if not contains(&bin, "$ORIGIN") or not contains(&bin, &leaf):
         raise Error(1, "missing runtime strings")
-    put(&path, &(image + "x"))?
-    run_client(42)?
-    reject_runtime()?
-    remove_file(&txt_of(&path))
-    run_client(127)?
-    reject_runtime()?
+    manifest_case(&fs, &bin, &leaf, &files.get(1))?
     let symlink_at = 36
     if host_machine() == 62:
         symlink_at = 266
+    if syscall(symlink_at, int("release.lock" as object), -100, int("alias.lock" as object)) != 0:
+        raise Error(1, "cannot create manifest link")
+    check("deploy moved/app --check --manifest alias.lock", 1)?
+    check("deploy moved/app --write-manifest alias.lock", 1)?
+    put(&path, &(image + "x"))?
+    run_client(42)?
+    reject_runtime()?
+    check("deploy moved/app --check --manifest release.lock", 1)?
+    check("deploy moved/app --write-manifest failed.lock", 1)?
+    absent("failed.lock")?
+    remove_file(&txt_of(&path))
+    run_client(127)?
+    reject_runtime()?
     let target = "../original/" + leaf
     if syscall(symlink_at, int(target as object), -100, int(path as object)) != 0:
         raise Error(1, "cannot create provider link")
@@ -135,6 +186,24 @@ def exercise_deploy() -> void raises Error:
     put("moved/app", &bin)?
     check("deploy moved/app --check", 0)?
     run_client(42)?
+    # A fresh project lock permits the new build, but the deployed bytes
+    # still belong to another release, even with the same application name.
+    enter("hidden")?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 5\n")?
+    check("build --locked -j 1", 1)?
+    check("lock", 0)?
+    check("run --locked -j 1", 52)?
+    check("deploy target/build/app --to ../output/bad --manifest ../release.lock", 1)?
+    absent("../output/bad")?
+    check("deploy target/build/app --write-manifest ../next.lock", 0)?
+    check("deploy target/build/app --to ../moved --manifest ../next.lock", 1)?
+    check("deploy target/build/app --to ../output/next --manifest ../next.lock", 0)?
+    enter("..")?
+    check("deploy moved/app --check --manifest release.lock", 0)?
+    run_client(42)?
+    let next = Command.new("./output/next/app")
+    if next.run()? != 52:
+        raise Error(1, "wrong updated client")
 
 def main() -> int:
     try:

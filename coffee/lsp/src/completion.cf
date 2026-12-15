@@ -10,7 +10,7 @@ from std.strings import StringBuilder, starts_with, str_slice
 from wire import json_quote, wire_body_limit
 
 # LSP CompletionItemKind uses 2 for Method, 3 for Function, 5 for Field,
-# 6 for Variable and 9 for Module. Untyped declarations omit the kind.
+# 6 for Variable, 7 for Class and 9 for Module. Untyped declarations omit the kind.
 class CompletionItems:
     prefix: str
     span: str
@@ -76,6 +76,14 @@ class CompletionItems:
     def native_names(mut self, fl: &Flat, tk: &Tokens) -> void:
         if fl.errs > 0:
             return
+        let classes = StrMap.new()
+        if fl.cfc.n > 0:
+            let g = new_globals()
+            let t = new_tys()
+            declare_user_cfc(&mut t, &mut g, fl.cfc_str(), "user.cfc")
+            for row in 0..g.n:
+                if g.kind[row] == int(Sk.Class) and g.mod[row] == cfc_class_module():
+                    classes.put(&completion_word(&g, row), "")
         for i in 0..tk.count:
             if not import_start(&fl.out, tk, i) or fl.unit_of_line(tk.line[i]) != 0:
                 continue
@@ -85,7 +93,11 @@ class CompletionItems:
             if first >= 0 and end >= 0:
                 for q in first..end:
                     if module_ident(tk.kind[q]) and tk.kind_at(q + 1) != int(Tk.KwAs):
-                        self.add(&txt_str(&slice(&fl.out, tk.start[q], tk.end[q])), 3)
+                        let name = txt_str(&slice(&fl.out, tk.start[q], tk.end[q]))
+                        let kind = 3
+                        if classes.contains(&name):
+                            kind = 7
+                        self.add(&name, kind)
 
     # A module member may be incomplete or absent. Do not ask the driver
     # to resolve the probe itself as an import in that case.
@@ -121,10 +133,7 @@ class CompletionItems:
                 if g.kind[i] == int(Sk.Parent):
                     parent = g.find_class_row(i)
                 else:
-                    let word = new_txt()
-                    for j in 0..g.size[i]:
-                        word.put_byte(g.pool[g.off[i] + j])
-                    let name = txt_str(&word)
+                    let name = completion_word(g, i)
                     if g.kind[i] == int(Sk.Field):
                         self.add(&name, 5)
                     elif g.kind[i] == int(Sk.Method) and starts_with(&name, &self.prefix) and methods.put(&name, ""):
@@ -158,6 +167,9 @@ class CompletionItems:
 
         let g = new_globals()
         let t = new_tys()
+        # Match prepare_ast before scope_of binds native imports.
+        if fl.cfc.n > 0:
+            declare_user_cfc(&mut t, &mut g, fl.cfc_str(), "user.cfc")
         let m = declare_module(&mut g, &a, "t")
         let sc = scope_of(&a, &g, m)
         sc.top_duplicates(&a)
@@ -193,6 +205,12 @@ class CompletionItems:
             let target = ty.strip_refs(&t, ty.node[receiver])
             if t.kind[target] == int(Ty.Named):
                 self.class_members(&mut g, t.a[target])
+
+def completion_word(g: &Syms, row: int) -> str:
+    let word = new_txt()
+    for j in 0..g.size[row]:
+        word.put_byte(g.pool[g.off[row] + j])
+    return txt_str(&word)
 
 # Recovery can retain a type for an illegal capture or pick the last
 # duplicate parameter. Check the root name even for a member chain.

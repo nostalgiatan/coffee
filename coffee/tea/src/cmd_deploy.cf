@@ -6,10 +6,12 @@ from exe import *
 from pack_host import *
 from pack_snapshot import StdEntry, StdSnapshot
 from cmd_pack import pack_arg, pack_limit, pack_failure
+from cmd_init import init_target
+from cmd_lock import lock_record
 from std.mem import StrBuf
 from std.maps import StrMap
 from std.path import basename
-from std.strings import starts_with, ends_with, str_slice
+from std.strings import starts_with, ends_with, str_slice, bytes_equal
 from std.sha256 import sha256
 
 # Reserve the exact byte count once for the linker's wide representation.
@@ -172,16 +174,57 @@ def deploy_snapshot(fs: &StdFs, src: &str) -> StdSnapshot raises Error:
         pkg.add(&leaf, data, False)
     return pkg
 
+# Bind only leaf names and content, in the executable's DT_NEEDED order.
+# deploy_snapshot already checked each provider against its embedded digest.
+def deploy_manifest(pkg: &StdSnapshot) -> str raises Error:
+    let out = txt_of("coffee-deploy 1 sha256\n")
+    lock_record(&mut out, "executable", &pkg.entries[0].path, &pkg.entries[0].data)
+    for i in 1..pkg.count:
+        let name = &pkg.entries[i].path
+        let digest = deploy_digest(name)?
+        out.put(&f"{digest} shared {name}\n")
+    return command_text(&out)
+
+def deploy_write_manifest(fs: &StdFs, parent: int, name: &str, data: &str) -> void raises Error:
+    if *name == f".tea-init-{fs.pid}":
+        raise Error(1, "manifest conflicts with staging file")
+    let file = init_target(fs, parent, ".", name)?
+    try:
+        file.stage(fs, parent, data)
+        file.publish(fs, parent)
+    except Error as err:
+        file.rollback(fs, parent)
+        raise err
+
 @catch(pack_failure)
 def run_deploy(a: &Args) -> int:
-    let check = a.n == 4 and a.get(3).is("--check")
-    let publish = a.n == 5 and a.get(3).is("--to") and pack_arg(&a.get(4), True)
-    if (not check and not publish) or not pack_arg(&a.get(2), False):
-        say("usage: tea deploy EXE (--check | --to DIR)\n")
+    let n = a.n
+    let pinned = n >= 6 and a.get(n - 2).is("--manifest") and pack_arg(&a.get(n - 1), False)
+    if pinned:
+        n -= 2
+    let check = n == 4 and a.get(3).is("--check")
+    let publish = n == 5 and a.get(3).is("--to") and pack_arg(&a.get(4), True)
+    let write = not pinned and n == 5 and a.get(3).is("--write-manifest") and pack_arg(&a.get(4), False)
+    if (not check and not publish and not write) or not pack_arg(&a.get(2), False):
+        say("usage: tea deploy EXE (--check | --to DIR) [--manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
         return 2
     let fs = std_fs()?
     let src = txt_str(&a.get(2))
     let pkg = deploy_snapshot(&fs, &src)?
+    if write or pinned:
+        let path = txt_str(&a.get(a.n - 1))
+        let parent = pack_parent(&fs, &path)?
+        let name = basename(&path)
+        let expected = deploy_manifest(&pkg)?
+        if write:
+            deploy_write_manifest(&fs, parent.fd, &name, &expected)?
+            say(f"wrote deployment manifest {path} for {src}\n")
+            return 0
+        # Never resolve paths from the manifest. Compare the entire record
+        # before staging and install exactly the snapshot we just checked.
+        let actual = pack_read(&fs, parent.fd, &name, len(expected))?
+        if not bytes_equal(&actual, &expected):
+            raise Error(1, f"deployment manifest mismatch: {path}")
     if check:
         for i in 1..pkg.count:
             say(f"  {pkg.entries[i].path}\n")

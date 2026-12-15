@@ -8,6 +8,55 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Source-free bootstraps and mixed layouts · 2026-12-15
+
+The [bootstrap gate](../../coffee/driver/tools/modular-bootstrap.sh)
+compared 149 Linux x86-64 libraries and their manifest between generations.
+The direct modular build, the link after moving just the distribution and
+the second generation had SHA-256 prefix `d9d2c2e6cac3`. The modular
+compiler reproduced the single-object compiler (`2af93e1e0f1a`).
+The two [graphs](../../coffee/driver/tools/module_graph_distribution.md)
+had identical 2,602 cross-unit symbol rows after excluding the runtime.
+All eight compiler packages were acyclic for import, object, live and
+code edges. The unchanged source build took the validated manifest path.
+
+* [Cross bootstrap](../../coffee/driver/tools/cross-modular-bootstrap.sh)
+  matched the host and guest links on Linux AArch64 and RV64 under QEMU.
+  Wrong targets and missing members failed. Both guests reproduced their
+  own whole compiler. Six static and sandbox configurations passed 191
+  cases each. Differential testing used seed 20261217, 64 cases, 128
+  native runs and eight rejection diagnostics.
+* The [seven-pair study](performance-paths.md) and the independent
+  [modular runner](../../coffee/driver/tools/measure_modules.md) checked
+  edit, restore and executable equality. The latter ran one pair,
+  including cold source-free links and native image hits. Tests damage
+  objects, keys, libraries, manifests and executable images. An unchanged
+  build can intentionally bypass replay. The multi-edit test now removes
+  the build manifest before checking the linker underneath it.
+* [Mixed boolean fields](../../coffee/driver/tests/portable/switches.cf)
+  returned 42 with both optimization levels and through a Linux shared
+  library. Read-only mutation failed with E303. Valgrind reported zero
+  errors and zero bytes retained at exit for both the shared class client
+  and [string operations](../../coffee/ld/tests/shared_strings/run.sh).
+  QEMU AArch64 and RV64 and Wine x86-64 passed the class client and
+  [Unicode file removal](../../library/std/tests/test_remove_file.cf).
+  The macOS and Windows ARM64 images and FreeBSD removal object were
+  cross-built locally. Native execution belongs to the CI jobs.
+* Local coverage comprised 327 distinct test files across driver (67),
+  IR (97), linker (26), parser (17), ownership (10), JIT (16), Tea (27),
+  LSP (14) and std (53). One driver assertion originally expected a
+  linker visit on an unchanged input. It passed after the fixture change
+  above. The final object-validation change passed a 21-file driver
+  rerun. The counts exclude retries and standalone harnesses.
+* Regression checks include [nested mutable receivers](../../coffee/own/tests/test_nested_paths.cf),
+  [fixed arrays in suspended owners](../../library/std/tests/test_async_array_fields.cf),
+  [concurrent JIT retirement](../../coffee/jit/tests/test_embed_swap.cf),
+  [deployment manifests](../../coffee/tea/tests/test_deploy.cf),
+  [workspace symbols](../../coffee/lsp/tests/test_workspace_folders.cf)
+  and [imported class completion](../../coffee/lsp/tests/test_cflib.cf).
+  The JIT tests exercise existing lifetime rules with static and shared
+  C hosts. They do not establish a bound on long-running process memory.
+
 ## Optimizer scheduling and backend checks · 2026-12-15
 
 The [optimizer study](optimizer.md) lists the twenty experiments, the

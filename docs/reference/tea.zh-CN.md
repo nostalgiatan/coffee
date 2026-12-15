@@ -17,9 +17,12 @@ Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "sh
 ## 部署 Linux 共享应用
 
 ```sh
-tea deploy target/build/client --to ../release
-tea deploy ../release/client --check
+tea deploy target/build/client --write-manifest client.manifest
+tea deploy target/build/client --to ../release --manifest client.manifest
+tea deploy ../release/client --check --manifest client.manifest
 ```
+
+[可选部署清单](../../coffee/tea/README.md#pin-a-release-for-offline-deployment)记录可执行文件和直接依赖的名称、顺序与 SHA-256。用可信构建生成清单后单独保管。内容不一致时，Tea 在创建暂存目录前停止。省略清单参数仍会检查 ELF 和依赖信息。
 
 [部署命令](../../coffee/tea/README.md#publish-or-check-a-shared-linux-application)静态检查程序的 `$ORIGIN` 搜索路径、依赖和库名中的 SHA-256。使用无符号链接的路径，总计最多 32 MiB。目标目录必须尚不存在。一次禁止覆盖的重命名让程序和库同时可见，断电持久性仍取决于文件系统。库本身不能再有 `DT_NEEDED`。程序还可使用 `libc.so.6` 和 `libm.so.6`，检查范围不含系统库解析。
 
