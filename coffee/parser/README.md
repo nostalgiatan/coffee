@@ -82,8 +82,13 @@ previously checked classes and mixed layers of typed buffers and fixed
 arrays. Literal extents and previously declared owning aliases keep their
 full shape. See [nested containers](../../library/std/tests/test_async_container_shapes.cf)
 and [classes without hooks](../../library/std/tests/test_async_plain_frame.cf).
-Borrowed fields, raw `buf`, `object`, generic classes, inheritance and
-cycles are rejected.
+For [generic instances](../../library/std/tests/test_async_generic_owner.cf),
+the parser checks every actual argument and the template's other fields.
+A direct shared loan of a saved class can survive a wait. The generated
+code reads the loan after evaluating the request, then reconstructs it
+after restoring the owner. [Negative cases](../ir/tests/test_async_reborrow.cf)
+cover shadowing, mutable loans and moves. Borrowed fields, raw `buf`,
+`object`, inheritance and cycles are rejected.
 
 A direct constructor, an earlier non-generic, non-throwing factory with
 an explicit result, or a [value match](../../library/std/tests/test_async_match_value.cf)

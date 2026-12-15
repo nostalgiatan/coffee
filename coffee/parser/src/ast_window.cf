@@ -1,0 +1,250 @@
+# Inverse of link_module_nodes for complete, clean, pre-resolution parses.
+# All ranges are half open, in original allocation order. The caller records
+# count, pos and virtual token count before and after parsing whole items.
+from module_nodes import *
+
+class ModuleWindow:
+    lo: int
+    hi: int
+    first: int
+    stop: int
+    extra: int
+    limit: int
+
+    def contains(self, n: int) -> bool:
+        return n >= self.lo and n < self.hi
+
+    def node(self, n: int) -> int:
+        if n == -1:
+            return -1
+        if self.contains(n):
+            return n - self.lo + 1
+        return -2
+
+    def token(self, q: int) -> int:
+        if q == -1:
+            return -1
+        if q >= self.first and q < self.stop:
+            return q - self.first
+        if q >= self.extra and q < self.limit:
+            return self.stop - self.first + 1 + (q - self.extra)
+        return -2
+
+    def virtual_bound(self, q: int) -> int:
+        if q < self.extra or q > self.limit:
+            return -2
+        return self.stop - self.first + 1 + (q - self.extra)
+
+# The two links cut at the Program item list are retained externally.
+# before == -1 denotes Program.child. after == -1 denotes the list end.
+class ModuleAnchors:
+    span: ModuleWindow
+    before: int
+    head: int
+    tail: int
+    after: int
+    base: int
+
+    def original_node(self, n: int) -> int:
+        if n <= 0 or n > self.span.hi - self.span.lo:
+            return -1
+        return n - 1 + self.span.lo
+
+    # Local EOF maps to the original stop boundary, not a consumed token.
+    # Also accepts the exclusive upper bound of the virtual stream.
+    def original_token(self, q: int) -> int:
+        let eof = self.span.stop - self.span.first
+        if q < 0 or q > eof + 1 + (self.span.limit - self.span.extra):
+            return -1
+        return module_token_index(q, self.span.first, eof, self.span.extra)
+
+def view_byte(q: int, base: int, stop: int) -> int:
+    if q < base or q >= stop:
+        return -2
+    return q - base
+
+# Visit payload node edges in both directions across the cut. Outside
+# rows are inspected only for incoming edges and are never copied.
+def view_edge(w: &ModuleWindow, inside: bool, n: int) -> int:
+    if inside:
+        return w.node(n)
+    if w.contains(n):
+        return -2
+    return -1
+
+def view_token_edge(w: &ModuleWindow, inside: bool, q: int) -> int:
+    if inside:
+        return w.token(q)
+    if w.token(q) >= 0:
+        return -2
+    return -1
+
+def view_overlap(lo: int, hi: int, first: int, stop: int) -> bool:
+    return lo < hi and first < stop and lo < stop and first < hi
+
+def view_row(src: &Ast, dst: &mut Ast, m: &ModuleAnchors, i: int) -> bool:
+    let w = &m.span
+    let inside = w.contains(i)
+    let k = src.kind[i]
+    if k <= int(Nk.Program) or k > int(Nk.Await):
+        return False
+    let child = view_edge(w, inside, src.child[i])
+    let nx = -1
+    if i != m.tail and i != m.before:
+        nx = view_edge(w, inside, src.next[i])
+    if child == -2 or nx == -2:
+        return False
+    let a = src.pa[i]
+    let b = src.pb[i]
+    let c = src.pc[i]
+    let d = src.pd[i]
+    if k == int(Nk.Fn) or k == int(Nk.For) or k == int(Nk.Let) or k == int(Nk.TypeAlias):
+        b = view_edge(w, inside, b)
+        c = view_edge(w, inside, c)
+    elif k == int(Nk.If) or k == int(Nk.Arm):
+        a = view_edge(w, inside, a)
+        b = view_edge(w, inside, b)
+        c = view_edge(w, inside, c)
+    elif k == int(Nk.Try) or k == int(Nk.Binary) or k == int(Nk.Assign) or k == int(Nk.While) or k == int(Nk.Call) or k == int(Nk.Index) or k == int(Nk.Range) or k == int(Nk.Cast):
+        a = view_edge(w, inside, a)
+        b = view_edge(w, inside, b)
+    elif k == int(Nk.Field) or k == int(Nk.VField) or k == int(Nk.FPart) or k == int(Nk.Param) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.ExprStmt) or k == int(Nk.Match) or k == int(Nk.Unary) or k == int(Nk.Member) or k == int(Nk.StructLit) or k == int(Nk.FieldInit) or k == int(Nk.Await):
+        a = view_edge(w, inside, a)
+    if a == -2 or b == -2 or c == -2:
+        return False
+    let q = src.tok[i]
+    let e = src.end[i]
+    let t = w.token(q)
+    if inside:
+        if t < 0 or e < q:
+            return False
+        if q < w.stop:
+            if e > w.stop:
+                return False
+        elif e > w.limit:
+            return False
+    elif t >= 0 or view_overlap(q, e, w.first, w.stop) or view_overlap(q, e, w.extra, w.limit):
+        return False
+    if k == int(Nk.Import) or k == int(Nk.Class):
+        a = view_token_edge(w, inside, a)
+        b = view_token_edge(w, inside, b)
+    elif k == int(Nk.FStr):
+        if b < a:
+            return False
+        if inside:
+            a = w.virtual_bound(a)
+            b = w.virtual_bound(b)
+        elif view_overlap(a, b, w.extra, w.limit):
+            return False
+    elif k == int(Nk.Name):
+        b = view_token_edge(w, inside, b)
+        d = view_token_edge(w, inside, d)
+    elif k == int(Nk.TypeParam) or k == int(Nk.Enum) or k == int(Nk.Listener) or k == int(Nk.Fn) or k == int(Nk.For) or k == int(Nk.Let) or k == int(Nk.TypeAlias):
+        a = view_token_edge(w, inside, a)
+    elif k == int(Nk.Field) or k == int(Nk.VField):
+        b = view_token_edge(w, inside, b)
+    elif k == int(Nk.FPart) and inside:
+        if b < src.toks.start[q] or c >= src.toks.end[q]:
+            return False
+        if c <= b or (d != -1 and (d <= b or d >= c)):
+            return False
+        b = view_byte(b, m.base, m.base + dst.size)
+        c = view_byte(c, m.base, m.base + dst.size)
+        if d != -1:
+            d = view_byte(d, m.base, m.base + dst.size)
+    elif k == int(Nk.Try):
+        c = view_token_edge(w, inside, c)
+        d = view_token_edge(w, inside, d)
+    elif k == int(Nk.Binary):
+        d = view_token_edge(w, inside, d)
+    if not inside:
+        return a != -2 and b != -2 and c != -2 and d != -2
+    if d > 2 and (k == int(Nk.Block) or k == int(Nk.Let) or k == int(Nk.Await) or k == int(Nk.ExprStmt)):
+        if d < w.lo or d > w.hi or d - w.lo + 1 <= 2:
+            return False
+        d = d - w.lo + 1
+    if a == -2 or b == -2 or c == -2 or d == -2:
+        return False
+    let n = dst.add(k, t)
+    dst.end[n] = t + (e - q)
+    dst.child[n] = child
+    dst.next[n] = nx
+    dst.pa[n] = a
+    dst.pb[n] = b
+    dst.pc[n] = c
+    dst.pd[n] = d
+    return True
+
+def view_tokens(src: &Tokens, dst: &mut Tokens, lo: int, hi: int, base: int, stop: int) -> bool:
+    for q in lo..hi:
+        let start = int(src.start[q])
+        let end = int(src.end[q])
+        if start < base or end < start or end > stop:
+            return False
+        dst.push(src.kind[q], start - base, end - base, src.line[q], src.col[q])
+    return True
+
+class ModuleView:
+    ok: bool
+    tree: Ast
+    anchors: ModuleAnchors
+
+def rejected_view(w: &ModuleWindow) -> ModuleView:
+    let m = ModuleAnchors(span=clone *w, before=-1, head=-1, tail=-1, after=-1, base=0)
+    return ModuleView(ok=False, tree=ast_from_packed(new_buf(u8, 1), 0, new_tokens_with_capacity(0)), anchors=m)
+
+def copy_module_view(src: &Ast, w: &ModuleWindow) -> ModuleView:
+    if src.root != 0 or src.count < 2 or src.kind[0] != int(Nk.Program) or src.err_count != 0 or len(src.gaps) != 0 or len(src.frame_symbols) != 0:
+        return rejected_view(w)
+    let eof = src.end[0]
+    if eof < 0 or eof >= src.toks.count or src.toks.kind[eof] != int(Tk.Eof):
+        return rejected_view(w)
+    if w.lo < 1 or w.lo >= w.hi or w.hi > src.count or w.first < 0 or w.first >= w.stop or w.stop > eof or w.extra <= eof or w.extra > w.limit or w.limit > src.toks.count:
+        return rejected_view(w)
+    let base = int(src.toks.start[w.first])
+    let stop = int(src.toks.start[w.stop])
+    if stop < base or stop > src.size:
+        return rejected_view(w)
+    let m = ModuleAnchors(span=clone *w, before=-1, head=-1, tail=-1, after=-1, base=base)
+    let item = src.child[0]
+    let previous = -1
+    let steps = 0
+    while item != -1:
+        if item <= 0 or item >= src.count or steps >= src.count:
+            return rejected_view(w)
+        if w.contains(item):
+            if m.head == -1:
+                m.before = previous
+                m.head = item
+            elif previous != m.tail:
+                return rejected_view(w)
+            m.tail = item
+            m.after = src.next[item]
+        elif src.tok[item] >= w.first and src.tok[item] < w.stop:
+            return rejected_view(w)
+        previous = item
+        item = src.next[item]
+        steps += 1
+    if m.head == -1:
+        return rejected_view(w)
+    let tk = new_tokens_with_capacity(w.stop - w.first + 1 + (w.limit - w.extra))
+    if not view_tokens(&src.toks, &mut tk, w.first, w.stop, base, stop):
+        return rejected_view(w)
+    let size = stop - base
+    tk.push(int(Tk.Eof), size, size, src.toks.line[w.stop], src.toks.col[w.stop])
+    if not view_tokens(&src.toks, &mut tk, w.extra, w.limit, base, stop):
+        return rejected_view(w)
+    let bytes = new_buf(u8, size + 1)
+    for p in 0..size:
+        bytes[p] = src.bytes[base + p]
+    let dst = ast_from_packed(bytes, size, tk)
+    dst.root = dst.add(int(Nk.Program), 0)
+    dst.child[0] = w.node(m.head)
+    dst.pos = w.stop - w.first
+    dst.fin(0)
+    if w.hi - w.lo + 1 > len(dst.kind):
+        dst.grow_nodes(w.hi - w.lo + 1)
+    for i in 1..src.count:
+        if not view_row(src, &mut dst, &m, i):
+            return rejected_view(w)
+    return ModuleView(ok=True, tree=dst, anchors=m)

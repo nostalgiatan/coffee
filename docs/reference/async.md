@@ -8,7 +8,7 @@ Keep each step short. A blocking call delays every other task on that scheduler.
 
 On macOS the [Darwin reactor](../../library/std/src/platform/macos/net_host.cf)
 uses libSystem `poll` for task waits. The [timer test](../../library/std/tests/test_reactor_timer.cf)
-requires no open socket. The TCP API in `std.net` still targets Linux and Windows.
+requires no open socket. [TCP waits](../../library/std/tests/test_tcp_loopback.cf) use the same `std.net` API on macOS, Linux and Windows.
 
 ## Keeping an imported owner alive
 
@@ -135,10 +135,22 @@ on entry and exclude the upper bound.
   with a constructor or an unshadowed direct factory returning the same
   class. The right side can read the old value before assignment drops it.
   A skipped arm keeps the original. Buffers and `with` bindings cannot
-  be rebound. Inheritance, generic classes, references, raw addresses
-  and borrowed fields cannot establish ownership across a wait.
+  be rebound. Inheritance, raw addresses and borrowed fields cannot
+  establish ownership across a wait.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.
+- A [generic owner](../../library/std/tests/test_async_generic_owner.cf)
+  such as `Box<Guard>` or `Pair<Box<Box<Guard>>, str>` retains its concrete
+  field types. Use a type annotation when a constructor argument is a
+  local whose type the frame planner cannot infer. A class can define
+  `__drop__(self)`. Its specialized hook runs before its owned fields drop.
+- A [shared loan](../../library/std/tests/test_async_reborrow.cf) can cross
+  a wait when it directly names a saved class owner. Write `let view = &box`
+  or `let view: &Box<Guard> = &box`. The frame saves the owner once. Resume
+  restores it before rebuilding the reference. The loan covers the wait
+  expression. Moving, replacing or mutating the owner while the loan is
+  live is an error. Keep mutable loans, projections and indirect references
+  inside a single segment.
 - A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may
   cross `await` when created by `new_buf(T, n)` or an earlier direct,
   non-throwing factory returning `buf<T>`. The same rule applies to
@@ -156,9 +168,9 @@ on entry and exclude the upper bound.
   Resuming preserves field updates. Leaving the block normally or through
   `return`, `break` or `continue` releases the owner once. Cancellation
   unwinds nested blocks from the inside out. You may borrow the owner
-  within a segment. You cannot move, rebind or delete it.
+  across a wait with the same direct shared loan. You cannot move, rebind or delete it.
 - A statement containing a possible suspension starts a new segment, even
-  when the branch is skipped. Keep borrows and other resource owners within
+  when the branch is skipped. Keep other borrows and unsupported owners within
   one segment. A local destructor can run at the end of that segment.
   The compiler rejects unsupported locals used across the boundary.
 - A [`match` arm](../../library/std/tests/test_async_match.cf) may suspend.

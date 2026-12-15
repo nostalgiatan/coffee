@@ -60,11 +60,11 @@ def unique_resource(t: &mut Tys, g: &mut Syms, x: int, path: &mut buf<int>, dept
             let parent = g.find_class_row(q)
             if parent >= 0 and unique_resource(t, g, t.named(parent), path, depth + 1):
                 return True
-        if g.kind[q] == int(Sk.Field) and g.ty[q] >= 0 and unique_resource(t, g, subst_env(t, g.ty[q], x), path, depth + 1):
+        if g.kind[q] == int(Sk.Field) and g.ty[q] >= 0 and unique_resource(t, g, subst_env(t, t.projected(g.ty[q]), x), path, depth + 1):
             return True
-        if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[g.ty[q]] == int(Ty.Fn):
-            for j in 0..t.count_of(g.ty[q]):
-                if unique_resource(t, g, subst_env(t, t.arg(g.ty[q], j), x), path, depth + 1):
+        if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[t.projected(g.ty[q])] == int(Ty.Fn):
+            for j in 0..t.count_of(t.projected(g.ty[q])):
+                if unique_resource(t, g, subst_env(t, t.arg(t.projected(g.ty[q]), j), x), path, depth + 1):
                     return True
         q = g.member_next(q) - 1
     return False
@@ -130,7 +130,7 @@ def subst_env(t: &mut Tys, ty: int, env: int) -> int:
 def has_payload(t: &Tys, g: &mut Syms, e: int) -> bool:
     let q = g.member_head(e) - 1
     while q >= 0:
-        if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[g.ty[q]] == int(Ty.Fn):
+        if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[t.projected(g.ty[q])] == int(Ty.Fn):
             return True
         q = g.member_next(q) - 1
     return False
@@ -261,7 +261,7 @@ def class_block(t: &mut Tys, g: &mut Syms, x: int, mode: int) -> int:
     while c >= 0:
         for i in 0..g.n:
             if g.info[i] == chain[c] and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
-                let f = subst_env(t, g.ty[i], x)
+                let f = subst_env(t, t.projected(g.ty[i]), x)
                 let fa = st_align(t, g, f)
                 size = align_up(size, fa) + st_size(t, g, f)
                 if fa > align:
@@ -275,8 +275,8 @@ def class_block(t: &mut Tys, g: &mut Syms, x: int, mode: int) -> int:
 def enum_block(t: &mut Tys, g: &mut Syms, x: int) -> int:
     let best = 8
     for i in 0..g.n:
-        if g.info[i] == t.a[x] and g.kind[i] == int(Sk.Variant) and g.ty[i] >= 0 and t.kind[g.ty[i]] == int(Ty.Fn):
-            let v = g.ty[i]
+        if g.info[i] == t.a[x] and g.kind[i] == int(Sk.Variant) and g.ty[i] >= 0 and t.kind[t.projected(g.ty[i])] == int(Ty.Fn):
+            let v = t.projected(g.ty[i])
             let n = 8
             for k in 0..t.count_of(v):
                 let f = subst_env(t, t.arg(v, k), x)

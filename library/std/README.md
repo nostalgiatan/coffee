@@ -212,7 +212,12 @@ See [the server loop](../../apps/cfserver/src/connections.cf) and
 
 ### Async tasks
 
-On macOS, [poll](src/platform/macos/net_host.cf) supports the reactor and [timer-only waits](tests/test_reactor_timer.cf). The TCP constructors still require Linux or Windows.
+On Intel and Apple Silicon Macs, the [Darwin adapter](src/platform/macos/net_host.cf)
+uses libSystem for IPv4 TCP and `poll`. The same `TcpListener`, `TcpStream`
+and `Reactor` code handles blocking calls, nonblocking connect and accept,
+timeouts and EOF on all three hosts. [Run the duplex test](tests/test_tcp_loopback.cf)
+with `coffee2 library/std/tests/test_tcp_loopback.cf -I library --no-cc -o loop`,
+then `./loop`. It opens an ephemeral port on `127.0.0.1`.
 
 [std.tasks](src/tasks.cf) schedules tasks cooperatively on one thread using
 `Reactor`. A blocking call stalls every task. See the
@@ -672,7 +677,7 @@ order and propagates the reader's original `Error` on failure.
   pass it to a `take` parameter or return it as an owned value. A `take x: T`
   parameter takes ownership, so the original value is unavailable after the
   call. Pass `clone x` to keep a copy when the type supports cloning.
-- A non-generic class may define `def __drop__(self) -> void`. This method
+- An ordinary or generic class may define `def __drop__(self) -> void`. This method
   takes no type parameters or additional arguments. It cannot raise errors or
   be called manually. Resources with destructors and aggregates containing
   them cannot be cloned. Use `del` to release an ordinary local resource early.

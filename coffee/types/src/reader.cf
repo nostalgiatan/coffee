@@ -232,3 +232,78 @@ class Reader:
             t.push_arg(items[i])
         self.sc.loc.truncate(mark)
         return t.intern(int(Ty.Fn), effect, count, ret, start)
+
+# Follow only the selected aliases' operands. A chain of aliases can be
+# deeper than a single parsed type, so use an explicit postorder stack.
+# Nominal rows, bounds and effects are symbol identities, never type ids.
+def import_alias_type(t: &mut Tys, src: &Tys, root: int, ids: &mut buf<int>) -> int:
+    if root <= 0:
+        return root
+    if ids[root] != 0:
+        return ids[root]
+    let stack = new_buf(int, 16)
+    stack[0] = root
+    let n = 1
+    while n > 0:
+        n -= 1
+        let i = stack[n]
+        let emit = i < 0
+        if emit:
+            i = -i
+        if i == 0 or ids[i] != 0:
+            continue
+        let k = src.kind[i]
+        let x = src.a[i]
+        let y = src.b[i]
+        let z = src.c[i]
+        let list = k == int(Ty.Named) or k == int(Ty.Tuple) or k == int(Ty.Fn)
+        let elem = x >= 0 and (k == int(Ty.Ref) or k == int(Ty.Array) or k == int(Ty.Slice) or k == int(Ty.Buf))
+        if not emit and (list or elem):
+            let count = 0
+            if list:
+                count = src.count_of(i)
+            if n + count + 2 > len(stack):
+                stack = buf_resize(stack, (n + count + 2) * 2)
+            stack[n] = -i
+            n += 1
+            if elem:
+                stack[n] = x
+                n += 1
+            elif k == int(Ty.Fn):
+                stack[n] = z
+                n += 1
+            for j in 0..count:
+                stack[n] = src.arg(i, j)
+                n += 1
+            continue
+        let start = t.args_n
+        if elem:
+            x = ids[x]
+        elif list:
+            for j in 0..src.count_of(i):
+                let arg = ids[src.arg(i, j)]
+                if src.marked(i, j):
+                    arg = -1 - arg
+                t.push_arg(arg)
+            if k == int(Ty.Named):
+                y = 0
+            else:
+                x = src.effect[i]
+                if k == int(Ty.Fn):
+                    z = ids[z]
+        ids[i] = t.intern(k, x, y, z, start)
+    return ids[root]
+
+# Only the error sentinel is common to the two type tables. Rebind the
+# selected rows before the reader can push a single type parameter.
+def localize_aliases(loc: &mut Syms, t: &mut Tys, src: &Tys) -> void:
+    let high = 0
+    for r in 0..loc.n:
+        if loc.kind[r] == int(Sk.Alias) and loc.ty[r] > high:
+            high = loc.ty[r]
+    if high == 0:
+        return
+    let ids = new_buf(int, high + 1)
+    for r in 0..loc.n:
+        if loc.kind[r] == int(Sk.Alias) and loc.ty[r] > 0:
+            loc.ty[r] = import_alias_type(t, src, loc.ty[r], &mut ids)

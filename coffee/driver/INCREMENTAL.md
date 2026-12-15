@@ -12,6 +12,10 @@
 
 绑定缓存沿用原有记录格式。校验通过的改名补丁直接引用上一份记录的字节区间。前缀长度、各段长度、替换范围和记录末尾必须一致。即使校验和正确，只要末段被截断，也会放弃整份补丁并重新扫描。见[截断回归](tests/test_binding_reuse.cf)。
 
+## 局部声明和函数体
+
+`--time` 的 `signatures` 统计声明检查和恢复，`local AST` 统计在局部树上检查的区段，`typed bodies` 统计函数体恢复和新记录。[`.cfti` 和 `.cftb`](../../docs/architecture/compilation-sessions.zh-CN.md#本地类型记录)只用于本地构建。丢失或损坏的记录需重新检查，所有权证明单独校验。[重放测试](tools/check-local-semantics.sh)移走对象文件，检查仅凭语义记录重建的产物，并修改依赖中的泛型析构函数。
+
 ## 导出可重新链接的库
 
 Windows PE 和 macOS Mach-O 的封闭程序也可使用 `--modules DIR` 和 `--link-modules DIR`。非 Linux 宿主使用 `-j 1`。无源码链接可以校验和复用本机对象、命中或恢复镜像。默认在库变化后重新布局。加 `--dev-link` 可复用 PE 代码区或 Mach-O 的单元容量。普通 `--incremental DIR` 源码构建仍限 Linux。

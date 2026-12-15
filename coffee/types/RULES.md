@@ -118,10 +118,12 @@ use a mutable `Ty.Ref`. Preserve these distinctions for indirect calls.
 
 ## Destructors
 
-A non-generic class may define a non-generic `def __drop__(self) -> void`
+An ordinary or generic class may define a non-generic `def __drop__(self) -> void`
 with no arguments beyond the receiver and no `raises` effect. Omitting
 `-> void` is valid. An invalid signature gives E110. Cleanup invokes the
-method automatically. Calling `g.__drop__()` directly gives E104.
+method automatically. Each concrete receiver has its own hook. A generic
+class can store an owned field of type `T`. The hook runs before releasing
+that field with the corresponding concrete layout. Calling `g.__drop__()` directly gives E104.
 
 `clone` gives E104 for a buffer or an instance with a destructor. The
 destructor check follows base classes, fields, enum payloads, tuples,

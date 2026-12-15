@@ -107,8 +107,14 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
 done
 
 cp "$src/check.c" "$out/"
-# These programs use the task reactor without requiring a TCP listener.
-for test in reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame; do
+# Both Mac runners use Coffee-linked programs, including Darwin socket checks.
+for cpu in x86_64 aarch64; do
+    for test in net net_async reactor http http_client websocket; do
+        "$cc" "library/std/tests/test_$test.cf" -I library -j 1 --verify --target="$cpu-macos" --no-cc -o "$out/$test-$cpu-macos"
+    done
+    "$cc" library/std/tests/host/macos_net.cf -I library -j 1 --verify --target="$cpu-macos" --no-cc -o "$out/macos_net-$cpu-macos"
+done
+for test in reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame async_generic_owner async_reborrow async_borrow_generic tcp_loopback; do
     for cpu in x86_64 aarch64; do
         "$cc" "library/std/tests/test_$test.cf" -I library -j 1 --verify --target="$cpu-macos" --no-cc -o "$out/$test-$cpu-macos"
     done

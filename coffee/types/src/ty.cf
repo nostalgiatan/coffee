@@ -36,6 +36,9 @@ enum Ty:
     Param
 
 class Tys:
+    # A lowering unit imports program types into a private pool. Symbol
+    # rows retain their original numbers, even for fields and variants.
+    unit_ids: buf<int>
     kind: buf<int>
     a: buf<int>
     b: buf<int>
@@ -54,9 +57,22 @@ class Tys:
     # 1 while the first `>` of a `>>` token has been taken
     half: int
 
+    def projected(self, id: int) -> int:
+        if id <= 0 or len(self.unit_ids) == 0:
+            return id
+        return self.unit_ids[id]
+
     def grow(mut self) -> void:
         if self.n < len(self.kind):
             return
+        # Small per-unit pools expand only when their load requires it.
+        # Reinsert in creation order so suffix rollback can pop each chain.
+        if self.n >= len(self.bh) and len(self.bh) < 16384:
+            self.bh = new_buf(int, len(self.bh) * 2)
+            for i in 0..self.n:
+                let slot = (self.hash[i] & 1073741823) % len(self.bh)
+                self.bn[i] = self.bh[slot]
+                self.bh[slot] = i + 1
         let cap = (self.n + 1) * 2
         self.kind = buf_resize(self.kind, cap)
         self.a = buf_resize(self.a, cap)
@@ -234,7 +250,13 @@ class Tys:
         return False
 
 def new_tys() -> Tys:
-    let t = Tys(kind=new_buf(int, 32), a=new_buf(int, 32), b=new_buf(int, 32), c=new_buf(int, 32), hash=new_buf(int, 32), effect=new_buf(int, 32), bh=new_buf(int, 16384), bn=new_buf(int, 32), n=0, args=new_buf(int, 32), args_n=0, pos=0, params=0, half=0)
+    return type_pool(False)
+
+def type_pool(local: bool) -> Tys:
+    let heads = 16384
+    if local:
+        heads = 256
+    let t = Tys(unit_ids=new_buf(int, 0), kind=new_buf(int, 32), a=new_buf(int, 32), b=new_buf(int, 32), c=new_buf(int, 32), hash=new_buf(int, 32), effect=new_buf(int, 32), bh=new_buf(int, heads), bn=new_buf(int, 32), n=0, args=new_buf(int, 32), args_n=0, pos=0, params=0, half=0)
     # id 0 is the Error type, so that a zeroed slot reads as "already reported"
     t.simple(int(Ty.Error))
     return t
@@ -248,7 +270,7 @@ def copy_type_column(src: &buf<int>, n: int) -> buf<int>:
 # Fork at a stable prefix. Preserve pool offsets and the interning chains.
 def fork_types(t: &Tys) -> Tys:
     let n = t.n
-    return Tys(kind=copy_type_column(&t.kind, n), a=copy_type_column(&t.a, n),
+    return Tys(unit_ids=clone t.unit_ids, kind=copy_type_column(&t.kind, n), a=copy_type_column(&t.a, n),
                b=copy_type_column(&t.b, n), c=copy_type_column(&t.c, n),
                hash=copy_type_column(&t.hash, n), effect=copy_type_column(&t.effect, n),
                bh=copy_type_column(&t.bh, len(t.bh)), bn=copy_type_column(&t.bn, n),

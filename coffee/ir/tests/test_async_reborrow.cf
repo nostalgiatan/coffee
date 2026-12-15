@@ -1,0 +1,80 @@
+from drive import *
+from tree_shape import *
+
+def borrow_case(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"wanted {want}, got {got} in\n{src}")
+    return 1
+
+def rejected_view(src: str) -> int:
+    let a = parse(src)
+    if a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal):
+        return 0
+    say(f"expected one frame diagnostic, got {a.err_count} in\n{src}")
+    return 1
+
+def main() -> int:
+    # No scalar or pointer slots. The only possible save is a whole owner.
+    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int): self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void): return\n    def load_owner(mut self, i: int) -> object: return 1 as object\n"
+    let cls = "class Box:\n    n: int\n    def __drop__(self): return\n    def bump(mut self) -> int:\n        self.n += 1\n        return self.n\n"
+    let job = frame + cls + "async def job(mut task: Task) -> int:\n"
+    let root = job + "    let box = Box(n=7)\n"
+    let view = "    let view = &box\n"
+    let wait = "    await 0\n"
+    let done = "    return view.n\n"
+    let start = root + view
+    let end = wait + done
+    let m = borrow_case(start + end, -1)
+    m += borrow_case(root + wait + "    let view: &Box = &box\n" + end, -1)
+    m += borrow_case(start + "    await view.n\n" + end, -1)
+    m += borrow_case(start + wait + "    return len(f\"{view.n}\")\n", -1)
+    m += borrow_case(start + "    let also = &box\n" + wait + "    return also.n + view.n + box.n\n", -1)
+    m += borrow_case(start + "    if task.pc == 0:\n        await 0\n" + done, -1)
+    m += borrow_case(root + "    if task.pc == 0:\n        let view = &box\n        await 0\n        return view.n\n    return 0\n", -1)
+    m += borrow_case(job + "    with Box(n=8) as box:\n        let view = &box\n        await 0\n        return view.n\n", -1)
+    # A loan local to one segment must still end at its last use.
+    m += borrow_case(start + "    if view.n < 1: return 1\n    box.bump()\n" + wait + "    return box.n\n", -1)
+
+    m += rejected_view(root + "    let view = &mut box\n" + end)
+    m += rejected_view(root + "    let view: &mut Box = &box\n" + end)
+    m += rejected_view(root + "    let alias = &box\n    let view = &alias\n" + end)
+    m += rejected_view(root + "    let view = &box.n\n" + wait + "    return *view\n")
+    m += rejected_view(root + "    let view = &Box(n=3)\n" + end)
+    m += rejected_view(job + "    let view = &task\n" + wait + "    return view.pc\n")
+    m += rejected_view(job + "    let box = 3\n" + view + wait + "    return *view\n")
+    m += rejected_view(job + "    let box = new_buf(int, 2)\n" + view + wait + "    return len(*view)\n")
+    m += rejected_view(job + "    let box = new_buf(Box, 2)\n    let view = &box[0]\n" + end)
+    m += rejected_view(root + "    let view = box as object\n" + wait + "    return int(view)\n")
+    m += rejected_view(root + "    let view = project(&box)\n" + end)
+    m += rejected_view(job + "    let box = unknown()\n" + view + end)
+    m += rejected_view("let box = Box(n=1)\n" + job + view + end)
+    m += rejected_view(start + "    let other = Box(n=3)\n    view = &other\n" + end)
+    m += rejected_view(start + "    if True:\n        let view = 2\n" + end)
+    m += rejected_view(start + "    if True:\n        let box = 2\n" + end)
+    m += rejected_view(start + "    match task.pc:\n        (_, view) -> return 1\n" + end)
+    m += rejected_view(start + "    for view in 0..3:\n        await 0\n" + done)
+    m += rejected_view(start + "    try: check()?\n    except Error as view: return 1\n" + end)
+    m += rejected_view(start + wait + "    box = Box(n=9)\n" + end)
+    m += rejected_view(start + wait + "    let moved = take box\n" + end)
+    m += rejected_view(start + "    del view\n" + end)
+    m += rejected_view(start + "    del box, box\n" + end)
+    m += rejected_view(start + wait + "    del box\n    del box\n" + done)
+    m += rejected_view(start + "    let m = &mut box\n" + end)
+    m += rejected_view(start + wait + "    let m = &mut view\n" + end)
+
+    # A synthesized last read must keep the loan live through evaluation
+    # of the request, including on a later return path and inside a loop.
+    m += borrow_case(start + "    await box.bump()\n" + done, 303)
+    m += borrow_case(start + wait + "    await box.bump()\n" + done, 303)
+    m += borrow_case(start + "    while task.pc == 0:\n        await box.bump()\n" + done, 303)
+    m += borrow_case(start + "    box.n += 1\n" + end, 303)
+    m += borrow_case(start + wait + "    box.n += 1\n" + end, 303)
+    m += borrow_case(start + "    let moved = box\n" + end, 303)
+    m += borrow_case("def change(mut value: Box) -> int: return value.bump()\n" + start + "    await change(box)\n" + done, 401)
+    m += borrow_case("def eat(take value: Box) -> int: return value.n\n" + start + "    await eat(box)\n" + done, 303)
+    m += borrow_case(start + wait + "    view.bump()\n" + done, 303)
+    m += borrow_case(start + wait + "    view.n = 4\n" + done, 303)
+    return m

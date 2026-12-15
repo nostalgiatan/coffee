@@ -1,0 +1,148 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+
+let made = 0
+let drops = 0
+
+class Guard:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+# The hook reaches a second specialization after cleanup has started.
+class Lease<T>:
+    value: T
+    tag: int
+
+    def label(self) -> int:
+        return self.tag
+
+    def __drop__(self):
+        drops = drops * 10 + self.label()
+
+class Box<T>:
+    value: T
+
+class Pair<A, B>:
+    first: A
+    second: B
+
+class Layer<T>:
+    wrapped: Box<T>
+
+class Batch:
+    item: Layer<Guard>
+
+    def __drop__(self):
+        drops = drops * 10 + 5
+
+def issue(id: int) -> Guard:
+    made += 1
+    return Guard(id=id)
+
+def acquire(id: int) -> Pair<Box<Box<Guard>>, str>:
+    return Pair(first=Box(value=Box(value=issue(id))), second=f"id{id}")
+
+type Handle: Box<Guard>
+
+def handles() -> buf<Box<Guard>>:
+    let items = new_buf(Handle, 1)
+    items[0] = Box(value=issue(6))
+    return items
+
+async def leased(mut task: Task) -> int:
+    let first = Lease(value=issue(2), tag=1)
+    let second = Lease(value="guest", tag=3)
+    let view: &Lease<Guard> = &first
+    await yield_now()
+    return view.value.id + len(second.value)
+
+async def containers(mut task: Task) -> int:
+    let batch = Batch(item=Layer(wrapped=Box(value=issue(4))))
+    let items: buf<Handle> = handles()
+    let row: [Box<Guard>; 1] = [Box(value=issue(7))]
+    let pool = Box(value=new_buf(Guard, 1))
+    pool.value[0] = issue(8)
+    with acquire(9) as pair:
+        await yield_now()
+        return batch.item.wrapped.value.id + items[0].value.id + row[0].value.id + pool.value[0].id + pair.first.value.value.id
+
+async def job(mut task: Task) -> int:
+    let nested = Box(value=Box(value=issue(1)))
+    let single: Box<Guard> = Box(value=issue(2))
+    let pair = acquire(3)
+    await yield_now()
+    nested.value.value.id = 4
+    single.value.id = 5
+    pair = acquire(pair.first.value.value.id + 3)
+    await yield_now()
+    return nested.value.value.id + single.value.id + pair.first.value.value.id + len(pair.second)
+
+def check(stop: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, 0)?
+    if s.tick(0)? != 1 or made != 3 or drops != 0:
+        return 1
+    let expected = 321
+    if stop >= 2:
+        # Replacing the pair destroys its original nested owner immediately.
+        if s.tick(0)? != 1 or made != 4 or drops != 3:
+            return 2
+        expected = 3654
+    if stop == 3:
+        if s.tick(0)? != 1 or s.result(id)? != 18:
+            return 3
+    else:
+        s.cancel(id)?
+    if s.active != 0 or drops != expected:
+        return 4
+    s.cancel(id)?
+    s.close()?
+    if drops != expected:
+        return 5
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for stop in 1..4:
+        let code = check(stop)?
+        if code != 0:
+            eprintln(f"stop {stop}, code {code}, made {made}, drops {drops}")
+            return code
+    for stop in 1..3:
+        drops = 0
+        made = 0
+        let s = Scheduler.new(1)?
+        let id = s.spawn(containers, 0)?
+        if s.tick(0)? != 1 or made != 5 or drops != 0:
+            return 6
+        if stop == 1:
+            s.cancel(id)?
+        elif s.tick(0)? != 1 or s.result(id)? != 34:
+            return 7
+        s.close()?
+        # Batch runs its own hook before the specialized Layer<Guard> drops.
+        if drops != 987654 or made != 5:
+            eprintln(f"container stop {stop}, made {made}, drops {drops}")
+            return 8
+    for stop in 1..3:
+        let s = Scheduler.new(1)?
+        drops = 0
+        let id = s.spawn(leased, 0)?
+        if s.tick(0)? != 1 or drops != 0:
+            return 9
+        if stop == 1:
+            s.cancel(id)?
+        elif s.tick(0)? != 1 or s.result(id)? != 7:
+            return 10
+        s.close()?
+        if drops != 312:
+            return 11
+    return 0

@@ -84,23 +84,39 @@ use the defining path, declaration kind and original name. Builtins and
 CFC classes have distinct namespaces. The reader resolves them against
 this build before publishing any symbol updates.
 
-A [`.cftb` record](../../coffee/driver/src/module_bodies.cf) stores a closed
-type graph and relative node writes for a complete range of functions.
-The key covers the unit inputs, transitive interfaces and node shape.
-The driver rechecks projected bodies as required by the ownership plan.
-Methods, AST rewrites and ordered initializers keep their normal checking
-paths. Both record types publish only after frontend success. Neither
-provides evidence about a returned borrow.
+[Signature readers](../../coffee/types/src/declare.cf) import just the
+names and transitive alias types required by the current declarations.
+Each reader owns its symbol rows and type pool. Alias dependencies are
+part of the key, so selecting another same-named provider invalidates
+the receipt even if the written signature stays the same.
 
-These files belong to a trusted local cache. They are optional for
-`--link-modules` and are not a distribution format. The current build
-still joins the AST, declares names and assigns canonical types for IR.
-Concurrent writers must use separate cache directories.
+A [`.cftb` record](../../coffee/driver/src/module_bodies.cf) stores the type
+graph, node writes, implicit reference operations and member call modes.
+On a miss the driver gives a complete range a [private AST](../../coffee/parser/src/ast_window.cf)
+and a private checker. The workspace reuses one source snapshot per build
+so diagnostics keep their token coordinates. On a hit, replay first
+validates every edit and type ID. Generated wrapper children follow the
+physical nodes in local creation order. The driver maps them into the current program
+even if earlier ranges changed size. Methods and free functions share this path.
+Global initializers still run in order. Neither record proves a loan.
+Both are published only after successful checks.
+
+The [IR unit](../../coffee/ir/src/unit_types.cf) numbers the types it
+uses, including types reached through field layouts and specializations.
+No unit temporarily replaces a field type in the shared symbol table.
+Import binding, ownership checks, incomplete bodies and final assembly
+still use a joined program tree and a common declaration index. These
+files belong to a trusted local cache. Use separate cache directories
+for concurrent writers. `--link-modules` needs only the distribution
+libraries and manifest.
 
 The [record test](../../coffee/driver/tools/check-type-records.sh) removes
 the objects, shifts symbol numbers in an earlier import and damages one
 record at a time. The [semantic test](../../coffee/driver/tools/check-semantic-artifacts.sh)
 compares program results and complete JSON diagnostics across edits.
+The [local replay test](../../coffee/driver/tools/check-local-semantics.sh)
+forces code generation with only the records, switches nominal types
+and changes a generic destructor in a different file.
 
 A changed entry or provider declaration or a possible implicit `print` call can
 invalidate the old set of imports. Before applying an old projection,

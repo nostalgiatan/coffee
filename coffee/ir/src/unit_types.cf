@@ -1,0 +1,107 @@
+# Project checked types in first-use order. Only the lookup vector is indexed
+# by program type number. All new types (including substitutions) are local.
+from typer import *
+
+class UnitTypes:
+    local: Tys
+    seen: buf<bool>
+    owners: buf<int>
+    head: int
+    tail: int
+
+    # Layout dependencies may be cyclic, even though type operands are a DAG.
+    def owner(mut self, row: int) -> void:
+        if row < 0 or self.seen[row]:
+            return
+        self.seen[row] = True
+        if self.tail == len(self.owners):
+            self.owners = buf_resize(self.owners, self.tail * 2)
+        self.owners[self.tail] = row
+        self.tail += 1
+
+    def include(mut self, src: &Tys, x: int) -> void:
+        if x <= 0 or self.local.unit_ids[x] != 0:
+            return
+        let k = src.kind[x]
+        let a = src.a[x]
+        let b = src.b[x]
+        let c = src.c[x]
+        if k == int(Ty.Named) or k == int(Ty.Fn) or k == int(Ty.Tuple):
+            # Finish every child before reserving the contiguous argument list.
+            for j in 0..src.count_of(x):
+                self.include(src, src.arg(x, j))
+            if k == int(Ty.Named):
+                self.owner(a)
+                b = 0
+            elif k == int(Ty.Fn):
+                self.include(src, c)
+                c = self.local.unit_ids[c]
+                a = src.effect[x]
+                self.owner(a - 1)
+            else:
+                a = 0
+            let start = self.local.args_n
+            for j in 0..src.count_of(x):
+                let arg = self.local.unit_ids[src.arg(x, j)]
+                if src.marked(x, j):
+                    arg = -1 - arg
+                self.local.push_arg(arg)
+            self.local.unit_ids[x] = self.local.intern(k, a, b, c, start)
+            return
+        if k == int(Ty.Ref) or k == int(Ty.Array) or k == int(Ty.Slice) or k == int(Ty.Buf):
+            if a >= 0:
+                self.include(src, a)
+                a = self.local.unit_ids[a]
+        # Param.a is an ordinal, Param.b an interface row + 1. Neither is a type.
+        self.local.unit_ids[x] = self.local.intern(k, a, b, c, 0)
+
+    # Import layout signatures once. Class arities and parent rows are
+    # symbol metadata, never type numbers. Leave the symbol table intact.
+    def layouts(mut self, src: &Tys, g: &mut Syms) -> void:
+        while self.head < self.tail:
+            let row = g.member_head(self.owners[self.head]) - 1
+            self.head += 1
+            while row >= 0:
+                let k = g.kind[row]
+                if k == int(Sk.Parent):
+                    self.owner(g.find_class_row(row))
+                elif (k == int(Sk.Field) or k == int(Sk.Variant)) and g.ty[row] > 0:
+                    let x = g.ty[row]
+                    self.include(src, x)
+                row = g.member_next(row) - 1
+
+    # Follow actual child links, including implicit borrows appended by
+    # the typer. Arena intervals can include detached or unrelated bodies.
+    def tree(mut self, src: &Tys, ty: &Typer, a: &Ast, n: int) -> void:
+        if n < 0:
+            return
+        self.include(src, ty.node[n])
+        let k = a.kind[n]
+        if k == int(Nk.Call) and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name) and ty.node[a.pa[n]] < 0:
+            # Only untyped callees need a scope lookup. A typed local
+            # callback can shadow an unrelated global. For C, the scope entry
+            # carries the signature, including take and variadic arguments.
+            let r = ty.lookup(a, a.tok[a.pa[n]])
+            if r >= 0 and (ty.rd.sc.loc.kind[r] == int(Sk.Extern) or ty.rd.sc.loc.kind[r] == int(Sk.Fn)):
+                self.include(src, ty.rd.sc.loc.ty[r])
+        if k == int(Nk.Fn) or k == int(Nk.Let) or k == int(Nk.For):
+            self.tree(src, ty, a, a.pb[n])
+            self.tree(src, ty, a, a.pc[n])
+        elif k == int(Nk.If) or k == int(Nk.Arm):
+            self.tree(src, ty, a, a.pa[n])
+            self.tree(src, ty, a, a.pb[n])
+            self.tree(src, ty, a, a.pc[n])
+        elif k == int(Nk.Binary) or k == int(Nk.Index) or k == int(Nk.Range) or k == int(Nk.Assign) or k == int(Nk.While) or k == int(Nk.Try) or k == int(Nk.Cast) or k == int(Nk.Call):
+            self.tree(src, ty, a, a.pa[n])
+            self.tree(src, ty, a, a.pb[n])
+        elif k == int(Nk.Unary) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.ExprStmt) or k == int(Nk.Member) or k == int(Nk.Param) or k == int(Nk.FieldInit) or k == int(Nk.Match) or k == int(Nk.StructLit) or k == int(Nk.FPart):
+            self.tree(src, ty, a, a.pa[n])
+        let child = a.child[n]
+        while child >= 0:
+            self.tree(src, ty, a, child)
+            child = a.next[child]
+
+def new_unit_types(g: &Syms, count: int) -> UnitTypes:
+    let local = type_pool(True)
+    local.unit_ids = new_buf(int, count)
+    return UnitTypes(local=local, seen=new_buf(bool, g.n), owners=new_buf(int, 16), head=0, tail=0)

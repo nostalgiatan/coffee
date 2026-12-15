@@ -1,0 +1,108 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+from test_async_generic_owner import Box as Cell, Handle as Ticket, Guard as Token, issue as stamp, acquire as open_pair, made, drops
+
+def read_ticket(view: &Cell<Token>) -> int:
+    return view.value.id
+
+async def worker(mut task: Task) -> int:
+    # Only the views keep the imported specialization live after this wait.
+    let outer = Cell(value=stamp(task.value))
+    let view = &outer
+    let alias: &Ticket = &outer
+    await yield_now()
+    if read_ticket(view) != task.value:
+        return -1
+    with open_pair(alias.value.id + 1) as pair:
+        let inner = &pair
+        await yield_now()
+        if inner.second != f"id{inner.first.value.value.id}":
+            return -2
+        task.value = read_ticket(alias) * 10 + inner.first.value.value.id
+    # The inner guard must be released before the outer view is replayed.
+    await yield_now()
+    return task.value * 10 + view.value.id
+
+def check(stop: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(worker, 4)?
+    let handle = 0
+    for step in 1..4:
+        if s.tick(0)? != 1 or s.active != 1:
+            return 1
+        let frame = &s.entries[id].frame
+        if frame.first_owner == 0 or len(frame.saved) != 0 or len(frame.saved_str) != 0:
+            return 2
+        if step == 1:
+            handle = frame.first_owner
+            if made != 1 or drops != 0 or len(frame.saved_owner) != 0:
+                return 3
+        elif made != 2 or frame.first_owner != handle or len(frame.saved_owner) != 1:
+            return 4
+        elif step == 2:
+            if drops != 0 or frame.saved_owner[0].handle == 0:
+                return 5
+        elif drops != 5 or frame.saved_owner[0].handle != 0:
+            return 6
+        if step == stop:
+            s.cancel(id)?
+            break
+    if stop == 0:
+        s.run()?
+        if s.result(id)? != 454:
+            return 7
+    let expected = 54
+    if stop == 1:
+        expected = 4
+    if s.active != 0 or drops != expected:
+        return 8
+    s.cancel(id)?
+    s.close()?
+    if drops != expected:
+        return 9
+    return 0
+
+# A loan first created after replacement must refer to the new guard.
+async def renew(mut task: Task) -> int:
+    let ticket: Ticket = Cell(value=stamp(task.value))
+    await yield_now()
+    ticket = Cell(value=stamp(ticket.value.id + 1))
+    let fresh = &ticket
+    await yield_now()
+    return read_ticket(fresh)
+
+def check_renew() -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(2)?
+    let live = s.spawn(renew, 1)?
+    let stopped = s.spawn(renew, 3)?
+    if s.tick(0)? != 2 or made != 2 or drops != 0:
+        return 10
+    if s.tick(0)? != 2 or made != 4 or drops != 13:
+        return 11
+    s.cancel(stopped)?
+    if s.active != 1 or drops != 134:
+        return 12
+    s.run()?
+    if s.result(live)? != 2 or s.active != 0 or drops != 1342:
+        return 13
+    s.close()?
+    if drops != 1342 or made != 4:
+        return 14
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for stop in 0..4:
+        let code = check(stop)?
+        if code != 0:
+            eprintln(f"stop {stop}, code {code}, made {made}, drops {drops}")
+            return code
+    return check_renew()?

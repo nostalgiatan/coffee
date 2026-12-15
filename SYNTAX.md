@@ -849,7 +849,10 @@ can be mixed, including `buf<buf<Ticket>>` and `[buf<Ticket>; 2]`.
 Use a direct constructor, a proven factory or a value `match` that
 constructs the same class in every arm. [Resumable branches and loops](library/std/tests/test_async_owner_resume.cf)
 can replace a class owner. Assignment drops the old value. A skipped
-assignment keeps it. Keep borrows within a segment. See [waits and cancellation](docs/reference/async.md).
+assignment keeps it. A [generic owner](library/std/tests/test_async_generic_owner.cf) keeps its
+concrete layout. A [direct shared loan](library/std/tests/test_async_reborrow.cf)
+such as `let view = &box` is rebuilt when the owner resumes. Keep mutable
+and projected borrows within one segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>
 
@@ -1582,7 +1585,7 @@ write `clone` explicitly when constructing the container.
 
 ### Automatic cleanup and `with`
 
-A non-generic class can define a non-generic `def __drop__(self) -> void:` method. It takes only
+An ordinary or generic class can define a non-generic `def __drop__(self) -> void:` method. It takes only
 the receiver, returns `void` and cannot declare `raises`. The compiler calls it automatically when
 releasing the instance. You cannot call it manually. If you release an ordinary local resource
 early with `del`, the compiler skips it at scope exit.

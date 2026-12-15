@@ -123,7 +123,7 @@ target/loopback
 
 ### 异步任务
 
-macOS 可用 [poll](src/platform/macos/net_host.cf) 支持事件循环和[纯定时等待](tests/test_reactor_timer.cf)。创建 TCP 套接字仍需 Linux 或 Windows。
+Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf)使用 libSystem 提供 IPv4 TCP 和 `poll`。与 Linux、Windows 共用 `TcpListener`、`TcpStream` 和 `Reactor`，支持阻塞与非阻塞操作、超时和 EOF。[双向回环测试](tests/test_tcp_loopback.cf)在 `127.0.0.1` 上使用临时端口。
 
 [std.tasks](src/tasks.cf) 基于 `Reactor` 在单线程上协作调度任务。阻塞调用会让所有任务停顿。`async def` 和 `await` 的用法见[异步任务参考](../../docs/reference/async.zh-CN.md)。
 
@@ -332,7 +332,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 - 普通类参数 `x: T`、方法的 `self` 和共享引用 `&T` 都只读。通过它们不能写字段、修改缓冲区元素或调用 `mut self` 方法。修改接收者要声明 `mut self`，修改参数用 `mut x: T`。同一次调用不能同时共享和可写借用同一对象。
 - 对 `mut x: T` 形参可直接传可写位置，或显式传 `&mut value`，如 `parse_int(&text, value)` 和 `parse_int(&text, &mut value)`。显式可变引用类型写为 `&mut T`。`mut s: str` 可用 `s = "new"` 或 `s += "!"` 重绑字符串，`r: &mut str` 则用 `*r = "new"`。字符串字节不能按下标改写。
 - 借用保留调用方的所有权。不能对借入的对象执行 `del`、将它交给 `take` 参数或直接返回它的所有权。`take x: T` 接收所有权，调用后原值不可再用。需要保留可复制的原值时传入 `clone x`。
-- 非泛型类可定义 `def __drop__(self) -> void`。该方法不能带泛型参数，除接收者外无参数，不能抛错或手动调用。有析构方法的资源及包含它的聚合都不能 `clone`。普通局部资源可用 `del` 提前释放。正常离开作用域、提前返回或传播错误时，仍持有的资源按逆序清理。
+- 普通类和泛型类可定义 `def __drop__(self) -> void`。该方法不能带泛型参数，除接收者外无参数，不能抛错或手动调用。有析构方法的资源及包含它的聚合都不能 `clone`。普通局部资源可用 `del` 提前释放。正常离开作用域、提前返回或传播错误时，仍持有的资源按逆序清理。
 - `with ... as file` 将资源的生命周期限定在块内。可以借用它、返回 `file.read()?` 得到的独立字符串，但不能返回 `file` 或把它传给 `take` 参数。参见[资源契约测试](../../coffee/ir/tests/test_resource_contract.cf)。
 
 ## 错误处理

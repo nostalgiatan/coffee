@@ -1,0 +1,108 @@
+from std.tasks import Task, Scheduler, yield_now
+
+let made = 0
+let drops = 0
+let visits = 0
+
+class Box:
+    n: int
+    label: str
+
+    def __drop__(self):
+        drops = drops * 10 + self.n
+
+def acquire(n: int) -> Box:
+    made = made * 10 + n
+    return Box(n=n, label=f"id{n}")
+
+def read_box(view: &Box) -> int:
+    if view.label != f"id{view.n}":
+        return -1
+    return view.n
+
+async def job(mut task: Task) -> int:
+    # No direct use of box after the first suspension.
+    let box = acquire(4)
+    let view = &box
+    let alias: &Box = &box
+    await yield_now()
+    if read_box(view) != 4:
+        return -1
+    with acquire(2) as other:
+        let inner = &other
+        while visits < 2:
+            visits += 1
+            await yield_now()
+            if read_box(inner) != 2 or read_box(alias) != 4:
+                return -2
+        return view.n * 10 + inner.n
+
+def check(stop: int) -> int raises Error:
+    made = 0
+    drops = 0
+    visits = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, 0)?
+    let handle = 0
+    for i in 1..4:
+        if s.tick(0)? != 1 or s.active != 1 or visits != i - 1:
+            return 1
+        let frame = &s.entries[id].frame
+        if frame.first_owner == 0 or len(frame.saved) != 0 or len(frame.saved_str) != 0:
+            return 2
+        if i == 1:
+            handle = frame.first_owner
+            if len(frame.saved_owner) != 0 or made != 4:
+                return 3
+        elif frame.first_owner != handle or made != 42 or len(frame.saved_owner) != 1 or frame.saved_owner[0].handle == 0:
+            return 4
+        if drops != 0:
+            return 5
+        if i == stop:
+            s.cancel(id)?
+            break
+    if stop == 0:
+        s.run()?
+        if s.result(id)? != 42:
+            return 6
+    s.cancel(id)?
+    s.close()?
+    if s.active != 0:
+        return 7
+    if stop == 1:
+        if drops != 4 or made != 4:
+            return 8
+    elif drops != 24 or made != 42:
+        return 9
+    return 0
+
+def fail(err: Error) -> int:
+    return 99
+
+# Only the second yield in each iteration needs a reconstructed view.
+# Re-entering the loop must discard that recipe along with the old box.
+async def repeat(mut task: Task) -> int:
+    let total = 0
+    for i in 1..4:
+        let box = acquire(i)
+        await yield_now()
+        let late = &box
+        await yield_now()
+        total = total * 10 + late.n
+    return total
+
+@catch(fail)
+def main() -> int:
+    for i in 0..4:
+        let code = check(i)?
+        if code != 0:
+            return 10 * i + code
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(repeat, 0)?
+    s.run()?
+    if s.result(id)? != 123 or made != 123 or drops != 123:
+        return 40
+    s.close()?
+    return 0

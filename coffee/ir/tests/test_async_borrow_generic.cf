@@ -1,0 +1,128 @@
+from drive import *
+from test_sizeof_generic_run import Pair as Duo
+from test_cast_ownership import Guard as Mark, drops as released
+
+# Both declarations come from separate, non-async modules. Only the
+# imported aliases name types here. The original spellings can be locals.
+type Packet: Duo<Mark, int>
+
+class SingleSlot:
+    pc: int
+    handle: int
+
+    def suspend_at(mut self, request: int, state: int):
+        self.pc = state
+
+    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void):
+        self.handle = int(value)
+
+    def load_owner(mut self, i: int) -> object:
+        let handle = self.handle
+        self.handle = 0
+        return handle as object
+
+async def imported(mut task: SingleSlot) -> int:
+    let Pair = 4
+    let Guard = 2
+    let packet: Packet = Duo(a=Mark(id=Pair), b=Guard)
+    let view: &Packet = &packet
+    await Guard
+    return view.a.id * 10 + view.b
+
+def check_imports() -> int:
+    released = 0
+    let task = SingleSlot(pc=0, handle=0)
+    if imported(task) != 0 or task.handle == 0 or released != 0:
+        return 1
+    if imported(task) != 42 or task.handle != 0 or released != 1:
+        return 2
+    return 0
+
+def expect_loan(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"expected {want}, got {got}\n{src}")
+    return 1
+
+# Reject at the offending binding, without cascading to dependent views.
+def reject_frame(src: str, name: str) -> int:
+    let a = parse(src)
+    if a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal) and a.is_word(a.err_tok[0], &name):
+        return 0
+    say(f"expected one AsyncLocal on {name}, got {a.err_count} diagnostics\n{src}")
+    return 1
+
+def main() -> int:
+    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int): self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void): return\n"
+    frame += "    def load_owner(mut self, i: int) -> object: return 0 as object\n"
+    let types = "class Guard:\n    id: int\n    def __drop__(self): return\nclass Box<T>:\n    value: T\n"
+    types += "type Handle: Box<Guard>\ntype Nested: Box<Handle>\n"
+    let ctor = "Box(value=Box(value=Guard(id=7)))\n"
+    let factory = "def make() -> Box<Box<Guard>>: return " + ctor
+    let change = "def change(mut box: Nested) -> int:\n    box.value.value.id += 1\n    return box.value.value.id\n"
+    let eat = "def eat(take box: Nested) -> int: return box.value.value.id\n"
+    let job = frame + types + factory + change + eat + "async def job(mut task: Task) -> int:\n"
+    let decl = "    let owner = make()\n"
+    let view = "    let view = &owner\n"
+    let wait = "    await 0\n"
+    let done = "    return view.value.value.id\n"
+    let start = job + decl + view
+    let end = wait + done
+    let m = check_imports()
+    if m != 0:
+        say(f"imported owner failed, step {m}, drops {released}\n")
+    m += expect_loan(start + end, -1)
+    m += expect_loan(job + "    let owner = " + ctor + view + end, -1)
+    m += expect_loan(job + "    let owner: Nested = make()\n    let view: &Nested = &owner\n" + end, -1)
+    m += expect_loan(job + decl + wait + view + wait + end, -1)
+    m += expect_loan(start + "    let other: &Nested = &owner\n" + wait + "    await other.value.value.id\n" + done, -1)
+    m += expect_loan(start + wait + "    return len(f\"{view.value.value.id}\")\n", -1)
+
+    # A fresh loan may be created after restore. Mutation is allowed
+    # between waits once the earlier loan has had its last read.
+    m += expect_loan(start + wait + "    let again = &owner\n" + wait + "    return again.value.value.id + view.value.value.id\n", -1)
+    m += expect_loan(start + wait + "    if view.value.value.id != 7: return 1\n    owner.value.value.id += 1\n" + wait + "    return owner.value.value.id\n", -1)
+    m += expect_loan(job + decl + "    let view: &Handle = &owner\n" + wait + "    return view.value.id\n", 100)
+
+    # A loan confined to the final segment can end before explicit release.
+    let last = job + decl + wait + view + "    if view.value.value.id != 7: return 1\n    del owner\n"
+    m += expect_loan(last + "    return 0\n", -1)
+    m += expect_loan(last + "    del owner\n    return 0\n", 301)
+    m += expect_loan(job + decl + "    del owner\n" + view + end, 301)
+    m += expect_loan(job + decl + "    let moved = take owner\n" + view + end, 300)
+
+    # Only a direct, shared loan of the entire saved owner can be replayed.
+    let root = job + decl
+    m += expect_loan(root + "    let view: &Box<Box<Guard>> = &owner\n" + end, -1)
+    m += reject_frame(root + "    let view = &mut owner\n" + end, "view")
+    m += reject_frame(root + "    let view = &owner.value\n" + wait + "    return view.value.id\n", "view")
+    m += reject_frame(root + "    let first = &owner\n    let view = &first\n" + end, "view")
+    m += reject_frame(root + "    let view = &make()\n" + end, "view")
+    m += reject_frame(start + "    let other = make()\n    view = &other\n" + end, "view")
+    m += reject_frame(start + wait + "    owner = make()\n" + end, "view")
+    m += reject_frame(start + wait + "    let moved = take owner\n" + end, "view")
+    m += reject_frame(start + "    del owner\n" + end, "view")
+    m += reject_frame(start + wait + "    del view\n" + end, "view")
+
+    # An outer shared loan cannot make borrowed payloads frame-safe.
+    let borrowed = job + "    let owner: Box<&int> = Box(value=&task.pc)\n"
+    m += reject_frame(borrowed + view + "    let other = &owner\n" + wait + "    return *view.value + *other.value\n", "owner")
+
+    # Shadowing must not redirect restoration or its generated cleanup cast.
+    m += reject_frame(job + "    let make = task.pc\n" + decl + view + end, "owner")
+    m += reject_frame(start + "    let Guard = 2\n" + end, "owner")
+    m += reject_frame(start + "    if True:\n        let owner = 1\n" + end, "owner")
+    m += reject_frame(start + "    if True:\n        let view = 1\n" + end, "view")
+    m += reject_frame(job + "    let owner: Box<Handle> = make()\n    let Handle = 2\n" + view + end, "owner")
+    m += reject_frame(job + "    let owner: Handle = make()\n" + view + end, "owner")
+
+    # Request evaluation must still see the outstanding shared loan.
+    m += expect_loan(start + wait + "    await change(owner)\n" + done, 401)
+    m += expect_loan(start + "    await eat(owner)\n" + done, 303)
+    m += expect_loan(start + wait + "    let moved = owner\n" + done, 303)
+    m += expect_loan(start + "    owner.value.value.id += 1\n" + end, 303)
+    m += expect_loan(start + wait + "    owner.value.value.id += 1\n" + end, 303)
+    m += expect_loan(start + wait + "    view.value.value.id = 9\n" + done, 303)
+    return m

@@ -19,6 +19,18 @@ The [optimizer study](../../docs/architecture/optimizer.md) covers shared scans,
 
 ## From typed tree to code
 
+For a selected unit, [unit_types.cf](src/unit_types.cf) walks its functions,
+inline candidates, requested instances and reachable field layouts. Each
+unit interns types in first-use order. Its private map translates checked
+types, including field and variant signatures. Two units can retain
+[different IDs for the same field](tests/test_unit_types.cf) at once.
+The symbol table retains its original type IDs throughout lowering.
+
+Cleanup of a generic class can discover a specialized `__drop__`. That
+method can request more methods or cleanup code. Lowering drains both
+queues before optimization. [The scheduler test](../../library/std/tests/test_async_generic_owner.cf)
+checks the hook order for two concrete receivers on completion and cancellation.
+
 | Source under `src/` | Responsibility |
 | --- | --- |
 | `drive.cf` | Consume the unhoisted driver tree in `build_ast`, append generated items and pass the hoisted tree through `module_ast` and `prepare_ast` |

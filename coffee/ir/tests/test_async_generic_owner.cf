@@ -1,0 +1,76 @@
+from drive import *
+from tree_shape import *
+
+def check_generic_owner(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"expected {want}, got {got}\n{src}")
+    return 1
+
+def main() -> int:
+    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int):\n        self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void):\n        return\n"
+    frame += "    def load_owner(mut self, i: int) -> object:\n        return 0 as object\n"
+    let guard = "class Guard:\n    n: int\n    def __drop__(self):\n        return\n"
+    let box = "class Box<T>:\n    value: T\n"
+    let head = "async def job(mut task: Task) -> int:\n"
+    let wait = "    await 0\n"
+    let end = "    return b.value.value.n\n"
+    let ctor = "Box(value=Box(value=Guard(n=1)))\n"
+    let src = frame + guard + box
+    let job = src + head
+    let decl = "    let b = " + ctor
+    let start = job + decl + wait
+    let m = check_generic_owner(start + end, -1)
+    let read = wait + "    return ref.value.value.n\n"
+    m += check_generic_owner(job + decl + "    let ref: &Box<Box<Guard>> = &b\n" + read, -1)
+    m += check_generic_owner(job + decl + "    let ref: &Box<Box<int>> = &b\n" + read, 100)
+    m += check_generic_owner(job + "    let b: Box<Box<Guard>> = " + ctor + wait + end, -1)
+    m += check_generic_owner(job + "    let b: Box<Box<int>> = " + ctor + wait + "    return b.value.value\n", 100)
+    m += check_generic_owner(start + "    let c = clone b\n" + end, 104)
+    m += check_generic_owner(start + "    let other = take b\n" + wait + end, 300)
+    m += check_generic_owner(start + "    del b\n" + end, 301)
+    m += check_generic_owner(start + "    let other = b\n" + end, 302)
+    m += check_generic_owner(start + "    b.value.value.__drop__()\n" + end, 104)
+    let bad = int(Ec.AsyncLocal)
+    m += miss_error(start + "    let p = &mut b.value.value\n" + wait + "    return p.n\n", bad, 1)
+    m += miss_error(job + decl + "    let p = &b.value.value.n\n" + wait + "    return *p\n", bad, 1)
+    let pause = wait + "    return read(b)\n"
+    let invalid = ["Box", "Box<Guard, int>", "Box<&Guard>", "Box<&mut Guard>", "Box<[int]>", "Box<buf>", "Box<object>", "Box<Missing>", "Box<Box<buf<&Guard>>>", "Box<[Guard; N]>"]
+    for i in 0..len(invalid):
+        m += miss_error(job + "    let b: " + invalid[i] + " = Box(value=make())\n" + pause, bad, 1)
+    let get = "    let b = make()\n"
+    let factory = "def make() -> Box<Box<Guard>>:\n    return " + ctor
+    m += check_generic_owner(src + factory + head + get + wait + end, -1)
+    m += check_generic_owner(src + factory + head + "    let b: Box<Box<Guard> > = make()\n" + wait + end, -1)
+    m += check_generic_owner(src + "type Wrapped: Box<Guard>\n" + factory + head + "    let b: Box<Wrapped> = make()\n" + wait + end, -1)
+    let changed = "def change() -> Box<Box<int>>: return Box(value=Box(value=2))\n"
+    m += miss_error(src + factory + changed + head + get + wait + "    b = change()\n" + pause, bad, 1)
+    m += check_generic_owner(start + "    b = Box(value=Box(value=2))\n" + wait + end, 100)
+    m += miss_error(src + factory + head + "    let b: Box<Guard> = make()\n" + pause, bad, 1)
+    m += miss_error(src + factory + head + "    let make = task.pc\n" + get + pause, bad, 1)
+    m += miss_error(src + factory + head + get + "    let Guard = 2\n" + pause, bad, 1)
+    let results = ["&Box<Guard>", "Box<Box<&Guard>>", "Box<Guard> raises Error"]
+    for i in 0..len(results):
+        m += miss_error(src + "def make() -> " + results[i] + ": return build()\n" + head + get + pause, bad, 1)
+    m += miss_error(src + "class View<T>:\n    n: T\n    p: &int\n" + head + "    let b: Box<View<Guard>> = Box(value=make())\n" + pause, bad, 1)
+    m += miss_error(src + "class Loop<T>:\n    next: Loop<T>\n" + head + "    let b: Loop<int> = Loop(next=make())\n" + pause, bad, 1)
+    m += miss_error(job + "    let b = Box(value=&task.pc)\n" + pause, bad, 1)
+    m += check_generic_owner(job + "    let b: Box<Guard> = Box(value=&task.pc)\n" + wait + "    return b.value.n\n", 100)
+    m += check_generic_owner(box + "    def __drop__(self):\n        return\n", -1)
+    m += check_generic_owner(box + "    def __drop__(self, n: int):\n        return\n", 110)
+    m += check_generic_owner(box + "    def __drop__(self) -> int:\n        return 1\n", 110)
+    m += check_generic_owner(box + "    def __drop__(self) -> void raises Error:\n        return\n", 110)
+    # A successful parameter binding alone cannot identify the layout to drop.
+    let layer = "class Layer<T>:\n    item: Box<T>\nclass Other<T>:\n    pad: int\n    value: T\n"
+    m += check_generic_owner(src + layer + head + "    let b: Layer<Guard> = Layer(item=Box(value=Guard(n=1)))\n" + wait + "    return b.item.value.n\n", -1)
+    m += check_generic_owner(src + layer + head + "    let b: Layer<Guard> = Layer(item=Other(pad=0, value=Guard(n=1)))\n" + wait + "    return b.item.value.n\n", 100)
+    let row = "class Row<T>:\n    items: [T; 2]\n"
+    m += check_generic_owner(src + row + head + "    let b: Row<Guard> = Row(items=[Guard(n=1)])\n" + wait + "    return b.items[0].n\n", 100)
+    m += check_generic_owner(src + row + head + "    let b: Row<int> = Row(items=[1])\n" + wait + "    return b.items[1]\n", 100)
+    let shelf = "class Shelf<T>:\n    items: buf<T>\n"
+    m += check_generic_owner(src + shelf + "def bad(take raw: buf) -> Shelf<Guard>:\n    return Shelf(items=raw)\n", 100)
+    m += miss_error(src + "def make() -> [Box<&Guard>; 1]: return build()\n" + head + get + pause, bad, 1)
+    m += miss_error(job + "    let b = new_buf(Box, 1)\n" + pause, bad, 1)
+    return m

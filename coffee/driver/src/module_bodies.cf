@@ -1,6 +1,7 @@
 # Body records contain local node offsets and a closed type graph. They
 # cannot certify ownership or stand in for checking global initializers.
 from module_types import *
+from ast_window import *
 
 # Ordinary declarations occupy consecutive nodes. Check this property
 # again after hoisting. Synthetic tokens, projected bodies and declarations
@@ -21,9 +22,13 @@ def body_limit(a: &Ast, first: int, stop: int) -> int:
             let member = a.child[it]
             while member >= 0:
                 if a.kind[member] == int(Nk.Fn):
-                    return -1
+                    if a.pc[member] < 0 or a.pd[member] != 0 or a.toks.kind[a.tok[member]] != int(Tk.KwDef):
+                        return -1
+                    functions += 1
                 member = a.next[member]
-        elif k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
+        # begin_module already checked globals in order. check_range
+        # never publishes a second write for an initializer.
+        elif k != int(Nk.Let) and k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
             return -1
         after = a.end[it]
         if a.next[it] != stop and a.next[it] <= it:
@@ -32,23 +37,33 @@ def body_limit(a: &Ast, first: int, stop: int) -> int:
     if functions == 0:
         return -1
     let end = first
-    while end < a.count and end != stop and a.tok[end] >= a.tok[first] and a.tok[end] < after:
+    let eof = a.end[a.root]
+    while end < a.count and end != stop:
+        let q = a.tok[end]
+        if q <= eof and (q < a.tok[first] or q >= after):
+            break
         end += 1
     return end
 
 # The unit key covers the token stream, target, compiler, CFC input,
 # imports and transitive interfaces. Bind node positions within that unit
-# as well. A type pass that changes the AST does not issue a receipt.
+# as well. Elaborations are replayed in checker order.
 def body_key(a: &Ast, key: &Txt, start: int, end: int) -> Txt:
     let h = new_hash()
-    h.add_txt(&txt_of("cftb-1"))
+    h.add_txt(&txt_of("cftb-2"))
     h.add_txt(key)
     h.add(end - start)
+    let virtual = -1
     for n in start..end:
         let k = a.kind[n]
         h.add(k)
-        h.add(a.tok[n] - a.tok[start])
-        h.add(a.end[n] - a.tok[start])
+        let origin = a.tok[start]
+        if a.tok[n] > a.end[a.root]:
+            if virtual == -1:
+                virtual = a.tok[n]
+            origin = virtual
+        h.add(a.tok[n] - origin)
+        h.add(a.end[n] - origin)
         if k == int(Nk.Member) or k == int(Nk.Name):
             h.add(a.pd[n])
     return h.hex()
@@ -69,6 +84,12 @@ def body_record(ty: &Typer, names: &TypeNames, t: &Tys, base: int, start: int, e
     let out = copy_txt(key)
     if not write_type_graph(&mut out, names, t, &mut ids):
         return new_txt()
+    put_offset(&mut out, ty.edit_n // 2)
+    j = 0
+    while j < ty.edit_n:
+        put_offset(&mut out, ty.edits[j] - start)
+        put_offset(&mut out, ty.edits[j + 1])
+        j += 2
     put_offset(&mut out, ty.write_n // 2)
     j = 0
     while j < ty.write_n:
@@ -78,7 +99,41 @@ def body_record(ty: &Typer, names: &TypeNames, t: &Tys, base: int, start: int, e
     seal_record(&mut out)
     return out
 
-def restore_body(data: &Txt, ty: &mut Typer, names: &TypeNames, t: &mut Tys, start: int, end: int, key: &Txt) -> bool:
+# The first rows are physical nodes. Wrapper children follow, in creation
+# order, even when other units have already appended their own children.
+def body_node(off: int, start: int, end: int, extra: int) -> int:
+    if off < end - start:
+        return start + off
+    return extra + (off - (end - start))
+
+# Simulate edits before appending any children or changing a member flag.
+def validate_edits(cursor: &mut TypeCursor, data: &Txt, a: &Ast, start: int, end: int, edits: int) -> int:
+    if edits == 0:
+        return end - start
+    if edits < 0 or edits * 8 > data.n - cursor.pos:
+        return -1
+    let count = end - start
+    let kinds = new_buf(int, count + edits)
+    for i in 0..count:
+        kinds[i] = a.kind[start + i]
+    for i in 0..edits:
+        let off = cursor.word(data)
+        let code = cursor.word(data)
+        if off < 0 or off >= count or code < int(BodyEdit.Deref) or code > int(BodyEdit.Callback):
+            return -1
+        let k = kinds[off]
+        if code >= int(BodyEdit.Static):
+            if k != int(Nk.Member):
+                return -1
+        else:
+            if k != int(Nk.Name) and (code != int(BodyEdit.BorrowMut) or (k != int(Nk.Member) and k != int(Nk.Index))):
+                return -1
+            kinds[count] = k
+            count += 1
+            kinds[off] = int(Nk.Unary)
+    return count
+
+def restore_body(data: &Txt, a: &mut Ast, ty: &mut Typer, names: &TypeNames, t: &mut Tys, start: int, end: int, key: &Txt) -> bool:
     if data.n < 40 or not binding_equal(data, 0, key, 0):
         return False
     let cursor = TypeCursor(pos=key.n)
@@ -91,6 +146,11 @@ def restore_body(data: &Txt, ty: &mut Typer, names: &TypeNames, t: &mut Tys, sta
         if id < 0:
             return False
         ids[i] = id
+    let edits = cursor.word(data)
+    let change = cursor.pos
+    let nodes = validate_edits(&mut cursor, data, a, start, end, edits)
+    if nodes < 0:
+        return False
     let size = cursor.word(data)
     if size <= 0 or cursor.pos + size * 8 != data.n:
         return False
@@ -98,16 +158,70 @@ def restore_body(data: &Txt, ty: &mut Typer, names: &TypeNames, t: &mut Tys, sta
     for i in 0..size:
         let n = cursor.word(data)
         let id = cursor.word(data)
-        if n < 0 or n >= end - start or id < 0 or id > count:
+        if n < 0 or n >= nodes or id < 0 or id > count:
             return False
     # Nothing above this point can modify the typer or shared environment.
     ty.diag_mark = ty.diags.n
     ty.write_n = 0
+    let extra = a.count
+    cursor.pos = change
+    for i in 0..edits:
+        let n = body_node(cursor.word(data), start, end, extra)
+        ty.elaborate(a, n, cursor.word(data))
     cursor.pos = mark
     for i in 0..size:
-        let n = start + cursor.word(data)
+        let n = body_node(cursor.word(data), start, end, extra)
         ty.set(n, ids[cursor.word(data)])
     return True
+
+# Keep one immutable source/token snapshot for diagnostic coordinates.
+# Only the current range's nodes, scope and type writes are mutable here.
+class BodyWorkspace:
+    tree: Ast
+    checker: Typer
+
+    def isolate(mut self, a: &Ast, start: int, end: int, stop: int) -> bool:
+        let tail = start
+        while a.next[tail] != stop:
+            tail = a.next[tail]
+            if tail < start or tail >= end:
+                return False
+        let eof = a.end[a.root]
+        let span = ModuleWindow(lo=start, hi=end, first=0, stop=eof, extra=eof + 1, limit=a.toks.count)
+        let m = ModuleAnchors(span=span, before=-1, head=start, tail=tail, after=stop, base=0)
+        self.tree.count = 0
+        self.tree.root = self.tree.add(int(Nk.Program), 0)
+        self.tree.end[0] = eof
+        self.tree.child[0] = 1
+        for i in start..end:
+            if not view_row(a, &mut self.tree, &m, i):
+                return False
+        let count = self.tree.count
+        if count > len(self.checker.node):
+            self.checker.node = buf_resize(self.checker.node, count * 2)
+        for i in 0..count:
+            self.checker.node[i] = -1
+        self.checker.diags.n = 0
+        self.checker.edit_n = 0
+        return True
+
+    def publish(self, ty: &mut Typer, a: &mut Ast, start: int, end: int) -> void:
+        let extra = a.count
+        let src = &self.checker
+        ty.diag_mark = ty.diags.n
+        ty.write_n = 0
+        let j = 0
+        while j < src.edit_n:
+            let n = body_node(src.edits[j] - 1, start, end, extra)
+            ty.elaborate(a, n, src.edits[j + 1])
+            j += 2
+        j = 0
+        while j < src.write_n:
+            let n = body_node(src.writes[j] - 1, start, end, extra)
+            ty.set(n, src.writes[j + 1])
+            j += 2
+        for i in 0..src.diags.n:
+            ty.err(src.diags.tok[i], src.diags.code[i], src.diags.want[i], src.diags.found[i])
 
 def module_bodies(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: &Col, stop: &Col, names: &TypeNames, pending: &mut PendingTypes) -> void:
     ty.begin_module(t, g, a, known)
@@ -115,6 +229,9 @@ def module_bodies(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known:
     let hits = 0
     let saved = 0
     let ordered = False
+    let spaces = new_buf(BodyWorkspace, 0)
+    let none = new_buf(int, 0)
+    let isolated = 0
     for i in 0..first.n:
         let start = first.b[i]
         let finish = stop.b[i]
@@ -130,19 +247,30 @@ def module_bodies(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known:
             key = body_key(a, &pending.keys[i], start, end)
             if not pending.fresh[i]:
                 let data = read_record(&body_path(&pending.paths[i]))
-                restored = restore_body(&data, ty, names, &mut batch.local, start, end, &key)
+                restored = restore_body(&data, a, ty, names, &mut batch.local, start, end, &key)
         if restored:
             hits += 1
         else:
             batch.discard(t)
-            let before = a.count
-            ty.check_local_range(&mut batch.local, g, a, known, start, finish)
-            if end > start and before == a.count and ty.diags.n == ty.diag_mark and key.same(&body_key(a, &pending.keys[i], start, end)):
-                pending.bodies[i] = body_record(ty, names, &batch.local, batch.base, start, end, &key)
-                if pending.bodies[i].n > 0:
-                    pending.typed[i] = True
-                    saved += 1
+            if end > start and len(spaces) == 0:
+                spaces = new_buf(BodyWorkspace, 1)
+                let ast = ast_from_packed(clone a.bytes, a.size, clone a.toks)
+                let checker = body_checker(ty)
+                spaces[0] = BodyWorkspace(tree=ast, checker=checker)
+            if end > start and spaces[0].isolate(a, start, end, finish):
+                let local = &mut spaces[0]
+                local.checker.check_local_range(&mut batch.local, g, &mut local.tree, &none, 1, -1)
+                local.publish(ty, a, start, end)
+                isolated += 1
+                if local.checker.diags.n == 0:
+                    pending.bodies[i] = body_record(&local.checker, names, &batch.local, batch.base, 1, local.tree.count, &key)
+                    if pending.bodies[i].n > 0:
+                        pending.typed[i] = True
+                        saved += 1
+            else:
+                ty.check_local_range(&mut batch.local, g, a, known, start, finish)
         batch.merge(t)
         ty.remap_local_range(g, &batch.ids, 0)
     if t_on:
+        say(f"local AST: {isolated} ranges checked\n")
         say(f"typed bodies: {hits} ranges restored, {saved} recorded\n")

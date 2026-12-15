@@ -8,6 +8,47 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Module checks, generic cleanup and Darwin TCP · 2026-12-15
+
+The full Linux x86-64 compiler occupies 2,230,080 bytes. Generations
+one and two and the unpacked seed share SHA-256
+`bed0146bcce80244a0bf0cfa2a802f06f864d85fc62e2eb41040f653d74a2105`.
+The native profile reproduced itself at 1,884,968 bytes. The AArch64
+seed matched the cross build. The [modular bootstrap](modular-bootstrap.md)
+linked 172 libraries and a manifest without source. The import plan had
+170 source units, 154 components and 27 batches.
+
+- With the paths and command line fixed, a fresh `--modules` build
+  checked 170 declaration ranges and 168 body ranges on private ASTs.
+  Retaining only `.cfti` and `.cftb` restored all 170 and 168 respectively.
+  Both runs checked ownership for 3,062 functions and regenerated 171
+  units. The executables matched byte for byte. [Two concurrent type
+  views](../../coffee/ir/tests/test_unit_types.cf) assigned different IDs
+  to one field without changing the symbol row. Adding 128 unrelated
+  types left the encoded IR and object identical at both tested levels.
+- [The local replay gate](../../coffee/driver/tools/check-local-semantics.sh)
+  exercised methods, implicit loans, switched imports and an edited
+  generic destructor. The [component edit gate](../../coffee/driver/tools/check-component-edits.sh)
+  rebuilt one unit and reused 178 after each lexer and parser edit.
+  A session completed 30 edits, 29 local. An invalid frame binding now
+  produces a single [JSON diagnostic](../../coffee/driver/tools/check-diagnostic-json.sh).
+- The 14 tool packages and standard library passed 675 test files.
+  Three applications passed six more. The differential harness ran 32
+  cases in two modes and checked eight diagnostics. Six cross-target
+  groups passed 191 cases each. The extracted Linux SDK passed its
+  installed-tool checks.
+- [Generic owners](../../library/std/tests/test_async_generic_owner.cf),
+  [shared loans](../../library/std/tests/test_async_reborrow.cf) and
+  [imported generic owners](../../library/std/tests/test_async_borrow_generic.cf)
+  ran at `-O0` and `-O2` on x86-64 Linux and under AArch64 and RV64
+  user-mode QEMU at the default level. Both cancellation and completion
+  produced the hook order `312` for two concrete `Lease` types.
+- The [duplex TCP check](../../library/std/tests/test_tcp_loopback.cf)
+  ran on Linux. Direct links for both Mac targets passed and each
+  Darwin socket probe bound all twelve added functions. The [workflow](../../.github/workflows/ci.yml)
+  runs the signed binaries on Mac hosts. Cross-linking alone cannot
+  verify native socket behavior.
+
 ## Nested matches, suspended owners and local type records · 2026-12-15
 
 The Linux x86-64 bootstrap after adding the Darwin reactor produced a

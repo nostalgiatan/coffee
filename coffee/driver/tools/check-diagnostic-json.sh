@@ -40,6 +40,19 @@ reject() {
     fi
 }
 
+cat >frame.cf <<'CF'
+class Task:
+    pc: int
+class Box<T>:
+    value: T
+async def job(mut task: Task) -> int:
+    let item = 1
+    let owner = Box(value=item)
+    let view = &owner
+    await 0
+    return view.value
+CF
+reject frame frame.cf --diagnostics=json
 reject text scope.cf
 cat >text.expected <<'TEXT'
 front end: 1 scope errors, 0 type findings, 0 ownership findings, 0 parse errors
@@ -128,6 +141,7 @@ function check(name, category, code, line, columns, file = name + '.cf') {
 }
 
 check('parse', 'parse error', 3, 1, [18])
+check('frame', 'parse error', 17, 7, [9])
 check('scope', 'scope error', 200, 2, [12])
 check('type', 'type finding', 100, 2, [12])
 check('ownership', 'ownership finding', 300, 4, [16])

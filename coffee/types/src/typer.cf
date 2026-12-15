@@ -115,6 +115,15 @@ def range_type_id(ids: &buf<int>, base: int, ty: int) -> int:
         return ty
     return ids[ty - base]
 
+# Reapply the same elaborations to a linked tree and to a cached body.
+enum BodyEdit:
+    Deref
+    ParamRead
+    Borrow
+    BorrowMut
+    Static
+    Callback
+
 class Typer:
     rd: Reader
     diags: TDiags
@@ -123,6 +132,9 @@ class Typer:
     # negative odd/even destinations are global/scope rows respectively.
     writes: buf<int>
     write_n: int
+    edits: buf<int>
+    edit_n: int
+    arities: buf<int>
     diag_mark: int
     ret: int
     loops: int
@@ -428,9 +440,7 @@ class Typer:
             if ty < 0:
                 return 0
             if k == int(Sk.Param) and self.rd.sc.loc.info[r] >= 0 and a.pd[n] != 1:
-                let raw = self.wrap_name(a, n, int(Tk.Star))
-                a.pd[n] = 1
-                a.pd[raw] = 1
+                let raw = self.elaborate(a, n, int(BodyEdit.ParamRead))
                 self.set(raw, ty)
                 return t.a[ty]
             return ty
@@ -694,6 +704,9 @@ class Typer:
     # Matches parameter type `p` (which may name type parameters) against argument type `x`,
     # recording what each type parameter stands for.
     def bind(mut self, t: &mut Tys, g: &mut Syms, a: &Ast, p: int, x: int) -> bool:
+        # A raw buffer has no element type to bind to T in buf<T>.
+        if x < 0:
+            return False
         if t.is_error(x) or t.is_error(p):
             return True
         let pk = t.kind[p]
@@ -853,7 +866,20 @@ class Typer:
         let storage = self.rd.sc.loc.kind[row]
         return storage == int(Sk.Local) or storage == int(Sk.Param)
 
-    def wrap_name(mut self, a: &mut Ast, arg: int, operator: int) -> int:
+    def elaborate(mut self, a: &mut Ast, arg: int, edit: int) -> int:
+        if self.edit_n >= 0:
+            let i = self.edit_n
+            if i + 2 > len(self.edits):
+                self.edits = buf_resize(self.edits, (i + 8) * 2)
+            self.edits[i] = arg
+            self.edits[i + 1] = edit
+            self.edit_n += 2
+        if edit >= int(BodyEdit.Static):
+            a.pd[arg] = 1 + edit - int(BodyEdit.Static)
+            return arg
+        let operator = int(Tk.Star)
+        if edit >= int(BodyEdit.Borrow):
+            operator = int(Tk.Amp)
         let name = a.add(a.kind[arg], a.tok[arg])
         if name >= len(self.node):
             self.node = buf_resize(self.node, (name + 1) * 2)
@@ -867,14 +893,18 @@ class Typer:
         a.pd[arg] = -1
         a.pc[arg] = operator
         a.pa[arg] = name
+        if edit == int(BodyEdit.ParamRead):
+            a.pd[arg] = 1
+            a.pd[name] = 1
+        elif edit >= int(BodyEdit.Borrow):
+            a.pd[arg] = edit - int(BodyEdit.Borrow)
         return name
 
     def borrow_argument(mut self, t: &Tys, a: &mut Ast, arg: int, param: int, result: int, transfer: bool) -> void:
         if transfer:
             return
         if t.kind[param] == int(Ty.Ref) and t.b[param] == 1 and (a.kind[arg] == int(Nk.Member) or a.kind[arg] == int(Nk.Index)):
-            self.wrap_name(a, arg, int(Tk.Amp))
-            a.pd[arg] = 1
+            self.elaborate(a, arg, int(BodyEdit.BorrowMut))
             return
         if a.kind[arg] != int(Nk.Name):
             return
@@ -883,7 +913,7 @@ class Typer:
             if entry >= 0 and t.kind[param] == int(Ty.Named):
                 let ty = self.rd.sc.loc.ty[entry]
                 if ty >= 0 and t.kind[ty] == int(Ty.Ref) and t.a[ty] == param:
-                    self.wrap_name(a, arg, int(Tk.Star))
+                    self.elaborate(a, arg, int(BodyEdit.Deref))
             return
         let target = t.a[param]
         let kind = t.kind[target]
@@ -902,8 +932,7 @@ class Typer:
         if scope == int(Sk.Param) and self.rd.sc.loc.info[row] >= 0:
             actual = t.a[actual]
         if actual == target:
-            self.wrap_name(a, arg, int(Tk.Amp))
-            a.pd[arg] = t.b[param]
+            self.elaborate(a, arg, int(BodyEdit.Borrow) + t.b[param])
 
     # Checks the arguments of call `n` against function type `fty`, skipping the first
     # `skip` parameters (the receiver). Returns the result type.
@@ -1074,7 +1103,7 @@ class Typer:
         if ck == int(Nk.Member) and a.pa[callee] >= 0 and a.kind[a.pa[callee]] == int(Nk.Name):
             let r = self.lookup(a, a.tok[a.pa[callee]])
             if r >= 0 and self.rd.sc.loc.kind[r] == int(Sk.Class):
-                a.pd[callee] = 1
+                self.elaborate(a, callee, int(BodyEdit.Static))
                 return self.static_call(t, g, a, n, callee, self.rd.sc.loc.info[r])
         if ck == int(Nk.Member):
             return self.method_call(t, g, a, n, callee)
@@ -1111,10 +1140,12 @@ class Typer:
     def tparams_of(self, g: &Syms, a: &Ast, tok: int) -> int:
         if not self.has_generic_fns:
             return 0
-        let f = self.fn_decl(g, a, tok)
-        if f < 0:
+        if tok < 0 or tok >= a.toks.count:
             return 0
-        return count_params(a, f)
+        let r = g.find_in_module(a, tok, self.cur)
+        if r < 0 or r >= len(self.arities):
+            return 0
+        return self.arities[r]
 
     # `Class.name(args)`: a function of the class that takes no `self`.
     def static_call(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int, callee: int, ci: int) -> int:
@@ -1197,7 +1228,7 @@ class Typer:
                     self.err(tok, int(Te.InvalidOperation), 0, sig)
                     self.args_untyped(t, g, a, n)
                     return 0
-                a.pd[callee] = 2
+                self.elaborate(a, callee, int(BodyEdit.Callback))
                 self.set(callee, sig)
                 self.reset_binds()
                 return self.check_args(t, g, a, n, sig, 0, tok)
@@ -1446,8 +1477,13 @@ class Typer:
                 let saved = self.save_binds()
                 let x = self.value(t, g, a, a.pa[f], -1)
                 self.binds = saved
-                if not self.bind(t, g, a, g.ty[fr], x):
-                    self.err(a.tok[f], int(Te.Mismatch), self.subst(t, g.ty[fr]), x)
+                let bound = self.bind(t, g, a, g.ty[fr], x)
+                # Inference can bind T through a different class or array
+                # extent. Owned fields must match the specialized drop layout.
+                let field = self.subst(t, g.ty[fr])
+                let owned = t.kind[field] == int(Ty.Array) or (t.is_resource(field) and t.kind[field] != int(Ty.Slice))
+                if not bound or (owned and field != x and not t.is_error(x)):
+                    self.err(a.tok[f], int(Te.Mismatch), field, x)
             elif g.ty[ci] > 0:
                 let saved = self.save_binds()
                 self.expect(t, g, a, a.pa[f], g.ty[fr])
@@ -1507,7 +1543,7 @@ class Typer:
         if a.pb[f] >= 0:
             self.set(a.pb[f], t.c[fty])
         if class_ty >= 0 and a.pa[f] >= 0 and tok_is(a, a.pa[f], "__drop__"):
-            if t.count_of(fty) != 1 or a.child[f] < 0 or a.kind[a.child[f]] != int(Nk.SelfParam) or t.kind[t.c[fty]] != int(Ty.Void) or t.effect[fty] != 0 or g.ty[t.a[class_ty]] > 0:
+            if t.count_of(fty) != 1 or a.child[f] < 0 or a.kind[a.child[f]] != int(Nk.SelfParam) or t.kind[t.c[fty]] != int(Ty.Void) or t.effect[fty] != 0 or count_params(a, f) > 0:
                 self.err(a.pa[f], int(Te.InvalidType), 0, fty)
         let saved_handlers = self.handlers
         let saved_propagates = self.propagates
@@ -2284,6 +2320,7 @@ def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
             break
         it = a.next[it]
     let decls = new_buf(int, rows)
+    let arities = new_buf(int, rows)
     let generic = False
     # Use the module's name lookup as a stable key, even if duplicate
     # declarations made its newest row differ from the first function.
@@ -2293,11 +2330,20 @@ def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
             if r >= 0 and decls[r] == 0:
                 decls[r] = it + 1
                 # parse_fn_head puts type parameters before all other children.
-                if not generic:
-                    let first = a.child[it]
-                    generic = first >= 0 and a.kind[first] == int(Nk.TypeParam)
+                let first = a.child[it]
+                if first >= 0 and a.kind[first] == int(Nk.TypeParam):
+                    generic = True
+                    arities[r] = count_params(a, it)
         it = a.next[it]
-    return Typer(rd=Reader(sc=scope_of(a, g, m)), diags=new_tdiags(), node=nodes, writes=new_buf(int, 0), write_n=-1, diag_mark=0, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
+    return make_checker(Reader(sc=scope_of(a, g, m)), nodes, decls, arities, generic, m)
+
+# Body checks use resolved names and generic arities. Neither the program
+# node array nor the function declaration indices enter the workspace.
+def body_checker(source: &Typer) -> Typer:
+    return make_checker(clone source.rd, new_buf(int, 0), new_buf(int, 0), clone source.arities, source.has_generic_fns, source.cur)
+
+def make_checker(take rd: Reader, take nodes: buf<int>, take decls: buf<int>, take arities: buf<int>, generic: bool, m: int) -> Typer:
+    return Typer(rd=rd, diags=new_tdiags(), node=nodes, writes=new_buf(int, 0), write_n=-1, edits=new_buf(int, 0), edit_n=-1, arities=arities, diag_mark=0, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
 
 # Types module `m` (tree `a`) of `g`. `declare_types` must have run on it and on the modules
 # it imports from. The findings are in the result's `diags`.

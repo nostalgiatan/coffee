@@ -358,13 +358,17 @@ On a miss, the driver can still reuse earlier work.
    `bindings` records for declaration locations and renames. In builds
    without `-g`, the `suites` cache can also skip parsing long, unchanged
    function bodies.
-2. If declarations are stable, the `ownership` cache can restore the
+2. [Local type records](../architecture/compilation-sessions.md#type-records)
+   can restore declarations, methods and implicit borrow rewrites. With
+   `--time`, `local AST` counts ranges that needed checking on a private
+   tree. `typed bodies` reports how many ranges replayed or were recorded.
+3. If declarations are stable, the `ownership` cache can restore the
    sources of borrows returned by unchanged functions. When a changed
    body may carry references, the driver follows the call graph to
    recheck affected functions. Missing or corrupt summaries trigger a
    full check. With `--time`, the driver counts functions checked, reused
    and analyzed to infer borrow sources.
-3. Object keys determine which files need new machine code. The built-in
+4. Object keys determine which files need new machine code. The built-in
    static linker can reuse the executable if the object bytes match.
    If one or more objects change and all layout checks pass, the linker
    can update the affected regions together.

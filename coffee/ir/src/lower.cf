@@ -14,6 +14,7 @@ from perfscan import *
 from gen import *
 from print import *
 from own import *
+from unit_types import *
 from decimal import *
 from legalize import *
 from target import *
@@ -412,8 +413,14 @@ class Lower:
     bad_copy: bool
 
     # The type of node `n`, with the type parameters of the instance being lowered replaced.
-    def nd(self, t: &mut Tys, ty: &Typer, n: int) -> int:
-        return subst_env(t, ty.node[n], self.penv)
+    def nd(mut self, t: &mut Tys, ty: &Typer, n: int) -> int:
+        return subst_env(t, self.source_type(t, ty.node[n], n), self.penv)
+
+    def source_type(mut self, t: &Tys, x: int, n: int) -> int:
+        let id = t.projected(x)
+        if x > 0 and id == 0:
+            self.unsupported(n)
+        return id
 
     # `base` with `__N` for the instance arguments `env`.
     def inst_name(mut self, base: &Txt, env: int) -> int:
@@ -468,18 +475,19 @@ class Lower:
     def want_named(mut self, node: int, nm: int) -> void:
         self.queue_instance(node, -1, -1, nm)
 
-    # Lowers the instances asked for, and those they ask for in turn; their text goes to `o`.
     def run_instances(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, o: &Txt) -> void:
-        while self.iq_done < self.iq_n:
-            let i = self.iq_done
-            self.iq_done = i + 1
-            self.penv = self.iq_env[i]
-            self.pnm = self.iq_nm[i]
-            self.function(t, g, ty, a, self.iq_node[i], self.iq_cls[i])
-            self.penv = -1
-            self.pnm = -1
-            if self.bad > 0:
-                return
+        while self.iq_done < self.iq_n and self.bad == 0:
+            self.run_instance(t, g, ty, a)
+
+    def run_instance(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast) -> void:
+        let i = self.iq_done
+        self.iq_done = i + 1
+        self.penv = self.iq_env[i]
+        self.pnm = self.iq_nm[i]
+        self.function(t, g, ty, a, self.iq_node[i], self.iq_cls[i])
+        self.penv = -1
+        self.pnm = -1
+        if self.bad == 0:
             self.keep_current()
 
     # A local function can have the same spelling. Only accept the token
@@ -1350,7 +1358,7 @@ class Lower:
 
     # A call of the function declared in this body at slot `slot`.
     def call_nested(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int, slot: int) -> int:
-        let sig = ty.rd.fn_sig(t, a, self.nf_node[slot], -1)
+        let sig = self.body_signature(t, g, ty, a, self.nf_node[slot], -1)
         let rr = self.rep(t, g, t.c[sig])
         if rr < 0:
             self.unsupported(n)
@@ -1509,7 +1517,7 @@ class Lower:
         if k != int(Sk.Fn) and k != int(Sk.Extern):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
-        let sig = ty.rd.sc.loc.ty[r]
+        let sig = self.source_type(t, ty.rd.sc.loc.ty[r], n)
         if sig < 0 or t.kind[sig] != int(Ty.Fn):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
@@ -2250,7 +2258,7 @@ class Lower:
             let shared = self.lay_n
             self.layout(t, g, actual)
             # Release bindings use the actual class offsets, even inside a payload.
-            self.finalize(g, t.a[actual], t.a[self.error_ty], ep)
+            self.finalize(t, g, a, actual, t.a[self.error_ty], ep)
             for j in shared..self.lay_n:
                 let field = self.lay_ty[self.lay_base + j]
                 if needs_drop(t, g, field):
@@ -2292,7 +2300,7 @@ class Lower:
     def try_stmt(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> void:
         let outer = self.rescue
         let saved_ty = self.error_ty
-        self.error_ty = ty.node[n]
+        self.error_ty = self.source_type(t, ty.node[n], n)
         let saved_var = self.rescue_var
         let saved_mark = self.rescue_mark
         let handler = self.new_block()
@@ -2312,7 +2320,7 @@ class Lower:
         if self.reachable():
             let mark = self.sc.n
             let own_mark = self.own_n
-            self.bind_var(t, g, a, a.pc[n], ty.node[n], self.read_var(ev, handler))
+            self.bind_var(t, g, a, a.pc[n], self.source_type(t, ty.node[n], n), self.read_var(ev, handler))
             self.block(t, g, ty, a, a.pb[n])
             self.drop_scope(t, g, a, own_mark)
             self.own_n = own_mark
@@ -2505,7 +2513,7 @@ class Lower:
     # (after the 8-byte tag).
     def payload_layout(mut self, t: &mut Tys, g: &mut Syms, x: int, v: int) -> void:
         self.lay_n = 0
-        let sig = g.ty[v]
+        let sig = t.projected(g.ty[v])
         if sig < 0 or t.kind[sig] != int(Ty.Fn):
             return
         let off = 8
@@ -2963,7 +2971,7 @@ class Lower:
 
     def note_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, i: int, w: &mut Txt) -> void:
         let name = a.pa[i]
-        let x = ty.node[name]
+        let x = self.source_type(t, ty.node[name], name)
         if a.pd[i] != 1 and x >= 0 and t.kind[x] == int(Ty.Str):
             return
         w.clear()
@@ -3197,7 +3205,7 @@ class Lower:
             let from = self.fl_from[owner]
             for q in 0..cnt:
                 let i = self.fl_pool[from + q]
-                let ft = subst_env(t, g.ty[i], cls)
+                let ft = subst_env(t, t.projected(g.ty[i]), cls)
                 off = align_up(off, st_align(t, g, ft))
                 if g.same_span(i, a, s, e, h):
                     self.fty = ft
@@ -3601,27 +3609,32 @@ class Lower:
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             let ot = self.strip_refs(t, self.nd(t, ty, o))
-            # A resolved method row uniquely identifies its declaring class.
-            if method >= len(self.iq_method):
-                self.iq_method = buf_resize(self.iq_method, (method + 1) * 2)
-            let mn = self.iq_method[method] - 1
-            if mn < 0:
-                mn = self.method_node_of(g, a, row, a.tok[callee])
-                self.iq_method[method] = mn + 1
-            if mn < 0:
-                self.unsupported(n)
+            mid = self.specialize_method(g, a, row, method, a.tok[callee], ot, n)
+            if mid < 0:
                 return self.f.undef(int(Rp.I64))
-            let entry = self.queue_instance(mn, ot, row, -1)
-            if self.iq_id[entry] < 0:
-                mid = self.method_name(g, a, row, a.tok[callee])
-                let base = Txt(b=new_buf(int, 32), n=0)
-                self.names.put(&mut base, mid)
-                mid = self.inst_name(&base, ot)
-                self.iq_id[entry] = mid
-            mid = self.iq_id[entry]
         else:
             mid = self.method_name(g, a, row, a.tok[callee])
         return self.checked_call(t, g, a, sig, rr, mid, False)
+
+    # Explicit calls and implicit destruction enqueue the same concrete
+    # receiver. A method body can in turn discover more instances or glue.
+    def specialize_method(mut self, g: &Syms, a: &Ast, row: int, method: int, tok: int, ot: int, site: int) -> int:
+        if method >= len(self.iq_method):
+            self.iq_method = buf_resize(self.iq_method, (method + 1) * 2)
+        let mn = self.iq_method[method] - 1
+        if mn < 0:
+            mn = self.method_node_of(g, a, row, tok)
+            self.iq_method[method] = mn + 1
+        if mn < 0 or a.pc[mn] < 0:
+            self.unsupported(site)
+            return -1
+        let entry = self.queue_instance(mn, ot, row, -1)
+        if self.iq_id[entry] < 0:
+            let mid = self.method_name(g, a, row, tok)
+            let base = Txt(b=new_buf(int, 32), n=0)
+            self.names.put(&mut base, mid)
+            self.iq_id[entry] = self.inst_name(&base, ot)
+        return self.iq_id[entry]
 
     # ---- ownership -----------------------------------------------------------
 
@@ -3704,7 +3717,7 @@ class Lower:
             let count = self.field_rows(g, owner)
             let start = self.fl_from[owner]
             for j in start..start + count:
-                if needs_drop(t, g, subst_env(t, g.ty[self.fl_pool[j]], x)):
+                if needs_drop(t, g, subst_env(t, t.projected(g.ty[self.fl_pool[j]]), x)):
                     return False
         return True
 
@@ -3879,7 +3892,7 @@ class Lower:
             if var >= 0 and self.v_flag[var] >= 0:
                 # Follow the ownership pass before specialization. It consumes
                 # T and [buf<T>; N], but permits later reads of [T; N].
-                let declared = ty.node[n]
+                let declared = self.source_type(t, ty.node[n], n)
                 if t.kind[declared] == int(Ty.Param) or st_own(t, g, declared) == int(Own.Move):
                     self.write_var(self.v_flag[var], self.f.cur, self.f.cint(int(Rp.I8), 0))
                     return v
@@ -3905,18 +3918,29 @@ class Lower:
             let count = self.field_rows(g, owner)
             let start = self.fl_from[owner]
             for j in start..start + count:
-                let ft = subst_env(t, g.ty[self.fl_pool[j]], x)
+                let ft = subst_env(t, t.projected(g.ty[self.fl_pool[j]]), x)
                 off = align_up(off, st_align(t, g, ft))
                 self.layout_field(ft, off)
                 off = off + st_size(t, g, ft)
             c = c - 1
 
     # Derived classes release their handles before the base and owned fields.
-    def finalize(mut self, g: &mut Syms, row: int, stop: int, ptr: int) -> void:
+    def finalize(mut self, t: &Tys, g: &mut Syms, a: &Ast, x: int, stop: int, ptr: int) -> void:
+        let row = t.a[x]
         for depth in 0..g.n:
             if row < 0 or row == stop:
                 return
-            if destructor(g, row) >= 0:
+            let hook = destructor(g, row)
+            if hook >= 0 and g.ty[row] > 0:
+                if row != t.a[x] or t.count_of(x) != g.ty[row]:
+                    self.unsupported(a.root)
+                    return
+                let id = self.specialize_method(g, a, row, hook, g.tok[hook], x, a.root)
+                if id < 0:
+                    return
+                self.f.arg(ptr)
+                self.f.call(int(Rp.Void), -1, id)
+            elif hook >= 0:
                 let name = Txt(b=new_buf(int, 32), n=0)
                 for j in g.off[row]..g.off[row] + g.size[row]:
                     name.put_byte(g.pool[j])
@@ -3937,7 +3961,7 @@ class Lower:
                 return
             row = g.find_class_row(p)
 
-    def emit_glue(mut self, t: &mut Tys, g: &mut Syms) -> void:
+    def emit_glue(mut self, t: &mut Tys, g: &mut Syms, a: &Ast) -> void:
         while self.glue_done < self.glue_n:
             let x = self.glue_ty[self.glue_done]
             let kind = self.glue_kind[self.glue_done]
@@ -3968,11 +3992,11 @@ class Lower:
                     self.glue_enum_clone(t, g, x, p)
             else:
                 self.layout(t, g, x)
-                if kind == 0 and self.glue_class_loop(t, g, x, p):
+                if kind == 0 and self.glue_class_loop(t, g, a, x, p):
                     self.keep_glue(&name)
                     continue
                 if kind == 0:
-                    self.finalize(g, t.a[x], -1, p)
+                    self.finalize(t, g, a, x, -1, p)
                     self.glue_drop_fields(t, g, p)
                     self.f.free_n(p, st_block(t, g, x))
                     self.f.ret_void()
@@ -3990,7 +4014,7 @@ class Lower:
     # Drop glue of a class whose last owned field is an enum that holds the class again
     # (`next: Option` with `Some(L)`): the chain is released by looping. False, with nothing
     # emitted, when the class has no such field.
-    def glue_class_loop(mut self, t: &mut Tys, g: &mut Syms, x: int, p0: int) -> bool:
+    def glue_class_loop(mut self, t: &mut Tys, g: &mut Syms, a: &Ast, x: int, p0: int) -> bool:
         let n = self.lay_n
         let base = self.pin_layout()
         let tail = -1
@@ -4016,7 +4040,7 @@ class Lower:
         self.f.br(top)
         self.f.set_block(top)
         let cur = self.f.param(top, int(Rp.Ptr), -1)
-        self.finalize(g, t.a[x], -1, cur)
+        self.finalize(t, g, a, x, -1, cur)
         for i in 0..n:
             if i != tail and needs_drop(t, g, self.lay_ty[base + i]):
                 let ft = self.lay_ty[base + i]
@@ -4127,10 +4151,11 @@ class Lower:
             self.scan_addr(t, ty, a, fn_node)
         self.function_body(t, g, ty, a, fn_node, cls, globals, ng)
 
-    # Lowers the function node `fn_node` into `self.f`; `bad` says whether it could not.
-    def function_body(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int, globals: &buf<int>, ng: int) -> void:
-        self.bad = 0
-        let body = a.pc[fn_node]
+    # Checked signatures already include aliases, bound parameters and the
+    # generic receiver. Re-reading them would mix scope ids with local ids.
+    def body_signature(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int) -> int:
+        if len(t.unit_ids) > 0:
+            return self.source_type(t, ty.node[fn_node], fn_node)
         let class_ty = -1
         if cls >= 0:
             class_ty = t.named(cls)
@@ -4142,6 +4167,16 @@ class Lower:
             let mr = member_of(g, a, cls, a.pa[fn_node], int(Sk.Method))
             if mr >= 0 and g.ty[mr] >= 0:
                 sig0 = g.ty[mr]
+        return sig0
+
+    # Lowers the function node into self.f.
+    def function_body(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int, globals: &buf<int>, ng: int) -> void:
+        self.bad = 0
+        let body = a.pc[fn_node]
+        let sig0 = self.body_signature(t, g, ty, a, fn_node, cls)
+        if sig0 <= 0 or t.kind[sig0] != int(Ty.Fn):
+            self.unsupported(fn_node)
+            return
         let sig = subst_env(t, sig0, self.penv)
         let rr = self.rep(t, g, t.c[sig])
         let name = Txt(b=new_buf(int, 32), n=0)
@@ -4191,7 +4226,7 @@ class Lower:
         while lp >= 0:
             if a.kind[lp] == int(Nk.Listener):
                 self.lis = self.handler_id(g, ty, a, lp)
-                self.error_ty = ty.node[lp]
+                self.error_ty = self.source_type(t, ty.node[lp], lp)
             lp = a.next[lp]
         if rr < 0 or body < 0:
             self.unsupported(fn_node)
@@ -4389,7 +4424,7 @@ def make_lower(take storage: Lib) -> Lower:
 
 # Build once after preparing the flattened AST. Row zero ends a unit chain.
 # Rows follow declaration order (including methods), independent of arena ids.
-# No symbols or types are interned here: the merged walk owns their numbering.
+# The index holds no types. Each lowering projects its own dependency graph.
 class UnitLowerIndex:
     arena: int
     head: buf<int>
@@ -4446,9 +4481,45 @@ def index_lower_units(a: &Ast, unit: &buf<int>, units: int) -> UnitLowerIndex:
         top = a.next[top]
     return ix
 
+# All bodies selected for an object (including foreign inline candidates)
+# use the same graph. The entry point also evaluates every initializer.
+def lower_unit_item(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts: &AddrFacts, it: int, row: int, other: bool, globals: &buf<int>, ng: int) -> void:
+    if a.kind[it] == int(Nk.Let):
+        view.include(src, ty.node[it])
+        view.layouts(src, g)
+        let vt = lw.nd(&mut view.local, ty, it)
+        let vr = lw.rep(&view.local, g, vt)
+        if vr < 0 or vr == int(Rp.Void):
+            lw.unsupported(it)
+            return
+        lw.define_global(lw.global_sym(a, a.pa[it]), vr)
+        return
+    view.tree(src, ty, a, it)
+    if row < 0 and a.pa[it] >= 0 and (tok_is(a, a.pa[it], "main") or tok_is(a, a.pa[it], "cf_init")):
+        for i in 0..ng:
+            view.tree(src, ty, a, globals[i])
+    view.layouts(src, g)
+    lw.ext_mode = other
+    lw.prepared_body(&mut view.local, g, ty, a, it, row, facts, globals, ng)
+    if lw.bad == 0:
+        lw.keep_current()
+    lw.ext_mode = False
+
+# One exit for rejected rows, specialization failures and success. No mapping
+# is retained across objects. Generation only sees the finished Lib and Reps.
+def finish_unit(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Syms, ty: &mut Typer, a: &Ast) -> void:
+    while lw.bad == 0 and (lw.iq_done < lw.iq_n or lw.glue_done < lw.glue_n):
+        while lw.iq_done < lw.iq_n and lw.bad == 0:
+            view.tree(src, ty, a, lw.iq_node[lw.iq_done])
+            view.layouts(src, g)
+            lw.run_instance(&mut view.local, g, ty, a)
+        if lw.bad == 0:
+            lw.emit_glue(&mut view.local, g, a)
+    if lw.bad == 0:
+        lw.optimize_module()
+
 # Supply the function nodes selected by mark_inline in declaration order
-# (expand classes in member order). Rows excluded by generic lowering have
-# rank zero. Keep the full module's Syms, Typer and original node ids.
+# (expand classes in member order). Excluded generic rows have rank zero.
 def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts: &AddrFacts, opt: int, only: int, tag: &str, ix: &UnitLowerIndex, ext: &buf<int>, start: int, end: int) -> Lower:
     let lw = new_lower()
     lw.opt = opt
@@ -4456,6 +4527,7 @@ def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts
     if only < 0 or only >= len(ix.head) or ix.arena != int(buf_ptr(a.kind)) or len(ix.rank) != a.count or start < 0 or start > end or end > len(ext):
         lw.unsupported(a.root)
         return lw
+    let view = new_unit_types(g, t.n)
     let local = ix.head[only]
     let j = start
     let last = 0
@@ -4468,7 +4540,7 @@ def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts
             let n = ext[j]
             if n < 0 or n >= a.count or a.kind[n] != int(Nk.Fn):
                 lw.unsupported(a.root)
-                return lw
+                break
             let foreign = ix.rank[n]
             if foreign == 0:
                 j += 1
@@ -4482,31 +4554,16 @@ def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts
         let it = ix.node[r]
         if r <= last:
             lw.unsupported(it)
-            return lw
+            break
         last = r
-        if a.kind[it] == int(Nk.Let):
-            let vr = lw.rep(t, g, lw.nd(t, ty, it))
-            if vr < 0 or vr == int(Rp.Void):
-                lw.unsupported(it)
-                return lw
-            let id = lw.global_sym(a, a.pa[it])
-            lw.define_global(id, vr)
-        else:
-            let cls = ix.parent[r]
-            if cls != prev_class:
-                row = -1
-                if cls >= 0:
-                    row = g.find_in_module(a, a.pa[cls], ty.cur)
-                prev_class = cls
-            lw.ext_mode = other
-            lw.prepared_body(t, g, ty, a, it, row, facts, &ix.globals, ix.ng)
-            if lw.bad > 0:
-                return lw
-            lw.keep_current()
-            lw.ext_mode = False
-    let body = new_txt()
-    lw.run_instances(t, g, ty, a, &body)
-    if lw.bad == 0:
-        lw.emit_glue(t, g)
-        lw.optimize_module()
+        let cls = ix.parent[r]
+        if cls != prev_class:
+            row = -1
+            if cls >= 0:
+                row = g.find_in_module(a, a.pa[cls], ty.cur)
+            prev_class = cls
+        lower_unit_item(&mut lw, &mut view, t, g, ty, a, facts, it, row, other, &ix.globals, ix.ng)
+        if lw.bad > 0:
+            break
+    finish_unit(&mut lw, &mut view, t, g, ty, a)
     return lw

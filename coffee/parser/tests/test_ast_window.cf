@@ -1,0 +1,104 @@
+from ast_window import *
+from say import *
+
+def same_view_row(a: &Ast, i: int, b: &Ast, j: int) -> bool:
+    return a.kind[i] == b.kind[j] and a.tok[i] == b.tok[j] and a.end[i] == b.end[j] and a.child[i] == b.child[j] and a.next[i] == b.next[j] and a.pa[i] == b.pa[j] and a.pb[i] == b.pb[j] and a.pc[i] == b.pc[j] and a.pd[i] == b.pd[j]
+
+def accepts_view(src: &Ast, w: &ModuleWindow) -> bool:
+    let result = copy_module_view(src, w)
+    return result.ok
+
+def main() -> int:
+    let prefix = "let pre = f\"{x}\"\n"
+    let body = "from pkg import f as fun\nclass Box<T>:\n    value: T\nenum E:\n    V(x: int)\n"
+    body += "@catch(report)\ndef show<T: Read>(x: T) -> str raises Error:\n    let y = x.value + 1\n    if y > 2: return f\"字 {y:04x} {f\"{x}\"}\"\n    return fun(x)\n"
+    let suffix = "let post = f\"{z}\"\n"
+    let full = parse_flat(prefix + body + suffix)
+    let left = parse_flat(clone prefix)
+    let local = parse_flat(clone body)
+    if full.err_count != 0 or local.err_count != 0 or left.err_count != 0:
+        return 1
+    let extra = full.end[0] + left.toks.count - left.end[0]
+    let w = ModuleWindow(lo=left.count, hi=left.count + local.count - 1, first=left.end[0], stop=left.end[0] + local.end[0], extra=extra, limit=extra + local.toks.count - local.end[0] - 1)
+    let v = copy_module_view(&full, &w)
+    if not v.ok:
+        return 2
+    let a = &v.tree
+    let m = &v.anchors
+    if m.before != full.child[0] or m.after != w.hi or m.base != len(prefix) or a.count != local.count or a.toks.count != local.toks.count or a.size != len(body) or a.pos != local.pos:
+        return 3
+    for i in 0..a.count:
+        if not same_view_row(a, i, &local, i):
+            say(f"local row {i}\n")
+            return 4
+    for i in 0..a.size:
+        if a.bytes[i] != local.bytes[i]:
+            return 5
+    for i in 0..a.toks.count:
+        let q = m.original_token(i)
+        if a.toks.line[i] != full.toks.line[q] or a.toks.col[i] != full.toks.col[q] or a.toks.start[i] + m.base != full.toks.start[q]:
+            return 6
+        if i != a.pos and (w.token(q) != i or a.toks.kind[i] != full.toks.kind[q] or a.toks.end[i] + m.base != full.toks.end[q]):
+            return 7
+    if a.toks.kind[a.pos] != int(Tk.Eof) or m.original_token(a.toks.count) != w.limit:
+        return 8
+    let tail = link_module_nodes(&mut left, a, m.before, w.first, a.pos, w.extra, m.base)
+    if tail != m.tail or left.count != w.hi or left.next[tail] != -1:
+        return 9
+    left.next[tail] = m.after
+    for i in w.lo..w.hi:
+        if m.original_node(w.node(i)) != i or not same_view_row(&left, i, &full, i):
+            return 10
+    let all = ModuleWindow(lo=1, hi=full.count, first=0, stop=full.end[0], extra=full.end[0] + 1, limit=full.toks.count)
+    if not accepts_view(&full, &all):
+        return 11
+    let bad = clone w
+    bad.hi -= 1
+    if accepts_view(&full, &bad):
+        return 12
+    bad = clone w
+    bad.limit -= 1
+    if accepts_view(&full, &bad):
+        return 13
+    bad = clone w
+    bad.stop -= 1
+    if accepts_view(&full, &bad):
+        return 14
+    let old = full.pc[m.tail]
+    full.pc[m.tail] = m.after
+    if accepts_view(&full, &w):
+        return 15
+    full.pc[m.tail] = old
+    full.pa[m.tail] = w.stop
+    if accepts_view(&full, &w):
+        return 16
+    full.pa[m.tail] = left.pa[m.tail]
+    full.child[m.after] = m.head
+    if accepts_view(&full, &w):
+        return 17
+    full.child[m.after] = -1
+    if not accepts_view(&full, &w):
+        return 18
+    let post_name = full.pa[m.after]
+    full.pa[m.after] = w.first
+    if accepts_view(&full, &w):
+        return 20
+    full.pa[m.after] = post_name
+    let part = -1
+    for i in w.lo..w.hi:
+        if full.kind[i] == int(Nk.FPart):
+            part = i
+    if part < 0:
+        return 21
+    let close = full.pc[part]
+    full.pc[part] = m.base + a.size
+    if accepts_view(&full, &w):
+        return 22
+    full.pc[part] = close
+    if not accepts_view(&full, &w):
+        return 23
+    full.next[m.after] = m.head
+    if accepts_view(&full, &w):
+        return 19
+    say(f"module view passed: {a.count} rows, {a.toks.count} tokens, {a.size} bytes\n")
+    return 0

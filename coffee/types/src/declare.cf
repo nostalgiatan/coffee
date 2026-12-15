@@ -219,18 +219,99 @@ def declare_module_types(t: &mut Tys, g: &mut Syms, a: &Ast, m: int) -> void:
     declare_signatures(t, g, &mut rd, a, m, a.child[a.root], -1)
 
 def declare_aliases(t: &mut Tys, g: &mut Syms, rd: &mut Reader, a: &Ast, m: int) -> void:
-    let it = a.child[a.root]
+    declare_alias_range(t, g, rd, a, m, a.child[a.root], -1)
+
+def bind_alias(loc: &mut Syms, a: &Ast, tok: int, m: int, ty: int) -> void:
+    let s = loc.find_tok(a, tok, 0)
+    if s >= 0 and loc.kind[s] == int(Sk.Alias) and loc.mod[s] == m:
+        loc.ty[s] = ty
+
+def declare_alias_range(t: &mut Tys, g: &mut Syms, rd: &mut Reader, a: &Ast, m: int, it: int, stop: int) -> void:
     # aliases first: signatures may spell them
-    while it >= 0:
+    while it != stop:
         if a.kind[it] == int(Nk.TypeAlias) and a.pa[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             let aty = rd.from_ref(t, a, a.pb[it])
             if r >= 0:
                 g.ty[r] = aty
-            let s = rd.sc.loc.find_tok(a, a.pa[it], 0)
-            if s >= 0:
-                rd.sc.loc.ty[s] = aty
+            bind_alias(&mut rd.sc.loc, a, a.pa[it], m, aty)
         it = a.next[it]
+
+# Select by the resolved spelling in the prelude, including import renames
+# and shadowing. Looking up the original token in globals can select a
+# different module's declaration (or even a token from a different AST).
+def signature_name(loc: &mut Syms, visible: &Syms, a: &Ast, tok: int) -> void:
+    if tok < 0 or loc.find_tok(a, tok, 0) >= 0:
+        return
+    let r = visible.find_tok(a, tok, 0)
+    if r < 0:
+        return
+    let k = visible.kind[r]
+    if k == int(Sk.Class) or k == int(Sk.Enum) or k == int(Sk.Interface) or k == int(Sk.Alias):
+        let j = loc.copy_row(visible, r)
+        if k != int(Sk.Alias):
+            loc.ty[j] = -1
+
+def signature_param(a: &Ast, owner: int, tok: int) -> bool:
+    if owner < 0:
+        return False
+    let p = a.child[owner]
+    while p >= 0 and a.kind[p] == int(Nk.TypeParam):
+        if same_tok(a, a.tok[p], tok):
+            return True
+        p = a.next[p]
+    return False
+
+def signature_ref(loc: &mut Syms, visible: &Syms, a: &Ast, node: int, cls: int, fn: int) -> void:
+    if node < 0:
+        return
+    for tok in a.tok[node]..a.end[node]:
+        if a.toks.kind[tok] == int(Tk.Ident) and not signature_param(a, cls, tok) and not signature_param(a, fn, tok):
+            signature_name(loc, visible, a, tok)
+
+def signature_fn(loc: &mut Syms, visible: &Syms, a: &Ast, fn: int, cls: int) -> void:
+    let p = a.child[fn]
+    while p >= 0:
+        if a.kind[p] == int(Nk.Param):
+            signature_ref(loc, visible, a, a.pa[p], cls, fn)
+        elif a.kind[p] == int(Nk.TypeParam):
+            signature_name(loc, visible, a, a.pa[p])
+        elif a.kind[p] == int(Nk.Raises):
+            signature_name(loc, visible, a, a.tok[p])
+        p = a.next[p]
+    signature_ref(loc, visible, a, a.pb[fn], cls, fn)
+
+# Do not sweep token spans across bodies, initializers or interleaved
+# imports. The two passes see different alias frontiers.
+def signature_reader(t: &mut Tys, src: &Tys, visible: &Syms, a: &Ast, m: int, it: int, stop: int, aliases: bool) -> Reader:
+    let sc = empty_checker(m)
+    while it != stop:
+        let k = a.kind[it]
+        if aliases:
+            if k == int(Nk.TypeAlias) and a.pa[it] >= 0:
+                signature_name(&mut sc.loc, visible, a, a.pa[it])
+                signature_ref(&mut sc.loc, visible, a, a.pb[it], -1, -1)
+        elif k == int(Nk.Fn):
+            signature_fn(&mut sc.loc, visible, a, it, -1)
+        elif k == int(Nk.Let):
+            signature_ref(&mut sc.loc, visible, a, a.pb[it], -1, -1)
+        elif k == int(Nk.Class) or k == int(Nk.Enum):
+            let f = a.child[it]
+            while f >= 0:
+                if a.kind[f] == int(Nk.Field):
+                    signature_ref(&mut sc.loc, visible, a, a.pa[f], it, -1)
+                elif a.kind[f] == int(Nk.Fn):
+                    signature_fn(&mut sc.loc, visible, a, f, it)
+                elif a.kind[f] == int(Nk.Variant):
+                    let v = a.child[f]
+                    while v >= 0:
+                        if a.kind[v] == int(Nk.VField):
+                            signature_ref(&mut sc.loc, visible, a, a.pa[v], -1, -1)
+                        v = a.next[v]
+                f = a.next[f]
+        it = a.next[it]
+    localize_aliases(&mut sc.loc, t, src)
+    return Reader(sc=sc)
 
 def declare_signatures(t: &mut Tys, g: &mut Syms, rd: &mut Reader, a: &Ast, m: int, it: int, stop: int) -> void:
     while it != stop:

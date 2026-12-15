@@ -256,29 +256,72 @@ def restore_signatures(data: &Txt, names: &TypeNames, t: &mut Tys, g: &mut Syms,
         g.ty[rows.b[j]] = pending[j]
     return True
 
-# declare_module emits members immediately after their owner. Parent edges
-# are scope data, and the enum itself does not receive a declaration type.
-def signature_rows(a: &Ast, g: &Syms, m: int, it: int, stop: int) -> Col:
+# Owners keep their nominal identity in info. Members instead point to
+# their private owner. Enum owners participate in lookup but have no
+# signature slot, and parent edges belong to the already resolved scope.
+def signature_targets(a: &Ast, g: &Syms, m: int, it: int, stop: int, aliases: bool, local: &mut Syms, slots: &mut Col) -> Col:
     let rows = new_col()
     while it != stop:
         let k = a.kind[it]
         let owner = k == int(Nk.Class) or k == int(Nk.Enum)
-        if a.pa[it] >= 0 and (owner or k == int(Nk.Fn) or (k == int(Nk.Let) and a.pb[it] >= 0)):
+        let include = owner or k == int(Nk.Fn) or (k == int(Nk.Let) and a.pb[it] >= 0)
+        if aliases:
+            include = k == int(Nk.TypeAlias)
+        if a.pa[it] >= 0 and include:
             let r = g.find_in_module(a, a.pa[it], m)
             if r >= 0:
+                let ci = local.copy_row(g, r)
+                local.ty[ci] = -1
                 if k != int(Nk.Enum):
                     rows.push(r)
+                    slots.push(ci)
                 if owner:
                     let j = r + 1
                     while j < g.n and g.info[j] == r:
                         let sk = g.kind[j]
                         if sk == int(Sk.Method) or sk == int(Sk.Field) or sk == int(Sk.Variant):
                             rows.push(j)
+                            let member = local.copy_row(g, j)
+                            local.info[member] = ci
+                            local.ty[member] = -1
+                            slots.push(member)
                         elif sk != int(Sk.Parent):
                             break
                         j += 1
         it = a.next[it]
     return rows
+
+def signature_rows(a: &Ast, g: &Syms, m: int, it: int, stop: int) -> Col:
+    let local = new_syms()
+    let slots = new_col()
+    return signature_targets(a, g, m, it, stop, False, &mut local, &mut slots)
+
+# The only publication point for a range. A local type id must never be
+# observable in the program symbol table, even during a cache miss.
+def publish_signatures(t: &mut Tys, g: &mut Syms, rows: &Col, types: &Tys, local: &Syms, slots: &Col) -> void:
+    let ids = merge_types(t, types, 1)
+    for j in 0..rows.n:
+        let r = rows.b[j]
+        let value = local.ty[slots.b[j]]
+        if not type_arity(g.kind[r]) and value >= 0:
+            value = ids[value]
+        g.ty[r] = value
+
+def module_aliases(t: &mut Tys, g: &mut Syms, visible: &mut Syms, a: &Ast, m: int, it: int, stop: int) -> void:
+    while it != stop and a.kind[it] != int(Nk.TypeAlias):
+        it = a.next[it]
+    if it == stop:
+        return
+    let local = new_syms()
+    let slots = new_col()
+    let rows = signature_targets(a, g, m, it, stop, True, &mut local, &mut slots)
+    let types = type_pool(True)
+    let rd = signature_reader(&mut types, t, visible, a, m, it, stop, True)
+    declare_alias_range(&mut types, &mut local, &mut rd, a, m, it, stop)
+    publish_signatures(t, g, &rows, &types, &local, &slots)
+    for j in 0..rows.n:
+        let r = rows.b[j]
+        bind_alias(visible, a, g.tok[r], m, g.ty[r])
 
 def signature_key(keys: &Txt, u: int, part: int, g: &Syms, rows: &Col) -> Txt:
     let h = new_hash()
@@ -291,6 +334,30 @@ def signature_key(keys: &Txt, u: int, part: int, g: &Syms, rows: &Col) -> Txt:
         h.add(g.size[r])
         h.add_words(&g.pool, g.off[r], g.off[r] + g.size[r])
     return h.hex()
+
+# Reordering imports can give an unchanged rewritten token a different
+# provider while the old provider is still resolvable. Bind the selected
+# names and their closed alias graph, in first-use order, to the key.
+# At this point the table contains only the imported graph and id zero.
+def signature_input_key(key: &Txt, names: &TypeNames, loc: &Syms, t: &Tys) -> Txt:
+    let out = copy_txt(key)
+    put_offset(&mut out, loc.n)
+    for i in 0..loc.n:
+        out.put_byte(loc.kind[i])
+        put_offset(&mut out, loc.size[i])
+        for j in loc.off[i]..loc.off[i] + loc.size[i]:
+            out.put_byte(loc.pool[j])
+        if loc.kind[i] == int(Sk.Alias):
+            put_offset(&mut out, loc.ty[i] + 1)
+        elif not type_symbol(&mut out, names, loc.info[i]):
+            return new_txt()
+    if t.n > 1:
+        let ids = new_buf(int, t.n)
+        for i in 1..t.n:
+            ids[i] = 1
+        if not write_type_graph(&mut out, names, t, &mut ids):
+            return new_txt()
+    return cache_digest(&out)
 
 class PendingTypes:
     # Sparse buffers have no object at an unused index. Guard every read.
@@ -314,16 +381,17 @@ def body_path(path: &Txt) -> Txt:
     out.b[out.n - 1] = 'b'
     return out
 
-# The scratch prefix contains only builtins, foreign declarations and
-# aliases. No range sees the type numbers allocated by a previous range.
+# Keep the compatibility prelude as a binding index. Alias definitions
+# advance in source order, including across fragments of one file. Only
+# after that pass may signatures use aliases declared later in the tree.
 def module_signatures(t: &mut Tys, g: &mut Syms, a: &Ast, m: int, names: &TypeNames, dir: &Txt, keys: &Txt, files: &buf<Txt>, unit: &buf<int>, first: &Col, stop: &Col, valid: bool) -> PendingTypes:
     let pending = PendingTypes(keyed=new_buf(bool, first.n), fresh=new_buf(bool, first.n), typed=new_buf(bool, first.n), paths=new_buf(Txt, first.n), keys=new_buf(Txt, first.n), records=new_buf(Txt, first.n), bodies=new_buf(Txt, first.n))
     if not valid:
         declare_module_types(t, g, a, m)
         return pending
-    let rd = Reader(sc=scope_of(a, g, m))
-    declare_aliases(t, g, &mut rd, a, m)
-    let batch = range_types(t)
+    let index = scope_of(a, g, m)
+    for i in 0..first.n:
+        module_aliases(t, g, &mut index.loc, a, m, first.b[i], stop.b[i])
     let parts = new_buf(int, len(*files))
     let hits = 0
     let fresh = 0
@@ -331,29 +399,35 @@ def module_signatures(t: &mut Tys, g: &mut Syms, a: &Ast, m: int, names: &TypeNa
         let start = first.b[i]
         let end = stop.b[i]
         let u = unit[start]
-        let rows = signature_rows(a, g, m, start, end)
+        let local = new_syms()
+        let slots = new_col()
+        let rows = signature_targets(a, g, m, start, end, False, &mut local, &mut slots)
+        if local.n == 0:
+            continue
+        let types = type_pool(True)
+        let rd = signature_reader(&mut types, t, &index.loc, a, m, start, end, False)
+        let base = types.n
+        let args = types.args_n
         let restored = False
         if rows.n > 0 and u >= 0 and u < len(parts) and u * 33 + 32 <= keys.n:
-            pending.keyed[i] = True
-            pending.keys[i] = signature_key(keys, u, parts[u], g, &rows)
+            let key = signature_key(keys, u, parts[u], g, &rows)
+            pending.keys[i] = signature_input_key(&key, names, &rd.sc.loc, &types)
+            pending.keyed[i] = pending.keys[i].n > 0
             pending.paths[i] = cache_path(dir, &files[u], &f".{parts[u]}.cfti")
             parts[u] += 1
-            restored = restore_signatures(&read_record(&pending.paths[i]), names, &mut batch.local, g, &rows, &pending.keys[i])
+            if pending.keyed[i]:
+                restored = restore_signatures(&read_record(&pending.paths[i]), names, &mut types, &mut local, &slots, &pending.keys[i])
         if restored:
             hits += 1
         else:
-            batch.discard(t)
-            declare_signatures(&mut batch.local, g, &mut rd, a, m, start, end)
+            reset_type_suffix(&mut types, base, args, 0, 0, 0)
+            declare_signatures(&mut types, &mut local, &mut rd, a, m, start, end)
             if rows.n > 0:
                 fresh += 1
             if pending.keyed[i]:
-                pending.records[i] = signature_record(names, &batch.local, batch.base, g, &rows, &pending.keys[i])
+                pending.records[i] = signature_record(names, &types, base, &local, &slots, &pending.keys[i])
                 pending.fresh[i] = pending.records[i].n > 0
-        batch.merge(t)
-        for j in 0..rows.n:
-            let r = rows.b[j]
-            if not type_arity(g.kind[r]) and g.ty[r] >= 0:
-                g.ty[r] = batch.ids[g.ty[r]]
+        publish_signatures(t, g, &rows, &types, &local, &slots)
     if t_on:
         say(f"signatures: {fresh} checked, {hits} restored\n")
     return pending

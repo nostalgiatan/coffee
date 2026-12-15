@@ -1,0 +1,172 @@
+from drive import *
+from files import *
+from cstr import *
+from flat import *
+from incr_parse import *
+from module_types import *
+
+# Both providers use the same names. Their two local import names Aa and
+# BB also collide in the symbol hash. Only one is used by each signature.
+def private_readers() -> int:
+    let lib = "class Item:\n    value: int\ntype Payload: (def(take Item) -> bool, &mut [buf<Item>; 7])\n"
+    let left = parse(lib + "interface View:\n    def read(self) -> int\nclass Fault of Error:\n")
+    let right = parse(clone lib)
+    let src = "from left import Payload as Aa, Item as Local, View, Fault\nfrom right import Payload as BB\n"
+    src += "type T: [i16; 99]\ndef first<T: View>(take p: Aa, x: T, y: Local) -> T raises Fault:\n    let ignored: BB = p\n    return x\n"
+    src += "def second(p: BB, x: T) -> T: return x\n"
+    let a = parse(src)
+    if a.err_count + left.err_count + right.err_count != 0:
+        return 1
+    let g = new_globals()
+    let t = new_tys()
+    let l = declare_module(&mut g, &left, "left")
+    let r = declare_module(&mut g, &right, "right")
+    declare_types(&mut t, &mut g, &left, l)
+    declare_types(&mut t, &mut g, &right, r)
+    let m = declare_module(&mut g, &a, "app")
+    declare_module_types(&mut t, &mut g, &a, m)
+    let visible = scope_of(&a, &g, m)
+    let first = a.next[a.next[a.next[a.child[a.root]]]]
+    let second = a.next[first]
+    let one = new_tys()
+    let two = new_tys()
+    let rd = signature_reader(&mut one, &t, &visible.loc, &a, m, first, second, False)
+    let other = signature_reader(&mut two, &t, &visible.loc, &a, m, second, -1, False)
+    # T shadows the alias here. The body mentioning BB is out of scope.
+    if rd.sc.loc.n != 4 or other.sc.loc.n != 2 or one.n != 8 or two.n != 10:
+        say(f"private inputs: {rd.sc.loc.n}/{other.sc.loc.n} names, {one.n}/{two.n} types\n")
+        return 2
+    let s = rd.fn_sig(&mut one, &a, first, -1)
+    let p = one.arg(s, 0)
+    let cb = one.arg(p, 0)
+    let ref = one.arg(p, 1)
+    let arr = one.a[ref]
+    let item = one.arg(cb, 0)
+    if not one.marked(s, 0) or not one.marked(cb, 0) or one.a[item] != l + 1 or one.arg(s, 2) != item:
+        return 3
+    if one.b[ref] != 1 or one.b[arr] != 7 or one.a[one.a[arr]] != item:
+        return 4
+    let param = one.c[s]
+    if one.kind[param] != int(Ty.Param) or one.arg(s, 1) != param or one.b[param] != l + 5 or one.effect[s] != l + 7:
+        return 5
+    if rd.sc.loc.n != 4 or g.ty[l + 3] == p:
+        return 6
+    # Leave a live parameter and corrupt one private alias. Neither can
+    # change what another reader sees, even before the first one is gone.
+    rd.bind_params(&mut one, &a, first)
+    one.a[item] = -1
+    let next = other.fn_sig(&mut two, &a, second, -1)
+    if two.a[two.arg(two.arg(two.arg(next, 0), 0), 0)] != r + 1:
+        return 7
+    if two.kind[two.c[next]] != int(Ty.Array) or two.b[two.c[next]] != 99 or t.a[t.arg(t.arg(g.ty[l + 3], 0), 0)] != l + 1:
+        return 8
+    return 0
+
+# Compare the entire ordered compatibility projection against the normal
+# declaration pass. A forward alias stays unresolved, but a signature may
+# use a later alias. Repeat the first source on both sides of another one.
+def ordered_projection() -> int:
+    let src = "type Early: Later\ndef before(x: Later) -> Later: return x\nclass Box<T>:\n    value: T\n    def read(self) -> T: return self.value\n"
+    src += "type Item: Box<i32>\ntype Chain: (Item, &Item)\ninterface View:\n    def read(self) -> int\nclass Fault of Error:\n"
+    src += "type Later: [Chain; 11]\nenum Result:\n    Done\n    More(Later, Item)\nlet count: i16 = 1\n"
+    src += "def send<T: View>(take x: T, y: Later, z: Result) -> T raises Fault: return x\n"
+    let a = parse(src)
+    if a.err_count != 0:
+        return 11
+    let g = new_globals()
+    let want = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let w = declare_module(&mut want, &a, "app")
+    let t = new_tys()
+    let ref = new_tys()
+    declare_c(&mut t, &mut g)
+    declare_types(&mut ref, &mut want, &a, w)
+    let first = new_col()
+    let stop = new_col()
+    let unit = new_buf(int, a.count)
+    let it = a.child[a.root]
+    let count = 0
+    while it >= 0:
+        if count == 0 or count == 3 or count == 5 or count == 7:
+            if count > 0:
+                stop.push(it)
+            first.push(it)
+        unit[it] = first.n % 2
+        count += 1
+        it = a.next[it]
+    stop.push(-1)
+    let names = module_type_names(&new_flat(), &a, &g, m)
+    let files = new_buf(Txt, 0)
+    let pending = module_signatures(&mut t, &mut g, &a, m, &names, &new_txt(), &new_txt(), &files, &unit, &first, &stop, True)
+    if first.n != 4 or g.ty[m + 1] != 0 or t.c[g.ty[m + 2]] <= 0 or g.n != want.n:
+        return 12
+    for i in 0..g.n:
+        if g.ty[i] != want.ty[i] or g.info[i] != want.info[i]:
+            say(f"row {i}: {g.ty[i]} vs {want.ty[i]}\n")
+            return 13
+    if t.n != ref.n or t.args_n != ref.args_n:
+        return 14
+    for i in 0..t.n:
+        let empty = t.kind[i] == int(Ty.Named) and t.c[i] == 0
+        if t.kind[i] != ref.kind[i] or t.a[i] != ref.a[i] or (not empty and t.b[i] != ref.b[i]) or t.c[i] != ref.c[i] or t.effect[i] != ref.effect[i]:
+            return 15
+    for i in 0..t.args_n:
+        if t.args[i] != ref.args[i]:
+            return 16
+    return 0
+
+def signature_provider(path: &Txt) -> Txt:
+    if path.is("./left.cf") or path.is("./right.cf"):
+        return txt_of("class Thing:\n    n: int\ntype Alias: Thing\n")
+    let missing = new_txt()
+    missing.n = -1
+    return missing
+
+# Reusing a private spelling after a change of import order can leave
+# both the old unit key and the old nominal symbol resolvable. Only the
+# current alias target discriminates between these two signature inputs.
+def binding_key(flip: bool, pad: bool) -> Txt:
+    let fl = new_flat()
+    fl.source_reader = signature_provider
+    fl.parts = new_buf(ModuleSource, 8)
+    let src = txt_of("import left as a\nimport right as b\n")
+    if flip:
+        src = txt_of("import right as a\nimport left as b\n")
+    src.put("type Choice: a.Alias\ndef use(p: Choice) -> int: return p.n\n")
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let suites = new_suite_cache()
+    let a = parse_suites(&fl, tk, &mut suites, &new_txt(), False)
+    if fl.errs + a.err_count != 0 or fl.nunit != 3:
+        return new_txt()
+    let g = new_globals()
+    let t = new_tys()
+    if pad:
+        g.add_text("padding", int(Sk.Builtin), -1, -1)
+        t.array_of(t.float_ty(4), 12)
+    let m = declare_module(&mut g, &a, "app")
+    let names = module_type_names(&fl, &a, &g, m)
+    let index = scope_of(&a, &g, m)
+    let f = a.child[a.root]
+    while f >= 0 and a.kind[f] != int(Nk.Fn):
+        module_aliases(&mut t, &mut g, &mut index.loc, &a, m, f, a.next[f])
+        f = a.next[f]
+    if f < 0:
+        return new_txt()
+    let types = new_tys()
+    let rd = signature_reader(&mut types, &t, &index.loc, &a, m, f, -1, False)
+    if types.n != 2 or types.kind[1] != int(Ty.Named):
+        return new_txt()
+    return signature_input_key(&cache_digest(&txt_of("same unit")), &names, &rd.sc.loc, &types)
+
+def main() -> int:
+    let a = private_readers()
+    let b = ordered_projection()
+    let key = binding_key(False, False)
+    if key.n != 32 or not key.same(&binding_key(False, True)):
+        return 21
+    let other = binding_key(True, False)
+    if other.n != 32 or key.same(&other):
+        return 22
+    say(f"signature readers {a}, ordered projection {b}, binding keys OK\n")
+    return a + b

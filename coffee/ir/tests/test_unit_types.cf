@@ -1,0 +1,127 @@
+from drive import *
+from cflib import *
+
+# Symbol operands, lengths and modes must survive even if every type moves.
+def check_unit_graph() -> int:
+    let src = new_tys()
+    let g = new_syms()
+    let cls = g.add_text("Box", int(Sk.Class), 0, 0)
+    let field = g.add_text("item", int(Sk.Field), cls, 0)
+    let bound = g.add_text("Job", int(Sk.Interface), 0, 0)
+    let err = g.add_text("Problem", int(Sk.Class), 0, 0)
+    g.ty[cls] = 1
+    let raw = src.buf_of(-1)
+    for i in 1..100:
+        src.array_of(raw, i)
+    let p = src.intern(int(Ty.Param), 0, bound + 1, 0, 0)
+    g.ty[field] = p
+    src.push_arg(p)
+    let box = src.intern(int(Ty.Named), cls, 0, 1, src.args_n - 1)
+    let ref = src.ref_to(src.slice_of(src.array_of(box, 5)), True)
+    src.push_arg(ref)
+    src.push_arg(raw)
+    let pair = src.intern(int(Ty.Tuple), 0, 2, 0, src.args_n - 2)
+    src.push_arg(-1 - box)
+    src.push_arg(pair)
+    let sig = src.intern(int(Ty.Fn), err + 1, 2, pair, src.args_n - 2)
+    let view = new_unit_types(&g, src.n)
+    view.include(&src, sig)
+    view.layouts(&src, &mut g)
+    let ids = &view.local.unit_ids
+    let f = ids[sig]
+    let r = ids[ref]
+    if view.local.n != 9 or ids[2] != 0 or g.ty[cls] != 1 or view.local.projected(g.ty[field]) != ids[p]:
+        return 1
+    if view.local.a[ids[p]] != 0 or view.local.b[ids[p]] != bound + 1 or view.local.a[ids[box]] != cls or view.local.arg(ids[box], 0) != ids[p]:
+        return 2
+    if view.local.effect[f] != err + 1 or not view.local.marked(f, 0) or view.local.marked(f, 1) or view.local.arg(f, 0) != ids[box] or view.local.c[f] != ids[pair]:
+        return 3
+    if view.local.arg(f, 1) != ids[pair] or view.local.arg(ids[pair], 0) != r or view.local.b[r] != 1 or view.local.a[ids[raw]] != -1:
+        return 4
+    let array = view.local.a[view.local.a[r]]
+    if view.local.b[array] != 5 or view.local.a[array] != ids[box]:
+        return 5
+    # Keep both views live. The second unit interns an unrelated array
+    # first, so its field ID cannot be reused by the first unit.
+    let other = new_unit_types(&g, src.n)
+    other.include(&src, 2)
+    other.include(&src, box)
+    other.layouts(&src, &mut g)
+    let second = other.local.projected(g.ty[field])
+    if g.ty[field] != p or second <= 0 or second == ids[p]:
+        return 6
+    if other.local.kind[second] != int(Ty.Param) or view.local.projected(g.ty[field]) != ids[p]:
+        return 7
+    return 0
+
+# The same unit with and without unrelated types in the program prefix.
+# The foreign body queues a bounded generic. The entry also needs a
+# generic class method and the enum payload's recursive cleanup.
+def unit_artifact(noise: int, opt: int, ir: &mut Txt, obj: &mut Txt) -> int:
+    let src = "interface Job:\n    def run(self, n: int) -> int\nclass Box<F>:\n    run: F\nclass Cell<T>:\n    item: T\n    def get(self) -> &T: return &self.item\n"
+    src += "enum Msg:\n    Text(str)\n    None\ndef submit<T: Job>(b: &T) -> int: return b.run(41)\ndef inc(n: int) -> int: return n + 1\n"
+    src += "def foreign() -> int:\n    b = Box(run=inc)\n    return submit(&b)\n"
+    src += "def main() -> int:\n    let m = Msg.Text(\"hi\")\n    let b = clone m\n    let cell: Cell<str> = Cell(item=\"ok\")\n    return foreign() + len(cell.get()) - 44\n"
+    let t = new_tys()
+    let g = new_globals()
+    for i in 0..noise:
+        t.array_of(t.float_ty(4), i + 3)
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok:
+        return 10
+    let units = new_buf(int, p.a.count)
+    let ext = new_buf(int, 2)
+    let it = p.a.child[p.a.root]
+    while it >= 0:
+        if p.a.next[it] < 0:
+            units[it] = 1
+        elif p.a.next[p.a.next[it]] < 0:
+            ext[0] = it
+        it = p.a.next[it]
+    let ix = index_lower_units(&p.a, &units, 2)
+    let before = copy_type_column(&g.ty, g.n)
+    let n = t.n
+    let args = t.args_n
+    # A duplicate inline row is rejected after the first body's projection.
+    ext[1] = ext[0]
+    let failed = lower_indexed_unit(&mut t, &mut g, &mut p.ty, &p.a, &p.addr, opt, 1, "_one", &ix, &ext, 0, 2)
+    if failed.bad == 0:
+        return 11
+    for i in 0..g.n:
+        if g.ty[i] != before[i]:
+            return 12
+    let lw = lower_indexed_unit(&mut t, &mut g, &mut p.ty, &p.a, &p.addr, opt, 1, "_one", &ix, &ext, 0, 1)
+    if lw.bad != 0 or lw.ext_slot[0] != 1 or lw.iq_n < 2 or lw.glue_n == 0 or lw.glue_done != lw.glue_n:
+        return 13
+    if t.n != n or t.args_n != args or len(t.unit_ids) != 0:
+        return 14
+    for i in 0..g.n:
+        if g.ty[i] != before[i]:
+            return 15
+    ir.put_all(&write_runtime_lib(&lw, opt))
+    lw.generate()
+    obj.put_all(&lw.object())
+    if ir.n == 0 or obj.n == 0 or lw.ver_err + lw.mc_err != 0:
+        return 16
+    return 0
+
+def main() -> int:
+    set_verify(True)
+    let rc = check_unit_graph()
+    if rc != 0:
+        return rc
+    for opt in 0..2:
+        let ir = new_txt()
+        let obj = new_txt()
+        let shifted = new_txt()
+        let native = new_txt()
+        rc = unit_artifact(0, opt, &mut ir, &mut obj)
+        if rc != 0:
+            return rc
+        rc = unit_artifact(128, opt, &mut shifted, &mut native)
+        if rc != 0:
+            return rc
+        if not ir.same(&shifted) or not obj.same(&native):
+            return 17
+        say(f"opt={opt} shifted prefix identical IR={ir.n} object={obj.n}\n")
+    return 0

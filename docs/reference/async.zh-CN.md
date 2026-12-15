@@ -6,7 +6,7 @@
 [调度器](../../library/std/src/tasks.cf)依次运行就绪任务。
 每一步都应尽快结束。阻塞调用会让同一调度器上的其他任务一起等待。
 
-macOS 的[等待接口](../../library/std/src/platform/macos/net_host.cf)通过 libSystem 的 `poll` 支持任务调度。[定时器测试](../../library/std/tests/test_reactor_timer.cf)无需打开套接字。`std.net` 的 TCP 接口目前仍支持 Linux 和 Windows。
+macOS 的[等待接口](../../library/std/src/platform/macos/net_host.cf)通过 libSystem 的 `poll` 支持任务调度。[定时器测试](../../library/std/tests/test_reactor_timer.cf)无需打开套接字。[TCP 等待](../../library/std/tests/test_tcp_loopback.cf)在 macOS、Linux 和 Windows 上使用同一套 `std.net` 接口。
 
 ## 挂起时保留库资源
 
@@ -100,8 +100,10 @@ async def sum_even(mut task: Task) -> int:
 - 任务帧可以保存已初始化的 `let` 局部变量，支持 `int`、`bool` 和拥有所有权的 `str`。计算结果要标明类型，例如 `let n: int = task.value`。整数、布尔、字符串和插值字符串字面量可以省略类型。字符串通过所有权转移进出任务帧，无需复制内容。任务完成或取消时释放任务帧。
 - [独立缓冲区](../../library/std/tests/test_async_buffer_lifetime.cf)可以跨 `await`。使用 `new_buf(T, n)` 或此前声明、直接返回 `buf<T>` 的无异常工厂。也支持直接返回多维定长数组或 `buf<[Ticket; 2]>` 的[工厂函数](../../library/std/tests/test_async_factory_frames.cf)，各维长度须为字面量，显式标注须与返回类型一致。`let xs: [int] = [4, 7]` 这样的新字面量由 `[int; 2]` 存储。也可显式写 `let xs: [int; 2] = [4, 7]`，长度必须是整数字面量，仍检查长度与元素类型。每个跨挂起声明有一个私有所有者。首槽内嵌在任务帧中，取消时先逆序释放额外槽位，再释放首槽。支持已证明的拥有型别名，拒绝借用切片和重绑定。
 - [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。先声明字段类型和类，再声明任务。[没有析构钩子的类](../../library/std/tests/test_async_plain_frame.cf)也会按类型清理字段。字段可含字符串、布尔值、整数、浮点数、已声明的合格类、缓冲区和定长数组。支持[混合嵌套](../../library/std/tests/test_async_container_shapes.cf)，例如 `buf<buf<Ticket>>` 和 `[buf<Ticket>; 2]`。数组长度使用整数字面量，别名须提前声明。
-- 可直接构造、调用显式标注返回类型且不抛错的非泛型工厂，或用[每个分支构造同一类的值匹配](../../library/std/tests/test_async_match_value.cf)初始化所有者。值匹配内部不能挂起。两次直接等待之间或[含挂起点的分支和循环](../../library/std/tests/test_async_owner_resume.cf)中，可以用同类构造器或未被遮蔽的直接工厂替换所有者。右侧可先读取旧值，赋值时析构旧值。跳过赋值的路径保留原值。缓冲区和 `with` 绑定不能重绑定。暂不支持继承、泛型类、引用、裸地址和借用字段跨挂起点。挂起时所有者移入任务帧，恢复时清空槽位，取消时按逆序各析构一次。
-- [`with acquire() as g:`](../../library/std/tests/test_async_with.cf) 可让上述资源跨挂起点存活到块退出，即使之后不再读取它。每次进入块只获取一次。正常离开、提前返回、跳出循环或取消时各释放一次，嵌套资源从内向外释放。块内可在同一执行段借用资源，不能移走、重新绑定或提前删除。
+- 可直接构造、调用显式标注返回类型且不抛错的非泛型工厂，或用[每个分支构造同一类的值匹配](../../library/std/tests/test_async_match_value.cf)初始化所有者。值匹配内部不能挂起。两次直接等待之间或[含挂起点的分支和循环](../../library/std/tests/test_async_owner_resume.cf)中，可以用同类构造器或未被遮蔽的直接工厂替换所有者。右侧可先读取旧值，赋值时析构旧值。跳过赋值的路径保留原值。缓冲区和 `with` 绑定不能重绑定。暂不支持继承、裸地址和借用字段跨挂起点。挂起时所有者移入任务帧，恢复时清空槽位，取消时按逆序各析构一次。
+- [泛型所有者](../../library/std/tests/test_async_generic_owner.cf)支持 `Box<Guard>`、`Pair<Box<Box<Guard>>, str>` 等具体实例。构造器从局部变量取值且无法提前推断类型时请写出完整类型。泛型类可定义 `__drop__(self)`，按具体类型特化，先调用钩子，再释放字段。
+- [只读借用](../../library/std/tests/test_async_reborrow.cf)可直接指向已保存的类所有者，例如 `let view = &box` 或 `let view: &Box<Guard> = &box`。帧只保存一次所有者，恢复后再建立引用。借用覆盖等待表达式的求值过程，存活期间禁止移动、替换或修改所有者。可变借用、字段借用和间接引用仍须留在同一执行段。
+- [`with acquire() as g:`](../../library/std/tests/test_async_with.cf) 可让上述资源跨挂起点存活到块退出，即使之后不再读取它。每次进入块只获取一次。正常离开、提前返回、跳出循环或取消时各释放一次，嵌套资源从内向外释放。块内可按上述规则跨等待只读借用资源，不能移走、重新绑定或提前删除。
 - [`try` 主体](../../coffee/parser/tests/test_async_try.cf)可挂起。恢复后抛出的错误仍交给原处理器。取消会[释放已保存的资源](../../library/std/tests/test_async_group_resources.cf)，不会执行错误处理器。
 - `except` 处理器的首次 `await` 必须是直接语句。挂起前把所需错误字段保存到可跨挂起点的局部变量，恢复后不能再使用原错误绑定。处理器内的新错误交给外层处理。
 - 表达式、集合循环和嵌套函数内暂不支持挂起。

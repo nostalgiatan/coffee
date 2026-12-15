@@ -53,7 +53,7 @@ try {
     if ($LASTEXITCODE) { throw 'Reactor test compilation failed' }
     .\reactor-test.exe
     if ($LASTEXITCODE) { throw "Reactor checks failed with $LASTEXITCODE" }
-    foreach ($test in 'tasks', 'task_subtrees', 'task_frame', 'async_flow', 'async_range', 'async_match', 'async_owner', 'reactor_timer', 'async_match_value', 'async_container_shapes', 'async_owner_resume', 'async_plain_frame', 'time_bounds', 'http_client', 'websocket') {
+    foreach ($test in 'tasks', 'task_subtrees', 'task_frame', 'async_flow', 'async_range', 'async_match', 'async_owner', 'reactor_timer', 'async_match_value', 'async_container_shapes', 'async_owner_resume', 'async_plain_frame', 'async_generic_owner', 'async_reborrow', 'async_borrow_generic', 'tcp_loopback', 'time_bounds', 'http_client', 'websocket') {
         $source = Join-Path (Split-Path $net) "test_$test.cf"
         .\coffee2.exe $source -I library -j 1 --verify --no-cc -o "$test-test.exe"
         if ($LASTEXITCODE) { throw "$test compilation failed" }

@@ -32,9 +32,13 @@ printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units
 
 增量编译按声明段生成 [`.cfti`](../../coffee/driver/src/module_types.cf)。类型图按操作数顺序局部编号，保留位宽、数组长度、参数所有权、接口约束和错误类型。[具名类型](../../coffee/driver/src/module_type_names.cf)根据定义路径、声明种类和原名重绑定，内置类和 CFC 类使用独立命名空间。读取成功后才更新本次符号表。
 
-[`.cftb`](../../coffee/driver/src/module_bodies.cf)记录完整函数段的类型图和相对节点写入。编译器检查编译输入、传递接口和节点形状。投影缺体、方法、需要改写语法树的代码及按序初始化仍走相应检查。两份记录仅在前端通过后发布，均不能证明借用来源。仅在可信本地缓存中使用，并发构建使用不同目录。无源码链接无需携带这两种文件。本次构建仍连接语法树、建立声明环境并为 IR 分配最终类型编号。
+[声明读取器](../../coffee/types/src/declare.cf)按需导入当前声明引用的名字和别名依赖，每段持有自己的符号行与类型表。缓存键包含别名的实际来源，同名提供方切换会失效。
 
-[记录测试](../../coffee/driver/tools/check-type-records.sh)验证删除对象、编号偏移和单条损坏后的恢复。[语义测试](../../coffee/driver/tools/check-semantic-artifacts.sh)对照程序结果和完整 JSON 诊断。
+[`.cftb`](../../coffee/driver/src/module_bodies.cf)记录类型图、相对节点写入、隐式引用改写和成员调用方式。完整函数与方法可在[局部语法树](../../coffee/parser/src/ast_window.cf)上检查，按构建复用一份源码快照以保留诊断坐标。恢复前验证改写序列和类型编号，再按创建顺序重建附加节点。全局初始化仍按序检查。两份记录均在前端成功后发布，不能证明借用来源。
+
+[IR 单元](../../coffee/ir/src/unit_types.cf)只为实际使用的类型、字段布局和特化实例编号，不临时改写共享符号表的字段类型。导入绑定、所有权检查、缺失函数体及最终组装仍依赖联合语法树和公共声明索引。仅在可信本地缓存中使用，并发写入使用不同目录。无源码链接只需库和清单。
+
+[局部重放测试](../../coffee/driver/tools/check-local-semantics.sh)强制重建全部对象，并验证跨文件的泛型析构修改。[记录测试](../../coffee/driver/tools/check-type-records.sh)验证删除对象、编号偏移和单条损坏后的恢复。[语义测试](../../coffee/driver/tools/check-semantic-artifacts.sh)对照程序结果和完整 JSON 诊断。
 
 ## 用两次修改检验整个架构
 
