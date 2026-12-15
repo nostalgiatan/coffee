@@ -1,0 +1,57 @@
+from drive import *
+
+def check_expr(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"expected {want}, got {got}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let call = "def use(a: str, n: int, take z: str) -> int:\n    return len(a) + n + len(z)\n"
+    let moves = "def eat(take a: str) -> int:\n    return len(a)\n"
+    let start = moves + call + "def f(b: bool) -> int:\n    let s = \"abc\"\n    return "
+    # A subject, a guard and a nested result must all leave earlier loans intact.
+    let bad = check_expr(start + "use(s, match b: (True -> eat(take s), _ -> 2), \"z\")\n", 303)
+    bad += check_expr(start + "use(s, match b: (_ if eat(take s) > 1 -> 1, _ -> 2), \"z\")\n", 303)
+    bad += check_expr(start + "use(s, match b: (_ if b -> match b: (_ -> 1), _ -> 2), take s)\n", 303)
+    bad += check_expr(start + "use(s, match b: (_ -> eat(clone s)), clone s)\n", -1)
+    bad += check_expr(start + "use(\"x\", match s: (_ if b -> 1, _ -> 2), take s)\n", -1)
+    bad += check_expr(start + "int(s[match b: (_ -> eat(take s))])\n", 300)
+    bad += check_expr(start + "len(s + match b: (_ -> take s))\n", 303)
+    bad += check_expr(start + "match s: (_ if match b: (_ -> eat(take s) > 0) -> 1, _ -> 0)\n", 303)
+    let buf = "def at(take b: buf<int>) -> int:\n    return 0\ndef f() -> int:\n    let b = new_buf(int, 2)\n"
+    bad += check_expr(buf + "    return b[match True: (_ -> at(take b))]\n", 300)
+    let table = "class Table:\n    items: buf<int>\n    def grow(mut self) -> int:\n        self.items = buf_resize(self.items, 8)\n        return 0\ndef f() -> int:\n    let t = Table(items=new_buf(int, 2))\n"
+    bad += check_expr(table + "    return t.items[t.grow()]\n", 303)
+    bad += check_expr(table + "    let i = t.grow()\n    return t.items[i]\n", -1)
+    let flag = "def f(b: bool) -> int:\n    let s = \"a\"\n    let test = b and match b: (True -> eat("
+    bad += check_expr(moves + flag + "take s) > 0, _ -> True)\n    return len(s)\n", 300)
+    bad += check_expr(moves + flag + "s) > 0, _ -> True)\n    return len(s)\n", 302)
+    bad += check_expr(moves + flag + "clone s) > 0, _ -> True)\n    return len(s)\n", -1)
+    let rescue = "def fail() -> int raises Error:\n    raise Error(7)\ndef f(b: bool) -> int:\n    let s = \"s\"\n    try:\n        return 3 + match b: (True -> "
+    let end = ", _ -> fail()?)\n    except Error as err:\n        return len(s)\n"
+    bad += check_expr(moves + rescue + "eat(take s)" + end, -1)
+    bad += check_expr(moves + rescue + "eat(take s) + fail()?" + end, 300)
+    let relay = "def relay(s: &str) -> &str:\n    return s\n"
+    let retry = ": (_ if eat(take s) > 0 -> 1, \"abc\" -> 2, _ -> 3)\n"
+    bad += check_expr(start + "match s as str" + retry, 303)
+    bad += check_expr(relay + start + "match relay(&s)" + retry, 303)
+    bad += check_expr(relay + start + "match relay(&s): (_ if b -> eat(take s), _ -> 0)\n", -1)
+    bad += check_expr(start + "use(s as str, match b: (_ -> 1), take s)\n", 303)
+    let ref = "def f(b: bool) -> &int:\n    let n = 1\n    return match b:\n        _ -> &n\n"
+    bad += check_expr(ref, 110)
+    bad += check_expr("class G:\n    id: int\ndef f():\n    let r = &match True: (_ -> G(id=2))\n", 400)
+    let edit = "def edit(mut s: str) -> int:\n    s = \"new\"\n    return 0\ndef two(a: &str, n: int) -> int:\n    return len(a) + n\n"
+    bad += check_expr(edit + start + "two(&s, match b: (_ -> edit(s)))\n", 401)
+    # Reusing a reference activates an older loan. Restore exactly the set
+    # held by the caller, even when both levels use the same origin.
+    let old = relay + moves + "def f() -> int:\n    let s = \"old\"\n"
+    # Put r in the next word of the loan set.
+    for i in 0..61:
+        old += "    len(&s)\n"
+    old += "    let r = &s\n    return "
+    let selected = "match relay(r): (_ -> eat(take s))"
+    bad += check_expr(old + selected + "\n", -1)
+    bad += check_expr(edit + old + "two(r, " + selected + ")\n", 303)
+    return bad

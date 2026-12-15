@@ -1,0 +1,153 @@
+from drive import *
+from files import *
+from cstr import *
+from flat import *
+from incr_parse import *
+from module_type_names import *
+
+def type_fixture(path: &Txt) -> Txt:
+    if path.is("./left.cf"):
+        return txt_of("class Box:\n    x: int\ninterface View:\n    def read(self) -> int\nenum Mode:\n    Ready\nclass Fault of Error:\nclass __cfm1_User:\n")
+    if path.is("./right.cf"):
+        return txt_of("class Box:\n    y: int\n")
+    let missing = new_txt()
+    missing.n = -1
+    return missing
+
+# The signature supplies actual global rows, including the one-based
+# interface bound and raises effect used by the type checker.
+def type_roundtrip(flip: bool, diagnostics: bool, saved: &mut buf<Txt>) -> int:
+    let fl = new_flat()
+    fl.parts = new_buf(ModuleSource, 16)
+    fl.source_reader = type_fixture
+    let src = txt_of("import left as l\nimport right as r\n")
+    if flip:
+        src = txt_of("import right as r\nimport left as l\n# __cfm___\n")
+    src.put("class __cfm1_Box:\ndef probe<T: l.View>(x: T, one: l.Box, two: r.Box, mode: l.Mode) -> int raises l.Fault: return 0\n")
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    if diagnostics:
+        set_diag_files(src, type_fixture)
+    let suites = new_suite_cache()
+    let a = parse_suites(&fl, tk, &mut suites, &new_txt(), False)
+    if diagnostics:
+        fl.parts = new_buf(ModuleSource, 0)
+    if fl.errs != 0 or a.err_count != 0 or fl.nunit != 3:
+        return 1
+    let g = new_globals()
+    let t = new_tys()
+    if flip:
+        g.add_text("padding", int(Sk.Builtin), -1, -1)
+    declare_user_cfc(&mut t, &mut g, "class Box:\n    handle: int\n", "user.cfc")
+    let m = declare_module(&mut g, &a, "app")
+    let sc = check(&mut a, &mut g, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    if sc.diags.errors() != 0 or ty.diags.n != 0:
+        return 2
+    let rows = new_buf(int, 8)
+    let sig = -1
+    for i in 0..g.n:
+        if g.kind[i] == int(Sk.Fn) and g.mod[i] == m:
+            sig = g.ty[i]
+        if g.kind[i] == int(Sk.Class):
+            if g.mod[i] == -1:
+                rows[5] = i
+            elif g.mod[i] == cfc_class_module():
+                rows[6] = i
+            elif g.mod[i] == m and tok_is(&a, g.tok[i], "__cfm1_Box"):
+                rows[7] = i
+    if sig <= 0 or t.count_of(sig) != 4:
+        return 3
+    rows[0] = t.a[t.arg(sig, 1)]
+    rows[1] = t.a[t.arg(sig, 2)]
+    rows[2] = t.a[t.arg(sig, 3)]
+    rows[3] = t.b[t.arg(sig, 0)] - 1
+    rows[4] = t.effect[sig] - 1
+    let names = module_type_names(&fl, &a, &g, m)
+    set_diag_source(False)
+    if diagnostics:
+        # Neither a fragment nor its edit map remains. Never guess a prefix.
+        let unknown = module_type_names(&fl, &a, &g, m)
+        let untouched = txt_of("keep")
+        if unknown.encode(rows[0], &mut untouched) or not untouched.is("keep"):
+            return 13
+    let out = txt_of("before")
+    if names.encode(m, &mut out):
+        return 4
+    for i in 0..len(rows):
+        let row = rows[i]
+        let start = out.n
+        if not names.encode(row, &mut out) or out.n <= start:
+            say(f"missing key {i} (row {row})\n")
+            return 5
+        let size = out.n - start
+        if flip:
+            if names.resolve(&saved[i], 0, saved[i].n) != row:
+                return 6
+        else:
+            saved[i] = slice(&out, start, out.n)
+        out.put_byte('!')
+        if names.resolve(&out, start, size) != row or names.resolve(&out, start, size + 1) != -1 or names.resolve(&out, start, size - 1) != -1:
+            return 7
+    if saved[0].same(&saved[1]) or saved[0].same(&saved[6]) or find_in(&saved[0], 0, saved[0].n, "__cfm") >= 0 or find_in(&saved[7], 0, saved[7].n, "__cfm1_Box") < 0:
+        return 8
+    if names.resolve(&out, -1, 1) != -1 or names.resolve(&out, 1, 9223372036854775807) != -1 or names.resolve(&out, 0, 0) != -1 or names.resolve(&out, out.n, 1) != -1:
+        return 9
+    return 0
+
+# Open imports keep their literal spelling, even for a name that looks
+# exactly like a private name. Formerly private keys must still resolve.
+def type_open(saved: &buf<Txt>) -> int:
+    let fl = new_flat()
+    fl.source_reader = type_fixture
+    fl.parts = new_buf(ModuleSource, 8)
+    fl.flatten(&txt_of("from left import *\n"), &txt_of("."), &txt_of("./entry.cf"))
+    let suites = new_suite_cache()
+    let a = parse_suites(&fl, new_tokens(), &mut suites, &new_txt(), False)
+    if fl.errs + a.err_count != 0:
+        return 14
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let names = module_type_names(&fl, &a, &g, m)
+    let box = names.resolve(&saved[0], 0, saved[0].n)
+    if box < 0 or not tok_is(&a, g.tok[box], "Box") or names.resolve(&saved[1], 0, saved[1].n) != -1:
+        return 15
+    let key = new_txt()
+    if not names.encode(g.n - 1, &mut key) or find_in(&key, 0, key.n, "__cfm1_User") < 0:
+        return 16
+    return 0
+
+def type_rejections() -> int:
+    let fl = new_flat()
+    fl.flatten(&txt_of("class Item:\n"), &txt_of("."), &txt_of("entry.cf"))
+    let a = fl.parse_resolved(new_tokens())
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let row = m + 1
+    let first = module_type_names(&fl, &a, &g, m)
+    let key = new_txt()
+    if not first.encode(row, &mut key):
+        return 10
+    let again = g.add_tok(&a, g.tok[row], int(Sk.Class), 0, m)
+    let dup = module_type_names(&fl, &a, &g, m)
+    let out = txt_of("unchanged")
+    if dup.encode(row, &mut out) or dup.encode(again, &mut out) or dup.encode(-1, &mut out) or dup.encode(g.n, &mut out) or dup.encode(m, &mut out) or not out.is("unchanged"):
+        return 11
+    if dup.resolve(&key, 0, key.n) != -1:
+        return 12
+    return 0
+
+def main() -> int:
+    let saved = new_buf(Txt, 8)
+    let rc = type_roundtrip(False, True, &mut saved)
+    if rc == 0:
+        rc = type_roundtrip(True, True, &mut saved)
+    if rc == 0:
+        rc = type_roundtrip(True, False, &mut saved)
+    if rc == 0:
+        rc = type_open(&saved)
+    if rc == 0:
+        rc = type_rejections()
+    say(f"module type names: {rc}\n")
+    return rc

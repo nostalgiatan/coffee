@@ -56,7 +56,7 @@ jobs:
       - name: Check module isolation, diagnostics, loan propagation and development layouts
         run: |
           node coffee/driver/tests/test_import_json.mjs "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP"
-          for check in diagnostic-json module-repair type-islands loan-cycles loan-callgraph dev-link elf-overflow host-growth; do
+          for check in diagnostic-json module-repair semantic-artifacts type-records type-islands loan-cycles loan-callgraph dev-link elf-overflow host-growth; do
             bash "coffee/driver/tools/check-$check.sh" "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/$check"
           done
       - name: Reuse and relink the stage-zero compiler
@@ -219,7 +219,7 @@ jobs:
           "$TMPDIR/net-test"
           "$TMPDIR/coffee2" library/std/tests/test_reactor.cf -I library -j 1 --verify --static -o "$TMPDIR/reactor-test"
           "$TMPDIR/reactor-test"
-          for test in tasks task_groups task_subtrees task_frame async_flow async_range async_match async_owner async_owner_fields async_handler async_reassign async_owner_choice file_size file_modified file_metadata create_dir_all copy_file time_bounds http_client websocket; do
+          for test in tasks task_groups task_subtrees task_frame async_flow async_range async_match async_owner async_owner_fields async_handler async_reassign async_owner_choice reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame file_size file_modified file_metadata create_dir_all copy_file time_bounds http_client websocket; do
             "$TMPDIR/coffee2" "library/std/tests/test_$test.cf" -I library -j 1 --verify --static -o "$TMPDIR/$test-test"
             timeout 30 "$TMPDIR/$test-test"
           done
@@ -332,7 +332,7 @@ jobs:
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
           done
-          for test in kind modes size modified metadata mkdirs copy remove create rename; do
+          for test in kind modes size modified metadata mkdirs copy remove create rename reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame; do
             app="objects/$test-${{ matrix.cpu }}-macos"
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
@@ -377,6 +377,10 @@ jobs:
           foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './octets.exe', './signed.exe', './unsigned.exe', './release.exe', './three.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
+          }
+          foreach ($test in "reactor_timer", "async_match_value", "async_container_shapes", "async_owner_resume", "async_plain_frame") {
+            & "./$test.exe"
+            if ($LASTEXITCODE) { throw "$test failed with $LASTEXITCODE" }
           }
           & ./path-kind.exe
           if ($LASTEXITCODE) { throw "ARM64 path type check failed ($LASTEXITCODE)" }

@@ -38,36 +38,79 @@ def coroutine_index(a: &mut Ast, i: int) -> int:
 
 # Peel only complete [T; N] layers with literal extents. The remaining
 # token still has to pass the scalar or previously checked class lookup.
-def coroutine_fixed_leaf(a: &Ast, q: int, end: int) -> int:
-    while end >= q + 5 and a.toks.kind[q] == int(Tk.LBracket):
-        if a.toks.kind[end - 3] != int(Tk.Semi) or a.toks.kind[end - 2] != int(Tk.Int) or a.toks.kind[end - 1] != int(Tk.RBracket):
-            return -1
-        q += 1
-        end -= 3
-    if end == q + 1:
-        return q
+def coroutine_fixed_extent(a: &Ast, q: int, end: int) -> int:
+    if end < q + 5 or a.toks.kind[end - 1] != int(Tk.RBracket):
+        return -1
+    if a.toks.kind[end - 3] == int(Tk.Semi) and a.toks.kind[end - 2] == int(Tk.Int):
+        return end - 2
     return -1
 
-# Accept a fixed array or a typed buffer with zero or more fixed dimensions.
-# The caller still checks the leaf type against the eligible element types.
-def coroutine_container_element(a: &Ast, ty: int) -> int:
-    if ty >= 0:
-        let q = a.tok[ty]
-        let end = a.end[ty]
-        if a.toks.kind[q] == int(Tk.LBracket):
-            return coroutine_fixed_leaf(a, q, end)
-        if end >= q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[end - 1] == int(Tk.Gt):
-            return coroutine_fixed_leaf(a, q + 2, end - 1)
-    return -1
+# Read an owning type from the outside in. Each step returns a '<' for a
+# buffer, a literal extent for an array, or the final element name. Keep
+# the original TypeRef intact for ordinary type checking and drop glue.
+class CoroutineShape:
+    q: int
+    end: int
+    half: bool
+
+    def step(mut self, a: &Ast, known: &SegmentNames) -> int:
+        while self.q + 1 == self.end and not self.half:
+            let name = self.q
+            let state = known.states[known.slot(a, name)]
+            if state >= 0:
+                self.q += 1
+                return name
+            # Expand a checked alias only when its actual shape is needed.
+            let target = (-state) >> 2
+            self.q = a.tok[target]
+            self.end = a.end[target]
+        if self.q >= self.end:
+            return -1
+        if not self.half and a.toks.kind[self.q] == int(Tk.LBracket):
+            let extent = coroutine_fixed_extent(a, self.q, self.end)
+            if extent < 0:
+                return -1
+            self.q += 1
+            self.end -= 3
+            return extent
+        if self.q + 2 >= self.end or not a.is_word(self.q, "buf") or a.toks.kind[self.q + 1] != int(Tk.Lt):
+            return -1
+        # A single >> must close two consecutive buffers, never an array.
+        if self.half:
+            self.half = False
+        else:
+            self.end -= 1
+            self.half = a.toks.kind[self.end] == int(Tk.Shr)
+            if not self.half and a.toks.kind[self.end] != int(Tk.Gt):
+                return -1
+        self.q += 2
+        return self.q - 1
+
+    # Storage checks can stop at an alias and reuse its cached proof.
+    def leaf(mut self, a: &Ast, known: &SegmentNames) -> int:
+        while self.q + 1 < self.end or self.half:
+            if self.step(a, known) < 0:
+                return -1
+        if self.q + 1 == self.end:
+            return self.q
+        return -1
+
+def coroutine_shape(a: &Ast, ty: int) -> CoroutineShape:
+    return CoroutineShape(q=a.tok[ty], end=a.end[ty], half=False)
+
+def coroutine_named_shape(q: int) -> CoroutineShape:
+    return CoroutineShape(q=q, end=q + 1, half=False)
 
 # Only a fresh literal may supply backing for a simple [T] view.
-def coroutine_literal_element(a: &Ast, ty: int) -> int:
+def coroutine_literal_element(a: &Ast, known: &SegmentNames, ty: int) -> int:
     let q = a.tok[ty]
-    if a.toks.kind[q] != int(Tk.LBracket):
-        return -1
-    if a.end[ty] == q + 3 and a.toks.kind[q + 2] == int(Tk.RBracket):
+    if a.end[ty] == q + 3 and a.toks.kind[q] == int(Tk.LBracket) and a.toks.kind[q + 2] == int(Tk.RBracket):
         return q + 1
-    return coroutine_fixed_leaf(a, q, a.end[ty])
+    let shape = coroutine_shape(a, ty)
+    let outer = shape.step(a, known)
+    if outer < 0 or a.toks.kind[outer] != int(Tk.Int):
+        return -1
+    return shape.leaf(a, known)
 
 # new_buf(T, length) is the only allocator recognized by spelling.
 def coroutine_allocation_element(a: &Ast, call: int) -> int:
@@ -86,10 +129,12 @@ def coroutine_storage(a: &Ast, n: int) -> int:
         return 0
     let ty = a.pb[n]
     if ty >= 0:
+        # An identifier may itself be an array alias. Check all layers
+        # against the initializer in owner before making a private box.
+        if a.kind[a.pc[n]] == int(Nk.Array):
+            return 4
         if a.end[ty] != a.tok[ty] + 1:
-            if a.kind[a.pc[n]] == int(Nk.Call) and coroutine_container_element(a, ty) >= 0:
-                return 4
-            if a.kind[a.pc[n]] == int(Nk.Array) and coroutine_literal_element(a, ty) >= 0:
+            if a.kind[a.pc[n]] == int(Nk.Call):
                 return 4
             return 0
         let k = a.toks.kind[a.tok[ty]]
@@ -111,7 +156,7 @@ def coroutine_storage(a: &Ast, n: int) -> int:
             return 3
     # Only a candidate. Prove the exact owner type before erasing it.
     let init = a.pc[n]
-    if a.kind[init] == int(Nk.StructLit) or a.kind[init] == int(Nk.Call):
+    if a.kind[init] == int(Nk.StructLit) or a.kind[init] == int(Nk.Call) or a.kind[init] == int(Nk.Match):
         return 4
     return 0
 
@@ -194,14 +239,15 @@ def coroutine_same(a: &Ast, x: int, y: int) -> bool:
             return False
     return True
 
-def coroutine_same_type(a: &Ast, x: int, y: int) -> bool:
-    let size = a.end[x] - a.tok[x]
-    if size != a.end[y] - a.tok[y]:
-        return False
-    for i in 0..size:
-        if not coroutine_same(a, a.tok[x] + i, a.tok[y] + i):
+# Compare every layer after resolving proven aliases. Whitespace between
+# two closing angles does not change the shape.
+def coroutine_same_type(a: &Ast, known: &SegmentNames, take left: CoroutineShape, take right: CoroutineShape) -> bool:
+    while left.q < left.end and right.q < right.end:
+        let x = left.step(a, known)
+        let y = right.step(a, known)
+        if x < 0 or y < 0 or not coroutine_same(a, x, y):
             return False
-    return True
+    return left.q == left.end and right.q == right.end and not left.half and not right.half
 
 # Resolve each replacement independently. The ordinary assignment checks
 # arguments with the old owner live, then drops it before the next spill.
@@ -259,8 +305,8 @@ class SegmentNames:
 def segment_names(size: int) -> SegmentNames:
     return SegmentNames(names=new_buf(int, size), states=new_buf(int, size), count=0)
 
-# Zero also covers names absent from the table. A plain class is safe as
-# a field. An owner has a drop hook on itself or in its owned fields.
+# Both positive states are owning class handles. Owner also has a hook
+# on itself or in its fields. Zero includes names absent from the table.
 enum CoroutineClass:
     Unsupported
     Plain
@@ -301,28 +347,63 @@ def frame_result(a: &Ast, call: int, name: int) -> int:
             return a.frame_symbols[f.result].token
     return -1
 
-# Typed buffers and fixed arrays inherit the cleanup
-# requirements of their elements. A slice field has no owned backing.
+# Reader.named_ty resolves these before user declarations. Never use
+# such a declaration as proof that a numeric result is a class handle.
+def coroutine_number_name(a: &Ast, q: int) -> bool:
+    if a.is_word(q, "i8") or a.is_word(q, "i16") or a.is_word(q, "i32") or a.is_word(q, "i64"):
+        return True
+    if a.is_word(q, "u8") or a.is_word(q, "u16") or a.is_word(q, "u32") or a.is_word(q, "u64"):
+        return True
+    return a.is_word(q, "f32") or a.is_word(q, "f64")
+
+# A sized numeric leaf occupies the entire remaining range. Only int
+# permits a sign. Keep the spelling intact for layout and type checks.
+def coroutine_sized_field(a: &Ast, q: int, end: int) -> bool:
+    let integer = a.toks.kind[q] == int(Tk.KwInt)
+    if not integer and a.toks.kind[q] != int(Tk.KwFloat):
+        return False
+    if end == q + 5 and integer and (a.toks.kind[q + 4] == int(Tk.Plus) or a.toks.kind[q + 4] == int(Tk.Minus)):
+        end -= 1
+    if end != q + 4 or a.toks.kind[q + 1] != int(Tk.LParen) or a.toks.kind[q + 2] != int(Tk.Int) or a.toks.kind[q + 3] != int(Tk.RParen):
+        return False
+    let start = a.toks.start[q + 2]
+    if a.toks.end[q + 2] != start + 1:
+        return False
+    let width = a.byte_at(start)
+    return width == '4' or width == '8' or (integer and (width == '1' or width == '2'))
+
+# Typed buffers and fixed arrays inherit the cleanup requirements of
+# their elements. A slice field has no owned backing.
 def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
     if ty < 0:
         return int(CoroutineClass.Unsupported)
-    let q = a.tok[ty]
-    if a.end[ty] != q + 1:
-        q = coroutine_container_element(a, ty)
-    if q < 0:
-        return int(CoroutineClass.Unsupported)
-    return coroutine_element_storage(a, known, q)
+    let shape = coroutine_shape(a, ty)
+    while shape.q < shape.end:
+        let q = shape.q
+        if not shape.half:
+            if shape.end == q + 1:
+                if a.toks.kind[q] == int(Tk.KwFloat) or coroutine_number_name(a, q):
+                    return int(CoroutineClass.Plain)
+                return coroutine_element_storage(a, known, q)
+            if coroutine_sized_field(a, q, shape.end):
+                return int(CoroutineClass.Plain)
+        if shape.step(a, known) < 0:
+            break
+    return int(CoroutineClass.Unsupported)
 
 def coroutine_element_storage(a: &Ast, known: &SegmentNames, q: int) -> int:
     let k = a.toks.kind[q]
     if k == int(Tk.KwInt) or k == int(Tk.KwBool) or k == int(Tk.KwStr) or a.is_word(q, "u8"):
         return int(CoroutineClass.Plain)
     if k == int(Tk.Ident):
-        return known.states[known.slot(a, q)]
+        let state = known.states[known.slot(a, q)]
+        if state < 0:
+            return (-state) & 3
+        return state
     return int(CoroutineClass.Unsupported)
 
 def coroutine_class_storage(a: &Ast, known: &SegmentNames, c: int) -> int:
-    if a.pb[c] >= 0 or a.pc[c] == 1 or a.pd[c] == 1 or a.is_word(a.pa[c], "object") or a.is_word(a.pa[c], "buf"):
+    if a.pb[c] >= 0 or a.pc[c] == 1 or a.pd[c] == 1 or a.is_word(a.pa[c], "object") or a.is_word(a.pa[c], "buf") or coroutine_number_name(a, a.pa[c]):
         return int(CoroutineClass.Unsupported)
     let storage = int(CoroutineClass.Plain)
     let m = a.child[c]
@@ -341,8 +422,21 @@ def coroutine_class_storage(a: &Ast, known: &SegmentNames, c: int) -> int:
         m = a.next[m]
     return storage
 
-# Prove each class once in declaration order. A field can only refer to
-# an earlier proven class. This rules out cycles without recursive walks.
+# A negative entry holds the target TypeRef and two low bits for its
+# CoroutineClass. Each declaration checks only its own layers, even in
+# long alias chains. Comparison still has access to every original extent.
+def coroutine_alias_storage(a: &Ast, known: &SegmentNames, alias: int) -> int:
+    let name = a.pa[alias]
+    if a.is_word(name, "object") or a.is_word(name, "buf") or coroutine_number_name(a, name):
+        return int(CoroutineClass.Unsupported)
+    let target = a.pb[alias]
+    let storage = coroutine_field_storage(a, known, target)
+    if storage == int(CoroutineClass.Unsupported):
+        return storage
+    return -((target << 2) | storage)
+
+# Prove classes and aliases in declaration order. Only earlier proofs
+# are visible, which rules out cycles without recursive walks.
 def coroutine_owner_classes(a: &Ast) -> SegmentNames:
     let known = segment_names(16)
     if a.root < 0:
@@ -355,11 +449,19 @@ def coroutine_owner_classes(a: &Ast) -> SegmentNames:
             known.bind(a, sym.token, sym.storage)
     let c = a.child[a.root]
     while c >= 0:
-        if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0:
-            let storage = coroutine_class_storage(a, &known, c)
+        if (a.kind[c] == int(Nk.Class) or a.kind[c] == int(Nk.TypeAlias)) and a.pa[c] >= 0:
+            let name = a.pa[c]
+            let storage = int(CoroutineClass.Unsupported)
+            # Never retarget a proven alias, including on malformed input
+            # with duplicate declarations. Only earlier names can be used.
+            if known.names[known.slot(a, name)] == 0:
+                if a.kind[c] == int(Nk.Class):
+                    storage = coroutine_class_storage(a, &known, c)
+                else:
+                    storage = coroutine_alias_storage(a, &known, c)
             if known.count * 2 >= len(known.names):
                 known = known.grown(a)
-            known.bind(a, a.pa[c], storage)
+            known.bind(a, name, storage)
         c = a.next[c]
     return known
 
@@ -397,25 +499,57 @@ def coroutine_with(a: &Ast, n: int) -> bool:
 
 # The selector and the resumable body have separate scopes. Reject names
 # that could bind in a pattern before resolution, including nested payloads.
-def coroutine_binding(a: &Ast, p: int) -> int:
+def coroutine_binding(a: &Ast, p: int, owner: int, source: int, hidden: &mut SegmentNames) -> int:
+    if p < 0:
+        return -1
     let k = a.kind[p]
     if k == int(Nk.Name) and not a.is_word(a.tok[p], "_"):
-        return a.tok[p]
+        let q = a.tok[p]
+        if owner < 0 or coroutine_same(a, q, owner) or (source >= 0 and coroutine_same(a, q, source)):
+            return q
+        if len(hidden.names) > 0:
+            hidden.bind(a, q, 1)
     if k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
-        let left = coroutine_binding(a, a.pa[p])
+        let left = coroutine_binding(a, a.pa[p], owner, source, hidden)
         if left >= 0:
             return left
-        return coroutine_binding(a, a.pb[p])
+        return coroutine_binding(a, a.pb[p], owner, source, hidden)
     if k == int(Nk.Call) or k == int(Nk.Tuple) or k == int(Nk.StructLit):
         let c = a.child[p]
         while c >= 0:
             let value = c
             if k == int(Nk.StructLit):
                 value = a.pa[c]
-            let name = coroutine_binding(a, value)
+            let name = coroutine_binding(a, value, owner, source, hidden)
             if name >= 0:
                 return name
             c = a.next[c]
+    return -1
+
+# Every branch must construct the same nominal class. Never infer an
+# erased frame type from the first arm alone or from a borrowed place.
+def coroutine_match_class(a: &Ast, n: int) -> int:
+    if n < 0:
+        return -1
+    if a.kind[n] == int(Nk.Match) and a.pd[n] == 1:
+        let cls = -1
+        let arm = a.child[n]
+        while arm >= 0:
+            let name = coroutine_match_class(a, a.arm_value(arm))
+            if name < 0 or (cls >= 0 and not coroutine_same(a, name, cls)):
+                return -1
+            cls = name
+            arm = a.next[arm]
+        return cls
+    if a.kind[n] == int(Nk.StructLit) or a.kind[n] == int(Nk.Call):
+        let target = a.pa[n]
+        if target >= 0 and a.kind[target] == int(Nk.Name):
+            let name = a.tok[target]
+            if a.kind[n] == int(Nk.StructLit):
+                return name
+            let decl = coroutine_call_decl(a, n, name)
+            if decl >= 0 and a.kind[decl] == int(Nk.Class):
+                return name
     return -1
 
 # Match lowering borrows these temporary values. Give them a local in
@@ -424,7 +558,7 @@ def coroutine_temporary(a: &Ast, expr: int) -> bool:
     let k = a.kind[expr]
     if k == int(Nk.Unary):
         return a.pc[expr] == int(Tk.KwTake) or a.pc[expr] == int(Tk.KwClone)
-    return k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr)
+    return k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or k == int(Nk.Match)
 
 # Suspension ids are one-based in source order. Each branch and loop
 # contains a contiguous interval of them. On re-entry, skip completed
@@ -514,10 +648,21 @@ class Coroutine:
         let cls = -1
         let elem = -1
         let result = -1
+        if len(self.owners.names) == 0:
+            self.owners = coroutine_owner_classes(a)
         if a.kind[init] == int(Nk.Array):
             # Only a fresh literal can supply backing for a slice
             # annotation. A factory must return the full owning type.
-            elem = coroutine_literal_element(a, ty)
+            elem = coroutine_literal_element(a, &self.owners, ty)
+            if elem < 0:
+                return False
+        elif a.kind[init] == int(Nk.Match):
+            cls = coroutine_match_class(a, init)
+            if cls < 0 or coroutine_same(a, cls, self.frame):
+                return False
+            if ty >= 0 and not coroutine_same_type(a, &self.owners, coroutine_shape(a, ty), coroutine_named_shape(cls)):
+                return False
+            source = cls
         else:
             let target = a.pa[init]
             if a.kind[target] != int(Nk.Name):
@@ -539,72 +684,82 @@ class Coroutine:
                             return False
                     elif a.kind[f] == int(Nk.Fn):
                         result = a.pb[f]
-                        cls = a.tok[result]
-                        # A bare name must identify an owner class. Only a
-                        # proven container can take the private field path.
-                        if a.end[result] == cls + 1:
-                            if a.toks.kind[cls] != int(Tk.Ident) or a.is_word(cls, "buf"):
-                                return False
-                        else:
-                            elem = coroutine_container_element(a, result)
+                        let shape = coroutine_shape(a, result)
+                        cls = shape.step(a, &self.owners)
+                        if cls < 0:
+                            return False
+                        if shape.q < shape.end:
+                            elem = shape.leaf(a, &self.owners)
                             if elem < 0:
                                 return False
             if ty >= 0:
+                let annotation = coroutine_shape(a, ty)
                 if result >= 0:
-                    if not coroutine_same_type(a, ty, result):
+                    if not coroutine_same_type(a, &self.owners, annotation, coroutine_shape(a, result)):
                         return False
                 elif elem >= 0:
-                    # new_buf accepts a single name here. A matching leaf
-                    # cannot justify adding array dimensions to the buffer.
-                    if a.end[ty] != a.tok[ty] + 4 or not coroutine_same(a, a.tok[ty] + 2, elem):
+                    # The allocator contributes exactly one outer buffer.
+                    let outer = annotation.step(a, &self.owners)
+                    if outer < 0 or a.toks.kind[outer] != int(Tk.Lt):
                         return False
-                elif not coroutine_same(a, a.tok[ty], cls):
+                    if not coroutine_same_type(a, &self.owners, annotation, coroutine_named_shape(elem)):
+                        return False
+                elif not coroutine_same_type(a, &self.owners, annotation, coroutine_named_shape(cls)):
                     return False
-        if len(self.owners.names) == 0:
-            self.owners = coroutine_owner_classes(a)
         if elem >= 0:
             if coroutine_element_storage(a, &self.owners, elem) == int(CoroutineClass.Unsupported):
                 return False
-        elif self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
-            return False
+        else:
+            # Only a proven nominal class may use the one-handle ABI.
+            # Negative entries are aliases, possibly to a scalar or pair.
+            # Ordinary class drop glue frees fields even without a hook.
+            let storage = self.owners.states[self.owners.slot(a, cls)]
+            if storage != int(CoroutineClass.Owner) and storage != int(CoroutineClass.Plain):
+                return False
         let name = a.pa[decl]
-        # Only non-suspending if trees can share the enclosing direct waits.
-        let stmt = a.next[decl]
-        let writes = new_buf(u8, 0)
-        let last_wait = -1
-        let last_write = -1
         let can_replace = elem < 0 and a.pd[decl] != 2 and not coroutine_same(a, source, name)
         let hidden = segment_names(0)
+        let writes = new_buf(u8, 0)
+        let last_wait = -1
         if can_replace:
             hidden = segment_names(16)
             hidden.bind(a, self.frame, 1)
             hidden.bind(a, name, 1)
+            # Straight-line writes and ordinary choices still need direct
+            # waits on both sides. A resumable control has its own boundary.
+            let next = a.next[decl]
+            while next >= 0:
+                if a.kind[next] == int(Nk.Await):
+                    last_wait = next
+                next = a.next[next]
+        let stmt = a.next[decl]
+        let restored = False
         for i in self.offset..self.offset + len(self.uses):
             let direct = i == stmt
             if direct:
                 stmt = a.next[i]
-                if a.kind[i] == int(Nk.Await):
-                    last_wait = i
-                elif can_replace and last_wait >= 0 and a.kind[i] == int(Nk.If) and not self.pauses(a, i):
-                    if len(writes) == 0:
-                        writes = new_buf(u8, len(self.uses))
-                    async_owner_choice(a, i, self.offset, &mut writes)
+                let k = a.kind[i]
+                if k == int(Nk.Await):
+                    restored = True
+                elif can_replace and (k == int(Nk.If) or k == int(Nk.While) or k == int(Nk.For) or k == int(Nk.Try) or k == int(Nk.Block)):
+                    if self.pauses(a, i) or (k == int(Nk.If) and restored and i < last_wait):
+                        if len(writes) == 0:
+                            writes = new_buf(u8, len(self.uses))
+                        async_owner_choice(a, i, self.offset, self.first, &self.waits, &mut writes)
             let binding = -1
             if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn) or a.kind[i] == int(Nk.Enum)):
                 binding = a.pa[i]
             elif (elem >= 0 or can_replace) and a.kind[i] == int(Nk.Arm):
-                # A pattern may bind multiple names, including a factory
-                # or the owner. Check all of them before erasing the type.
-                for q in a.tok[i]..a.end[a.pa[i]]:
-                    if a.toks.kind[q] == int(Tk.Ident):
-                        if coroutine_same(a, q, name):
-                            return False
-                        if source >= 0 and i < decl and coroutine_same(a, q, source):
-                            return False
-                        if can_replace:
-                            if hidden.count * 2 >= len(hidden.names):
-                                hidden = hidden.grown(a)
-                            hidden.bind(a, q, 1)
+                # Constructor and field names in a pattern bind nothing.
+                let earlier = -1
+                if i < decl:
+                    earlier = source
+                if can_replace:
+                    let bound = hidden.count + a.end[a.pa[i]] - a.tok[i]
+                    while bound * 2 >= len(hidden.names):
+                        hidden = hidden.grown(a)
+                if coroutine_binding(a, a.pa[i], name, earlier, &mut hidden) >= 0:
+                    return False
             elif a.kind[i] == int(Nk.Param) or a.kind[i] == int(Nk.Try):
                 binding = a.tok[i]
                 if a.kind[i] == int(Nk.Try):
@@ -623,16 +778,14 @@ class Coroutine:
                 return False
             if binding >= 0 and coroutine_same(a, name, binding):
                 let in_arm = len(writes) > 0 and writes[i - self.offset] != 0
-                if can_replace and (direct or in_arm) and last_wait >= 0 and a.kind[i] == int(Nk.Assign) and coroutine_replacement(a, cls, i, &hidden):
-                    last_write = i
+                let between = direct and restored and i < last_wait
+                if can_replace and (between or in_arm) and a.kind[i] == int(Nk.Assign) and coroutine_replacement(a, cls, i, &hidden):
                     continue
                 # Sibling with scopes can reuse an alias. An enclosing
                 # owner still rejects shadowing anywhere inside its body.
                 if a.pd[decl] == 2 and a.kind[i] == int(Nk.Let) and a.pd[i] == 2 and (i < decl or i >= a.pd[block]):
                     continue
                 return False
-        if last_write > last_wait:
-            return False
         if elem >= 0:
             self.box_buffer(a, decl, block, elem, result)
             return True
@@ -829,8 +982,9 @@ class Coroutine:
         # Validate before detaching any body so diagnostics still see the
         # original pattern scopes if the match cannot be lowered.
         let arm = a.child[n]
+        let hidden = segment_names(0)
         while arm >= 0:
-            let name = coroutine_binding(a, a.pa[arm])
+            let name = coroutine_binding(a, a.pa[arm], -1, -1, &mut hidden)
             if name >= 0:
                 a.record(name, int(Ec.AsyncLocal))
                 return coroutine_append(a, block, tail, n)

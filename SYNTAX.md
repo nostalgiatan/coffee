@@ -783,22 +783,30 @@ match e:
     _ -> return 0
 ```
 
-In a synchronous function, `match` can supply the whole right side of a local
-declaration or plain assignment. It evaluates the subject once. Each arm produces
-one expression of the result type, and the patterns must cover every input.
-A guard alone cannot establish coverage.
+A value `match` evaluates its subject once and runs only the selected arm.
+Every arm produces one expression of the same result type. The patterns
+must cover every input. A guard alone cannot establish coverage.
+
+Use indented arms for a whole initializer, assignment, return or arm value.
+Inside a larger expression, put the arms in parentheses after the colon.
+A trailing comma is allowed. Both forms work inside an async function.
+Keep `await` in a separate statement.
 
 ```coffee
-def describe(ok: bool) -> str:
-    let label = match ok:
-        True -> "ready"
-        False -> "pending"
-    return label
+def score(ready: bool, count: int) -> int:
+    return match ready:
+        True -> 10 + match count: (0 -> 0, _ -> 2)
+        False -> 0
+
+def best(ready: bool) -> int:
+    return score(ready, match ready: (True -> 1, _ -> 0))
 ```
 
-The result must be a concrete, non-void value. Borrowed views, `object` and
-direct moves out of fields or indexed places are rejected. Use `clone` for
-a copyable field. This form cannot appear in an argument or after `return`.
+The result must be concrete and cannot be `void`, a borrowed view or
+`object`. Bind an owning result to a local before borrowing it. Direct
+moves out of fields or indexed places are rejected. Use `clone` for a
+copyable field. The compiler keeps earlier arguments alive while
+evaluating a [nested match](coffee/ir/tests/test_match_expr_lifetime_run.cf).
 
 When a standalone `match` is the
 **last statement of a non-void function or method**, a bare expression in an arm supplies the
@@ -834,17 +842,14 @@ Write `await` as a statement. It can appear in nested conditionals,
 A `try` body may suspend and resume under the same handler. The first `await` in an `except` handler must be a direct statement. Save needed fields before suspending. The error binding ends at that wait.
 Register the function with `Scheduler.spawn`. A direct call executes one
 segment. The task frame can save initialized `int`, `bool` and owned `str`
-locals. A class with `__drop__` on itself, a nested field or a typed
-buffer element can also survive suspension. [Nested fixed arrays](library/std/tests/test_async_nested_frames.cf)
-can appear inside one outer buffer, such as `buf<[Ticket; 2]>`. Declare the field types before
-the enclosing class and the class before the task. The compiler
-infers the type from a constructor or a previously declared, non-throwing
-factory with an explicit class result. Between two direct waits in that suite,
-`g = acquire(g.id + 1)` can replace a class owner using a different unshadowed
-direct factory returning the same class. Direct assignments in complete
-`if/elif/else` arms without waits are also supported. The old value drops
-on assignment. Keep other owners and borrows
-within a segment. See [waits and cancellation](docs/reference/async.md).
+locals. An ordinary class can survive a wait with or without
+a custom destructor. Declare field types before the class and the class
+before the task. [Nested buffers and fixed arrays](library/std/tests/test_async_container_shapes.cf)
+can be mixed, including `buf<buf<Ticket>>` and `[buf<Ticket>; 2]`.
+Use a direct constructor, a proven factory or a value `match` that
+constructs the same class in every arm. [Resumable branches and loops](library/std/tests/test_async_owner_resume.cf)
+can replace a class owner. Assignment drops the old value. A skipped
+assignment keeps it. Keep borrows within a segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>
 

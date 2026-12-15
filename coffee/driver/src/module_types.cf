@@ -1,0 +1,359 @@
+# Local, sealed declaration records. A type operand is a backward edge in
+# this file. A nominal operand names a declaration, never a Syms row.
+from module_type_names import *
+from module_binding import *
+from module_parse import *
+from cache_bytes import *
+from exe import *
+from drive import *
+
+def type_list(k: int) -> bool:
+    return k == int(Ty.Fn) or k == int(Ty.Tuple) or k == int(Ty.Named)
+
+def type_element(k: int) -> bool:
+    return k == int(Ty.Buf) or k == int(Ty.Ref) or k == int(Ty.Array) or k == int(Ty.Slice)
+
+def type_arity(k: int) -> bool:
+    return k == int(Sk.Class) or k == int(Sk.Interface)
+
+def type_symbol(out: &mut Txt, names: &TypeNames, row: int) -> bool:
+    let at = out.n
+    put_offset(out, 0)
+    if row < 0:
+        return True
+    if not names.encode(row, out):
+        return False
+    wr32(out, at, out.n - at - 4)
+    return True
+
+# Keep intermediate types in declaration order. In particular, a generic
+# application may first intern the unapplied class. Include only the part
+# of the initial alias and builtin environment reached from this range.
+def type_graph(t: &Tys, base: int, g: &Syms, rows: &Col) -> buf<int>:
+    let ids = new_buf(int, t.n)
+    for i in base..t.n:
+        ids[i] = 1
+    for i in 0..rows.n:
+        let r = rows.b[i]
+        if not type_arity(g.kind[r]) and g.ty[r] > 0:
+            ids[g.ty[r]] = 1
+    close_type_graph(t, &mut ids)
+    return ids
+
+def close_type_graph(t: &Tys, ids: &mut buf<int>) -> void:
+    let x = t.n
+    while x > 1:
+        x -= 1
+        if ids[x] == 0:
+            continue
+        let k = t.kind[x]
+        if type_list(k):
+            for j in 0..t.count_of(x):
+                ids[t.arg(x, j)] = 1
+            if k == int(Ty.Fn):
+                ids[t.c[x]] = 1
+        elif type_element(k) and t.a[x] >= 0:
+            ids[t.a[x]] = 1
+    ids[0] = 0
+
+def write_type_graph(out: &mut Txt, names: &TypeNames, t: &Tys, ids: &mut buf<int>) -> bool:
+    let start = out.n
+    put_offset(out, 0)
+    let count = 0
+    for x in 1..t.n:
+        if ids[x] == 0:
+            continue
+        count += 1
+        ids[x] = count
+        let k = t.kind[x]
+        let arg = t.a[x]
+        out.put_byte(k)
+        if k == int(Ty.Int) or k == int(Ty.Float):
+            out.put_byte(arg)
+            out.put_byte(t.b[x])
+        elif type_element(k):
+            let elem = 0
+            if arg >= 0:
+                elem = ids[arg] + 1
+            put_offset(out, elem)
+            if k == int(Ty.Ref):
+                out.put_byte(t.b[x])
+            if k == int(Ty.Array):
+                put64(out, t.b[x])
+        elif k == int(Ty.Param):
+            put_offset(out, arg)
+            if not type_symbol(out, names, t.b[x] - 1):
+                return False
+        elif type_list(k):
+            if k == int(Ty.Named) and not type_symbol(out, names, arg):
+                return False
+            if k == int(Ty.Fn):
+                if not type_symbol(out, names, t.effect[x] - 1):
+                    return False
+                put_offset(out, ids[t.c[x]])
+            put_offset(out, t.count_of(x))
+            for j in 0..t.count_of(x):
+                let code = ids[t.arg(x, j)] * 2
+                if t.marked(x, j):
+                    code += 1
+                put_offset(out, code)
+    wr32(out, start, count)
+    return True
+
+# Decode into private scratch. The caller discards the entire suffix on
+# any missing declaration, invalid edge, short record or trailing byte.
+class TypeCursor:
+    pos: int
+
+    def word(mut self, data: &Txt) -> int:
+        if self.pos + 4 > data.n:
+            return -1
+        self.pos += 4
+        return get_offset(data, self.pos - 4)
+
+    def symbol(mut self, data: &Txt, names: &TypeNames, kind: int) -> int:
+        let size = self.word(data)
+        if size < 0 or size > data.n - self.pos:
+            return -2
+        if size == 0:
+            return -1
+        # Bound parameters name interfaces. A raises effect names a class,
+        # including the builtin Error class and imported CFC classes.
+        let tag = data.b[self.pos]
+        if kind == int(Sk.Interface) and tag != 'I':
+            return -2
+        if kind == int(Sk.Class) and tag != 'C' and tag != 'B' and tag != 'F':
+            return -2
+        let r = names.resolve(data, self.pos, size)
+        self.pos += size
+        if r < 0:
+            return -2
+        return r
+
+    def one(mut self, data: &Txt, names: &TypeNames, t: &mut Tys, ids: &buf<int>, i: int) -> int:
+        if self.pos >= data.n:
+            return -1
+        let k = data.b[self.pos]
+        self.pos += 1
+        if k == int(Ty.Bool) or k == int(Ty.Void) or k == int(Ty.Str) or k == int(Ty.Object):
+            return t.simple(k)
+        if k == int(Ty.Int) or k == int(Ty.Float):
+            if self.pos + 2 > data.n:
+                return -1
+            let size = data.b[self.pos]
+            let sign = data.b[self.pos + 1]
+            self.pos += 2
+            if size != 4 and size != 8 and (k == int(Ty.Float) or (size != 1 and size != 2)):
+                return -1
+            if sign > 1 or (k == int(Ty.Float) and sign != 0):
+                return -1
+            return t.intern(k, size, sign, 0, 0)
+        if type_element(k):
+            let id = self.word(data) - 1
+            if id == -1 and k == int(Ty.Buf):
+                return t.buf_of(-1)
+            if id < 0 or id >= i:
+                return -1
+            let detail = 0
+            if k == int(Ty.Ref):
+                if self.pos >= data.n or data.b[self.pos] > 1:
+                    return -1
+                detail = data.b[self.pos]
+                self.pos += 1
+            if k == int(Ty.Array):
+                if self.pos + 8 > data.n:
+                    return -1
+                detail = rd64(data, self.pos)
+                self.pos += 8
+                if detail < 0:
+                    return -1
+            return t.intern(k, ids[id], detail, 0, 0)
+        if k == int(Ty.Param):
+            let number = self.word(data)
+            let bound = self.symbol(data, names, int(Sk.Interface))
+            if number < 0 or bound < -1:
+                return -1
+            return t.intern(k, number, bound + 1, 0, 0)
+        if not type_list(k):
+            return -1
+        let first = 0
+        let ret = 0
+        if k == int(Ty.Named):
+            first = self.symbol(data, names, -1)
+            if first < 0:
+                return -1
+        elif k == int(Ty.Fn):
+            first = self.symbol(data, names, int(Sk.Class)) + 1
+            let result = self.word(data)
+            if first < 0 or result < 0 or result >= i:
+                return -1
+            ret = ids[result]
+        let count = self.word(data)
+        if count < 0 or count > (data.n - self.pos) // 4:
+            return -1
+        let start = t.args_n
+        for j in 0..count:
+            let code = self.word(data)
+            if code < 0 or code // 2 >= i:
+                return -1
+            let arg = ids[code // 2]
+            if (code & 1) != 0:
+                if k != int(Ty.Fn):
+                    return -1
+                arg = -1 - arg
+            t.push_arg(arg)
+        if k == int(Ty.Named):
+            return t.intern(k, first, 0, count, start)
+        return t.intern(k, first, count, ret, start)
+
+def signature_record(names: &TypeNames, t: &Tys, base: int, g: &Syms, rows: &Col, key: &Txt) -> Txt:
+    let out = copy_txt(key)
+    let ids = type_graph(t, base, g, rows)
+    if not write_type_graph(&mut out, names, t, &mut ids):
+        return new_txt()
+    for j in 0..rows.n:
+        let r = rows.b[j]
+        out.put_byte(g.kind[r])
+        let value = g.ty[r]
+        if value < 0:
+            return new_txt()
+        if not type_arity(g.kind[r]):
+            value = ids[value]
+        put_offset(&mut out, value)
+    seal_record(&mut out)
+    return out
+
+def restore_signatures(data: &Txt, names: &TypeNames, t: &mut Tys, g: &mut Syms, rows: &Col, key: &Txt) -> bool:
+    if data.n < key.n + 4 + rows.n * 5 or not binding_equal(data, 0, key, 0):
+        return False
+    let cursor = TypeCursor(pos=key.n)
+    let count = cursor.word(data)
+    if count < 0 or count > data.n - cursor.pos - rows.n * 5:
+        return False
+    let ids = new_buf(int, count + 1)
+    for i in 1..count + 1:
+        let id = cursor.one(data, names, t, &ids, i)
+        if id < 0:
+            return False
+        ids[i] = id
+    if cursor.pos + rows.n * 5 != data.n:
+        return False
+    let pending = new_buf(int, rows.n)
+    for j in 0..rows.n:
+        let k = g.kind[rows.b[j]]
+        if data.b[cursor.pos] != k:
+            return False
+        cursor.pos += 1
+        let value = cursor.word(data)
+        if value < 0:
+            return False
+        if not type_arity(k):
+            if value > count:
+                return False
+            value = ids[value]
+        pending[j] = value
+    for j in 0..rows.n:
+        g.ty[rows.b[j]] = pending[j]
+    return True
+
+# declare_module emits members immediately after their owner. Parent edges
+# are scope data, and the enum itself does not receive a declaration type.
+def signature_rows(a: &Ast, g: &Syms, m: int, it: int, stop: int) -> Col:
+    let rows = new_col()
+    while it != stop:
+        let k = a.kind[it]
+        let owner = k == int(Nk.Class) or k == int(Nk.Enum)
+        if a.pa[it] >= 0 and (owner or k == int(Nk.Fn) or (k == int(Nk.Let) and a.pb[it] >= 0)):
+            let r = g.find_in_module(a, a.pa[it], m)
+            if r >= 0:
+                if k != int(Nk.Enum):
+                    rows.push(r)
+                if owner:
+                    let j = r + 1
+                    while j < g.n and g.info[j] == r:
+                        let sk = g.kind[j]
+                        if sk == int(Sk.Method) or sk == int(Sk.Field) or sk == int(Sk.Variant):
+                            rows.push(j)
+                        elif sk != int(Sk.Parent):
+                            break
+                        j += 1
+        it = a.next[it]
+    return rows
+
+def signature_key(keys: &Txt, u: int, part: int, g: &Syms, rows: &Col) -> Txt:
+    let h = new_hash()
+    h.add_txt(&txt_of("cfti-1"))
+    h.add_words(&keys.b, u * 33, u * 33 + 32)
+    h.add(part)
+    for j in 0..rows.n:
+        let r = rows.b[j]
+        h.add(g.kind[r])
+        h.add(g.size[r])
+        h.add_words(&g.pool, g.off[r], g.off[r] + g.size[r])
+    return h.hex()
+
+class PendingTypes:
+    # Sparse buffers have no object at an unused index. Guard every read.
+    keyed: buf<bool>
+    fresh: buf<bool>
+    typed: buf<bool>
+    paths: buf<Txt>
+    keys: buf<Txt>
+    records: buf<Txt>
+    bodies: buf<Txt>
+
+    def publish(self) -> void:
+        for i in 0..len(self.paths):
+            if self.fresh[i]:
+                write_file(&self.paths[i], &self.records[i])
+            if self.typed[i]:
+                write_file(&body_path(&self.paths[i]), &self.bodies[i])
+
+def body_path(path: &Txt) -> Txt:
+    let out = copy_txt(path)
+    out.b[out.n - 1] = 'b'
+    return out
+
+# The scratch prefix contains only builtins, foreign declarations and
+# aliases. No range sees the type numbers allocated by a previous range.
+def module_signatures(t: &mut Tys, g: &mut Syms, a: &Ast, m: int, names: &TypeNames, dir: &Txt, keys: &Txt, files: &buf<Txt>, unit: &buf<int>, first: &Col, stop: &Col, valid: bool) -> PendingTypes:
+    let pending = PendingTypes(keyed=new_buf(bool, first.n), fresh=new_buf(bool, first.n), typed=new_buf(bool, first.n), paths=new_buf(Txt, first.n), keys=new_buf(Txt, first.n), records=new_buf(Txt, first.n), bodies=new_buf(Txt, first.n))
+    if not valid:
+        declare_module_types(t, g, a, m)
+        return pending
+    let rd = Reader(sc=scope_of(a, g, m))
+    declare_aliases(t, g, &mut rd, a, m)
+    let batch = range_types(t)
+    let parts = new_buf(int, len(*files))
+    let hits = 0
+    let fresh = 0
+    for i in 0..first.n:
+        let start = first.b[i]
+        let end = stop.b[i]
+        let u = unit[start]
+        let rows = signature_rows(a, g, m, start, end)
+        let restored = False
+        if rows.n > 0 and u >= 0 and u < len(parts) and u * 33 + 32 <= keys.n:
+            pending.keyed[i] = True
+            pending.keys[i] = signature_key(keys, u, parts[u], g, &rows)
+            pending.paths[i] = cache_path(dir, &files[u], &f".{parts[u]}.cfti")
+            parts[u] += 1
+            restored = restore_signatures(&read_record(&pending.paths[i]), names, &mut batch.local, g, &rows, &pending.keys[i])
+        if restored:
+            hits += 1
+        else:
+            batch.discard(t)
+            declare_signatures(&mut batch.local, g, &mut rd, a, m, start, end)
+            if rows.n > 0:
+                fresh += 1
+            if pending.keyed[i]:
+                pending.records[i] = signature_record(names, &batch.local, batch.base, g, &rows, &pending.keys[i])
+                pending.fresh[i] = pending.records[i].n > 0
+        batch.merge(t)
+        for j in 0..rows.n:
+            let r = rows.b[j]
+            if not type_arity(g.kind[r]) and g.ty[r] >= 0:
+                g.ty[r] = batch.ids[g.ty[r]]
+    if t_on:
+        say(f"signatures: {fresh} checked, {hits} restored\n")
+    return pending

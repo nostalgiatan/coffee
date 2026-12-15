@@ -1185,12 +1185,7 @@ class Lower:
         # end of the statement where the paths have met
         let mark = self.tmp_n
         let r = self.ex(t, g, ty, a, a.pb[n])
-        if self.reachable():
-            let q = self.tmp_n - 1
-            while q >= mark:
-                self.drop_value(t, g, self.tmp_v[q], self.tmp_ty[q])
-                q = q - 1
-        self.tmp_n = mark
+        self.flush_temps_from(t, g, mark)
         self.write_var(res, self.f.cur, r)
         self.jump(join)
         self.seal(join)
@@ -1854,11 +1849,7 @@ class Lower:
         elif k == int(Nk.Assign):
             self.assign(t, g, ty, a, n)
         elif k == int(Nk.ExprStmt):
-            let e = a.pa[n]
-            let v = self.ex(t, g, ty, a, e)
-            let et = self.nd(t, ty, e)
-            if needs_drop(t, g, et) and (a.kind[e] == int(Nk.Call) or a.kind[e] == int(Nk.StructLit) or a.kind[e] == int(Nk.Unary)):
-                self.drop_value(t, g, v, et)
+            self.exb(t, g, ty, a, a.pa[n])
         elif k == int(Nk.Return):
             if a.pa[n] >= 0 and t.kind[self.ret_ty] != int(Ty.Void):
                 let v = self.sink(t, g, ty, a, a.pa[n], self.ret_ty)
@@ -1867,7 +1858,8 @@ class Lower:
                 self.f.ret_v(v)
             else:
                 if a.pa[n] >= 0:
-                    self.ex(t, g, ty, a, a.pa[n])
+                    self.exb(t, g, ty, a, a.pa[n])
+                self.flush_temps(t, g)
                 self.drop_scope(t, g, a, 0)
                 self.ret_unit()
             self.dead_block()
@@ -2023,12 +2015,7 @@ class Lower:
         # the temporaries of this test live only on the path that made them
         let mark = self.tmp_n
         let c = self.ex(t, g, ty, a, n)
-        if self.reachable():
-            let q = self.tmp_n - 1
-            while q >= mark:
-                self.drop_value(t, g, self.tmp_v[q], self.tmp_ty[q])
-                q = q - 1
-        self.tmp_n = mark
+        self.flush_temps_from(t, g, mark)
         self.branch(c, yes, no)
 
     def if_stmt(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> void:
@@ -2081,9 +2068,9 @@ class Lower:
         self.seal(exit)
         self.f.set_block(exit)
 
-    # The body flushes its own temporaries. Bind the iterable's owners outside
-    # push_loop so continue keeps them and all exits use normal scope cleanup.
-    def bind_for_temps(mut self, t: &mut Tys, g: &mut Syms, a: &Ast, mark: int) -> void:
+    # A loop or statement match body flushes its own temporaries. Keep the
+    # iterable or subject alive through the body, including nonlocal exits.
+    def bind_scope_temps(mut self, t: &mut Tys, g: &mut Syms, a: &Ast, mark: int) -> void:
         for i in mark..self.tmp_n:
             self.bind_var(t, g, a, -1, self.tmp_ty[i], self.tmp_v[i])
         self.tmp_n = mark
@@ -2151,7 +2138,7 @@ class Lower:
                 let agg = self.agg_of(t, g, ty, a, it)
                 data = self.f.extract(int(Rp.Ptr), agg, 0)
                 hi = self.f.extract(cr, agg, 1)
-        self.bind_for_temps(t, g, a, temp_mark)
+        self.bind_scope_temps(t, g, a, temp_mark)
         let counter = self.new_var(a, -1, cr, ct)
         self.write_var(counter, self.f.cur, lo)
         let head = self.new_block()
@@ -2199,7 +2186,7 @@ class Lower:
                 return
         let temp_mark = self.tmp_n
         let agg = self.agg_of(t, g, ty, a, it)
-        self.bind_for_temps(t, g, a, temp_mark)
+        self.bind_scope_temps(t, g, a, temp_mark)
         let exit = self.new_block()
         for i in 0..t.count_of(tt):
             let nxt = self.new_block()
@@ -2766,12 +2753,11 @@ class Lower:
         let s = a.pa[n]
         let subject = self.nd(t, ty, s)
         let st = self.strip_refs(t, subject)
+        let tail_arms = self.tailm == n
+        self.tailm = -1
+        let temp_mark = self.tmp_n
         let raw = self.exb(t, g, ty, a, s)
         let sv = raw
-        # Tuple literals and nullary enum constructors can also own the
-        # scrutinee. Ordinary member reads borrow an existing field.
-        if a.pd[n] == 1 and (a.kind[s] == int(Nk.Tuple) or (a.kind[s] == int(Nk.Member) and self.enum_row(ty, a, a.pa[s]) >= 0)) and needs_drop(t, g, st):
-            self.remember_temp(sv, st)
         if t.kind[subject] == int(Ty.Ref) and (not is_handle(t, g, st) or is_mut_str(t, subject)) and self.rep(t, g, st) >= 0:
             sv = self.f.load(self.rep(t, g, st), -1, sv)
         if self.rep(t, g, st) < 0:
@@ -2786,9 +2772,10 @@ class Lower:
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             result = self.new_var(a, -1, rep, rt)
+        let subject_mark = self.own_n
+        if result < 0:
+            self.bind_scope_temps(t, g, a, temp_mark)
         let join = self.new_block()
-        let tail_arms = self.tailm == n
-        self.tailm = -1
         let arm = a.child[n]
         while arm >= 0:
             let p = a.pa[arm]
@@ -2809,7 +2796,7 @@ class Lower:
                 self.f.set_block(ok)
             if result >= 0:
                 # Transfer the selected value before dropping the bindings.
-                # Only the scrutinee's temporaries live across the join.
+                # Outer operands and the subject must survive the arm.
                 let e = a.arm_value(arm)
                 self.f.line = a.toks.line[a.tok[e]]
                 let temps = self.tmp_n
@@ -2838,6 +2825,8 @@ class Lower:
         self.f.set_block(join)
         if result >= 0:
             return self.read_var(result, join)
+        self.drop_scope(t, g, a, subject_mark)
+        self.own_n = subject_mark
         return -1
 
     # Drop glue of an enum with payloads: the fields of the live variant, then the block.
@@ -3300,7 +3289,7 @@ class Lower:
         let data = -1
         let count = -1
         if k == int(Ty.Array):
-            data = self.ex(t, g, ty, a, o)
+            data = self.exb(t, g, ty, a, o)
             count = self.f.cint(int(Rp.I64), t.b[ot])
         else:
             let agg = self.agg_of(t, g, ty, a, o)
@@ -3334,7 +3323,7 @@ class Lower:
         let data = -1
         let count = -1
         if k == int(Ty.Array):
-            data = self.ex(t, g, ty, a, o)
+            data = self.exb(t, g, ty, a, o)
             count = self.f.cint(int(Rp.I64), t.b[ot])
         else:
             let agg = self.agg_of(t, g, ty, a, o)
@@ -3438,7 +3427,7 @@ class Lower:
         let ot = self.strip_refs(t, self.nd(t, ty, o))
         let k = t.kind[ot]
         if k == int(Ty.Array):
-            self.ex(t, g, ty, a, o)
+            self.exb(t, g, ty, a, o)
             return self.f.cint(int(Rp.I64), t.b[ot])
         if (k == int(Ty.Buf) and t.a[ot] >= 0) or k == int(Ty.Slice):
             return self.f.extract(int(Rp.I64), self.agg_of(t, g, ty, a, o), 1)
@@ -3654,7 +3643,10 @@ class Lower:
         let x = self.nd(t, ty, n)
         let k = a.kind[n]
         let owned_unary = k == int(Nk.Unary) and (a.pc[n] == int(Tk.KwClone) or a.pc[n] == int(Tk.KwTake))
-        if needs_drop(t, g, x) and (k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or owned_unary):
+        # A value match transfers exactly one owned result out of its arms.
+        # Ordinary member reads borrow storage, nullary variants construct it.
+        let constructed = k == int(Nk.Match) or k == int(Nk.Tuple) or (k == int(Nk.Member) and self.enum_row(ty, a, a.pa[n]) >= 0)
+        if needs_drop(t, g, x) and (constructed or k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or owned_unary):
             self.remember_temp(v, x)
         return v
 

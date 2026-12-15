@@ -4,6 +4,7 @@ from cache_bytes import *
 from exe import *
 from drive import *
 from module_repair import *
+from module_bodies import *
 
 # Only the order of declarations is stable across these builds. The node
 # numbers below always refer to the new tree and never go on disk.
@@ -428,10 +429,12 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     for i in 0..work.first.n:
         if work.active.b[i] != 0:
             sc.check_range(&mut a, g, &known, work.first.b[i], work.stop.b[i])
-    declare_types(t, g, &a, m)
+    declare_c(t, g)
+    let names = module_type_names(fl, &a, g, m)
+    let signatures = module_signatures(t, g, &a, m, &names, dir, &kk.text, &kk.names, unit, &work.first, &work.stop, sc.diags.errors() == 0)
     let ty = new_typer(&a, g, m)
     if sc.diags.errors() == 0:
-        type_source_ranges(&mut ty, t, g, &mut a, &known, &work.stop.b, work.stop.n)
+        module_bodies(&mut ty, t, g, &mut a, &known, &work.first, &work.stop, &names, &mut signatures)
     else:
         ty.module(t, g, &mut a)
     let addr = new_addr_facts()
@@ -452,6 +455,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
         say(f"ownership: {flow.own_checked} checked, {flow.own_reused} reused, {flow.own_inferred} inferred\n")
     let ok = front_ok(&a, &sc, &ty, &flow, t, g)
     if ok:
+        signatures.publish()
         plan.publish(&a, &flow, &path, bodies, prev, &known)
     return Prep(a=a, ty=ty, ok=ok, addr=addr)
 

@@ -75,21 +75,21 @@ work/test_async_group_resources
 
 ### Owned classes across `await`
 
-A class can cross a suspension when it defines `__drop__` or owns a value
-with a drop hook. The hook can belong to a nested field, a buffer element
-or a fixed array element. Use a direct constructor or an earlier
-non-generic, non-throwing factory with an explicit class result. Declare
-each field's class before the containing class and all of them before the
-task.
+Declare the class and its field types before the task. A custom
+`__drop__` hook is optional. The parser computes each class's storage
+requirements once per task. It accepts numeric fields, booleans, strings,
+previously checked classes and mixed layers of typed buffers and fixed
+arrays. Literal extents and previously declared owning aliases keep their
+full shape. See [nested containers](../../library/std/tests/test_async_container_shapes.cf)
+and [classes without hooks](../../library/std/tests/test_async_plain_frame.cf).
+Borrowed fields, raw `buf`, `object`, generic classes, inheritance and
+cycles are rejected.
 
-Fields may hold `int`, `bool`, `str`, `u8` or an earlier eligible class.
-These types can appear inside any number of fixed array dimensions and
-one optional outer buffer, as in `[[Ticket; 2]; 3]` or `buf<[Ticket; 2]>`.
-Each extent must be an integer literal. The parser checks each class
-once per task in declaration order. It rejects references, slices, bare
-`buf`, `object`, aliases, generic classes, inheritance and cycles anywhere
-in the fields. Direct nesting such as `[buf<T>; 2]` or `buf<buf<T>>`
-remains unsupported.
+A direct constructor, an earlier non-generic, non-throwing factory with
+an explicit result, or a [value match](../../library/std/tests/test_async_match_value.cf)
+whose arms all construct the same class can supply the owner. A pattern's
+constructor and field names introduce no bindings. [Resumable branches and loops](../../library/std/tests/test_async_owner_resume.cf)
+can replace the live owner with another instance of that class.
 
 The entire object occupies one frame slot. Resuming clears the slot.
 Completion, early return and cancellation use ordinary class cleanup.
@@ -120,13 +120,11 @@ A direct call to an earlier, non-generic, non-throwing factory can return
 a fixed array or a typed buffer. For example, both `let row = pair(1)` and
 `let row: [Ticket; 2] = pair(1)` work with `def pair(n: int) -> [Ticket; 2]`.
 An inferred local keeps the complete result type. An explicit annotation
-must match the result token for token, including every extent and the
-optional outer `buf`. A `with pair(1) as row` binding also keeps the full type.
+must match every extent and container layer after resolving checked aliases. A `with pair(1) as row` binding also keeps the full type.
 
 Use literal extents and the same element types as for owned fields. Results
 such as `[[Ticket; 2]; 1]` and `buf<[[Ticket; 1]; 2]>` retain all dimensions.
-The factory may use a module-level alias in `new_buf(Column, n)` internally.
-Spell out the full type in its signature. A direct `new_buf(T, n)` in the
+A factory can return a previously declared owning alias. A direct `new_buf(T, n)` in the
 task requires a single supported element name. Returning a slice or a
 reference, even to a fixed array, cannot establish ownership.
 

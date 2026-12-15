@@ -595,17 +595,21 @@ match e:
     _ -> return 0
 ```
 
-同步函数中，`match` 可作为局部声明或普通赋值的完整右侧。被匹配的值只求值一次。每个分支提供一个结果类型一致的表达式，模式必须穷尽，仅有守卫不算覆盖。
+`match` 只计算一次匹配对象，只执行选中的分支。每个分支提供一个类型一致的表达式，模式必须穷尽，仅有守卫不算覆盖。
+
+整个初始值、赋值右侧、返回值或分支结果可使用缩进写法。在调用参数、运算、下标等表达式中，用圆括号包住冒号后的分支，允许尾逗号。异步函数也可使用两种写法，`await` 仍须独立成句。
 
 ```coffee
-def describe(ok: bool) -> str:
-    let label = match ok:
-        True -> "ready"
-        False -> "pending"
-    return label
+def score(ready: bool, count: int) -> int:
+    return match ready:
+        True -> 10 + match count: (0 -> 0, _ -> 2)
+        False -> 0
+
+def best(ready: bool) -> int:
+    return score(ready, match ready: (True -> 1, _ -> 0))
 ```
 
-结果需要有具体类型，不能是 `void`、借用视图或 `object`。不能直接移出资源字段或下标元素，可复制的字段可以显式 `clone`。不能嵌在调用参数或 `return` 后面。
+结果需要有具体类型，不能是 `void`、借用视图或 `object`。先将拥有所有权的结果绑定到局部变量再借用。不能直接移出资源字段或下标元素，可复制的字段可以显式 `clone`。[嵌套匹配](coffee/ir/tests/test_match_expr_lifetime_run.cf)求值期间，外层实参的借用仍然有效。
 
 独立的 `match` 是语句。当它是**非 void 函数（或方法）的最后一条语句**时，写成裸表达式的分支值就是返回值（等价于 `return <表达式>`）。其它位置的 `match` 分支值会被丢弃。
 
@@ -628,9 +632,9 @@ async def later(mut task: Task) -> int:
 
 静态应用可让有释放绑定的[库资源](docs/reference/async.zh-CN.md#挂起时保留库资源)跨 `await`。请在任务之前导入类和返回该类的库函数，两者均支持 `as` 别名。取消时清理任务仍持有的所有者。
 
-顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 是独立语句，可用于嵌套条件、`while`、整数范围循环和不绑定名字的 `match` 分支。`try` 主体可在挂起后恢复，仍使用原处理器。`except` 处理器的首次 `await` 必须是直接语句。挂起前保存所需字段，挂起后不能再使用原错误绑定。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。任务帧可保存已初始化的 `int`、`bool` 和拥有所有权的 `str` 局部变量。计算得到的初始值须标注类型。先声明字段类型、再声明资源类和任务，普通类可通过自身、嵌套字段或类型化缓冲区元素的 `__drop__` 跨挂起点持有资源，编译器可从直接构造或先前声明的普通工厂函数推断资源类型，工厂须显式返回该类且不抛错。其他资源与借用只在同一段内使用。参见[等待与取消](docs/reference/async.zh-CN.md)。
+顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 是独立语句，可用于嵌套条件、`while`、整数范围循环和不绑定名字的 `match` 分支。`try` 主体可在挂起后恢复，仍使用原处理器。`except` 处理器的首次 `await` 必须是直接语句。挂起前保存所需字段，挂起后不能再使用原错误绑定。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。任务帧可保存已初始化的 `int`、`bool` 和拥有所有权的 `str` 局部变量。计算得到的初始值须标注类型。先声明字段类型，再声明类和任务。普通类无需自定义 `__drop__` 即可跨挂起点存活。支持[混合嵌套](library/std/tests/test_async_container_shapes.cf)的定长数组与缓冲区，例如 `buf<buf<Ticket>>` 和 `[buf<Ticket>; 2]`。直接构造、可证明的工厂返回值以及每个分支都构造同一个类的 `match` 都可作为来源。借用须留在同一执行段。参见[等待与取消](docs/reference/async.zh-CN.md)。
 
-同一语句块内两次直接等待之间，可以用同类构造器或返回同一类的不同直接工厂函数[替换资源类实例](library/std/tests/test_async_reassign.cf)，如 `g = acquire(g.id + 1)`。完整的 `if/elif/else` 不含挂起点时也可在分支内直接赋值。赋值时释放旧值，下次挂起时只保存新值。
+两次直接等待之间及[含挂起点的分支和循环](library/std/tests/test_async_owner_resume.cf)中，可以用同类构造器或未被遮蔽的直接工厂替换资源类实例。未执行赋值的路径保留原值。赋值时释放旧值，下次挂起时只保存新值。
 
 [多维定长数组](library/std/tests/test_async_nested_frames.cf)可以跨挂起点保存，外层可包一层缓冲区，例如 `buf<[Ticket; 2]>`。
 

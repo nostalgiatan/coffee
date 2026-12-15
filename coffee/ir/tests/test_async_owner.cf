@@ -57,8 +57,14 @@ def main() -> int:
     m += miss_error(guard + "def acquire() -> int:\n    return 1\n" + head + typed + wait + end, bad, 1)
     m += miss_error(guard + factory + head + "    let g: Other = acquire()\n" + wait + end, bad, 1)
     m += miss_error(guard + head + "    let g: Guard = acquire()\n" + wait + end, bad, 1)
-    m += miss_error("class Guard:\n    n: int\n" + head + decl + wait + end, bad, 1)
-    m += miss_error("class Guard:\n    n: int\n" + factory + head + call + wait + end, bad, 1)
+    let plain = frame + "class Guard:\n    n: int\n"
+    m += expect_owner_error(plain + head + decl + wait + end, -1)
+    let saved = plain + factory + head + call + wait
+    m += expect_owner_error(saved + end, -1)
+    m += expect_owner_error(saved + "    let moved = take g\n" + wait + end, 300)
+    m += expect_owner_error(saved + "    del g\n" + wait + end, 301)
+    m += expect_owner_error(saved + "    let alias = g\n" + wait + end, 302)
+    m += miss_error(saved + "    let p = &mut g.n\n" + wait + "    return *p\n", bad, 1)
     let hook = "    def __drop__(self):\n        return\n"
     m += expect_owner_error(frame + "class Guard:\n" + hook + head + "    let g = Guard()\n" + wait + "    del g\n    return 0\n", -1)
     m += miss_error("class Guard:\n    n: &int\n" + hook + head + "    let g: Guard = Guard(n=&task.pc)\n" + wait + end, bad, 1)

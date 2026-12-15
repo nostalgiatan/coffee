@@ -1,0 +1,19 @@
+from own_probe import *
+
+def main() -> int:
+    # Only the signature matters for these ownership diagnostics.
+    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int): self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void): return\n    def load_owner(mut self, i: int) -> object: return 1 as object\n"
+    let guard = "class Guard:\n    n: int\n    def __drop__(self): return\n"
+    let job = frame + guard + "async def job(mut task: Task) -> int:\n"
+    let start = job + "    let g = Guard(n=1)\n    if task.pc == 0:\n        await 0\n"
+    let change = "        g = Guard(n=g.n + 1)\n"
+    let end = "        await 0\n    return g.n\n"
+    let m = origins(start + change + end, 0)
+    m += origins(start + change + "        let old = take g\n" + end, 300)
+    m += origins(start + change + "        del g\n" + end, 301)
+    m += origins(start + "        let p = &g.n\n" + change + "        return *p\n    return g.n\n", 303)
+    let scoped = job + "    with Guard(n=2) as g:\n        if task.pc == 0:\n            await 0\n"
+    m += origins(scoped + "            let moved = take g\n        return 0\n", 302)
+    m += origins(scoped + "            del g\n        return 0\n", 302)
+    return m

@@ -241,14 +241,22 @@ class Typer:
 
     # ---- literals -----------------------------------------------------
 
-    # Is node `n` an integer literal, a character, or `-` one: a number that takes the type
-    # it is wanted as?
+    # Integer literals, including a choice of literals, take the operand
+    # width from the other side of a binary operator.
     def is_flex(self, a: &Ast, n: int) -> bool:
         let k = a.kind[n]
         if k == int(Nk.Int) or k == int(Nk.Char):
             return True
         if k == int(Nk.Unary) and a.pc[n] == int(Tk.Minus) and a.pa[n] >= 0:
             return a.kind[a.pa[n]] == int(Nk.Int)
+        if k == int(Nk.Match) and a.pd[n] == 1:
+            let arm = a.child[n]
+            while arm >= 0:
+                let e = a.arm_value(arm)
+                if e < 0 or not self.is_flex(a, e):
+                    return False
+                arm = a.next[arm]
+            return a.child[n] >= 0
         return False
 
     # The type of integer literal `n` (negated when `neg`) where `want` is wanted.
@@ -395,6 +403,11 @@ class Typer:
         let ty = self.expr(t, g, a, n, want)
         if t.kind[ty] == int(Ty.Void):
             self.err(a.tok[n], int(Te.Mismatch), want, ty)
+            return 0
+        # Projecting a field can hide the temporary from the implicit
+        # array-to-slice or handle-to-object conversion at the use site.
+        if want >= 0 and want != ty and self.match_view(t, a, n, ty, want):
+            self.err(a.tok[n], int(Te.InvalidType), 0, want)
             return 0
         return ty
 
@@ -1018,6 +1031,9 @@ class Typer:
     def cast(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int) -> int:
         let from = self.value(t, g, a, a.pa[n], -1)
         let to = self.rd.from_ref(t, a, a.pb[n])
+        if self.match_view(t, a, a.pa[n], from, to):
+            self.err(a.tok[n], int(Te.InvalidType), 0, to)
+            return 0
         if t.kind[from] == int(Ty.Buf) and t.kind[to] == int(Ty.Array):
             # Both layouts own the same consecutive elements. Only the
             # buffer carries a runtime count, checked before discarding it.
@@ -1260,6 +1276,9 @@ class Typer:
             return b
         if tok_is(a, tok, "buf_ptr"):
             self.args_untyped(t, g, a, n)
+            if self.match_base(a, first):
+                self.err(a.tok[first], int(Te.InvalidType), 0, self.node[first])
+                return 0
             return t.simple(int(Ty.Object))
         # raw memory and system calls, for the runtime that has no C library under it
         if tok_is(a, tok, "call_addr"):
@@ -1294,6 +1313,9 @@ class Typer:
                 self.value(t, g, a, c, t.int_ty(8, True))
                 c = a.next[c]
             if t.kind[b] == int(Ty.Buf) or t.kind[b] == int(Ty.Slice) or t.kind[b] == int(Ty.Array):
+                if self.match_base(a, first):
+                    self.err(a.tok[first], int(Te.InvalidType), 0, b)
+                    return 0
                 return t.slice_of(t.a[b])
             return 0
         if tok_is(a, tok, "wrapping_add") or tok_is(a, tok, "wrapping_sub") or tok_is(a, tok, "wrapping_mul"):
@@ -1308,6 +1330,9 @@ class Typer:
         let to = self.rd.named_ty(t, a, tok)
         if first >= 0:
             let from = self.value(t, g, a, first, -1)
+            if self.match_view(t, a, first, from, to):
+                self.err(a.tok[first], int(Te.InvalidType), 0, to)
+                return 0
             if not self.cast_ok(t, g, from, to):
                 self.err(tok, int(Te.InvalidOperation), to, from)
         return to
@@ -1320,11 +1345,14 @@ class Typer:
         let k = t.kind[o]
         let int_ty = t.int_ty(8, True)
         if i >= 0 and a.kind[i] == int(Nk.Range):
-            self.expr(t, g, a, i, -1)
             self.expect_index(t, g, a, a.pa[i])
             self.expect_index(t, g, a, a.pb[i])
+            self.set(i, 0)
             if k == int(Ty.Buf) or k == int(Ty.Slice) or k == int(Ty.Array):
                 if t.a[o] >= 0:
+                    if self.match_base(a, a.pa[n]):
+                        self.err(a.tok[n], int(Te.InvalidType), 0, o)
+                        return 0
                     return t.slice_of(t.a[o])
             return 0
         self.expect_index(t, g, a, i)
@@ -1627,7 +1655,9 @@ class Typer:
         elif k == int(Nk.Assign):
             let tt = self.expr(t, g, a, a.pa[n], -1)
             let lhs = a.pa[n]
-            if a.kind[lhs] == int(Nk.Unary) and a.pc[lhs] == int(Tk.Star) and a.pa[lhs] >= 0:
+            if self.match_base(a, lhs):
+                self.err(a.tok[lhs], int(Te.InvalidOperation), 0, tt)
+            elif a.kind[lhs] == int(Nk.Unary) and a.pc[lhs] == int(Tk.Star) and a.pa[lhs] >= 0:
                 # a store through `&T` (not `mut T`)
                 let rt = self.node[a.pa[lhs]]
                 if t.kind[rt] == int(Ty.Ref) and (t.b[rt] == 0 or (is_handle(t, g, t.a[rt]) and not is_mut_str(t, rt))):
@@ -1828,6 +1858,21 @@ class Typer:
                 c = a.next[c]
         self.pop(mark)
         self.loops = self.loops - 1
+
+    # A match produces a temporary, never a destination or a backing store
+    # for a view. A match in the subscript of a real place is fine.
+    def match_base(self, a: &Ast, n: int) -> bool:
+        while n >= 0 and (a.kind[n] == int(Nk.Member) or a.kind[n] == int(Nk.Index) or a.kind[n] == int(Nk.Cast)):
+            n = a.pa[n]
+        return n >= 0 and a.kind[n] == int(Nk.Match) and a.pd[n] == 1
+
+    def match_view(self, t: &Tys, a: &Ast, n: int, from: int, to: int) -> bool:
+        if t.kind[to] != int(Ty.Slice) and t.kind[to] != int(Ty.Object):
+            return False
+        let k = t.kind[from]
+        if k != int(Ty.Array) and k != int(Ty.Buf) and k != int(Ty.Str) and k != int(Ty.Named):
+            return False
+        return self.match_base(a, n)
 
     # The join has no loan of its own. Reject views even inside a tuple,
     # class or enum. Recursive declarations need only be visited once.
@@ -2261,45 +2306,58 @@ def check_types(t: &mut Tys, g: &mut Syms, a: &mut Ast, m: int) -> Typer:
     r.module(t, g, a)
     return r
 
-# A file may resume after an import. The signature and initializer prefix
-# is immutable across ordinary declaration ranges. Only the consumer table
-# receives canonical IDs. Independent ranges reuse the same scratch arena.
+# One scratch table per pass. Only the consumer gets canonical IDs.
+# An ordered top-level statement may extend the visible declaration
+# prefix. Import that new prefix before checking the next private range.
+class RangeTypes:
+    local: Tys
+    ids: buf<int>
+    base: int
+    args: int
+
+    def discard(mut self, t: &Tys) -> void:
+        reset_type_suffix(&mut self.local, self.base, self.args, t.pos, t.params, t.half)
+
+    def merge(mut self, t: &mut Tys) -> void:
+        if self.local.n > len(self.ids):
+            self.ids = buf_resize(self.ids, self.local.n * 2)
+        merge_type_suffix(t, &self.local, self.base, &mut self.ids)
+        self.discard(t)
+
+    def ordered(mut self, ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: int, stop: int) -> bool:
+        let it = first
+        while it != stop:
+            let k = a.kind[it]
+            if k != int(Nk.Fn) and k != int(Nk.Class) and k != int(Nk.Let) and k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
+                ty.check_range(t, g, a, known, first, stop)
+                self.local = fork_types(t)
+                self.args = t.args_n
+                if len(self.ids) < t.n:
+                    self.ids = buf_resize(self.ids, t.n)
+                for r in self.base..t.n:
+                    self.ids[r] = r
+                self.base = t.n
+                return True
+            it = a.next[it]
+        return False
+
+def range_types(t: &Tys) -> RangeTypes:
+    let ids = new_buf(int, t.n)
+    for i in 0..t.n:
+        ids[i] = i
+    return RangeTypes(local=fork_types(t), ids=ids, base=t.n, args=t.args_n)
+
 def type_source_ranges(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, stops: &buf<int>, count: int) -> void:
     if count < 2:
         ty.module_with_known(t, g, a, known)
         return
     ty.begin_module(t, g, a, known)
-    let local = fork_types(t)
-    let base = t.n
-    let args = t.args_n
-    let ids = new_buf(int, base)
-    for i in 0..base:
-        ids[i] = i
+    let batch = range_types(t)
     let first = a.child[a.root]
     for j in 0..count:
         let stop = stops[j]
-        # An executable top-level statement can extend the lexical scope
-        # for later statements. Commit that ordered part before forking.
-        let it = first
-        while it != stop:
-            let k = a.kind[it]
-            if k != int(Nk.Fn) and k != int(Nk.Class) and k != int(Nk.Let) and k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
-                break
-            it = a.next[it]
-        if it != stop:
-            ty.check_range(t, g, a, known, first, stop)
-            local = fork_types(t)
-            args = t.args_n
-            if len(ids) < t.n:
-                ids = buf_resize(ids, t.n)
-            for r in base..t.n:
-                ids[r] = r
-            base = t.n
-        else:
-            ty.check_local_range(&mut local, g, a, known, first, stop)
-            if local.n > len(ids):
-                ids = buf_resize(ids, local.n * 2)
-            merge_type_suffix(t, &local, base, &mut ids)
-            ty.remap_local_range(g, &ids, 0)
-            reset_type_suffix(&mut local, base, args, t.pos, t.params, t.half)
+        if not batch.ordered(ty, t, g, a, known, first, stop):
+            ty.check_local_range(&mut batch.local, g, a, known, first, stop)
+            batch.merge(t)
+            ty.remap_local_range(g, &batch.ids, 0)
         first = stop

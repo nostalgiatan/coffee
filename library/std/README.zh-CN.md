@@ -123,6 +123,8 @@ target/loopback
 
 ### 异步任务
 
+macOS 可用 [poll](src/platform/macos/net_host.cf) 支持事件循环和[纯定时等待](tests/test_reactor_timer.cf)。创建 TCP 套接字仍需 Linux 或 Windows。
+
 [std.tasks](src/tasks.cf) 基于 `Reactor` 在单线程上协作调度任务。阻塞调用会让所有任务停顿。`async def` 和 `await` 的用法见[异步任务参考](../../docs/reference/async.zh-CN.md)。
 
 `cancel_all()?` 逆序取消未完成任务，`close()?` 关闭调度器并拒绝新任务。作用域结束时也会自动关闭，详见[清理测试](tests/test_scheduler_close.cf)。

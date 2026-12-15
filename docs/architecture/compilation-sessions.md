@@ -70,10 +70,37 @@ Ordinary top-level function signatures have per-unit contracts in the
 sealed ownership record. When the ordered names, owners, fixed declarations
 and reference lists still match, signature edits reopen the changed
 owners and their consumers. Unsafe or missing evidence requires checking
-the affected bodies. The driver still shares the declaration prelude,
-cross-range dependency graph, linked AST coordinates and canonical type
-IDs within the build. A range cannot yet be shipped as an independently
-typed source module or checked concurrently against this mutable AST.
+the affected bodies.
+
+<a id="type-records"></a>
+
+### Local type records
+
+The incremental driver stores a sealed `.cfti` file for each eligible
+declaration range. [The encoder](../../coffee/driver/src/module_types.cf)
+assigns local numbers in operand order. It retains numeric widths, array
+extents, argument ownership, generic bounds and error effects. [Nominal keys](../../coffee/driver/src/module_type_names.cf)
+use the defining path, declaration kind and original name. Builtins and
+CFC classes have distinct namespaces. The reader resolves them against
+this build before publishing any symbol updates.
+
+A [`.cftb` record](../../coffee/driver/src/module_bodies.cf) stores a closed
+type graph and relative node writes for a complete range of functions.
+The key covers the unit inputs, transitive interfaces and node shape.
+The driver rechecks projected bodies as required by the ownership plan.
+Methods, AST rewrites and ordered initializers keep their normal checking
+paths. Both record types publish only after frontend success. Neither
+provides evidence about a returned borrow.
+
+These files belong to a trusted local cache. They are optional for
+`--link-modules` and are not a distribution format. The current build
+still joins the AST, declares names and assigns canonical types for IR.
+Concurrent writers must use separate cache directories.
+
+The [record test](../../coffee/driver/tools/check-type-records.sh) removes
+the objects, shifts symbol numbers in an earlier import and damages one
+record at a time. The [semantic test](../../coffee/driver/tools/check-semantic-artifacts.sh)
+compares program results and complete JSON diagnostics across edits.
 
 A changed entry or provider declaration or a possible implicit `print` call can
 invalidate the old set of imports. Before applying an old projection,

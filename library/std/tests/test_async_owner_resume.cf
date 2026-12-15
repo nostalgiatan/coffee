@@ -1,0 +1,159 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, yield_now
+
+let drops = 0
+let made = 0
+let tests = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+class Bundle:
+    ticket: Ticket
+
+def acquire(id: int) -> Bundle:
+    made = made * 10 + id
+    return Bundle(ticket=Ticket(id=id))
+
+def positive(value: int) -> bool:
+    tests += 1
+    return value > 0
+
+async def choose(mut task: Task) -> int:
+    let b = acquire(1)
+    let tail = Ticket(id=9)
+    if positive(task.value):
+        let inner = Ticket(id=8)
+        b = acquire(b.ticket.id + 1)
+        await yield_now()
+        if task.value == 1:
+            b = acquire(b.ticket.id + 1)
+            await yield_now()
+            return b.ticket.id + inner.id
+        elif task.value == 2:
+            b = acquire(b.ticket.id + 2)
+            await delay(-1)
+        else:
+            await yield_now()
+            b = acquire(b.ticket.id + 3)
+            return task.fail(43, "after resume")
+    elif task.value == 0:
+        await yield_now()
+        b = acquire(b.ticket.id + 5)
+    else:
+        await yield_now()
+    await yield_now()
+    return b.ticket.id + tail.id
+
+async def rotate(mut task: Task) -> int:
+    with Ticket(id=9) as tail:
+        let b = acquire(1)
+        while b.ticket.id < 5:
+            b = acquire(b.ticket.id + 1)
+            await yield_now()
+            if b.ticket.id == 2:
+                continue
+            break
+        for i in range(3):
+            if i == 0:
+                b = acquire(b.ticket.id + 1)
+                await yield_now()
+                continue
+            await yield_now()
+            b = acquire(b.ticket.id + i)
+            break
+        return b.ticket.id + tail.id
+
+# An exception leaves the with scope, but the outer replacement must
+# remain live in the handler, even if the handler itself suspends.
+async def recover(mut task: Task) -> int:
+    let b = acquire(1)
+    try:
+        with Ticket(id=7) as inner:
+            if positive(task.value):
+                b = acquire(b.ticket.id + 1)
+                await yield_now()
+                b = acquire(b.ticket.id + 1)
+                raise Error(40 + inner.id, "changed")
+    except Error as err:
+        if err.code != 47 or drops != 127:
+            return -1
+        await yield_now()
+        return b.ticket.id
+    return -2
+
+# At a stop, expect the drops so far. Otherwise expect the result or the
+# negated error code. Calls and order record ticket ids, one per digit.
+def check(mode: int, stop: int, expected: int, calls: int, order: int) -> int raises Error:
+    drops = 0
+    made = 0
+    tests = 0
+    let s = Scheduler.new(1)?
+    let id = -1
+    let conditions = 1
+    if mode == 4:
+        id = s.spawn(rotate, mode)?
+        conditions = 0
+    elif mode == 5:
+        id = s.spawn(recover, mode)?
+    else:
+        id = s.spawn(choose, mode)?
+    if stop > 0:
+        for i in 0..stop:
+            if s.tick(0)? != 1 or s.active != 1:
+                return 1
+        if drops != expected or made != calls:
+            eprintln(f"mode {mode}, stop {stop}, before cancellation made {made}, drops {drops}")
+            return 9
+        s.cancel(id)?
+    elif expected < 0:
+        try:
+            s.run()
+            return 2
+        except Error as err:
+            if err.code != -expected:
+                return 3
+            if expected == -1 and err.note != "invalid task timeout":
+                return 4
+            if expected == -43 and err.note != "after resume":
+                return 5
+    else:
+        s.run()?
+        if s.result(id)? != expected:
+            return 6
+    if s.active != 0 or drops != order:
+        return 7
+    s.cancel(id)?
+    s.close()?
+    if made != calls or drops != order or tests != conditions:
+        eprintln(f"mode {mode}, stop {stop}, made {made}, drops {drops}, tests {tests}")
+        return 8
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let m = check(1, 1, 1, 12, 1892)?
+    m += check(1, 2, 12, 123, 12893)?
+    m += check(1, 0, 11, 123, 12893)?
+    m += check(2, 0, -1, 124, 12894)?
+    m += check(3, 0, -43, 125, 12895)?
+    m += check(0, 1, 0, 1, 91)?
+    m += check(0, 2, 1, 16, 196)?
+    m += check(0, 0, 15, 16, 196)?
+    m += check(-1, 0, 10, 1, 91)?
+    m += check(4, 1, 1, 12, 129)?
+    m += check(4, 2, 12, 123, 1239)?
+    m += check(4, 3, 123, 1234, 12349)?
+    m += check(4, 4, 123, 1234, 12349)?
+    m += check(4, 0, 14, 12345, 123459)?
+    m += check(5, 1, 1, 12, 172)?
+    m += check(5, 2, 127, 123, 1273)?
+    m += check(5, 0, 3, 123, 1273)?
+    return m

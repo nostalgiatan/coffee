@@ -1,0 +1,68 @@
+from tree_shape import *
+
+# Both value spellings keep the same arm representation for downstream passes.
+def match_shapes(src: str, values: int, statements: int) -> int:
+    let a = parse(src)
+    if a.err_count != 0:
+        return 1
+    for i in 0..a.count:
+        if a.kind[i] != int(Nk.Match):
+            continue
+        if a.pd[i] != 1:
+            statements -= 1
+            continue
+        values -= 1
+        let arm = a.child[i]
+        if arm < 0:
+            return 1
+        while arm >= 0:
+            if a.kind[arm] != int(Nk.Arm) or a.pb[arm] < 0 or a.kind[a.pb[arm]] != int(Nk.Block) or a.arm_value(arm) < 0:
+                return 1
+            arm = a.next[arm]
+    if values != 0 or statements != 0:
+        return 1
+    return 0
+
+# A malformed expression must not absorb the next declaration.
+def recover_match(bad: str) -> int:
+    let a = parse("def f():\n    let x = match b:" + bad + "\n    let kept = 3\n")
+    if a.err_count == 0:
+        return 1
+    let body = a.pc[a.child[a.root]]
+    let next = a.next[a.child[body]]
+    if next < 0 or a.kind[next] != int(Nk.Let) or not a.is_word(a.pa[next], "kept"):
+        return 1
+    return 0
+
+def main() -> int:
+    let bad = match_shapes("def f():\n    return match a:\n        True -> match b:\n            _ -> 1\n        _ ->\n            match c:\n                _ -> match d: (_ -> 2)\n", 4, 0)
+    bad += match_shapes("match match b: (True -> 1, _ -> 0):\n    1 -> return 1\n    _ ->\n        let x = 2\n        return x\n", 1, 1)
+    bad += match_shapes("let x = match b:\n    _ -> 1\nx = match b:\n    _ -> 2\nx += match b: (_ -> 3)\n", 3, 0)
+    bad += match_shapes("let x = match match b: (True -> a, _ -> c): (n if n > 0 -> n, _ -> 0)\n", 2, 0)
+    bad += match_shapes("f(match x: (\n    1 | 2 -> (3, 4),\n    _ -> (0, 0),\n), match x: (_ -> 2))\n", 2, 0)
+    bad += match_shapes("let s = f\"{match b: (True -> 10, _ -> 0):02x}\"\n", 1, 0)
+    bad += miss_parse("let x = match b:\n    _ -> 1\n(a)\n", "P(L(M(wa(wB(;(i)))));(w))")
+    bad += miss_parse("x = match b:\n    _ -> 1\n[0]\n", "P(=(wM(wa(wB(;(i)))));(A(i)))")
+    bad += miss_parse("return match b:\n    _ -> 1\n-2\n", "P(R(M(wa(wB(;(i)))));([-](i)))")
+    bad += miss_parse("match x: (_ -> a).v[1] + 2\n", "P(;([+](x(m(M(wa(wB(;(w)))))i)i)))")
+    bad += miss_parse("1 + match x: (_ -> 3) * 2\n", "P(;([+](i[*](M(wa(wB(;(i))))i))))")
+    bad += recover_match(" ()")
+    bad += recover_match(" (True 1, False -> 2)")
+    bad += recover_match(" (True -> , _ -> 2)")
+    bad += recover_match(" (True -> 1 False -> 2)")
+    bad += recover_match(" (True -> return 1)")
+    bad += recover_match(" (,,)")
+    bad += recover_match("")
+    bad += recover_match("\n        True -> return 1")
+    bad += recover_match("\n        _ ->\n            let n = 1\n            n")
+    bad += recover_match("\n        _ ->\n            1\n            2")
+    let deep = "return "
+    for i in 0..250:
+        deep += "match x: (_ -> "
+    deep += "0"
+    for i in 0..250:
+        deep += ")"
+    bad += miss_error(deep, int(Ec.TooDeep), 1)
+    bad += miss_error("return match b: (True -> 1", int(Ec.ExpectedClose), 2)
+    bad += match_shapes("async def f(mut task: Task) -> int:\n    return match task.x: (_ -> 1)\n", 1, 0)
+    return bad

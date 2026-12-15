@@ -1,0 +1,63 @@
+from typer import *
+from say import *
+
+# Negative cases must parse and fail at the requested stage. Do not accept
+# a parser failure or an unrelated diagnostic as evidence of rejection.
+def rejection(src: str) -> int:
+    let a = parse(src)
+    if a.err_count > 0:
+        return 2
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "match_test")
+    let s = check(&mut a, &mut g, m)
+    for i in 0..s.diags.n:
+        if not sc_is_warning(s.diags.code[i]):
+            return sc_number(s.diags.code[i])
+    let t = new_tys()
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    if ty.diags.n > 0:
+        return te_number(ty.diags.code[0])
+    return -1
+
+def reject_match(src: str, expected: int) -> int:
+    let got = rejection(clone src)
+    if got == expected:
+        return 0
+    say(f"expected {expected}, got {got} in {src}\n")
+    return 1
+
+def main() -> int:
+    let head = "def f(b: bool) -> int:\n    return "
+    let stmt = "def f(b: bool):\n    "
+    let bad = reject_match(head + "match b:\n        True -> 1\n", 112)
+    bad += reject_match(head + "match b: (True if b -> 1, False -> 0)\n", 112)
+    bad += reject_match(head + "match b: (True -> match b: (False -> 1), _ -> 0)\n", 112)
+    bad += reject_match(head + "match b: (_ if 1 -> 1, _ -> 0)\n", 100)
+    bad += reject_match(head + "match b: (True -> 1, _ -> False)\n", 100)
+    bad += reject_match(head + "match b: (_ -> missing)\n", 200)
+    bad += reject_match("def empty(): return\n" + head + "match b: (_ -> empty())\n", 100)
+    bad += reject_match("def small(x: u8) -> int: return x\n" + head + "small(match b: (True -> 256, _ -> 0))\n", 100)
+    bad += reject_match("def risk() -> int raises Error: raise Error(1)\n" + head + "match b: (_ -> risk())\n", 113)
+    let en = "enum E:\n    A(int)\n    B\ndef g(v: &E) -> int:\n    return match v: "
+    bad += reject_match(en + "(E.A(n) -> n, E.B -> n)\n", 200)
+    bad += reject_match(en + "(E.A(1) -> 1, E.B -> 0)\n", 112)
+    bad += reject_match(en + "(E.A(n) -> n, E.B -> 0) + n\n", 200)
+    bad += reject_match(stmt + "let x = match b: (n -> &n)\n", 110)
+    bad += reject_match("def f(n: int) -> &int:\n    return match n:\n        k -> &k\n", 110)
+    bad += reject_match("class Loan:\n    p: &bool\n" + stmt + "let x = [match b: (n -> (Loan(p=&n), 1))]\n", 110)
+    bad += reject_match("enum E:\n    Loan(&bool)\n" + stmt + "let x = match b: (n -> E.Loan(&n))\n", 110)
+    bad += reject_match(stmt + "let a = [1, 2]\n    let x = match b: (_ -> a[0..1])\n", 110)
+    bad += reject_match("def f(b: bool) -> [int]:\n    return match b: (_ -> [1, 2])[0..1]\n", 110)
+    bad += reject_match(stmt + "let x = match b: (_ -> [1, 2]) as [int]\n", 110)
+    bad += reject_match("def f(b: bool) -> [int]:\n    return subslice(match b: (_ -> [1, 2]), 0, 1)\n", 110)
+    bad += reject_match("class X:\n    a: [int; 2]\ndef f(b: bool) -> [int]:\n    return match b: (_ -> X(a=[1, 2])).a\n", 110)
+    bad += reject_match("def f(b: bool) -> object:\n    return buf_ptr(match b: (_ -> new_buf(int, 1)))\n", 110)
+    bad += reject_match("def f(b: bool) -> object:\n    return object(match b: (_ -> \"s\"))\n", 110)
+    bad += reject_match("def f(p: object) -> object:\n    return match True: (_ -> p)\n", 110)
+    bad += reject_match("class S:\n    s: str\n" + stmt + "let x = match b: (_ -> S(s=\"x\").s)\n", 104)
+    bad += reject_match(stmt + "let x = match b: (_ -> [\"x\"][0])\n", 104)
+    bad += reject_match(stmt + "match b: (_ -> 1) = 0\n", 104)
+    bad += reject_match(stmt + "match b: (_ -> [1, 2])[0] = 3\n", 104)
+    bad += reject_match("let x = 1 + match True: (_ -> 2)\n", 104)
+    return bad

@@ -80,8 +80,7 @@ def fspec_of(a: &Ast, part: int) -> FSpec:
         sp.ok = False
     return sp
 
-# The `:` of the part whose expression starts at byte `from` and whose `}` is at `close`: the first
-# one outside brackets and strings; -1 when the part has no spec.
+# The format separator outside brackets and strings, or -1 without a spec.
 def fpart_colon(a: &Ast, from: int, close: int) -> int:
     let depth = 0
     let i = from
@@ -98,7 +97,12 @@ def fpart_colon(a: &Ast, from: int, close: int) -> int:
         elif c == ')' or c == ']' or c == '}':
             depth = depth - 1
         elif c == ':' and depth == 0:
-            return i
+            # A match arm list starts with '(', which cannot start a spec.
+            let j = i + 1
+            while j < close and (a.byte_at(j) == ' ' or a.byte_at(j) == '\t'):
+                j += 1
+            if a.byte_at(j) != '(':
+                return i
         i = i + 1
     return -1
 
@@ -684,6 +688,8 @@ class Ast:
             return self.leaf(int(Nk.Char))
         if k == int(Tk.KwTrue) or k == int(Tk.KwFalse):
             return self.leaf(int(Nk.Bool))
+        if k == int(Tk.KwMatch):
+            return self.parse_match(True, True)
         # `int(x)`, `str(x)` ... are casts spelled as calls on a type keyword
         if k == int(Tk.Ident) or k == int(Tk.KwInt) or k == int(Tk.KwFloat) or k == int(Tk.KwBool) or k == int(Tk.KwStr):
             return self.leaf(int(Nk.Name))
@@ -845,7 +851,10 @@ class Ast:
             self.bump()
             let nk = self.peek()
             if nk != int(Tk.Newline) and nk != int(Tk.Dedent) and nk != int(Tk.Eof):
-                self.pa[n] = self.parse_expr()
+                if kind == int(Nk.Return):
+                    self.pa[n] = self.parse_rhs()
+                else:
+                    self.pa[n] = self.parse_expr()
                 # `del a, b, c` drops several: the extra targets are the children
                 if kind == int(Nk.Rm) and self.at(int(Tk.Comma)):
                     let last = -1
@@ -892,8 +901,8 @@ class Ast:
             return self.fin(n)
         if k == int(Tk.KwFor):
             return self.parse_for()
-        if k == int(Tk.KwMatch):
-            return self.parse_match()
+        if k == int(Tk.KwMatch) and not self.match_list_ahead():
+            return self.parse_match(False, False)
         if k == int(Tk.At) or k == int(Tk.KwDef) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or k == int(Tk.KwPacked):
             if k == int(Tk.KwDef) and self.peek_at(1) == int(Tk.LParen):
                 return self.parse_expr_stmt()
@@ -1044,20 +1053,30 @@ class Ast:
         self.pc[n] = self.parse_block()
         return self.fin(n)
 
-    # Only a whole initializer or simple assignment may introduce a value
-    # match. Keep the ordinary arm blocks, including their depth checks.
+    # Only the parenthesized form can continue with a postfix or operator.
+    # Count nested match headers so a subject can itself be a match.
+    def match_list_ahead(self) -> bool:
+        let heads = 1
+        let i = 1
+        while True:
+            let k = self.peek_at(i)
+            if k == int(Tk.Newline) or k == int(Tk.Eof):
+                return False
+            if k == int(Tk.KwMatch):
+                heads += 1
+            elif k == int(Tk.Colon):
+                heads -= 1
+                if heads == 0:
+                    return self.peek_at(i + 1) == int(Tk.LParen)
+            i += 1
+        return False
+
+    # A whole initializer, assignment, return or arm may end in a suite.
+    # Leave the token after its Dedent for the next statement.
     def parse_rhs(mut self) -> int:
-        if not self.at(int(Tk.KwMatch)) or self.in_async:
-            return self.parse_expr()
-        let n = self.parse_match()
-        self.pd[n] = 1
-        let arm = self.child[n]
-        while arm >= 0:
-            let body = self.pb[arm]
-            if body >= 0 and self.arm_value(arm) < 0:
-                self.record(self.tok[body], int(Ec.ExpectedExpr))
-            arm = self.next[arm]
-        return n
+        if self.at(int(Tk.KwMatch)) and not self.match_list_ahead():
+            return self.parse_match(True, False)
+        return self.parse_expr()
 
     def arm_value(self, arm: int) -> int:
         if self.pb[arm] >= 0:
@@ -1066,35 +1085,52 @@ class Ast:
                 return self.pa[st]
         return -1
 
-    def parse_match(mut self) -> int:
+    def parse_match(mut self, value: bool, parens: bool) -> int:
         let n = self.add(int(Nk.Match), self.pos)
+        if value:
+            self.pd[n] = 1
         self.bump()
         self.pa[n] = self.parse_expr()
         if not self.eat(int(Tk.Colon)):
             self.record(self.pos, int(Ec.ExpectedColon))
-        let first = -1
-        let last = -1
-        if not self.eat(int(Tk.Newline)):
-            self.record(self.pos, int(Ec.ExpectedNewline))
-        if not self.eat(int(Tk.Indent)):
-            self.record(self.pos, int(Ec.ExpectedIndent))
+        let close = int(Tk.Dedent)
+        if parens:
+            if not self.eat(int(Tk.LParen)):
+                self.record(self.pos, int(Ec.ExpectedExpr))
+                return self.fin(n)
+            close = int(Tk.RParen)
         else:
-            while self.peek() != int(Tk.Dedent) and self.peek() != int(Tk.Eof):
-                let before = self.pos
-                let arm = self.parse_arm()
-                if first < 0:
-                    first = arm
-                else:
-                    self.next[last] = arm
-                last = arm
-                if self.pos == before:
-                    self.bump()
-            self.eat(int(Tk.Dedent))
-        self.child[n] = first
+            # The surrounding statement still needs its line terminator.
+            if value and self.at(int(Tk.Newline)) and self.peek_at(1) != int(Tk.Indent):
+                self.record(self.pos + 1, int(Ec.ExpectedIndent))
+                return self.fin(n)
+            if not self.eat(int(Tk.Newline)):
+                self.record(self.pos, int(Ec.ExpectedNewline))
+            if not self.eat(int(Tk.Indent)):
+                self.record(self.pos, int(Ec.ExpectedIndent))
+                return self.fin(n)
+        let last = -1
+        while not self.at(close) and not self.at(int(Tk.Eof)):
+            let before = self.pos
+            let arm = self.parse_arm(value, parens)
+            if last < 0:
+                self.child[n] = arm
+            else:
+                self.next[last] = arm
+            last = arm
+            if parens:
+                if not self.eat(int(Tk.Comma)):
+                    break
+            elif self.pos == before:
+                self.bump()
+        if last < 0:
+            self.record(self.pos, int(Ec.ExpectedExpr))
+        if parens and not self.at(close):
+            self.record(self.pos, int(Ec.ExpectedClose))
+        self.eat(close)
         return self.fin(n)
 
-    # `pattern -> statement`, or `pattern ->` followed by an indented block.
-    def parse_arm(mut self) -> int:
+    def parse_arm(mut self, value: bool, parens: bool) -> int:
         let n = self.add(int(Nk.Arm), self.pos)
         self.pa[n] = self.parse_expr()
         # `pattern if cond -> body`
@@ -1102,10 +1138,44 @@ class Ast:
             self.pc[n] = self.parse_expr()
         if not self.eat(int(Tk.Arrow)):
             self.record(self.pos, int(Ec.ExpectedArrow))
-            self.sync()
+            if not parens:
+                self.sync()
             return self.fin(n)
-        self.pb[n] = self.parse_suite(True)
+        if value:
+            self.pb[n] = self.parse_arm_value(parens)
+        else:
+            self.pb[n] = self.parse_suite(True)
         return self.fin(n)
+
+    # Keep Block -> ExprStmt for both spellings. In a list, the enclosing
+    # match owns the comma and close, so never end a statement here.
+    def parse_arm_value(mut self, parens: bool) -> int:
+        let body = self.add(int(Nk.Block), self.pos)
+        let indent = not parens and self.eat(int(Tk.Newline))
+        if indent and not self.eat(int(Tk.Indent)):
+            self.record(self.pos, int(Ec.ExpectedIndent))
+            return self.fin(body)
+        let start = self.pos
+        self.depth += 1
+        let e = -1
+        if self.depth > max_depth():
+            e = self.fail(int(Ec.TooDeep))
+        elif parens:
+            e = self.parse_expr()
+        else:
+            e = self.parse_rhs()
+            self.end_stmt()
+        self.depth -= 1
+        let st = self.add(int(Nk.ExprStmt), start)
+        self.pa[st] = e
+        self.child[body] = self.fin(st)
+        if indent:
+            if not self.at(int(Tk.Dedent)):
+                self.record(self.pos, int(Ec.ExpectedExpr))
+                while not self.at(int(Tk.Dedent)) and not self.at(int(Tk.Eof)):
+                    self.sync()
+            self.eat(int(Tk.Dedent))
+        return self.fin(body)
 
     # ---- items ---------------------------------------------------------
 

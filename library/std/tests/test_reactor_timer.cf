@@ -1,0 +1,24 @@
+# Timer-only tasks need no TCP implementation and no open descriptor.
+from std.reactor import Reactor
+from std.time import monotonic_ns
+
+def fail(err: Error) -> int:
+    return 10 + err.code
+
+@catch(fail)
+def main() -> int:
+    let loop = Reactor.new(3)?
+    if loop.wait(0)? != 0:
+        return 1
+    let deadline = monotonic_ns()? + 2000000
+    loop.arm(2, -1, 0, deadline)?
+    if loop.wait(1000)? != 1 or monotonic_ns()? < deadline:
+        return 2
+    if loop.events(0)? != 0 or loop.events(2)? != 8:
+        return 3
+    if loop.wait(0)? != 1:
+        return 4
+    loop.cancel(2)?
+    if loop.events(2)? != 0 or loop.wait(0)? != 0:
+        return 5
+    return 0

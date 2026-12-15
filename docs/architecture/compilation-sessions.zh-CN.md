@@ -26,7 +26,15 @@ printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units
 * [跨片段测试](../../coffee/driver/tools/check-module-boundaries.sh)覆盖拆开的函数签名、装饰器、空导入分隔的普通与异步函数体，以及两个依赖中只有一个变化的情况。词法器在必要时传递括号深度、缩进、块注释和续行信息，不把依赖上文的记号当作独立缓存。
 * [函数内优化](optimizer.zh-CN.md)按变化传播常量、清理死代码并跳过稳定的范围分析前缀。参见[30 组配对测量](performance-paths.md#module-trees)和[连续修改 1,000 次](validation.md)。
 
-下文保留基于 `4dbdf4e` 的设计目标和历史对照。脱离程序级编号的独立类型产物、带版本的请求、取消及并发写入仍待实现。
+下文保留基于 `4dbdf4e` 的设计目标和历史对照。带版本的请求、取消及共享目录并发写入仍待实现。
+
+### 本地类型记录
+
+增量编译按声明段生成 [`.cfti`](../../coffee/driver/src/module_types.cf)。类型图按操作数顺序局部编号，保留位宽、数组长度、参数所有权、接口约束和错误类型。[具名类型](../../coffee/driver/src/module_type_names.cf)根据定义路径、声明种类和原名重绑定，内置类和 CFC 类使用独立命名空间。读取成功后才更新本次符号表。
+
+[`.cftb`](../../coffee/driver/src/module_bodies.cf)记录完整函数段的类型图和相对节点写入。编译器检查编译输入、传递接口和节点形状。投影缺体、方法、需要改写语法树的代码及按序初始化仍走相应检查。两份记录仅在前端通过后发布，均不能证明借用来源。仅在可信本地缓存中使用，并发构建使用不同目录。无源码链接无需携带这两种文件。本次构建仍连接语法树、建立声明环境并为 IR 分配最终类型编号。
+
+[记录测试](../../coffee/driver/tools/check-type-records.sh)验证删除对象、编号偏移和单条损坏后的恢复。[语义测试](../../coffee/driver/tools/check-semantic-artifacts.sh)对照程序结果和完整 JSON 诊断。
 
 ## 用两次修改检验整个架构
 

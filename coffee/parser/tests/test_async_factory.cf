@@ -28,6 +28,21 @@ def main() -> int:
     m += factory_case(row + "    with make() as b:\n        await wait()\n        return len(b)\n", True)
     m += factory_case("def make() -> [str; 0]" + job + call + end, True)
     m += factory_case("def make() -> [[[u8; 2]; 3]; 4]" + job + call + end, True)
+    let get = "def make() -> "
+    m += factory_case(get + "[buf<int>; 2]" + job + call + end, True)
+    m += factory_case("type Row: [int; 2]\n" + get + "Row" + job + call + end, True)
+    let deep = item + get + "buf<buf<[buf<buf<Item>>; 2]>>" + job
+    m += factory_case(deep + call + end, True)
+    m += factory_case(deep + "    let b: buf<buf<[buf<buf<Item> >; 2]> > = make()\n" + end, True)
+    m += factory_case(deep + "    let b: buf<buf<[buf<buf<Item>>; 1]>> = make()\n" + end, False)
+    m += factory_case(deep + "    let b: buf<[buf<buf<buf<Item>>>; 2]> = make()\n" + end, False)
+    let aliases = item + "type Row: buf<Item>\ntype Matrix: buf<Row>\ntype Grid: [Matrix; 1]\n"
+    m += factory_case(aliases + get + "Grid" + job + "    let b: [buf<buf<Item>>; 1] = make()\n" + end, True)
+    m += factory_case(aliases + get + "Grid" + job + "    let b: [Row; 1] = make()\n" + end, False)
+    m += factory_case(aliases + head + "    let b: Grid = [new_buf(Row, 0)]\n" + end, True)
+    m += factory_case(aliases + head + "    let b: Matrix = new_buf(Row, 1)\n" + end, True)
+    m += factory_case(aliases + head + "    let b: Matrix = new_buf(Item, 1)\n" + end, False)
+    m += factory_case(aliases + head + "    let b: Grid = task.data\n" + end, False)
 
     # Neither the outer representation nor any dimension can be changed.
     m += factory_case(grid + "    let b: [[Item; 1]; 2] = make()\n" + end, False)
@@ -39,7 +54,6 @@ def main() -> int:
     m += factory_case(head + "    let b: [int; 2] = new_buf(int, 2)\n" + end, False)
 
     # An owning annotation cannot turn borrowed storage into a factory.
-    let get = "def make() -> "
     let typed = "    let b: [int; 2] = make()\n"
     m += factory_case(get + "&[int; 2]" + job + typed + end, False)
     m += factory_case(get + "&mut [int; 2]" + job + call + end, False)
@@ -49,9 +63,13 @@ def main() -> int:
     m += factory_case(get + "[[int]; 1]" + job + call + end, False)
     m += factory_case(get + "buf<[[int; 2]; N]>" + job + call + end, False)
     m += factory_case(get + "[[int; N]; 2]" + job + call + end, False)
-    m += factory_case(get + "[buf<int>; 2]" + job + call + end, False)
+    m += factory_case(get + "buf<buf<[int]>>" + job + call + end, False)
+    m += factory_case(get + "[buf<buf<object>>; 1]" + job + call + end, False)
+    m += factory_case("type View: &int\n" + get + "buf<buf<View>>" + job + call + end, False)
+    m += factory_case("type View: [int]\n" + head + "    let b = new_buf(View, 2)\n" + end, False)
+    m += factory_case(deep + call + wait + "    let p = &mut b[0][0][0][0][0]\n" + wait + "    return p.id\n", False)
+    m += factory_case(deep + call + wait + "    let p = buf_ptr(b[0])\n" + wait + "    return int(p)\n", False)
     m += factory_case("class View:\n    p: &int\n" + get + "[View; 1]" + job + call + end, False)
-    m += factory_case("type Row: [int; 2]\n" + get + "Row" + job + call + end, False)
     m += factory_case("def make<T>() -> [int; 2]" + job + call + end, False)
     m += factory_case(get + "[int; 2] raises Error" + job + call + end, False)
     m += factory_case(head + typed + end + get + "[int; 2]:\n    return [1, 2]\n", False)

@@ -1,0 +1,172 @@
+# Nominal identities for one declaration pass. Only the interned bytes cross
+# builds. Both directions stop working for a key as soon as it is ambiguous.
+from drive import *
+from module_repair import *
+from flat import *
+
+class TypeNames:
+    keys: Names
+    by_row: buf<int>
+    rows: Col
+
+    def encode(self, row: int, out: &mut Txt) -> bool:
+        if row < 0 or row >= len(self.by_row):
+            return False
+        let id = self.by_row[row] - 1
+        if id < 0 or self.rows.b[id] != row:
+            return False
+        self.keys.put(out, id)
+        return True
+
+    def resolve(self, data: &Txt, start: int, size: int) -> int:
+        if start < 0 or size <= 0 or data.n > len(data.b) or start > data.n or size > data.n - start:
+            return -1
+        let id = self.keys.find_span(data, start, start + size)
+        if id < 0:
+            return -1
+        return self.rows.b[id]
+
+# The driver records absolute declaration edits before dropping fl.parts.
+# A direct parse without diagnostics can still have the fragment-local
+# (old start, old end, new end) triples. Look up the exact token there.
+def type_decl_edit(fl: &Flat, a: &Ast, q: int, bases: &buf<int>) -> int:
+    if len(*bases) == 0:
+        if not diag_source_on or fl.out.n != 0:
+            return -1
+        return diag_decl_edit(a, q, &diag_moves, diag_moves_n)
+    let lo = 0
+    let hi = fl.nseg
+    while lo < hi:
+        let mid = (lo + hi) // 2
+        if bases[mid] <= a.toks.start[q]:
+            lo = mid + 1
+        else:
+            hi = mid
+    let s = lo - 1
+    if s < 0 or a.toks.end[q] > bases[s + 1]:
+        return -1
+    let edits = &fl.parts[s].edits
+    if edits.n < 0 or edits.n > len(edits.b) or edits.n % 3 != 0:
+        return -1
+    lo = 0
+    hi = edits.n // 3
+    let end = int(a.toks.end[q]) - bases[s]
+    while lo < hi:
+        let mid = (lo + hi) // 2
+        if edits.b[mid * 3 + 2] < end:
+            lo = mid + 1
+        else:
+            hi = mid
+    let i = lo * 3
+    if i == edits.n or edits.b[i + 2] != end:
+        return 0
+    let start = bases[s] + edits.b[i]
+    if i > 0:
+        start += edits.b[i - 1] - edits.b[i - 2]
+    if start != a.toks.start[q] or edits.b[i + 1] <= edits.b[i]:
+        return -1
+    return edits.b[i + 1] - edits.b[i]
+
+# Check the whole private prefix against the physical owner and the original
+# width. A literal __cfm1_Box in the source must keep its entire spelling.
+def type_decl_start(fl: &Flat, a: &Ast, q: int, u: int, bases: &buf<int>) -> int:
+    let start = int(a.toks.start[q])
+    let end = int(a.toks.end[q])
+    if u == 0 or end - start < 8:
+        return start
+    let prefix = "__cfm"
+    for i in 0..len(prefix):
+        if a.byte_at(start + i) != prefix[i]:
+            return start
+    let width = type_decl_edit(fl, a, q, bases)
+    if width == 0:
+        return start
+    if width < 0 or end - start - width < 7 or a.byte_at(end - width - 1) != '_':
+        return -1
+    let pos = end - width - 1
+    while u > 0:
+        pos -= 1
+        if pos < start + 5 or a.byte_at(pos) != '0' + u % 10:
+            return -1
+        u = u // 10
+    for j in start + 5..pos:
+        if a.byte_at(j) != '_':
+            return -1
+    return end - width
+
+# Source keys are kind, normalized defining path, NUL and source identifier.
+# Error and the single CFC class namespace have separate tags. CFC tokens
+# belong to another AST, so only their global spelling is meaningful here.
+def type_name_key(fl: &Flat, a: &Ast, g: &Syms, m: int, row: int, bases: &buf<int>, key: &mut Txt) -> bool:
+    let k = g.kind[row]
+    if k != int(Sk.Class) and k != int(Sk.Enum) and k != int(Sk.Interface):
+        return False
+    key.clear()
+    let owner = g.mod[row]
+    let off = g.off[row]
+    let size = g.size[row]
+    if size <= 0 or off < 0 or off > g.pool_n - size or not is_alpha(g.pool[off]):
+        return False
+    if owner == -1 or owner == cfc_class_module():
+        if k != int(Sk.Class):
+            return False
+        if owner == -1:
+            key.put_byte('B')
+        else:
+            key.put_byte('F')
+        for j in off..off + size:
+            if not is_ident(g.pool[j]):
+                return False
+            key.put_byte(g.pool[j])
+        return owner == cfc_class_module() or key.is("BError")
+    if owner != m or m < 0 or m >= g.n or g.kind[m] != int(Sk.Module) or fl.paths.cnt != fl.nunit or fl.nseg <= 0:
+        return False
+    let q = g.tok[row]
+    if q <= 0 or q >= a.toks.count or a.toks.kind[q] != int(Tk.Ident):
+        return False
+    # A hoisted local may carry a generated function suffix.
+    let head = q - 1
+    if k == int(Sk.Class) and a.toks.kind[head] == int(Tk.KwClass):
+        if a.toks.kind_at(head - 1) == int(Tk.KwPacked):
+            head -= 1
+        key.put_byte('C')
+    elif k == int(Sk.Enum) and a.toks.kind[head] == int(Tk.KwEnum):
+        key.put_byte('E')
+    elif k == int(Sk.Interface) and a.is_word(head, "interface"):
+        key.put_byte('I')
+    else:
+        return False
+    let line = a.toks.line[q]
+    if a.toks.col[head] != 1 or line <= 0 or line > fl.lines:
+        return False
+    if not g.same_span(row, a, a.toks.start[q], a.toks.end[q], g.hash[row]):
+        return False
+    let u = fl.unit_of_line(line)
+    if u < 0 or u >= fl.paths.cnt or fl.paths.off[u] == fl.paths.off[u + 1]:
+        return False
+    let start = type_decl_start(fl, a, q, u, bases)
+    if start < 0 or not is_alpha(a.byte_at(start)):
+        return False
+    fl.paths.put(key, u)
+    key.put_byte(0)
+    for j in start..a.toks.end[q]:
+        key.put_byte(a.byte_at(j))
+    return True
+
+def module_type_names(fl: &Flat, a: &Ast, g: &Syms, m: int) -> TypeNames:
+    let ids = TypeNames(keys=new_names(), by_row=new_buf(int, g.n), rows=new_col())
+    let bases = new_buf(int, 0)
+    if not diag_source_on and not fl.view.local and fl.nseg > 0 and len(fl.parts) >= fl.nseg:
+        bases = new_buf(int, fl.nseg + 1)
+        for s in 0..fl.nseg:
+            bases[s + 1] = bases[s] + fl.parts[s].text.n
+    let key = new_txt()
+    for row in 0..g.n:
+        if type_name_key(fl, a, g, m, row, &bases, &mut key):
+            let id = ids.keys.intern(&key)
+            if id == ids.rows.n:
+                ids.rows.push(row)
+                ids.by_row[row] = id + 1
+            else:
+                ids.rows.b[id] = -1
+    return ids

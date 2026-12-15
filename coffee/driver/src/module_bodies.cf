@@ -1,0 +1,148 @@
+# Body records contain local node offsets and a closed type graph. They
+# cannot certify ownership or stand in for checking global initializers.
+from module_types import *
+
+# Ordinary declarations occupy consecutive nodes. Check this property
+# again after hoisting. Synthetic tokens, projected bodies and declarations
+# with special ordering requirements are checked by the normal range pass.
+def body_limit(a: &Ast, first: int, stop: int) -> int:
+    let it = first
+    let after = -1
+    let functions = 0
+    while it != stop:
+        if a.tok[it] < after:
+            return -1
+        let k = a.kind[it]
+        if k == int(Nk.Fn):
+            if a.pc[it] < 0 or a.pd[it] != 0 or a.toks.kind[a.tok[it]] != int(Tk.KwDef):
+                return -1
+            functions += 1
+        elif k == int(Nk.Class):
+            let member = a.child[it]
+            while member >= 0:
+                if a.kind[member] == int(Nk.Fn):
+                    return -1
+                member = a.next[member]
+        elif k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
+            return -1
+        after = a.end[it]
+        if a.next[it] != stop and a.next[it] <= it:
+            return -1
+        it = a.next[it]
+    if functions == 0:
+        return -1
+    let end = first
+    while end < a.count and end != stop and a.tok[end] >= a.tok[first] and a.tok[end] < after:
+        end += 1
+    return end
+
+# The unit key covers the token stream, target, compiler, CFC input,
+# imports and transitive interfaces. Bind node positions within that unit
+# as well. A type pass that changes the AST does not issue a receipt.
+def body_key(a: &Ast, key: &Txt, start: int, end: int) -> Txt:
+    let h = new_hash()
+    h.add_txt(&txt_of("cftb-1"))
+    h.add_txt(key)
+    h.add(end - start)
+    for n in start..end:
+        let k = a.kind[n]
+        h.add(k)
+        h.add(a.tok[n] - a.tok[start])
+        h.add(a.end[n] - a.tok[start])
+        if k == int(Nk.Member) or k == int(Nk.Name):
+            h.add(a.pd[n])
+    return h.hex()
+
+def body_record(ty: &Typer, names: &TypeNames, t: &Tys, base: int, start: int, end: int, key: &Txt) -> Txt:
+    let ids = new_buf(int, t.n)
+    for i in base..t.n:
+        ids[i] = 1
+    let j = 0
+    while j < ty.write_n:
+        let n = ty.writes[j]
+        let v = ty.writes[j + 1]
+        if n < start or n >= end or v < 0 or v >= t.n:
+            return new_txt()
+        ids[v] = 1
+        j += 2
+    close_type_graph(t, &mut ids)
+    let out = copy_txt(key)
+    if not write_type_graph(&mut out, names, t, &mut ids):
+        return new_txt()
+    put_offset(&mut out, ty.write_n // 2)
+    j = 0
+    while j < ty.write_n:
+        put_offset(&mut out, ty.writes[j] - start)
+        put_offset(&mut out, ids[ty.writes[j + 1]])
+        j += 2
+    seal_record(&mut out)
+    return out
+
+def restore_body(data: &Txt, ty: &mut Typer, names: &TypeNames, t: &mut Tys, start: int, end: int, key: &Txt) -> bool:
+    if data.n < 40 or not binding_equal(data, 0, key, 0):
+        return False
+    let cursor = TypeCursor(pos=key.n)
+    let count = cursor.word(data)
+    if count < 0 or count > data.n - cursor.pos - 4:
+        return False
+    let ids = new_buf(int, count + 1)
+    for i in 1..count + 1:
+        let id = cursor.one(data, names, t, &ids, i)
+        if id < 0:
+            return False
+        ids[i] = id
+    let size = cursor.word(data)
+    if size <= 0 or cursor.pos + size * 8 != data.n:
+        return False
+    let mark = cursor.pos
+    for i in 0..size:
+        let n = cursor.word(data)
+        let id = cursor.word(data)
+        if n < 0 or n >= end - start or id < 0 or id > count:
+            return False
+    # Nothing above this point can modify the typer or shared environment.
+    ty.diag_mark = ty.diags.n
+    ty.write_n = 0
+    cursor.pos = mark
+    for i in 0..size:
+        let n = start + cursor.word(data)
+        ty.set(n, ids[cursor.word(data)])
+    return True
+
+def module_bodies(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: &Col, stop: &Col, names: &TypeNames, pending: &mut PendingTypes) -> void:
+    ty.begin_module(t, g, a, known)
+    let batch = range_types(t)
+    let hits = 0
+    let saved = 0
+    let ordered = False
+    for i in 0..first.n:
+        let start = first.b[i]
+        let finish = stop.b[i]
+        if batch.ordered(ty, t, g, a, known, start, finish):
+            ordered = True
+            continue
+        let end = -1
+        let key = new_txt()
+        let restored = False
+        if not ordered and pending.keyed[i]:
+            end = body_limit(a, start, finish)
+        if end > start:
+            key = body_key(a, &pending.keys[i], start, end)
+            if not pending.fresh[i]:
+                let data = read_record(&body_path(&pending.paths[i]))
+                restored = restore_body(&data, ty, names, &mut batch.local, start, end, &key)
+        if restored:
+            hits += 1
+        else:
+            batch.discard(t)
+            let before = a.count
+            ty.check_local_range(&mut batch.local, g, a, known, start, finish)
+            if end > start and before == a.count and ty.diags.n == ty.diag_mark and key.same(&body_key(a, &pending.keys[i], start, end)):
+                pending.bodies[i] = body_record(ty, names, &batch.local, batch.base, start, end, &key)
+                if pending.bodies[i].n > 0:
+                    pending.typed[i] = True
+                    saved += 1
+        batch.merge(t)
+        ty.remap_local_range(g, &batch.ids, 0)
+    if t_on:
+        say(f"typed bodies: {hits} ranges restored, {saved} recorded\n")

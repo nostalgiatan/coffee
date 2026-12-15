@@ -24,6 +24,9 @@ def main() -> int:
     let yes = "    if task.value > 0:\n    " + change
     let no = "    else:\n        g = acquire(3)\n"
     let m = choice_case(start + change + end, True)
+    m += choice_case(head + "    let g = match task.value: (0 -> Guard(id=1), _ -> Guard(id=2))\n" + end, True)
+    m += choice_case(head + "    let g = match task.value: (0 -> Guard(id=1), _ -> Other(id=2))\n" + end, False)
+    m += choice_case(head + "    let g: Guard = match task.value: (_ -> task.item)\n" + end, False)
     m += choice_case(head + "    let g: Guard = Guard(id=1)\n" + wait + change + "    g = Guard(id=g.id)\n" + end, True)
     m += choice_case(start + yes + no + end, True)
     m += choice_case(start + yes + "    elif task.value == 0:\n        g = Guard(id=4)\n    else:\n        g.id += 1\n" + end, True)
@@ -33,7 +36,31 @@ def main() -> int:
     m += choice_case(start + yes + end, True)
     m += choice_case(head + decl + yes + no + end, False)
     m += choice_case(start + yes + no + "    return g.id\n", False)
-    m += choice_case(start + yes + "    else:\n        await wait()\n" + end, False)
+    # A resumable control statement restores g on entry, including when
+    # neither surrounding statement is a direct await.
+    let local = head + decl
+    let done = "    return g.id\n"
+    let pause = "    " + wait
+    let arm = "    if task.value > 0:\n" + pause
+    m += choice_case(start + yes + "    else:\n" + pause + end, True)
+    m += choice_case(local + yes + pause + done, True)
+    m += choice_case(local + arm + "    " + change + done, True)
+    m += choice_case(local + yes + pause + "    elif task.value == 0:\n" + pause + "        if True: g = Guard(id=4)\n" + no + done, True)
+    m += choice_case(local + "    while g.id < 5:\n    " + change + pause + done, True)
+    m += choice_case(local + "    for i in range(2):\n" + pause + "        if i == 1: g = renew(i)\n" + done, True)
+    m += choice_case(local + arm + "        g = Other(id=2)\n" + done, False)
+    m += choice_case(local + arm + "        g = &g\n" + done, False)
+    m += choice_case(local + arm + "        let renew = task.fn\n    " + change + done, False)
+    m += choice_case(local + arm + "        def nested(): g = acquire(2)\n" + done, False)
+    m += choice_case(local + "    for renew in 0..2:\n" + pause + "    " + change + done, False)
+    m += choice_case(local + "    while True:\n        g = Other(id=3)\n" + pause + done, False)
+    m += choice_case(local + arm + "        while True: g = acquire(2)\n" + done, False)
+    m += choice_case(local + arm + "        for i in range(2):\n            g = acquire(i)\n            await wait()\n" + done, True)
+    m += choice_case(local + "    try:\n        g = renew(2)\n" + pause + "    except Error as e: return 0\n" + done, False)
+    m += choice_case(local + "    try:\n        if True: g = renew(2)\n" + pause + "    except Error as e: return 0\n" + done, False)
+    m += choice_case(local + "    with acquire(2) as renew:\n        if True:\n            await wait()\n            g = renew(3)\n" + done, False)
+    m += choice_case(local + yes + "        let p = &g.id\n" + pause + "        return *p\n" + done, False)
+    m += miss_error(head + "    with acquire(1) as g:\n        if True:\n            await wait()\n            g = acquire(2)\n        return g.id\n", int(Ec.AwaitPosition), 1)
     m += choice_case(start + yes + "    else:\n        g = Other(id=2)\n" + end, False)
     m += choice_case(start + yes + "    else:\n        while True:\n            g = renew(2)\n" + end, False)
     m += choice_case(start + "    while True:\n    " + change + end, False)

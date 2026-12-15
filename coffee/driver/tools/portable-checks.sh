@@ -107,6 +107,13 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
 done
 
 cp "$src/check.c" "$out/"
+# These programs use the task reactor without requiring a TCP listener.
+for test in reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame; do
+    for cpu in x86_64 aarch64; do
+        "$cc" "library/std/tests/test_$test.cf" -I library -j 1 --verify --target="$cpu-macos" --no-cc -o "$out/$test-$cpu-macos"
+    done
+    "$cc" "library/std/tests/test_$test.cf" -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/$test.exe"
+done
 "$cc" library/std/tests/test_rename_path.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/rename-path.o"
 "$cc" library/std/tests/test_rename_path.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/rename-path.exe"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/path-kind.o"

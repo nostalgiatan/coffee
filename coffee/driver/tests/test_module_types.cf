@@ -1,0 +1,231 @@
+# The seal belongs to read_record. Exercise the decoder on the payload
+# itself so a checksum miss cannot hide a partially published signature.
+from drive import *
+from files import *
+from cstr import *
+from flat import *
+from incr_parse import *
+from module_types import *
+
+class SignatureProbe:
+    g: Syms
+    t: Tys
+    names: TypeNames
+    rows: Col
+    key: Txt
+    attempts: int
+
+    def restore(mut self, data: &Txt) -> bool:
+        return restore_signatures(data, &self.names, &mut self.t, &mut self.g, &self.rows, &self.key)
+
+    def reject(mut self, data: &Txt, label: str, at: int) -> int:
+        self.attempts += 1
+        for i in 0..self.g.n:
+            self.g.ty[i] = -100 - i
+        let base = self.t.n
+        let args = self.t.args_n
+        let hit = self.restore(data)
+        # As in module_signatures, only the private suffix may be dirty.
+        reset_type_suffix(&mut self.t, base, args, 0, 0, 0)
+        let changed = 0
+        for i in 0..self.g.n:
+            if self.g.ty[i] != -100 - i:
+                changed += 1
+        if hit or changed != 0:
+            say(f"{label} at {at}: hit={hit}, changed rows={changed}\n")
+            return 1
+        return 0
+
+    def bad_word(mut self, data: &Txt, at: int, value: int, label: str) -> int:
+        let bad = copy_txt(data)
+        wr32(&mut bad, at, value)
+        return self.reject(&bad, label, at)
+
+    def malformed(mut self, data: &Txt) -> int:
+        let bad = copy_txt(data)
+        let errors = 0
+        for cut in 0..data.n:
+            bad.n = cut
+            errors += self.reject(&bad, "truncated", cut)
+        bad.n = data.n
+        bad.put_byte(0)
+        errors += self.reject(&bad, "trailing byte", data.n)
+        bad = copy_txt(data)
+        bad.b[self.key.n - 1] = bad.b[self.key.n - 1] ^ 1
+        errors += self.reject(&bad, "stale key", self.key.n - 1)
+
+        let count = rd32(data, self.key.n)
+        let tail = data.n - self.rows.n * 5
+        errors += self.bad_word(data, self.key.n, count - 1, "short graph")
+        errors += self.bad_word(data, self.key.n, count + 1, "long graph")
+        errors += self.bad_word(data, self.key.n, 4294967295, "oversized graph")
+        for i in 0..self.rows.n:
+            let at = tail + 5 * i
+            bad = copy_txt(data)
+            bad.b[at] = bad.b[at] ^ 1
+            errors += self.reject(&bad, "wrong row kind", at)
+            let k = self.g.kind[self.rows.b[i]]
+            if k != int(Sk.Class) and k != int(Sk.Interface):
+                errors += self.bad_word(data, at + 1, count + 1, "missing row type")
+
+        # The last graph node is send. Its five parameters follow the
+        # result and count. Both the result and last argument must point back.
+        let args = tail - 5 * 4
+        if rd32(data, args - 4) != 5 or rd32(data, data.n - 4) != count:
+            return errors + 1
+        errors += self.bad_word(data, args - 8, count, "self result")
+        errors += self.bad_word(data, args - 4, 4294967295, "oversized argument list")
+        errors += self.bad_word(data, tail - 4, count * 2 + 1, "self argument")
+        # Pair is the prefix tuple (i16, f32). Neither element may be take.
+        let pair = self.key.n + 4 + 3 + 3
+        if data.b[pair] != int(Ty.Tuple):
+            return errors + 1
+        errors += self.bad_word(data, pair + 9, rd32(data, pair + 9) | 1, "marked tuple element")
+        errors += self.bad_word(data, pair + 5, 6, "self tuple element")
+        # Use the actual length-delimited declaration keys. View appears
+        # both as the method receiver and as the bound on the later T.
+        for i in 0..3:
+            let symbol = new_txt()
+            if not self.names.encode(self.rows.b[i * 2], &mut symbol):
+                return errors + 1
+            let pos = tail - symbol.n
+            while pos >= self.key.n + 8 and self.names.resolve(data, pos, symbol.n) != self.rows.b[i * 2]:
+                pos -= 1
+            if pos < self.key.n + 8 or rd32(data, pos - 4) != symbol.n:
+                return errors + 1
+            bad = copy_txt(data)
+            bad.b[pos + symbol.n - 1] = '?'
+            errors += self.reject(&bad, "unknown symbol", pos)
+            errors += self.bad_word(data, pos - 4, symbol.n + 1, "shifted symbol")
+            if i == 0:
+                # Pack<T> ends with a count and one argument. The reader
+                # interns a slice before the fixed array and its reference.
+                let array = pos + symbol.n + 8 + 5
+                let ref = array + 13
+                if data.b[array] != int(Ty.Array) or data.b[ref] != int(Ty.Ref):
+                    return errors + 1
+                errors += self.bad_word(data, array + 1, count + 1, "forward array element")
+                errors += self.bad_word(data, array + 9, 4294967295, "negative array length")
+                errors += self.bad_word(data, ref + 1, 0, "raw buffer sentinel in ref")
+                bad = copy_txt(data)
+                bad.b[ref + 5] = 2
+                errors += self.reject(&bad, "invalid mutability", ref + 5)
+                continue
+            # Equal-width keys keep every following operand aligned.
+            let replacement = self.rows.b[4]
+            let label = "class as interface bound"
+            if i == 2:
+                if data.b[pos - 5] != int(Ty.Fn) or pos + symbol.n != args - 8:
+                    return errors + 1
+                replacement = self.rows.b[2]
+                label = "interface as raises effect"
+            elif data.b[pos - 9] != int(Ty.Param):
+                return errors + 1
+            let other = new_txt()
+            if not self.names.encode(replacement, &mut other) or other.n != symbol.n:
+                return errors + 1
+            bad = copy_txt(data)
+            for j in 0..other.n:
+                bad.b[pos + j] = other.b[j]
+            errors += self.reject(&bad, label, pos)
+        return errors
+
+# Compare all interned types (including unused intermediates), raw argument
+# marks and relocated symbol operands against a fresh declaration pass.
+def same_signatures(t: &Tys, want: &Tys) -> bool:
+    if t.n != want.n or t.args_n != want.args_n:
+        say(f"types {t.n}/{want.n}, args {t.args_n}/{want.args_n}\n")
+        return False
+    for i in 0..t.n:
+        # An empty Named list can start before or after an outer pending argument.
+        let empty = t.kind[i] == int(Ty.Named) and t.c[i] == 0
+        if t.kind[i] != want.kind[i] or t.a[i] != want.a[i] or (not empty and t.b[i] != want.b[i]) or t.c[i] != want.c[i] or t.effect[i] != want.effect[i]:
+            say(f"type {i} got {t.kind[i]} {t.a[i]} {t.b[i]} {t.c[i]} {t.effect[i]}, want {want.kind[i]} {want.a[i]} {want.b[i]} {want.c[i]} {want.effect[i]}\n")
+            return False
+    for i in 0..t.args_n:
+        if t.args[i] != want.args[i]:
+            say(f"arg {i} got {t.args[i]}, want {want.args[i]}\n")
+            return False
+    return True
+
+def check_signatures() -> int:
+    let src = txt_of("type Pair: (i16, f32)\nclass Pack<T>:\n    value: T\ninterface View:\n    def read(self) -> int\nclass Fail of Error:\n")
+    src.put("def send<T: View>(take box: Pack<T>, items: &mut [Pair; 17], data: [u8], raw: buf, seq: buf<str>) -> (Pack<T>, bool) raises Fail: return (box, True)\n")
+    let fl = new_flat()
+    fl.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    let a = fl.parse_resolved(new_tokens())
+    if fl.errs + a.err_count != 0:
+        return 1
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let names = module_type_names(&fl, &a, &g, m)
+    let rows = signature_rows(&a, &g, m, a.child[a.root], -1)
+    if rows.n != 6:
+        return 2
+    let key = signature_key(&cache_digest(&src), 0, 0, &g, &rows)
+    let t = new_tys()
+    # This unencodable prefix node is unreachable. Pair and both of its
+    # children precede base too, but the array needs them transitively.
+    t.named(m)
+    let rd = Reader(sc=scope_of(&a, &g, m))
+    declare_aliases(&mut t, &mut g, &mut rd, &a, m)
+    let base = t.n
+    declare_signatures(&mut t, &mut g, &mut rd, &a, m, a.child[a.root], -1)
+    let record = signature_record(&names, &t, base, &g, &rows, &key)
+    if record.n <= key.n + 32 or signature_record(&names, &t, 1, &g, &rows, &key).n != 0:
+        return 3
+    let data = slice(&record, 0, record.n - 32)
+    if not slice(&record, data.n, record.n).same(&cache_digest(&data)):
+        return 4
+    g.ty[rows.b[5]] = -1
+    if signature_record(&names, &t, base, &g, &rows, &key).n != 0:
+        return 5
+
+    # Change symbol rows, type ids and argument-pool offsets independently.
+    let dest = new_globals()
+    dest.add_text("padding", int(Sk.Builtin), -1, -1)
+    let mod = declare_module(&mut dest, &a, "app")
+    let ids = module_type_names(&fl, &a, &dest, mod)
+    let targets = signature_rows(&a, &dest, mod, a.child[a.root], -1)
+    let prefix = new_tys()
+    let flag = prefix.simple(int(Ty.Bool))
+    prefix.push_arg(flag)
+    prefix.push_arg(prefix.float_ty(4))
+    prefix.intern(int(Ty.Tuple), 0, 2, 0, 0)
+    let want = fork_types(&prefix)
+    declare_module_types(&mut want, &mut dest, &a, mod)
+    let expected = copy_type_column(&dest.ty, dest.n)
+    let probe = SignatureProbe(g=dest, t=prefix, names=ids, rows=targets, key=key, attempts=0)
+    let errors = probe.malformed(&data)
+    for i in 0..probe.g.n:
+        probe.g.ty[i] = -100 - i
+    if not probe.restore(&data):
+        say("valid signature rejected\n")
+        return 6
+    if not same_signatures(&probe.t, &want):
+        return 6
+    let next = 0
+    for i in 0..probe.g.n:
+        let value = -100 - i
+        if next < probe.rows.n and probe.rows.b[next] == i:
+            value = expected[i]
+            next += 1
+        if probe.g.ty[i] != value:
+            return 7
+    let sig = probe.g.ty[probe.rows.b[5]]
+    let pack = probe.t.arg(sig, 0)
+    let param = probe.t.arg(pack, 0)
+    if not probe.t.marked(sig, 0) or probe.t.marked(sig, 1) or probe.t.effect[sig] != probe.rows.b[4] + 1:
+        return 8
+    if probe.t.a[pack] != probe.rows.b[0] or probe.t.kind[param] != int(Ty.Param) or probe.t.b[param] != probe.rows.b[2] + 1:
+        return 9
+    say(f"round trip OK, {data.n} truncations, {probe.attempts} malformed inputs total\n")
+    if errors != 0:
+        say(f"malformed signature failures: {errors}\n")
+        return 10
+    return 0
+
+def main() -> int:
+    let rc = check_signatures()
+    say(f"module types: {rc}\n")
+    return rc

@@ -215,6 +215,10 @@ def declare_types(t: &mut Tys, g: &mut Syms, a: &Ast, m: int) -> void:
 
 def declare_module_types(t: &mut Tys, g: &mut Syms, a: &Ast, m: int) -> void:
     let rd = Reader(sc=scope_of(a, g, m))
+    declare_aliases(t, g, &mut rd, a, m)
+    declare_signatures(t, g, &mut rd, a, m, a.child[a.root], -1)
+
+def declare_aliases(t: &mut Tys, g: &mut Syms, rd: &mut Reader, a: &Ast, m: int) -> void:
     let it = a.child[a.root]
     # aliases first: signatures may spell them
     while it >= 0:
@@ -227,17 +231,18 @@ def declare_module_types(t: &mut Tys, g: &mut Syms, a: &Ast, m: int) -> void:
             if s >= 0:
                 rd.sc.loc.ty[s] = aty
         it = a.next[it]
-    it = a.child[a.root]
-    while it >= 0:
+
+def declare_signatures(t: &mut Tys, g: &mut Syms, rd: &mut Reader, a: &Ast, m: int, it: int, stop: int) -> void:
+    while it != stop:
         let k = a.kind[it]
         if k == int(Nk.Fn) and a.pa[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             if r >= 0:
                 g.ty[r] = rd.fn_sig(t, a, it, -1)
         elif k == int(Nk.Class) and a.pa[it] >= 0:
-            declare_class(t, g, &mut rd, a, it, m)
+            declare_class(t, g, rd, a, it, m)
         elif k == int(Nk.Enum) and a.pa[it] >= 0:
-            declare_enum(t, g, &rd, a, it, m)
+            declare_enum(t, g, rd, a, it, m)
         elif k == int(Nk.Let) and a.pa[it] >= 0 and a.pb[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             if r >= 0:

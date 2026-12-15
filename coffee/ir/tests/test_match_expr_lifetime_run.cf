@@ -1,0 +1,137 @@
+# Compile with the updated driver at both -O0 and -O1.
+let drops = 0
+let calls = 0
+
+class G:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+class Pair:
+    a: G
+    b: G
+
+class Stop of Error:
+
+def read(g: G) -> int:
+    calls += 1
+    return g.id
+
+def both(a: G, b: G) -> int:
+    if drops != 3:
+        return -1
+    return a.id * 10 + b.id
+
+def choose(b: bool) -> G:
+    return match b:
+        True -> match read(G(id=3)):
+            3 -> G(id=4)
+            _ -> G(id=9)
+        False -> G(id=5)
+
+def arguments(b: bool) -> bool:
+    drops = 0
+    # The first argument has to outlive the guard and every nested arm.
+    let n = both(G(id=1), match G(id=2): (_ if b -> choose(b), _ -> match read(G(id=3)): (3 -> G(id=5), _ -> G(id=9))))
+    if b:
+        return n == 14 and drops == 3421
+    return n == 15 and drops == 3521
+
+def short(b: bool) -> bool:
+    drops = 0
+    calls = 0
+    let left = b and read(match b: (True -> G(id=1), _ -> G(id=9))) == 1
+    let right = b or match G(id=2): (_ -> read(G(id=3)) == 3)
+    if b:
+        return left and right and calls == 1 and drops == 1
+    return not left and right and calls == 1 and drops == 32
+
+def positions(b: bool) -> bool:
+    drops = 0
+    let t = (match b: (True -> 1, False -> 0), match b: (_ -> G(id=5)))
+    let n = match b: (_ -> [G(id=1), G(id=2)])[match t: ((k, _) -> 1 - k)].id
+    if drops != 12:
+        return False
+    let text = match b: (True -> "A", False -> "B") + match n: (1 -> "1", _ -> "2")
+    return text == match b: (True -> "A1", False -> "B2")
+
+# A statement match with a value match subject keeps its implicit tail
+# return, even when a rejected guard falls through to another arm.
+def tail(b: bool) -> int:
+    match match b: (True -> G(id=1), _ -> G(id=2)):
+        _ if read(G(id=3)) == 0 -> 9
+        _ -> 7
+
+def guard(g: G, mode: int) -> bool raises Stop:
+    if mode == 1:
+        raise Stop("guard")
+    return g.id == 3
+
+def build(take g: G, mode: int) -> G raises Stop:
+    if mode == 2:
+        raise Stop("body")
+    return g
+
+def accept(x: G, take y: G, take p: Pair) -> int:
+    return x.id + y.id + p.a.id + p.b.id
+
+def partial(mode: int) -> bool:
+    drops = 0
+    try:
+        let n = accept(G(id=6), G(id=7), Pair(a=G(id=1), b=match G(id=2): (_ if guard(G(id=3), mode)? -> build(G(id=4), mode)?, _ -> G(id=9))))
+        return mode == 0 and n == 18 and drops == 314726
+    except Stop as err:
+        # The earlier borrowed argument, taken argument and initialized
+        # field still exist. No uninitialized field or result gets dropped.
+        if mode == 1:
+            return err.message == "guard" and drops == 32617
+        return mode == 2 and err.message == "body" and drops == 342617
+
+def fail() -> int raises Stop:
+    raise Stop("late")
+
+def later(take g: G, n: int) -> int:
+    return g.id + n
+
+def late() -> bool:
+    drops = 0
+    try:
+        # The moved argument is pending until the last argument succeeds.
+        later(match G(id=1): (_ -> G(id=2)), match True: (_ -> fail()?))
+        return False
+    except Stop as err:
+        if err.message != "late" or drops != 12:
+            return False
+    let b = new_buf(G, 1)
+    b[0] = G(id=3)
+    try:
+        # The value is ready but the destination address is not.
+        b[match True: (_ -> fail()?)] = match True: (_ -> G(id=4))
+    except Stop as err:
+        return b[0].id == 3 and err.message == "late" and drops == 124
+    return False
+
+def main() -> int:
+    if not arguments(True) or not arguments(False):
+        return 1
+    if not short(True) or not short(False):
+        return 2
+    if not positions(True) or drops != 125 or not positions(False) or drops != 125:
+        return 3
+    drops = 0
+    if tail(False) != 7 or drops != 32:
+        return 4
+    if not partial(0):
+        return 5
+    if not partial(1):
+        return 6
+    if not partial(2):
+        return 7
+    if not late() or drops != 1243:
+        return 8
+    drops = 0
+    match True: (_ -> G(id=6))
+    if drops != 6:
+        return 9
+    return 0

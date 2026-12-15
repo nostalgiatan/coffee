@@ -1,0 +1,106 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+
+let made = 0
+let drops = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+type Row: buf<Ticket>
+type Pair: [Row; 2]
+
+# Only the innermost element supplies a drop hook.
+class Batch:
+    items: [buf<[buf<Ticket>; 2]>; 1]
+
+def row(id: int) -> Row:
+    made += 1
+    let r = new_buf(Ticket, 2)
+    r[1] = Ticket(id=id)
+    return r
+
+def matrix() -> buf<buf<Ticket>>:
+    let m = new_buf(Row, 3)
+    m[0] = row(1)
+    m[2] = row(2)
+    return m
+
+def pair() -> Pair:
+    return [row(3), row(4)]
+
+type Bundle: Batch
+
+def batch() -> Bundle:
+    let items = new_buf(Pair, 2)
+    items[1] = [row(5), row(6)]
+    return Batch(items=[take items])
+
+async def job(mut task: Task) -> int:
+    let m = matrix()
+    let p: [buf<Ticket>; 2] = pair()
+    let b = batch()
+    let extra: buf<buf<Ticket>> = new_buf(Row, 2)
+    extra[1] = row(7)
+    let last: [buf<Ticket>; 1] = [row(8)]
+    await yield_now()
+    if len(m) != 3 or len(m[1]) != 0 or len(b.items[0]) != 2:
+        return -1
+    m[2][1].id = 9
+    p[0][1].id = 2
+    b.items[0][1][1][1].id = 3
+    extra[1][1].id = 6
+    last[0][1].id = 7
+    if task.value == 3:
+        return b.items[0][1][1][1].id
+    await yield_now()
+    return m[2][1].id + p[0][1].id + b.items[0][1][1][1].id + extra[1][1].id + last[0][1].id
+
+def check(mode: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, mode)?
+    if s.tick(0)? != 1 or made != 8 or drops != 0:
+        return 1
+    # Reverse slots, increasing indices within each slot, skipping holes.
+    let expected = 76532419
+    if mode == 1:
+        expected = 87563412
+        s.cancel(id)?
+    elif s.tick(0)? != 1:
+        return 2
+    elif mode == 3:
+        if s.result(id)? != 3:
+            return 3
+    elif made != 8 or drops != 0:
+        return 4
+    elif mode == 2:
+        s.cancel(id)?
+    else:
+        s.run()?
+        if s.result(id)? != 27:
+            return 5
+    if s.active != 0 or made != 8 or drops != expected:
+        return 6
+    s.cancel(id)?
+    s.close()?
+    if made != 8 or drops != expected:
+        return 7
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..4:
+        let code = check(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
+            return code
+    return 0

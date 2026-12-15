@@ -8,6 +8,39 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Nested matches, suspended owners and local type records · 2026-12-15
+
+The Linux x86-64 bootstrap after adding the Darwin reactor produced a
+2,192,608-byte compiler. Both generations and the unpacked seed have SHA-256
+`33be5a079dae1417831e89b3d129866da42a69c5dec205116cc5fc7c5c062ef7`.
+The native profile reproduced itself at 1,846,568 bytes. The plan contains
+168 sources, 152 import components and 27 batches. A manifest and 170
+libraries sufficed for the [source-free link](modular-bootstrap.md).
+
+- The 14 tool packages and the standard library covered 665 test files in
+  total, including targeted reruns. The original predecessor test borrowed
+  an opcode buffer while computing an index that could grow the buffer.
+  It passed after the index was evaluated first. The paired negative
+  case now checks E303. Six application tests also passed.
+- Five focused lifetime programs ran at `-O0` and `-O2` on Linux x86-64
+  and under QEMU on AArch64 and RV64 at the default optimization level.
+  The cross gates passed six groups of 191 cases. The differential harness
+  ran 32 cases twice and checked eight diagnostics.
+- [Seven record comparisons](../../coffee/driver/tools/check-type-records.sh)
+  exercised cold builds, object loss, renumbering, diagnostics and repair.
+  After a declaration shift, four of five signature ranges and four of
+  five typed body ranges replayed. [Eighteen semantic edits](../../coffee/driver/tools/check-semantic-artifacts.sh)
+  compared outputs and full JSON diagnostics. With frozen imports, editing
+  the compiler entry restored 175 of 178 declaration ranges, restored one
+  typed body range, compiled one unit and reused 176. These counts refer
+  to different stages and cannot be added together.
+- The final Darwin change added `poll` to the Mach-O import list. Its
+  follow-up checks covered the Mach-O linker, both bootstraps, portable
+  artifacts and timer execution on Linux x86-64, AArch64 and RV64.
+  Windows x64 and ARM64 and both macOS architectures have CI execution
+  checks for the timer and four coroutine programs. Local cross builds
+  alone do not establish native runtime results.
+
 <a id="sdk-0120"></a>
 
 ## Coffee 0.12.0 SDK · 2026-12-15

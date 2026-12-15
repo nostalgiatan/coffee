@@ -212,6 +212,8 @@ See [the server loop](../../apps/cfserver/src/connections.cf) and
 
 ### Async tasks
 
+On macOS, [poll](src/platform/macos/net_host.cf) supports the reactor and [timer-only waits](tests/test_reactor_timer.cf). The TCP constructors still require Linux or Windows.
+
 [std.tasks](src/tasks.cf) schedules tasks cooperatively on one thread using
 `Reactor`. A blocking call stalls every task. See the
 [async reference](../../docs/reference/async.md) for `async def` and `await`.

@@ -6,6 +6,10 @@ An `async def` runs until it reaches an `await` or returns an integer.
 The [scheduler](../../library/std/src/tasks.cf) runs ready tasks in turn.
 Keep each step short. A blocking call delays every other task on that scheduler.
 
+On macOS the [Darwin reactor](../../library/std/src/platform/macos/net_host.cf)
+uses libSystem `poll` for task waits. The [timer test](../../library/std/tests/test_reactor_timer.cf)
+requires no open socket. The TCP API in `std.net` still targets Linux and Windows.
+
 ## Keeping an imported owner alive
 
 A static client can hold an imported owner across `await`. Import the
@@ -117,24 +121,22 @@ on entry and exclude the upper bound.
   Completion and cancellation release the frame.
 - A [resource owner](../../library/std/tests/test_async_owner.cf) such as
   `let g: Guard = Guard(id=4, name="xy")` may cross an `await`. Declare an
-  ordinary class before the task. It must define `__drop__` or own a field
-  with a destructor, including a typed buffer of such elements. Supported
-  fields include `int`, `bool`, `str`, `u8`, an earlier eligible class and
-  `buf<T>` or [fixed array fields](../../library/std/tests/test_async_array_fields.cf)
-  of those types. An array extent must be an integer literal. [Nested fixed arrays](../../library/std/tests/test_async_nested_frames.cf)
-  can have one outer buffer, as in `buf<[Ticket; 2]>`. Arrays of
-  buffers and nested buffers cannot cross suspension. The [nested owner test](../../library/std/tests/test_async_owner_fields.cf)
-  covers reverse cleanup, cancellation and failed wait registration. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
-  work. Declare `def acquire() -> Guard` first. A factory must be a direct,
-  non-generic, non-throwing function. Between two direct waits in the
-  declaration suite, [replace the restored owner](../../library/std/tests/test_async_reassign.cf)
+  ordinary class before the task. [Classes without a destructor](../../library/std/tests/test_async_plain_frame.cf)
+  use the same cleanup path. Fields may hold strings, booleans, integer
+  and floating point values, earlier eligible classes, buffers and fixed
+  arrays. [Mix buffers and arrays](../../library/std/tests/test_async_container_shapes.cf)
+  such as `buf<buf<Ticket>>` and `[buf<Ticket>; 2]`. Use literal extents
+  and declare aliases before use.
+- Initialize the owner directly, with an earlier non-generic, non-throwing
+  factory with an explicit result, or with a [value match](../../library/std/tests/test_async_match_value.cf)
+  whose arms construct the same class. The match cannot suspend.
+  [Replace a restored owner](../../library/std/tests/test_async_reassign.cf)
+  between direct waits or inside a [suspending branch or loop](../../library/std/tests/test_async_owner_resume.cf)
   with a constructor or an unshadowed direct factory returning the same
-  class. The right side can read the old owner before assignment drops it.
-  Only the replacement survives into the next frame. The assignment may
-  also appear in [nested or partial branches](../../library/std/tests/test_async_owner_branches.cf)
-  of `if`, `elif` and `else`. A path without an assignment keeps its owner.
-  The branches must not suspend. Buffers and `with` bindings cannot use this rule. Inheritance, borrowed fields and factories returning
-  references stay outside the supported set.
+  class. The right side can read the old value before assignment drops it.
+  A skipped arm keeps the original. Buffers and `with` bindings cannot
+  be rebound. Inheritance, generic classes, references, raw addresses
+  and borrowed fields cannot establish ownership across a wait.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.
 - A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may
@@ -147,7 +149,7 @@ on entry and exclude the upper bound.
   `let xs: [int; 2] = [4, 7]` preserves the type and length checks. The
   length must be an integer literal. Each live
   declaration has a private owner. Slot zero lives in the frame. Extra
-  slots unwind before it. Borrowed slices, aliases and rebinding are rejected.
+  slots unwind before it. A named alias can stand for a checked owning type. Borrowed slices and rebinding are rejected.
 - Use [`with acquire() as g:`](../../library/std/tests/test_async_with.cf)
   to hold an eligible owner for the entire block, even after its last use.
   The same constructor and factory rules apply. Each entry acquires once.

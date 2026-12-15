@@ -1,0 +1,63 @@
+from std.tasks import Task, yield_now
+
+# Neither class has a hook. The first slot needs recursive cleanup and
+# the second only a free. Both must retain their original handle.
+class Message:
+    text: str
+    labels: buf<str>
+    samples: buf<f32>
+
+class Reading:
+    offset: int(2)+
+    counter: int(4)-
+    scale: float(4)
+    ratio: float
+
+let made = 0
+
+def message(n: int) -> Message:
+    made += 1
+    let labels = new_buf(str, 1)
+    labels[0] = f"n={n}"
+    return Message(text=f"msg{n}", labels=take labels, samples=new_buf(f32, 1))
+
+async def process(mut task: Task) -> int:
+    let msg = message(task.value)
+    let r: Reading = Reading(offset=i16(-7), counter=u32(4000000000), scale=f32(1.5), ratio=2.25)
+    await yield_now()
+    if msg.text != "msg9" or msg.labels[0] != "n=9" or r.offset != i16(-7):
+        return 11
+    msg.samples[0] = r.scale
+    msg.labels[0] = msg.text + "!"
+    r.offset = i16(-23)
+    await yield_now()
+    if msg.samples[0] != f32(1.5) or msg.labels[0] != "msg9!":
+        return 12
+    if r.offset != i16(-23) or r.counter != u32(4000000000) or r.ratio != 2.25:
+        return 13
+    return 42
+
+def check(stop: int) -> int:
+    let task = Task.new(9)
+    if process(task) != 0 or task.first_owner == 0 or len(task.saved_owner) != 1:
+        return 1
+    let first = task.first_owner
+    let second = task.saved_owner[0].handle
+    if second == 0:
+        return 2
+    if stop == 1:
+        return 0
+    if process(task) != 0 or task.first_owner != first or task.saved_owner[0].handle != second:
+        return 3
+    if stop == 2:
+        return 0
+    if process(task) != 42 or task.first_owner != 0 or task.saved_owner[0].handle != 0:
+        return 4
+    return 0
+
+def main() -> int:
+    for stop in 1..4:
+        let code = check(stop)
+        if code != 0 or made != stop:
+            return 10 + code
+    return 0

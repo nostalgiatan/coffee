@@ -107,9 +107,10 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 ./sensor
 ```
 
-You can also [assign an exhaustive `match`](SYNTAX.md#match-语句) to a local
-and [replace a resource between waits](docs/reference/async.md) in a nested
-conditional. The compiler tracks which value to release if the task is cancelled.
+Use [`match` inside an expression](SYNTAX.md#match-语句), for example
+`scale(match ready: (True -> 10, False -> 0))`. An [async task](docs/reference/async.md)
+can keep an owned class or a nested buffer across a wait. If the task
+is cancelled, Coffee releases the value saved at its last suspension.
 
 ## How Coffee differs
 
@@ -162,9 +163,9 @@ The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 25
 exports into **56,787 bytes**. Median decoding took **1.118 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,161,680 bytes**.
-The native-only build is **1,816,376 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **167 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,192,608 bytes**.
+The native-only build is **1,846,568 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **170 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. An earlier [source-free link](docs/architecture/modular-bootstrap.md)
 also ran on AArch64 and RV64 under QEMU.
 
@@ -175,7 +176,7 @@ a one-line change to the compiler entry took **75.0 ms** median
 Both paths verified and published byte-identical executables.
 
 After the initial joint check we also rebuilt the [lexer and parser independently](coffee/driver/tools/check-component-edits.md).
-With seven other packages offline each edit compiled **one unit and reused 169**.
+With seven other packages offline each edit compiled **one unit and reused 176**.
 Both compilers matched clean builds byte for byte. Splitting limits inlining across units.
 Editing an imported file can take longer.
 

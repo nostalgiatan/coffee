@@ -29,6 +29,18 @@ def main() -> int:
     # Every dimension must be owned, even with a hook on the outer class.
     m += check_field(item + wrapper, "[[[Payload; 0]; 1]; 2]", True)
     m += check_field("", "buf<[[u8; 4]; 2]>", True)
+    m += check_field(item, "[buf<Item>; 2]", True)
+    m += check_field(item, "buf<buf<Item>>", True)
+    m += check_field(item + "type Alias: Item\n", "Alias", True)
+    m += check_field(item + "type Row: buf<Item>\ntype Pair: [Row; 2]\n", "[buf<buf<Pair>>; 1]", True)
+    m += check_field(item, "buf<[buf<buf<&mut Item>>; 1]>", False)
+    m += check_field(item, "[buf<[buf<Item>]>; 1]", False)
+    m += check_field(item, "[buf<[buf<Item>; N]>; 1]", False)
+    m += check_field("", "buf<buf<object>>", False)
+    m += check_field("", "[buf<buf>; 0]", False)
+    m += check_field("type Raw: object\ntype Row: buf<Raw>\n", "[Row; 1]", False)
+    m += check_field("type Loop: buf<Loop>\n", "[Loop; 1]", False)
+    m += check_field("type A: B\ntype B: buf<A>\n", "A", False)
     m += check_field(item, "[[Item; N]; 2]", False)
     m += check_field(item, "[[Item; 2]; N]", False)
     m += check_field(item, "[[Item; 2]]", False)
@@ -36,7 +48,6 @@ def main() -> int:
     m += check_field(item, "buf<[&mut Item; 2]>", False)
     m += check_field(item, "buf<[[Item]; 2]>", False)
     m += check_field(item, "buf<[Item; N]>", False)
-    m += check_field(item, "[buf<Item>; 2]", False)
     m += check_field("", "buf<[object; 0]>", False)
     m += check_field("class View:\n    p: &int\n", "buf<[[View; 1]; 2]>", False)
 
@@ -52,19 +63,45 @@ def main() -> int:
 
     let grid = item + "class Batch:\n    items: [[Item; 2]; 1]\n" + job_body
     let rows = item + "class Batch:\n    items: buf<[Item; 2]>\n" + job_body
-    m += miss_error("class Batch:\n    items: [[int; 2]; 1]\n" + job_body + "    return len(b.items)\n", int(Ec.AsyncLocal), 1)
+    let alias = "type Row: buf<Item>\ntype Matrix: [Row; 2]\nclass Batch:\n    items: buf<Matrix>\n" + job_body
+    m += miss_error(item + alias + "    return len(b.items[0])\n", 0, 0)
+    m += miss_error("class Item:\n    label: str\n" + alias + "    return len(b.items[0])\n", 0, 0)
+    m += miss_error("class Batch:\n    items: [[int; 2]; 1]\n" + job_body + "    return len(b.items)\n", 0, 0)
     m += miss_error(grid + "    return len(b.items[0])\n", 0, 0)
     m += miss_error(rows + "    return len(b.items[0])\n", 0, 0)
     m += miss_error(grid + "    let p = &b.items[0][1]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
     m += miss_error(rows + "    let p = &mut b.items[0][1]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
     m += miss_error(rows + "    let v = b.items[0][0..1]\n    await wait()\n    return len(v)\n", int(Ec.AsyncLocal), 1)
 
-    # A class with no hook of its own needs a reachable hook. An unsafe
-    # sibling must still disqualify it after a valid owner was found.
+    # An unsafe sibling disqualifies the whole class, with or without hooks.
     let job = "async def job(mut task: Task) -> int:\n    let p = Payload(item=make(), flags=flags())\n    await wait()\n    return len(p.flags)\n"
     m += miss_error(item + wrapper + job, 0, 0)
-    m += miss_error("class Item:\n    label: str\n" + wrapper + job, int(Ec.AsyncLocal), 1)
+    m += miss_error("class Item:\n    label: str\n" + wrapper + job, 0, 0)
+    m += miss_error("class Item:\n    label: object\n" + wrapper + job, int(Ec.AsyncLocal), 1)
     m += miss_error(item + "class Payload:\n    item: Item\n    flags: buf<object>\n" + job, int(Ec.AsyncLocal), 1)
+
+    let numbers: [str; 11] = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "f64"]
+    for i in 0..len(numbers):
+        m += check_field("", numbers[i], True)
+    m += check_field("type Row: [int(1)-; 2]\n", "buf<Row>", True)
+    m += check_field("", "buf<buf<float(8)>>", True)
+    m += check_field("", "[int(8)+; 1]", True)
+    m += check_field("", "int(3)+", False)
+    m += check_field("", "float(2)", False)
+    m += check_field("", "float(4)-", False)
+    m += check_field("", "buf<buf<&f64>>", False)
+    m += check_field("", "[&mut int(4)-; 1]", False)
+    m += check_field("", "buf<[u32]>", False)
+
+    # A scalar alias, a borrowed result and a raw C declaration cannot
+    # supply the nominal class proof used by the restore and cleanup casts.
+    let call = "async def work(mut t: Task) -> int:\n    let x = make()\n    await wait()\n    return read(x)\n"
+    let plain = "class Value:\n    n: i32\n"
+    m += miss_error(plain + "def make() -> Value: return Value(n=1)\n" + call, 0, 0)
+    m += miss_error(plain + "c def make() -> Value:\n" + call, int(Ec.AsyncLocal), 1)
+    m += miss_error(plain + "def make() -> &Value: return &v\n" + call, int(Ec.AsyncLocal), 1)
+    m += miss_error("type Small: i32\ndef make() -> Small: return 1\n" + call, int(Ec.AsyncLocal), 1)
+    m += miss_error("class i32:\n    n: int\ndef make() -> i32: return 1\n" + call, int(Ec.AsyncLocal), 1)
 
     # Repeated types must reuse the earlier check as the table grows.
     let chain = clone item
@@ -82,8 +119,6 @@ def main() -> int:
     m += check_field(item, "[Item]", False)
     m += check_field(item, "buf", False)
     m += check_field(item, "buf<object>", False)
-    m += check_field(item, "buf<buf<Item>>", False)
-    m += check_field(item + "type Alias: Item\n", "Alias", False)
     m += check_field(item + "class Derived of Item:\n    ok: bool\n", "Derived", False)
     m += check_field("class Box<T>:\n    data: T\n", "Box<int>", False)
     m += check_field(wrapper + item, "Payload", False)

@@ -22,6 +22,10 @@ requests. Restart to change the configuration. Concurrent edits, mid-build
 cancellation, `--modules`, debug output and external linking are outside
 the protocol. A failed build discards the retained import prefix.
 See [how reuse works](../../docs/architecture/compilation-sessions.md).
+The `--time` lines `signatures` and `typed bodies` report declaration
+ranges and body ranges separately. [Local type records](../../docs/architecture/compilation-sessions.md#type-records)
+can survive symbol renumbering. Only the manifest and its libraries
+are required for a source-free link.
 
 ```sh
 SESSION_EDITS=1000 bash coffee/driver/tools/check-session.sh target/coffee-seed/coffee2 target/check

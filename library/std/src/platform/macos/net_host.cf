@@ -1,0 +1,38 @@
+# Darwin pollfd is one little-endian 64-bit word on both supported CPUs.
+# This module supplies the reactor. Socket construction is separate.
+from System import poll of c
+
+def net_poll_words(count: int) -> int:
+    return count
+
+def net_poll(rows: &mut buf<int>, fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, timeout_ms: int) -> int:
+    if count < 0 or count > 2147483647 or count > len(rows) or count > len(fds) or count > len(interests) or count > len(events) or timeout_ms < 0:
+        return -1
+    for i in 0..count:
+        let fd = fds[i]
+        if fd == -1:
+            rows[i] = 0xffffffff
+            continue
+        let mask = interests[i]
+        if fd < 0 or fd > 2147483647 or mask < 1 or mask > 3:
+            return -1
+        rows[i] = fd | ((mask & 1) << 32) | ((mask & 2) << 33)
+    # A zero descriptor count is a timer wait. Never narrow a positive
+    # timeout to a negative C int, which would wait indefinitely.
+    let left = timeout_ms
+    while True:
+        let ms = left
+        if ms > 2147483647:
+            ms = 2147483647
+        let ready = poll(buf_ptr(*rows), u32(count), i32(ms))
+        if ready < 0:
+            return -1
+        left -= ms
+        if ready != 0 or left == 0:
+            for i in 0..count:
+                let bits = rows[i] >> 48
+                let flags = (bits & 1) | ((bits & 4) >> 1)
+                if (bits & 0x38) != 0:
+                    flags = flags | 4
+                events[i] = flags
+            return int(ready)

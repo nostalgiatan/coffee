@@ -1,22 +1,36 @@
 from ast import *
 
-# The caller has ruled out suspension anywhere in this choice. Follow
-# statement lists only through if/elif/else. A skipped arm keeps the
-# restored owner, and ordinary assignment and move checks handle the join.
+# Follow statement lists only. In a resumable choice or loop the outer
+# owner is already restored on entry. Every nested await spills its current
+# value, and a skipped arm or a loop exit leaves that value in scope.
 # Mark positions only. Factory shadowing still depends on source order.
-def async_owner_choice(a: &Ast, branch: int, offset: int, writes: &mut buf<u8>) -> void:
+def async_owner_choice(a: &Ast, branch: int, offset: int, first: int, waits: &buf<int>, writes: &mut buf<u8>) -> void:
+    # A try or with can enclose a choice. Looking through such a scope
+    # does not authorize direct writes to its bindings or the outer owner.
+    let control = a.kind[branch] == int(Nk.If) or a.kind[branch] == int(Nk.While) or a.kind[branch] == int(Nk.For)
     while branch >= 0:
         let block = branch
         if a.kind[branch] == int(Nk.If):
             block = a.pb[branch]
             branch = a.pc[branch]
+        elif a.kind[branch] == int(Nk.Try):
+            block = a.pa[branch]
+            branch = a.pb[branch]
         else:
-            # Final else block. An absent else needs no synthetic write.
+            # A loop has one body. A final else is itself a block.
+            if a.kind[branch] == int(Nk.While):
+                block = a.pb[branch]
+            elif a.kind[branch] == int(Nk.For):
+                block = a.pc[branch]
             branch = -1
         let stmt = a.child[block]
         while stmt >= 0:
-            if a.kind[stmt] == int(Nk.Assign):
+            let k = a.kind[stmt]
+            if control and k == int(Nk.Assign):
                 writes[stmt - offset] = 1
-            elif a.kind[stmt] == int(Nk.If):
-                async_owner_choice(a, stmt, offset, writes)
+            elif k == int(Nk.If) or k == int(Nk.While) or k == int(Nk.For) or k == int(Nk.Try) or k == int(Nk.Block):
+                # Ordinary nested choices inherit the outer control. A loop
+                # or a choice behind a new scope needs its own suspension.
+                if (control and k == int(Nk.If)) or waits[a.end[stmt] - first] > waits[a.tok[stmt] - first]:
+                    async_owner_choice(a, stmt, offset, first, waits, writes)
             stmt = a.next[stmt]
