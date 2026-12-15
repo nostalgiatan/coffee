@@ -33,6 +33,13 @@ of that check, including the summaries of callees and recursive groups.
     let f = check_own_reuse(&t, &mut g, &a, &ty, &known, &masks)
     let hit = own_restored(&f, n) and own_carrier(&f, n) == saved_carrier
 
+In a [partitioned check](tests/test_result_queue.cf), each source range
+has local slots for unresolved return values, reverse edges and a queue.
+A caller reads its own unit's current mask or the last published mask of
+a different unit. Even a zero result registers a dependency. After the
+local queue drains, changes wake subscribed callers until no unit has work.
+Only then does the driver export the final masks by function node.
+
 Both input buffers are read-only. Only a flag of 1 with a well-formed mask
 skips both fixed-point inference and reporting. Missing or malformed records
 trigger a recheck when the body is present. The caller can detach a validated
@@ -84,6 +91,17 @@ that path reports E303, just like a direct field write. The call is legal
 after the last use of `r`, including on a branch that returns before the
 next use. See [nested paths](tests/test_nested_paths.cf) and the detached
 method case in [summary reuse](tests/test_reuse.cf).
+
+## Reborrowed fields
+
+The checker follows each reborrow back to its original storage. Each
+field path is relative to the previous borrow. If `p` borrows `owner.n`
+and `q` borrows `*p`, a write to `owner.n` conflicts until the final use
+of `q`. Writing `owner.other` is independent. The same check runs on
+references rebuilt after `await`. [Tests](tests/test_reborrow_conflicts.cf)
+cover copied names, loops and argument evaluation. A nested value argument
+can finish reading before the outer call. Two conflicting references
+passed to the same call still produce E401.
 
 ## Forwarded mutable arguments
 

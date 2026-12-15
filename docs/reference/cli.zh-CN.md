@@ -116,7 +116,7 @@ qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 
 ## 增量缓存
 
-`--time` 的 `signatures` 统计声明段的检查和恢复，`local AST` 统计在局部语法树上检查的区段，`typed bodies` 统计恢复和写入的函数体记录。[本地类型记录](../architecture/compilation-sessions.zh-CN.md#本地类型记录)可重放方法和隐式借用改写，所有权证明单独校验。
+`--time` 的 `signatures` 统计声明段的检查和恢复，`local AST` 统计在局部语法树上检查的区段，`body symbols` 累计这些区段导入的符号行数，同一声明可被多段导入。`typed bodies` 统计恢复和写入的函数体记录。[本地类型记录](../architecture/compilation-sessions.zh-CN.md#本地类型记录)可重放方法和隐式借用改写，所有权证明单独校验。
 
 `--incremental dir` 对可复用的内置静态链接在展开依赖前检查 `dir/build.manifest`。
 自动选择静态链接也适用。编译器内容、工作目录、原始命令行、全部源码、曾经查找失败的路径、

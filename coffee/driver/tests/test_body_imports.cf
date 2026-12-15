@@ -1,0 +1,151 @@
+from drive import *
+from module_environment import *
+
+def body_row(g: &Syms, a: &Ast, kind: int, name: &str) -> int:
+    for i in 0..g.n:
+        if g.kind[i] == kind and g.tok[i] >= 0 and tok_is(a, g.tok[i], name):
+            return i
+    return -1
+
+# Only probe is visible to names. Base, View and Fault must arrive through
+# the parent, the bound and the effect, not through tokens in this body.
+def check_body_imports() -> int:
+    let src = "class Unused:\n    data: [u8; 19]\nclass Base:\n    key: int\n"
+    src += "class Node of Base:\n    children: buf<Node>\n    value: int\n    def read(mut self, take label: str) -> int: return self.value\n"
+    src += "interface View:\n    def read(mut self, take label: str) -> int\nclass Fault of Error:\n"
+    src += "def send<T: View>(take x: T, n: int) -> int raises Fault: return n\n"
+    src += "def probe(x: Node) -> int raises Error: return send(x, x.key)?\n"
+    let a = parse(src)
+    if a.err_count != 0:
+        return 1
+    let first = a.child[a.root]
+    let probe = first
+    while a.next[probe] >= 0:
+        probe = a.next[probe]
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let t = new_tys()
+    # Keep producer type IDs outside the entire local pool.
+    let byte_ty = t.int_ty(1, False)
+    for i in 1..65:
+        t.array_of(byte_ty, i)
+    declare_types(&mut t, &mut g, &a, m)
+    let source = new_typer(&a, &g, m)
+    let unused = g.find_in_module(&a, a.pa[first], m)
+    let send = body_row(&g, &a, int(Sk.Fn), "send")
+    if unused < 0 or send < 0:
+        return 1
+    let unrelated = t.array_of(byte_ty, 19)
+    let original = g.ty[send]
+    let before = fork_types(&t)
+    let owners = copy_type_column(&g.info, g.n)
+    let types = copy_type_column(&g.ty, g.n)
+    let modules = copy_type_column(&g.mod, g.n)
+
+    let env = body_imports(&g, m, t.n)
+    let sc = empty_checker(0)
+    env.names(&g, &source.rd.sc.loc, &a, probe, a.count, -1, &mut sc.loc)
+    sc.fn_base = sc.loc.n
+    env.resolve(&g, &t, &body_members(&g))
+    let nodes = new_buf(int, a.count)
+    for i in 0..a.count:
+        nodes[i] = -1
+    let checker = make_checker(Reader(sc=sc), nodes, new_buf(int, 0), new_buf(int, env.rows.n), False, 0)
+    let local = type_pool(True)
+    let ids = env.import_types(&t, &mut local, &mut checker, &source.arities)
+    let rows = &mut env.symbols
+    say(f"imported {rows.n}/{g.n} rows, {local.n}/{t.n} types\n")
+    if rows.n != env.rows.n or rows.n >= g.n or env.inward[unused] != 0 or env.types[unrelated] != 0:
+        return 2
+    if ids.n != local.n or ids.n != env.needed.n + 1 or ids.n >= t.n or ids.b[0] != 0:
+        return 3
+    for i in 1..ids.n:
+        if ids.b[i] < ids.n or env.types[ids.b[i]] != i:
+            return 4
+    if env.rows.b[0] != m or rows.mod[0] != 0:
+        return 5
+    for i in 1..rows.n:
+        let r = env.rows.b[i]
+        if r < rows.n or env.inward[r] != i or not rows.same_name(i, &g, r) or (g.mod[r] == m and rows.mod[i] != 0):
+            return 6
+
+    let node = body_row(rows, &a, int(Sk.Class), "Node")
+    let base = body_row(rows, &a, int(Sk.Class), "Base")
+    let view = body_row(rows, &a, int(Sk.Interface), "View")
+    let fault = body_row(rows, &a, int(Sk.Class), "Fault")
+    let fn = rows.find_in_module(&a, g.tok[send], 0)
+    if node <= 0 or base <= 0 or view <= 0 or fault <= 0 or fn <= 0:
+        return 7
+    let sig = rows.ty[fn]
+    let visible = checker.rd.sc.loc.find_tok(&a, g.tok[send], 0)
+    if visible < 0 or checker.rd.sc.loc.ty[visible] != sig or sig <= 0 or sig >= local.n or ids.b[sig] != original:
+        return 8
+    if not checker.has_generic_fns or checker.arities[fn] != 1 or local.kind[sig] != int(Ty.Fn) or local.count_of(sig) != 2:
+        return 9
+    let param = local.arg(sig, 0)
+    if local.kind[param] != int(Ty.Param) or local.b[param] != view + 1 or local.effect[sig] != fault + 1:
+        return 10
+    if not local.marked(sig, 0) or local.marked(sig, 1) or local.arg(sig, 1) != local.c[sig] or local.kind[local.c[sig]] != int(Ty.Int):
+        return 11
+
+    # The table is in declaration order. The member index walks it backwards.
+    let method = rows.member_head(node) - 1
+    let value = body_row(rows, &a, int(Sk.Field), "value")
+    let children = body_row(rows, &a, int(Sk.Field), "children")
+    let parent = body_row(rows, &a, int(Sk.Parent), "Base")
+    if parent <= 0 or children <= parent or value <= children or method <= value:
+        return 12
+    if rows.member_next(method) != value + 1 or rows.member_next(value) != children + 1 or rows.member_next(children) != parent + 1:
+        return 12
+    if rows.member_next(parent) != 0 or rows.find_class_row(parent) != base or not rows.has_self[method]:
+        return 13
+    let list = rows.ty[children]
+    if list <= 0 or list >= local.n or local.kind[list] != int(Ty.Buf):
+        return 14
+    let self_ty = local.a[list]
+    if self_ty <= 0 or self_ty >= local.n or local.kind[self_ty] != int(Ty.Named) or local.a[self_ty] != node:
+        return 14
+    let read = rows.ty[method]
+    if read <= 0 or read >= local.n or local.kind[read] != int(Ty.Fn) or local.count_of(read) != 2:
+        return 15
+    if local.arg(read, 0) != self_ty or not local.marked(read, 0) or not local.marked(read, 1):
+        return 15
+    if not checker.satisfies(&mut local, rows, &a, view, self_ty):
+        return 16
+    let none = new_buf(int, 0)
+    checker.check_local_range(&mut local, rows, &mut a, &none, probe, -1)
+    let call = a.pa[a.child[a.pc[probe]]]
+    if checker.diags.n != 0 or checker.node[call] != local.c[sig] or checker.node[a.next[a.child[call]]] != local.c[sig]:
+        return 17
+
+    # Dropping mut self must invalidate the local implementation.
+    # No private write may leak into the producer.
+    local.args[local.a[read]] = self_ty
+    if checker.satisfies(&mut local, rows, &a, view, self_ty):
+        return 18
+    rows.ty[fn] = -1
+    rows.info[method] = -1
+    local.effect[sig] = 0
+    local.args[local.a[sig]] = 0
+    checker.rd.sc.loc.ty[visible] = -1
+    checker.arities[fn] = 0
+    let old = source.rd.sc.loc.find_tok(&a, g.tok[send], 0)
+    if old < 0 or source.rd.sc.loc.ty[old] != original or source.arities[send] != 1 or g.n != len(types):
+        return 18
+    for r in 0..g.n:
+        if g.info[r] != owners[r] or g.ty[r] != types[r] or g.mod[r] != modules[r]:
+            return 19
+    if t.n != before.n or t.args_n != before.args_n:
+        return 20
+    for i in 0..t.n:
+        if t.kind[i] != before.kind[i] or t.a[i] != before.a[i] or t.b[i] != before.b[i] or t.c[i] != before.c[i] or t.effect[i] != before.effect[i]:
+            return 21
+    for i in 0..t.args_n:
+        if t.args[i] != before.args[i]:
+            return 22
+    return 0
+
+def main() -> int:
+    let rc = check_body_imports()
+    say(f"body imports: {rc}\n")
+    return rc

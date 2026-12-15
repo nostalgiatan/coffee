@@ -83,10 +83,9 @@ def own_valid_mask(t: &Tys, sig: int, carrier: bool, mask: int) -> bool:
         inputs = 60
     return carrier and mask >= 0 and mask < (1 << inputs)
 
-# One-based reverse lists indexed by global row for fields or by AST
-# node for function summaries. The two graphs have disjoint lifetimes.
+# One-based reverse lists indexed by symbol row for class fields or
+# by unit-local slot for return origins.
 class ResultDeps:
-    current: int
     head: buf<int>
     caller: buf<int>
     link: buf<int>
@@ -116,77 +115,196 @@ class ResultDeps:
                 self.watch_field(t, t.arg(x, i), owner)
 
 def result_deps(size: int) -> ResultDeps:
-    return ResultDeps(current=-1, head=new_buf(int, size), caller=new_buf(int, 0), link=new_buf(int, 0), n=0)
+    return ResultDeps(head=new_buf(int, size), caller=new_buf(int, 0), link=new_buf(int, 0), n=0)
 
-# One FIFO per source range, plus a bounded FIFO of ready ranges. A range
-# drains all its local edges before another range can observe its exports.
-# Only a changed origin mask can reactivate a previously solved importer.
-class LoanWork:
-    owner: buf<int>
-    first: buf<int>
-    last: buf<int>
-    next_fn: buf<int>
-    next_range: buf<int>
-    head: int
-    tail: int
+# The same bounded FIFO is used for local slots and for ready units.
+# Zero means absent, -1 marks the tail and other links are one-based.
+class LoanQueue:
+    link: buf<int>
+    first: int
+    last: int
 
-    def wake(mut self, f: int) -> void:
-        # 0 absent, -1 tail, positive successor plus one.
-        if self.next_fn[f] != 0:
+    def wake(mut self, i: int) -> void:
+        if self.link[i] != 0:
             return
-        let u = self.owner[f]
-        if self.first[u] == 0:
-            self.first[u] = f + 1
+        if self.first == 0:
+            self.first = i + 1
         else:
-            self.next_fn[self.last[u]] = f + 1
-        self.last[u] = f
-        self.next_fn[f] = -1
-        if self.next_range[u] == 0:
-            if self.head < 0:
-                self.head = u
+            self.link[self.last] = i + 1
+        self.last = i
+        self.link[i] = -1
+
+    def pop(mut self) -> int:
+        let i = self.first - 1
+        self.first = 0
+        if self.link[i] > 0:
+            self.first = self.link[i]
+        self.link[i] = 0
+        return i
+
+def loan_queue(n: int) -> LoanQueue:
+    return LoanQueue(link=new_buf(int, n), first=0, last=0)
+
+# Only this sorted directory translates from the typed tree to solver
+# identities. A restored, detached or non-carrier Fn has no entry.
+class LoanKey:
+    node: int
+    unit: int
+    slot: int
+
+# A list of (unit, slot) endpoints per local slot. Store the endpoints
+# in columns so functions without calls need no individual allocations.
+class LoanPorts:
+    edges: ResultDeps
+    unit: buf<int>
+
+    def append(mut self, from_slot: int, unit: int, slot: int) -> void:
+        let i = self.edges.n
+        self.edges.add_edge(from_slot, slot)
+        if i == len(self.unit):
+            self.unit = buf_resize(self.unit, len(self.edges.caller))
+        self.unit[i] = unit
+
+    # One edge per caller and callee, including calls discovered only
+    # after a receiver starts contributing to the return value.
+    def observe(mut self, caller: int, unit: int, slot: int) -> bool:
+        let i = self.edges.head[caller] - 1
+        while i >= 0:
+            if self.unit[i] == unit and self.edges.caller[i] == slot:
+                return False
+            i = self.edges.link[i] - 1
+        self.append(caller, unit, slot)
+        return True
+
+def loan_ports(n: int) -> LoanPorts:
+    return LoanPorts(edges=result_deps(n), unit=new_buf(int, 0))
+
+# Each range owns its provisional masks, reverse graph and worklists.
+# No AST index or foreign function ordinal indexes any of these tables.
+class LoanUnit:
+    node: buf<int>
+    mask: buf<int>
+    reads: LoanPorts
+    local: ResultDeps
+    pending: LoanQueue
+    changed: LoanQueue
+
+    def grow(mut self, slot: int, mask: int) -> void:
+        mask = self.mask[slot] | mask
+        if self.mask[slot] == mask:
+            return
+        self.mask[slot] = mask
+        self.changed.wake(slot)
+        let edge = self.local.head[slot] - 1
+        while edge >= 0:
+            self.pending.wake(self.local.caller[edge])
+            edge = self.local.link[edge] - 1
+
+def loan_unit(n: int) -> LoanUnit:
+    return LoanUnit(node=new_buf(int, n), mask=new_buf(int, n), reads=loan_ports(n), local=result_deps(n), pending=loan_queue(n), changed=loan_queue(n))
+
+# Importers see only the last published mask. An empty set is a real
+# initial approximation, so subscribe even if the value is still zero.
+class LoanBoundary:
+    mask: buf<int>
+    readers: LoanPorts
+
+class LoanPlan:
+    keys: buf<LoanKey>
+    count: int
+    units: buf<LoanUnit>
+    boundary: buf<LoanBoundary>
+    ready: LoanQueue
+
+    # Register only misses, in arena order, before assigning local slots.
+    def add(mut self, node: int) -> void:
+        if self.count == len(self.keys):
+            self.keys = buf_resize(self.keys, self.count * 2 + 8)
+        self.keys[self.count] = LoanKey(node=node, unit=0, slot=0)
+        self.count += 1
+
+    def first_key(self, node: int) -> int:
+        let lo = 0
+        let hi = self.count
+        while lo < hi:
+            let mid = (lo + hi) // 2
+            if self.keys[mid].node < node:
+                lo = mid + 1
             else:
-                self.next_range[self.tail] = u + 1
-            self.tail = u
-            self.next_range[u] = -1
+                hi = mid
+        return lo
 
-    def pop(mut self, u: int) -> int:
-        let f = self.first[u] - 1
-        self.first[u] = 0
-        if self.next_fn[f] > 0:
-            self.first[u] = self.next_fn[f]
-        self.next_fn[f] = 0
-        return f
+    def bind(mut self, a: &Ast, item: int, u: int) -> void:
+        # A parsed item's inline functions follow it in arena order.
+        # Bind methods explicitly too, since classes may have been hoisted.
+        let i = self.first_key(item)
+        while i < self.count:
+            let f = self.keys[i].node
+            if f != item and (a.tok[f] < a.tok[item] or a.tok[f] >= a.end[item]):
+                break
+            self.keys[i].unit = u
+            i += 1
 
-    def finish_range(mut self, u: int) -> void:
-        self.head = -1
-        if self.next_range[u] > 0:
-            self.head = self.next_range[u] - 1
-        self.next_range[u] = 0
+    def start(mut self, a: &Ast, stops: &buf<int>) -> void:
+        let ranges = len(self.units)
+        if ranges > 1:
+            let it = a.child[a.root]
+            for u in 0..ranges:
+                while it != stops[u]:
+                    self.bind(a, it, u)
+                    if a.kind[it] == int(Nk.Class):
+                        let method = a.child[it]
+                        while method >= 0:
+                            if a.kind[method] == int(Nk.Fn):
+                                self.bind(a, method, u)
+                            method = a.next[method]
+                    it = a.next[it]
+        let sizes = new_buf(int, ranges)
+        for i in 0..self.count:
+            let u = self.keys[i].unit
+            self.keys[i].slot = sizes[u]
+            sizes[u] += 1
+        for u in 0..ranges:
+            if sizes[u] > 0:
+                self.units[u] = loan_unit(sizes[u])
+                self.boundary[u] = LoanBoundary(mask=new_buf(int, sizes[u]), readers=loan_ports(sizes[u]))
+                self.ready.wake(u)
+        for i in 0..self.count:
+            let key = &self.keys[i]
+            self.units[key.unit].node[key.slot] = key.node
+            self.units[key.unit].pending.wake(key.slot)
 
-def loan_work(a: &Ast, stops: &buf<int>, count: int, candidates: &buf<int>, size: int, deps: &mut ResultDeps) -> LoanWork:
-    # Index both queues by candidate ordinal. Reuse the empty reverse
-    # heads for the temporary node-to-candidate map, then clear just them.
-    let owner = new_buf(int, size)
-    if count > 1:
-        for i in 0..size:
-            deps.head[candidates[i]] = i + 1
-        let it = a.child[a.root]
-        for r in 0..count:
-            while it != stops[r]:
-                if deps.head[it] != 0:
-                    owner[deps.head[it] - 1] = r
-                if a.kind[it] == int(Nk.Class):
-                    let method = a.child[it]
-                    while method >= 0:
-                        if deps.head[method] != 0:
-                            owner[deps.head[method] - 1] = r
-                        method = a.next[method]
-                it = a.next[it]
-        for i in 0..size:
-            deps.head[candidates[i]] = 0
-    else:
-        count = 1
-    return LoanWork(owner=owner, first=new_buf(int, count), last=new_buf(int, count), next_fn=new_buf(int, size), next_range=new_buf(int, count), head=-1, tail=-1)
+    def read(mut self, u: int, caller: int, target: int, frozen: int) -> int:
+        let i = self.first_key(target)
+        if i == self.count or self.keys[i].node != target:
+            return frozen
+        let v = self.keys[i].unit
+        let slot = self.keys[i].slot
+        let fresh = self.units[u].reads.observe(caller, v, slot)
+        if v == u:
+            if fresh:
+                self.units[u].local.add_edge(slot, caller)
+            return self.units[u].mask[slot]
+        if fresh:
+            self.boundary[v].readers.append(slot, u, caller)
+        return self.boundary[v].mask[slot]
+
+    # Publish only after local quiescence. A recursive group can change
+    # a slot several times before an importer needs to run again.
+    def publish(mut self, u: int) -> void:
+        while self.units[u].changed.first != 0:
+            let slot = self.units[u].changed.pop()
+            self.boundary[u].mask[slot] = self.units[u].mask[slot]
+            let readers = &self.boundary[u].readers
+            let i = readers.edges.head[slot] - 1
+            while i >= 0:
+                let v = readers.unit[i]
+                self.units[v].pending.wake(readers.edges.caller[i])
+                self.ready.wake(v)
+                i = readers.edges.link[i] - 1
+
+def loan_plan(ranges: int) -> LoanPlan:
+    return LoanPlan(keys=new_buf(LoanKey, 0), count=0, units=new_buf(LoanUnit, ranges), boundary=new_buf(LoanBoundary, ranges), ready=loan_queue(ranges))
 
 class Flow:
     # events: kind, variable, node, and four operands whose meaning depends on the kind
@@ -241,6 +359,8 @@ class Flow:
     lthru: buf<int>
     lparam: buf<int>
     parents: buf<int>
+    children: ResultDeps
+    visiting: buf<int>
     derived: bool
     nl: int
     words: int
@@ -256,9 +376,12 @@ class Flow:
     own_checked: int
     own_reused: int
     own_inferred: int
-    summarizing: int
     own_evaluations: int
-    deps: ResultDeps
+    # Active unit (-1 during reporting) and the current function's accumulator.
+    summarizing: int
+    loans: LoanPlan
+    summary_slot: int
+    summary_mask: int
     imported_results: buf<int>
     # Classes with a path to a reference or object field. Each tracked
     # local has one extra loan set per such immediate field.
@@ -534,7 +657,7 @@ class Flow:
                 if local or k == int(Nk.Index) or ty.enum_of(a, a.pa[n]) < 0:
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
             if local:
-                self.ev_add(int(Ev.Use), self.pvar, n, self.keep_path(), self.plen, 0, 0)
+                self.read_place(t, n)
         elif k == int(Nk.Unary):
             self.unary(t, g, ty, a, n, value)
         elif k == int(Nk.Binary):
@@ -824,6 +947,13 @@ class Flow:
                 self.add_field(v, g.tok[f], -1)
             f = g.member_next(f) - 1
 
+    # A field projection alone does not imply a reference root.
+    def read_place(mut self, t: &Tys, node: int) -> void:
+        let through = 0
+        if self.is_ref(t, self.v_ty[self.pvar]):
+            through = 1
+        self.ev_add(int(Ev.Use), self.pvar, node, self.keep_path(), self.plen, through, 0)
+
     # Method calls and stores through a mutable reference need the same alias check.
     def write_place(mut self, t: &Tys, node: int, rhs: int) -> void:
         let root_ty = self.v_ty[self.pvar]
@@ -922,12 +1052,17 @@ class Flow:
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
             self.place_subs(t, g, ty, a, n)
             if self.place(a, n):
-                self.ev_add(int(Ev.Use), self.pvar, n, self.keep_path(), self.plen, 1, 0)
+                self.read_place(t, n)
             return
         self.ex(t, g, ty, a, o, False)
 
     def reference_arg(mut self, t: &Tys, a: &Ast, call: int, arg: int, sig: int, offset: int, param: int) -> void:
-        self.ev_add(int(Ev.RefArg), -1, arg, 0, 0, 0, 0)
+        # A shared parameter can read through a bare reference name.
+        # Mutable arguments have their own exclusive check after evaluation.
+        let reader = -1
+        if t.b[param] == 0 and a.kind[arg] == int(Nk.Name):
+            reader = self.source[arg] - 1
+        self.ev_add(int(Ev.RefArg), reader, arg, 0, 0, 0, 0)
         let previous = a.child[call]
         let index = offset
         while previous >= 0 and previous != arg:
@@ -975,13 +1110,10 @@ class Flow:
             i += 1
 
     def local_result(mut self, site: int, target: int) -> void:
-        self.result[site] = self.result[target]
-        if self.summarizing >= 0 and self.result[target] >= 0 and not own_restored(&self, target):
-            # Call slots are disjoint from Fn heads. Record each site once,
-            # including sites reached only after a receiver mask grows.
-            if self.deps.head[site] == 0:
-                self.deps.head[site] = -1
-                self.deps.add_edge(target, self.deps.current)
+        let mask = self.result[target]
+        if self.summarizing >= 0:
+            mask = self.loans.read(self.summarizing, self.summary_slot, target, mask)
+        self.result[site] = mask
 
     # Only take parameters and enum payloads consume their arguments.
     def call(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast, n: int) -> void:
@@ -1040,7 +1172,7 @@ class Flow:
                     let v = self.pvar
                     self.borrow_place(callee, t.b[ty.node[n]], self.v_param[v] == 2 or self.is_ref(t, self.v_ty[v]))
                 else:
-                    self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
+                    self.read_place(t, callee)
             elif shared:
                 self.diags.add(a.tok[callee], int(Oe.BorrowViolation))
             elif ref_result and i == 1 and own_input(self.result[n], 0):
@@ -1072,7 +1204,7 @@ class Flow:
             if sig >= 0 and t.marked(sig, 0):
                 self.write_place(t, callee, 0)
             elif i > offset:
-                self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
+                self.read_place(t, callee)
         # Check aliases live after argument evaluation separately from
         # pairs of simultaneous arguments. Forwarded references are
         # checked on use at their destination.
@@ -1705,7 +1837,10 @@ class Flow:
     def active(self, i: int, scoped: bool, word: int) -> int:
         let m = 0
         # Replacing a string also invalidates pending reads in the statement.
-        if self.ek[i] != int(Ev.Scope) and (self.ek[i] != int(Ev.Exclusive) or self.ea[i] == 1):
+        # A read in a nested value argument finishes before the outer
+        # call. RefArg checks live bindings here. Alias checks arguments
+        # that actually reach the same call, including forwarded loans.
+        if self.ek[i] != int(Ev.Scope) and self.ek[i] != int(Ev.RefArg) and (self.ek[i] != int(Ev.Exclusive) or self.ea[i] == 1):
             m = self.w[self.slot(self.nv) + word]
         for h in 0..self.nv:
             let held = self.w[self.slot(h) + word]
@@ -1719,6 +1854,15 @@ class Flow:
     # Parents are collected at each borrow during the forward solve. Close
     # the relation once before reporting, including cycles from loop edges.
     def close_parents(mut self) -> void:
+        # Keep immediate edges before closure. Only these preserve the
+        # order of field projections between a loan and its descendants.
+        self.children = result_deps(self.nl)
+        self.visiting = new_buf(int, self.nl)
+        for l in 0..self.nl:
+            if self.lthru[l] != 0:
+                for p in 0..self.nl:
+                    if self.ancestor(l, p):
+                        self.children.add_edge(p, l)
         for p in 0..self.nl:
             if self.lthru[p] != 0:
                 for l in 0..self.nl:
@@ -1727,24 +1871,58 @@ class Flow:
                             let idx = l * self.words + j
                             self.parents[idx] = self.parents[idx] | self.parents[p * self.words + j]
 
-    def hits(self, l: int, v: int, ps: int, pl: int, through: bool) -> bool:
+    # Match the remaining access path relative to a known ancestor.
+    # Dereferences consume no fields and may form cycles on loop edges.
+    def projected_hit(mut self, l: int, parent: int, ps: int, pl: int) -> bool:
+        if pl == 0:
+            return True
+        if self.visiting[parent] == pl:
+            return False
+        let previous = self.visiting[parent]
+        self.visiting[parent] = pl
+        let edge = self.children.head[parent] - 1
+        let found = False
+        while edge >= 0:
+            let child = self.children.caller[edge]
+            let size = self.lpl[child]
+            if (child == l or self.ancestor(l, child)) and self.overlap(ps, pl, self.lps[child], size):
+                if child == l or size >= pl or self.projected_hit(l, child, ps + size, pl - size):
+                    found = True
+                    break
+            edge = self.children.link[edge] - 1
+        self.visiting[parent] = previous
+        return found
+
+    def hits(mut self, l: int, v: int, ps: int, pl: int, through: bool) -> bool:
         if self.lthru[l] == 0:
             return self.lroot[l] == v and self.overlap(ps, pl, self.lps[l], self.lpl[l])
-        if through:
-            for j in 0..self.words:
-                if (self.parents[l * self.words + j] & self.w[self.slot(v) + j]) != 0:
-                    return self.overlap(ps, pl, self.lps[l], self.lpl[l])
-        else:
-            for p in 0..self.nl:
-                if self.lthru[p] == 0 and self.lroot[p] == v and self.ancestor(l, p) and self.overlap(ps, pl, self.lps[p], self.lpl[p]):
-                    return True
+        for j in 0..self.words:
+            let mask = self.parents[l * self.words + j]
+            if through:
+                mask = mask & self.w[self.slot(v) + j]
+            if mask == 0:
+                continue
+            for p in j * 60..self.nl:
+                if p >= (j + 1) * 60:
+                    break
+                if (mask & self.bit(p)) == 0:
+                    continue
+                if through:
+                    if self.projected_hit(l, p, ps, pl):
+                        return True
+                elif self.lthru[p] == 0 and self.lroot[p] == v:
+                    let size = self.lpl[p]
+                    if self.overlap(ps, pl, self.lps[p], size) and (size >= pl or self.projected_hit(l, p, ps + size, pl - size)):
+                        return True
         return False
 
     # kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow,
     # 4 storage going out of scope while still borrowed by an outer binding.
     def access(mut self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) -> void:
-        let through = pl > 0 or (self.ek[i] == int(Ev.Use) and self.ec[i] == 1) or self.ek[i] == int(Ev.Write)
-        if self.ek[i] == int(Ev.Borrow):
+        let through = (self.ek[i] == int(Ev.Use) or self.ek[i] == int(Ev.Write)) and (self.ec[i] == 1 or self.v_param[v] == 2)
+        if self.ek[i] == int(Ev.RefArg):
+            through = True
+        elif self.ek[i] == int(Ev.Borrow):
             through = self.lthru[self.ed[i]] != 0
         for j in 0..self.words:
             let m = self.active(i, kind == 2 or kind == 3, j)
@@ -1756,9 +1934,15 @@ class Flow:
                         let code = int(Oe.BorrowViolation)
                         if kind == 4:
                             code = int(Oe.ReturnsLocalRef)
-                        elif kind >= 2:
+                        # Simultaneous arguments share the Alias diagnostic.
+                        elif kind >= 2 or (self.ek[i] == int(Ev.RefArg) and (self.w[self.slot(self.nv) + j] & self.bit(l)) != 0):
                             code = int(Oe.BorrowConflict)
-                        self.diags.add(a.tok[node], code)
+                        # A compound assignment reads a second copy of its
+                        # target. Anchor both conflicts at that target.
+                        let site = node
+                        if kind == 1 and a.kind[node] == int(Nk.Assign) and a.pd[node] == -1 and a.pa[node] >= 0:
+                            site = a.pa[node]
+                        self.diags.add(a.tok[site], code)
                         return
 
     # A copy of a mutable reference may take over after the last use.
@@ -1813,11 +1997,10 @@ class Flow:
                 if index < 0:
                     self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
                 elif self.summarizing >= 0:
-                    let f = self.summarizing
                     if index >= 60:
-                        self.result[f] = -1
+                        self.summary_mask = -1
                     else:
-                        self.result[f] = self.result[f] | (1 << index)
+                        self.summary_mask = self.summary_mask | (1 << index)
 
     def check_state(mut self, a: &Ast, node: int, v: int) -> void:
         let s = self.w[v]
@@ -1904,6 +2087,8 @@ class Flow:
             let slot = self.slot(nv) + l // 60
             self.w[slot] = self.w[slot] | self.bit(l)
         elif k == int(Ev.RefArg):
+            if report and v >= 0 and self.derived:
+                self.access(a, i, n, v, 0, 0, 0)
             for j in 0..self.words:
                 let slot = self.slot(nv) + j
                 self.w[slot] = self.w[slot] | self.origins(a, n, j)
@@ -2119,8 +2304,8 @@ class Flow:
     # A detached body still has a typed signature. Its nested functions do not.
     def infer_results(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast, known: &buf<int>, masks: &buf<int>, stops: &buf<int>, ranges: int) -> void:
         self.infer_carriers(t, g)
-        let candidates = new_buf(int, 8)
-        let count = 0
+        if ranges < 1:
+            ranges = 1
         for f in 0..a.count:
             if a.kind[f] != int(Nk.Fn):
                 continue
@@ -2138,39 +2323,34 @@ class Flow:
                 flags += 4
                 self.own_reused += 1
             elif carrier and a.pc[f] >= 0 and a.child[a.pc[f]] >= 0:
-                self.result[f] = 0
                 self.mark_tail(a, a.pc[f])
-                if count >= len(candidates):
-                    candidates = buf_resize(candidates, count * 2)
-                candidates[count] = f
-                count += 1
+                if self.loans.count == 0:
+                    self.loans = loan_plan(ranges)
+                self.loans.add(f)
             self.fn_flags[f] = u8(flags)
-        self.own_inferred = count
-        # Seed a bounded FIFO with every miss. A caller not yet visited
-        # reads the latest mask when popped. Clear pending before running
-        # so a growing recursive return also schedules itself.
+        self.own_inferred = self.loans.count
         self.own_evaluations = 0
-        if count > 0:
-            self.deps = result_deps(a.count)
-            let work = loan_work(a, stops, ranges, &candidates, count, &mut self.deps)
-            for i in 0..count:
-                work.wake(i)
-            while work.head >= 0:
-                let u = work.head
-                self.deps.current = work.pop(u)
-                let f = candidates[self.deps.current]
-                let before = self.result[f]
-                self.summarizing = f
-                self.own_evaluations += 1
-                self.function(t, g, ty, a, f)
-                if before != self.result[f]:
-                    let edge = self.deps.head[f] - 1
-                    while edge >= 0:
-                        work.wake(self.deps.caller[edge])
-                        edge = self.deps.link[edge] - 1
-                if work.first[u] == 0:
-                    work.finish_range(u)
-            self.deps = result_deps(0)
+        if self.loans.count > 0:
+            self.loans.start(a, stops)
+            while self.loans.ready.first != 0:
+                let u = self.loans.ready.pop()
+                self.summarizing = u
+                while self.loans.units[u].pending.first != 0:
+                    # Clear pending before evaluation so recursion can
+                    # requeue the same slot on a growing mask.
+                    let slot = self.loans.units[u].pending.pop()
+                    self.summary_slot = slot
+                    self.summary_mask = 0
+                    let f = self.loans.units[u].node[slot]
+                    self.own_evaluations += 1
+                    self.function(t, g, ty, a, f)
+                    self.loans.units[u].grow(slot, self.summary_mask)
+                self.loans.publish(u)
+            # Materialize the public Fn table once for reporting and reuse.
+            for i in 0..self.loans.count:
+                let key = &self.loans.keys[i]
+                self.result[key.node] = self.loans.boundary[key.unit].mask[key.slot]
+            self.loans = loan_plan(0)
         self.summarizing = -1
         self.diags.n = 0
         self.reset()
@@ -2214,7 +2394,7 @@ class Flow:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 def new_flow(a: &Ast) -> Flow:
-    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), bnext=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, loan_depth=0, loan_peak=0, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), fn_flags=new_buf(u8, a.count + 1), own_checked=0, own_reused=0, own_inferred=0, summarizing=-1, own_evaluations=0, deps=result_deps(0), imported_results=new_buf(int, 0), carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), field_path=new_buf(int, 8), join_base=new_buf(int, 8), join_tok=new_buf(int, 8), njoin=0, nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
+    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), bnext=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), children=result_deps(0), visiting=new_buf(int, 0), derived=False, nl=0, words=1, loan_depth=0, loan_peak=0, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), fn_flags=new_buf(u8, a.count + 1), own_checked=0, own_reused=0, own_inferred=0, own_evaluations=0, summarizing=-1, loans=loan_plan(0), summary_slot=0, summary_mask=0, imported_results=new_buf(int, 0), carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), field_path=new_buf(int, 8), join_base=new_buf(int, 8), join_tok=new_buf(int, 8), njoin=0, nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
 
 # Export only Fn results. -1 (unknown or inapplicable) and 0 (no input
 # origins) are both valid. -2 means there was no typed function here.

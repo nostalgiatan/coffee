@@ -114,6 +114,10 @@ module_build() {
 }
 module_build first
 grep -Fxq 'local AST: 6 ranges checked' "$step/first" || fail "missing local checks"
+# The counter is cumulative across ranges. Importing every symbol for
+# every body would make it exactly six times the producer row count.
+awk '/^body symbols: / { if ($3 > 0 && $6 == 6 && $3 < 6 * $9) ok=1 } END {exit !ok}' "$step/first" ||
+    fail "private declaration tables were not selected"
 cmp cold-start/app app || fail "timed cold build differs"
 mv modules app "$step/"
 mkdir modules
@@ -121,6 +125,8 @@ cp -p "$step"/modules/*.cft{b,i} modules/
 module_build log
 grep -Fxq 'typed bodies: 6 ranges restored, 0 recorded' "$step/log" || fail "missed body replay"
 grep -Fxq 'incremental: 6 compiled, 0 reused' "$step/log" || fail "skipped codegen"
+grep -Eq '^body symbols: 0 imported across 0 scopes from [1-9][0-9]* rows$' "$step/log" ||
+    fail "body replay imported private scopes"
 cmp cold-start/app app || fail "replayed methods or borrows differ"
 
 # Shift the later units' symbol and type indices without editing the relays.

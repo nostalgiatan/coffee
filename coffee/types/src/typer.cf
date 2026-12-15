@@ -857,7 +857,18 @@ class Typer:
         if base < 0:
             return False
         if a.kind[base] == int(Nk.Unary) and a.pc[base] == int(Tk.Star):
-            return a.pd[base] == 1 or (a.pa[base] >= 0 and is_mut_str(t, self.node[a.pa[base]]))
+            let ref = a.pa[base]
+            if ref < 0:
+                return False
+            let id = self.node[ref]
+            if a.pd[base] == 1 or is_mut_str(t, id):
+                return True
+            # An explicit * does not grant write access. The source must
+            # already be a mutable reference to the scalar being borrowed.
+            if a.kind[ref] != int(Nk.Name) or id <= 0 or t.kind[id] != int(Ty.Ref) or t.b[id] != 1:
+                return False
+            let target = t.a[id]
+            return t.is_numeric(target) or t.kind[target] == int(Ty.Bool)
         if a.kind[base] != int(Nk.Name):
             return False
         let row = self.lookup(a, a.tok[base])
@@ -2337,11 +2348,6 @@ def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
         it = a.next[it]
     return make_checker(Reader(sc=scope_of(a, g, m)), nodes, decls, arities, generic, m)
 
-# Body checks use resolved names and generic arities. Neither the program
-# node array nor the function declaration indices enter the workspace.
-def body_checker(source: &Typer) -> Typer:
-    return make_checker(clone source.rd, new_buf(int, 0), new_buf(int, 0), clone source.arities, source.has_generic_fns, source.cur)
-
 def make_checker(take rd: Reader, take nodes: buf<int>, take decls: buf<int>, take arities: buf<int>, generic: bool, m: int) -> Typer:
     return Typer(rd=rd, diags=new_tdiags(), node=nodes, writes=new_buf(int, 0), write_n=-1, edits=new_buf(int, 0), edit_n=-1, arities=arities, diag_mark=0, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
 
@@ -2351,6 +2357,15 @@ def check_types(t: &mut Tys, g: &mut Syms, a: &mut Ast, m: int) -> Typer:
     let r = new_typer(a, g, m)
     r.module(t, g, a)
     return r
+
+def ordered_declarations(a: &Ast, first: int, stop: int) -> bool:
+    let it = first
+    while it != stop:
+        let k = a.kind[it]
+        if k != int(Nk.Fn) and k != int(Nk.Class) and k != int(Nk.Let) and k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
+            return True
+        it = a.next[it]
+    return False
 
 # One scratch table per pass. Only the consumer gets canonical IDs.
 # An ordered top-level statement may extend the visible declaration
@@ -2371,21 +2386,17 @@ class RangeTypes:
         self.discard(t)
 
     def ordered(mut self, ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: int, stop: int) -> bool:
-        let it = first
-        while it != stop:
-            let k = a.kind[it]
-            if k != int(Nk.Fn) and k != int(Nk.Class) and k != int(Nk.Let) and k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
-                ty.check_range(t, g, a, known, first, stop)
-                self.local = fork_types(t)
-                self.args = t.args_n
-                if len(self.ids) < t.n:
-                    self.ids = buf_resize(self.ids, t.n)
-                for r in self.base..t.n:
-                    self.ids[r] = r
-                self.base = t.n
-                return True
-            it = a.next[it]
-        return False
+        if not ordered_declarations(a, first, stop):
+            return False
+        ty.check_range(t, g, a, known, first, stop)
+        self.local = fork_types(t)
+        self.args = t.args_n
+        if len(self.ids) < t.n:
+            self.ids = buf_resize(self.ids, t.n)
+        for r in self.base..t.n:
+            self.ids[r] = r
+        self.base = t.n
+        return True
 
 def range_types(t: &Tys) -> RangeTypes:
     let ids = new_buf(int, t.n)

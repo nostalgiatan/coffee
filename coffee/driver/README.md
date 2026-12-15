@@ -24,7 +24,9 @@ the protocol. A failed build discards the retained import prefix.
 See [how reuse works](../../docs/architecture/compilation-sessions.md).
 The `--time` lines `signatures` and `typed bodies` count declaration
 and body ranges separately. `local AST` counts ranges checked on a
-private tree. Restored ranges skip that work. [Replay checks](tools/check-local-semantics.sh)
+private tree. `body symbols` totals the [selected rows](src/module_environment.cf)
+across these checks. The same declaration can appear in several ranges.
+Restored ranges skip that work. [Replay checks](tools/check-local-semantics.sh)
 exercise methods, implicit borrows and generic destructor invalidation. [Local type records](../../docs/architecture/compilation-sessions.md#type-records)
 can survive symbol renumbering. Only the manifest and its libraries
 are required for a source-free link.

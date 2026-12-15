@@ -1,0 +1,170 @@
+# A body imports the declarations selected by its tokens. Close the graph
+# through member signatures, superclasses, bounds and effects. No checker
+# receives a reference to the producer's symbol table or type prefix.
+from module_types import *
+
+def nominal_row(k: int) -> bool:
+    return k == int(Sk.Class) or k == int(Sk.Enum) or k == int(Sk.Interface)
+
+# Freeze member edges before checking any range. Include parent rows
+# and keep fields in source order. No lookup builds a cache in the producer.
+class BodyMembers:
+    first: buf<int>
+    next: buf<int>
+
+def body_members(g: &Syms) -> BodyMembers:
+    let first = new_buf(int, g.n)
+    let next = new_buf(int, g.n)
+    let r = g.n
+    while r > 0:
+        r -= 1
+        let k = g.kind[r]
+        if k == int(Sk.Field) or k == int(Sk.Method) or k == int(Sk.Variant) or k == int(Sk.Parent):
+            let owner = g.info[r]
+            next[r] = first[owner]
+            first[owner] = r + 1
+    return BodyMembers(first=first, next=next)
+
+class BodyImports:
+    symbols: Syms
+    rows: Col
+    inward: buf<int>
+    needed: Col
+    types: buf<int>
+
+    # Row zero belongs to this module. All other imported rows start at
+    # one, so a zero in the producer-to-consumer map denotes an unseen row.
+    def select(mut self, g: &Syms, r: int) -> int:
+        if r < 0:
+            return r
+        if self.inward[r] == 0:
+            let slot = self.symbols.copy_row(g, r)
+            self.rows.push(r)
+            self.inward[r] = slot
+            if g.mod[r] == self.rows.b[0]:
+                self.symbols.mod[slot] = 0
+        return self.inward[r]
+
+    def need(mut self, x: int) -> void:
+        if x > 0 and len(self.types) > 0 and self.types[x] == 0:
+            self.types[x] = -1
+            self.needed.push(x)
+
+    def token(mut self, g: &Syms, visible: &Syms, a: &Ast, q: int, loc: &mut Syms) -> void:
+        if q < 0 or q >= a.toks.count:
+            return
+        let token = a.toks.kind[q]
+        if token != int(Tk.Ident) and (token < int(Tk.KwInt) or token > int(Tk.KwStr)):
+            return
+        let i = visible.find_tok(a, q, 0)
+        if i < 0 or loc.find_tok(a, q, 0) >= 0:
+            return
+        let j = loc.copy_row(visible, i)
+        let k = loc.kind[j]
+        if loc.mod[j] == self.rows.b[0]:
+            loc.mod[j] = 0
+        if nominal_row(k):
+            loc.info[j] = self.select(g, visible.info[i])
+        else:
+            self.need(visible.ty[i])
+            # Generic arity is independent of the signature (unused T).
+            if k == int(Sk.Fn) and len(self.types) > 0:
+                self.select(g, g.find_in_module(a, q, self.rows.b[0]))
+
+    def names(mut self, g: &Syms, visible: &Syms, a: &Ast, start: int, end: int, stop: int, loc: &mut Syms) -> void:
+        let tail = start
+        while a.next[tail] != stop:
+            tail = a.next[tail]
+        let first = a.tok[start]
+        let last = a.end[tail]
+        for q in first..last:
+            self.token(g, visible, a, q, loc)
+        # Decorators precede def. Interpolated expressions have their
+        # own token ranges past EOF. Neither belongs to the above span.
+        for n in start..end:
+            let q = a.tok[n]
+            if q < first or q >= last:
+                self.token(g, visible, a, q, loc)
+            if a.kind[n] == int(Nk.FStr):
+                for v in a.pa[n]..a.pb[n]:
+                    self.token(g, visible, a, v, loc)
+        # An implicit raise can use Error without spelling it.
+        for i in 0..g.n:
+            if g.kind[i] == int(Sk.Class) and g.mod[i] == -1:
+                self.select(g, i)
+                break
+
+    def operands(mut self, g: &Syms, t: &Tys, x: int) -> void:
+        let k = t.kind[x]
+        if type_list(k):
+            for i in 0..t.count_of(x):
+                self.need(t.arg(x, i))
+            if k == int(Ty.Named):
+                self.select(g, t.a[x])
+            elif k == int(Ty.Fn):
+                self.need(t.c[x])
+                self.select(g, t.effect[x] - 1)
+        elif type_element(k):
+            self.need(t.a[x])
+        elif k == int(Ty.Param):
+            self.select(g, t.b[x] - 1)
+
+    # Process each row and type once, including recursive class graphs.
+    def resolve(mut self, g: &Syms, t: &Tys, members: &BodyMembers) -> void:
+        let row = 1
+        let next = 0
+        while row < self.rows.n or next < self.needed.n:
+            while row < self.rows.n:
+                let r = self.rows.b[row]
+                let k = g.kind[r]
+                if nominal_row(k):
+                    self.symbols.info[row] = row
+                    let member = members.first[r] - 1
+                    while member >= 0:
+                        self.select(g, member)
+                        member = members.next[member] - 1
+                else:
+                    if k != int(Sk.Fn):
+                        self.symbols.info[row] = self.inward[g.info[r]]
+                    if k == int(Sk.Parent):
+                        let parent = self.select(g, g.ty[r])
+                        self.symbols.ty[row] = parent
+                    else:
+                        self.need(g.ty[r])
+                row += 1
+            while next < self.needed.n:
+                let x = self.needed.b[next]
+                self.operands(g, t, x)
+                next += 1
+
+    # The reverse type map is also the initial publication map. New
+    # types created during checking follow these imported declarations.
+    def import_types(mut self, src: &Tys, dst: &mut Tys, checker: &mut Typer, arities: &buf<int>) -> Col:
+        let reverse = new_col()
+        reverse.push(0)
+        for x in 1..len(self.types):
+            if self.types[x] < 0:
+                self.types[x] = transfer_type(dst, src, x, &self.types, &self.inward)
+                reverse.push(x)
+        for i in 0..checker.rd.sc.loc.n:
+            let id = checker.rd.sc.loc.ty[i]
+            if not nominal_row(checker.rd.sc.loc.kind[i]) and id > 0:
+                checker.rd.sc.loc.ty[i] = self.types[id]
+        for r in 1..self.rows.n:
+            let k = self.symbols.kind[r]
+            let id = self.symbols.ty[r]
+            if not nominal_row(k) and k != int(Sk.Parent) and id > 0:
+                self.symbols.ty[r] = self.types[id]
+            let original = self.rows.b[r]
+            if original < len(*arities) and arities[original] > 0:
+                checker.arities[r] = arities[original]
+                checker.has_generic_fns = True
+        return reverse
+
+def body_imports(g: &Syms, m: int, types: int) -> BodyImports:
+    let symbols = new_syms()
+    symbols.copy_row(g, m)
+    symbols.mod[0] = 0
+    let rows = new_col()
+    rows.push(m)
+    return BodyImports(symbols=symbols, rows=rows, inward=new_buf(int, g.n), needed=new_col(), types=new_buf(int, types))

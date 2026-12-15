@@ -8,6 +8,45 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Local declarations, reborrowing and IPv6 · 2026-12-15
+
+The full Linux x86-64 compiler is 2,243,280 bytes. Two generations and
+the unpacked seed share SHA-256
+`c3c0a4d5eaa45b3592b589857df8527e7818af5bdef6d46c08f6edc6a2549ff0`.
+The native profile reproduced itself at 1,897,160 bytes. AArch64 and
+RV64 compilers reproduced their own bytes under QEMU. The AArch64
+build matched its seed. The [profile checks](../../coffee/driver/tools/profile-checks.sh)
+also exercised the embedded C host.
+
+- The [modular bootstrap](modular-bootstrap.md) linked 173 libraries and
+  a manifest with the source absent. Both modular generations and the
+  relinked image matched. They reproduced the full compiler. The import
+  graph had 171 source units, 155 components and 28 batches.
+- On a cold `--modules` build, 169 isolated body ranges imported a total
+  of 60,658 rows from a 5,387-row producer. The count includes repeated
+  imports across ranges. At the same paths, retaining only `.cfti` and
+  `.cftb` restored 171 signatures and 169 body ranges with zero body
+  imports. The compiler rechecked ownership for 3,093 functions, compiled
+  172 units and produced an identical executable. Reusing records from
+  the earlier compiler correctly forced fresh checks.
+- [Local declarations](../../coffee/driver/tests/test_body_imports.cf),
+  type records, recursive loan summaries, invalidation, repair, diagnostic
+  JSON and 30 session edits passed. The session kept 29 edits local.
+  Export discovery, the input tree for ownership and final publication
+  still use program data. The per-unit loan queues run serially.
+- The 14 tool packages and `library/std` passed 682 test files. After
+  simplifying reference reconstruction, 52 affected files passed again,
+  including IR execution with leak detection. Four scheduler tests
+  passed at `-O0` and `-O2`. [The new cases](../../library/std/tests/test_async_places.cf)
+  exercise completion and cancellation at each of two waits. The
+  differential harness checked 32 cases in two modes and eight diagnostics.
+  Six cross-target groups passed 191 cases each.
+- Linux ran eight [HTTP scenarios](../../library/std/tools/http_client_loopback.cf)
+  per address family. AArch64 and RV64 Linux under QEMU ran the IPv6
+  parser, TCP loopback, HTTP client and resumed field borrows. Local
+  cross builds produced macOS and Windows binaries. Native execution
+  belongs to the corresponding CI runners.
+
 ## Module checks, generic cleanup and Darwin TCP · 2026-12-15
 
 The full Linux x86-64 compiler occupies 2,230,080 bytes. Generations

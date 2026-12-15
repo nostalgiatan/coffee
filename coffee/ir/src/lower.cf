@@ -1796,8 +1796,11 @@ class Lower:
         let slot_str = t.kind[x] == int(Ty.Str) and a.pd[n] == 1
         if is_handle(t, g, x) and not slot_str:
             return self.exb(t, g, ty, a, o)
-        if a.kind[o] == int(Nk.Unary) and a.pc[o] == int(Tk.Star) and (a.pd[o] == 1 or slot_str):
-            return self.ex(t, g, ty, a, a.pa[o])
+        if a.kind[o] == int(Nk.Unary) and a.pc[o] == int(Tk.Star):
+            # Both scalar reborrows forward the checked reference, even
+            # for an explicit *. Loading its value would lose the address.
+            if a.pd[o] == 1 or slot_str or t.is_numeric(x) or t.kind[x] == int(Ty.Bool):
+                return self.ex(t, g, ty, a, a.pa[o])
         if a.kind[o] == int(Nk.Name):
             let v = self.lookup(a, a.tok[o])
             if v >= 0 and self.v_slot[v] >= 0:

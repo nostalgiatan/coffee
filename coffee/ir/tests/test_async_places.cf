@@ -1,0 +1,114 @@
+from drive import *
+
+def expect_place(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"expected {want}, got {got}\n{src}")
+    return 1
+
+# Inserting a suspension must preserve both legal uses and loan conflicts.
+def across(before: str, after: str, want: int) -> int:
+    let m = expect_place(before + after, want)
+    m += expect_place(before + "    await 0\n" + after, want)
+    return m
+
+def reject_view(src: str) -> int:
+    let a = parse(src)
+    if a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal) and a.is_word(a.err_tok[0], "view"):
+        return 0
+    say(f"expected one AsyncLocal on view, got {a.err_count} diagnostics\n{src}")
+    return 1
+
+# An explicit take can invalidate the view during frame selection or
+# reach the ownership checker. No other parse failure counts as a move.
+def reject_move(src: str) -> int:
+    if first_error(src) == 303:
+        return 0
+    return reject_view(src)
+
+# The same expression is legal when evaluated once. Reconstructing it
+# after a wait would repeat the call, so reject the binding itself.
+def reject_projection(before: str, after: str) -> int:
+    let m = expect_place(before + after, -1)
+    m += reject_view(before + "    await 0\n" + after)
+    return m
+
+def main() -> int:
+    # There is no scalar or pointer spill API. Only the owner has a slot.
+    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int): self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void): return\n"
+    frame += "    def load_owner(mut self, i: int) -> object: return 0 as object\n"
+    let types = "let calls = 0\ndef index() -> int:\n    calls += 1\n    return 0\n"
+    types += "class Inner:\n    b: int\nclass Owner:\n    n: int\n    a: Inner\n    items: buf<int>\n"
+    types += "    def __drop__(self): return\n    def lookup(self) -> &Inner:\n        calls += 1\n        return &self.a\n"
+    types += "def consume(take x: Owner) -> int: return x.n\n"
+    let job = frame + types + "async def job(mut task: Task) -> int:\n"
+    let root = job + "    let owner = Owner(n=2, a=Inner(b=5), items=new_buf(int, 1))\n"
+    let wait = "    await 0\n"
+    let whole = root + "    let view = &mut owner\n"
+    let shared = root + "    let view = &owner.a.b\n"
+    let field = root + "    let view = &mut owner.n\n"
+    let read = "    return *view\n"
+    let write = "    *view += 3\n"
+    let done = "    return view.n\n"
+    let nested = field + "    let child = &mut *view\n"
+    let m = across(nested, "    owner.a.b += 1\n    return *child\n", -1)
+    m += across(nested, "    owner.n += 1\n    return *child\n", 303)
+    m += across(nested, "    *view += 1\n    return *child\n", 303)
+    m += across(nested, "    let x = *child\n    owner.n += 1\n    return x\n", -1)
+    m += across(shared + "    let alias = &*view\n", "    owner.a.b += 1\n    return *alias\n", 303)
+    m += across(whole + "    let child = &view.a.b\n", "    owner.n += 1\n    return *child\n", -1)
+    m += across(root + "    let who = &owner\n    let child = &mut who.n\n", "    *child = 5\n    return *child\n", 104)
+    m += across(whole + "    let who = &*view\n    let child = &mut who.n\n", "    *child = 5\n    return *child\n", 104)
+    m += across(shared + "    let child = &mut *view\n", "    return *child\n", 104)
+    m += across(whole, "    view.n += 1\n" + done, -1)
+    m += across(shared, read, -1)
+    m += across(field + "    let child = &mut *view\n", "    *child += 1\n    return *child\n", -1)
+    m += across(field, write + read, -1)
+    m += expect_place(root + "    let view: &mut Owner = &mut owner\n" + wait + "    view.n = 7\n" + wait + done, -1)
+    m += expect_place(root + wait + "    let view: &mut int = &mut owner.n\n" + wait + write + read, -1)
+    m += expect_place(shared + "    let other = &mut owner.n\n" + wait + "    *other += *view\n" + wait + "    return *other\n", -1)
+
+    # No use of the root or intermediate names beyond the last link.
+    let view = root + "    let view = &owner\n"
+    let alias = view + "    let alias = view\n"
+    let reborrow = view + "    let alias = &*view\n"
+    let chain = alias + "    let last = &*alias\n"
+    let result = "    return alias.n\n"
+    let last = "    return last.a.b\n"
+    m += across(alias, result, -1)
+    m += across(reborrow, result, -1)
+    m += across(shared + "    let alias = view\n", "    return *alias\n", -1)
+    m += across(chain, last, -1)
+    m += expect_place(chain + wait + wait + last, -1)
+    m += expect_place(view + wait + "    let alias = &*view\n" + wait + result, -1)
+
+    # A request runs before the owner is saved. A loan used on resume
+    # must already block a conflicting access during request evaluation.
+    m += expect_place(whole + "    await owner.n\n" + done, 303)
+    m += expect_place(field + wait + "    await consume(owner)\n" + read, 303)
+    m += expect_place(alias + "    await consume(owner)\n" + result, 303)
+    m += expect_place(chain + "    await consume(owner)\n" + last, 303)
+    m += across(whole, "    let other = &owner\n    return other.n + view.n\n", 401)
+    m += across(field, "    let other = &owner.n\n    return *other + *view\n", 401)
+    m += across(shared, "    owner.a.b += 1\n" + read, 303)
+    m += across(alias, "    owner.n += 1\n" + result, 303)
+    m += across(chain, "    last.n = 9\n" + last, 303)
+    m += across(field, "    consume(owner)\n" + read, 303)
+    m += across(alias, "    consume(owner)\n" + result, 303)
+    m += across(chain, "    let other = &mut owner.n\n    return *other + last.n\n", 401)
+
+    let move = "    let moved = take owner\n"
+    m += expect_place(field + move + read, 303)
+    m += reject_move(field + move + wait + read)
+    m += reject_move(shared + wait + move + read)
+
+    # Index and method calls both mutate the counter. Neither can be
+    # replayed, even when the final projection is just a field lookup.
+    # A separate read of owner.n forces a slot even without the view.
+    let both = "    return *view + owner.n\n"
+    m += reject_projection(root + "    let view = &owner.items[index()]\n", both)
+    m += reject_projection(root + "    let view = &mut owner.items[index()]\n", write + both)
+    m += reject_projection(root + "    let view = &owner.lookup().b\n", both)
+    return m

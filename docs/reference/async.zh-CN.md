@@ -102,8 +102,17 @@ async def sum_even(mut task: Task) -> int:
 - [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。先声明字段类型和类，再声明任务。[没有析构钩子的类](../../library/std/tests/test_async_plain_frame.cf)也会按类型清理字段。字段可含字符串、布尔值、整数、浮点数、已声明的合格类、缓冲区和定长数组。支持[混合嵌套](../../library/std/tests/test_async_container_shapes.cf)，例如 `buf<buf<Ticket>>` 和 `[buf<Ticket>; 2]`。数组长度使用整数字面量，别名须提前声明。
 - 可直接构造、调用显式标注返回类型且不抛错的非泛型工厂，或用[每个分支构造同一类的值匹配](../../library/std/tests/test_async_match_value.cf)初始化所有者。值匹配内部不能挂起。两次直接等待之间或[含挂起点的分支和循环](../../library/std/tests/test_async_owner_resume.cf)中，可以用同类构造器或未被遮蔽的直接工厂替换所有者。右侧可先读取旧值，赋值时析构旧值。跳过赋值的路径保留原值。缓冲区和 `with` 绑定不能重绑定。暂不支持继承、裸地址和借用字段跨挂起点。挂起时所有者移入任务帧，恢复时清空槽位，取消时按逆序各析构一次。
 - [泛型所有者](../../library/std/tests/test_async_generic_owner.cf)支持 `Box<Guard>`、`Pair<Box<Box<Guard>>, str>` 等具体实例。构造器从局部变量取值且无法提前推断类型时请写出完整类型。泛型类可定义 `__drop__(self)`，按具体类型特化，先调用钩子，再释放字段。
-- [只读借用](../../library/std/tests/test_async_reborrow.cf)可直接指向已保存的类所有者，例如 `let view = &box` 或 `let view: &Box<Guard> = &box`。帧只保存一次所有者，恢复后再建立引用。借用覆盖等待表达式的求值过程，存活期间禁止移动、替换或修改所有者。可变借用、字段借用和间接引用仍须留在同一执行段。
-- [`with acquire() as g:`](../../library/std/tests/test_async_with.cf) 可让上述资源跨挂起点存活到块退出，即使之后不再读取它。每次进入块只获取一次。正常离开、提前返回、跳出循环或取消时各释放一次，嵌套资源从内向外释放。块内可按上述规则跨等待只读借用资源，不能移走、重新绑定或提前删除。
+- [只读与可变借用](../../library/std/tests/test_async_places.cf)可以沿固定字段路径指向已保存的所有者。任务帧只保存一次所有者，恢复后按依赖顺序重建引用。引用别名、`&*view` 和对可变标量的 `&mut *view` 都不增加帧槽位。借用覆盖等待表达式的求值过程。
+
+  ```coffee
+  let left = &owner.a.b
+  let right = &mut owner.n
+  await yield_now()
+  *right += *left
+  ```
+
+  不重叠的字段可同时使用。不能重叠写入、移动所有者或重新绑定保存的引用。调用结果、下标投影和指向局部引用槽的 `&view` 须留在同一执行段。再次借用 `owner.n` 时仍可写入 `owner.a.b`。最后一次使用该借用后，可以再次直接写入 `owner.n`。
+- [`with acquire() as g:`](../../library/std/tests/test_async_with.cf) 可让上述资源跨挂起点存活到块退出，即使之后不再读取它。每次进入块只获取一次。正常离开、提前返回、跳出循环或取消时各释放一次，嵌套资源从内向外释放。块内可按上述规则跨等待借用资源，不能移走、重新绑定或提前删除。
 - [`try` 主体](../../coffee/parser/tests/test_async_try.cf)可挂起。恢复后抛出的错误仍交给原处理器。取消会[释放已保存的资源](../../library/std/tests/test_async_group_resources.cf)，不会执行错误处理器。
 - `except` 处理器的首次 `await` 必须是直接语句。挂起前把所需错误字段保存到可跨挂起点的局部变量，恢复后不能再使用原错误绑定。处理器内的新错误交给外层处理。
 - 表达式、集合循环和嵌套函数内暂不支持挂起。

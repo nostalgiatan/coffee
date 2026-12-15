@@ -84,11 +84,14 @@ full shape. See [nested containers](../../library/std/tests/test_async_container
 and [classes without hooks](../../library/std/tests/test_async_plain_frame.cf).
 For [generic instances](../../library/std/tests/test_async_generic_owner.cf),
 the parser checks every actual argument and the template's other fields.
-A direct shared loan of a saved class can survive a wait. The generated
-code reads the loan after evaluating the request, then reconstructs it
-after restoring the owner. [Negative cases](../ir/tests/test_async_reborrow.cf)
-cover shadowing, mutable loans and moves. Borrowed fields, raw `buf`,
-`object`, inheritance and cycles are rejected.
+A [resumable reference](../../library/std/tests/test_async_places.cf)
+can refer to a saved owner, a fixed field path, or an earlier reference.
+The planner propagates demand back to the owner before choosing slots.
+It keeps live references through request evaluation and rebuilds them
+after restoring owners. Only side-effect-free paths can be replayed.
+[Negative cases](../ir/tests/test_async_places.cf) cover overlapping
+loans, moves, calls and indices. Classes with borrowed fields, raw
+`buf`, `object`, inheritance and cycles are rejected.
 
 A direct constructor, an earlier non-generic, non-throwing factory with
 an explicit result, or a [value match](../../library/std/tests/test_async_match_value.cf)

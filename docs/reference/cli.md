@@ -361,7 +361,8 @@ On a miss, the driver can still reuse earlier work.
 2. [Local type records](../architecture/compilation-sessions.md#type-records)
    can restore declarations, methods and implicit borrow rewrites. With
    `--time`, `local AST` counts ranges that needed checking on a private
-   tree. `typed bodies` reports how many ranges replayed or were recorded.
+   tree. `body symbols` sums the private symbol rows across those ranges,
+   counting a shared dependency once per importer. `typed bodies` reports how many ranges replayed or were recorded.
 3. If declarations are stable, the `ownership` cache can restore the
    sources of borrows returned by unchanged functions. When a changed
    body may carry references, the driver follows the call graph to

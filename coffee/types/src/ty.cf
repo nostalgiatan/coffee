@@ -286,29 +286,41 @@ def merge_types(t: &mut Tys, local: &Tys, base: int) -> buf<int>:
     merge_type_suffix(t, local, base, &mut ids)
     return ids
 
+# Copy a single topologically ordered type. Type operands and declaration
+# identities live in distinct spaces. An empty row map keeps shared symbols.
+def transfer_type(t: &mut Tys, local: &Tys, i: int, ids: &buf<int>, rows: &buf<int>) -> int:
+    let k = local.kind[i]
+    let a = local.a[i]
+    let b = local.b[i]
+    let c = local.c[i]
+    let start = t.args_n
+    if k == int(Ty.Named) or k == int(Ty.Tuple) or k == int(Ty.Fn):
+        for j in 0..local.count_of(i):
+            let id = ids[local.arg(i, j)]
+            if local.marked(i, j):
+                id = -1 - id
+            t.push_arg(id)
+        if k == int(Ty.Named):
+            if len(rows) > 0:
+                a = rows[a]
+            b = 0
+        else:
+            a = local.effect[i]
+            if k == int(Ty.Fn):
+                if a > 0 and len(rows) > 0:
+                    a = rows[a - 1] + 1
+                c = ids[c]
+    elif k == int(Ty.Buf) or k == int(Ty.Slice) or k == int(Ty.Array) or k == int(Ty.Ref):
+        if a >= 0:
+            a = ids[a]
+    elif k == int(Ty.Param) and b > 0 and len(rows) > 0:
+        b = rows[b - 1] + 1
+    return t.intern(k, a, b, c, start)
+
 def merge_type_suffix(t: &mut Tys, local: &Tys, base: int, ids: &mut buf<int>) -> void:
+    let same = new_buf(int, 0)
     for i in base..local.n:
-        let k = local.kind[i]
-        let a = local.a[i]
-        let b = local.b[i]
-        let c = local.c[i]
-        let start = t.args_n
-        if k == int(Ty.Named) or k == int(Ty.Tuple) or k == int(Ty.Fn):
-            for j in 0..local.count_of(i):
-                let id = ids[local.arg(i, j)]
-                if local.marked(i, j):
-                    id = -1 - id
-                t.push_arg(id)
-            if k == int(Ty.Named):
-                b = 0
-            else:
-                a = local.effect[i]
-                if k == int(Ty.Fn):
-                    c = ids[c]
-        elif k == int(Ty.Buf) or k == int(Ty.Slice) or k == int(Ty.Array) or k == int(Ty.Ref):
-            if a >= 0:
-                a = ids[a]
-        ids[i] = t.intern(k, a, b, c, start)
+        ids[i] = transfer_type(t, local, i, ids, &same)
 
 # Restore the immutable declaration environment by unwinding only the
 # chains touched by this body. Reuse all allocated columns for its successor.

@@ -1,0 +1,128 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+
+let made = 0
+let drops = 0
+let released = 0
+
+class Inner:
+    b: int
+
+class Owner:
+    a: Inner
+    n: int
+
+    def __drop__(self):
+        drops += 1
+        released = self.n
+
+def acquire() -> Owner:
+    made += 1
+    return Owner(a=Inner(b=5), n=2)
+
+async def whole(mut task: Task) -> int:
+    let owner = acquire()
+    let view = &mut owner
+    view.n += 1
+    await yield_now()
+    view.n += 4
+    await yield_now()
+    view.n += 2
+    return view.n
+
+# Both projections must refer to the same restored owner. Only the
+# references are used after suspension, never the name of the owner.
+async def fields(mut task: Task) -> int:
+    let owner = acquire()
+    let amount = &owner.a.b
+    let original = &mut owner.n
+    let count = &mut *original
+    await yield_now()
+    *count += *amount
+    await yield_now()
+    *count = *count + *amount
+    return *count
+
+# The caller can still access a disjoint field through the owner. A
+# reborrow must end before the original field can be written directly.
+async def disjoint(mut task: Task) -> int:
+    let owner = acquire()
+    let parent = &mut owner.n
+    let child = &mut *parent
+    await yield_now()
+    owner.a.b += 1
+    *child += owner.a.b
+    await yield_now()
+    let final = *child
+    owner.n = final + 1
+    return owner.n
+
+# Only the last link is live across two consecutive suspensions.
+async def chain(mut task: Task) -> int:
+    let owner = acquire()
+    let view = &owner
+    let alias = view
+    let last = &*alias
+    await yield_now()
+    await yield_now()
+    return last.a.b * 10 + last.n
+
+def check(step: def(&mut Task) -> int, stop: int, expected: int, final_n: int) -> int raises Error:
+    made = 0
+    drops = 0
+    released = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(step, 0)?
+    let handle = 0
+    for tick in 1..3:
+        if s.tick(0)? != 1 or s.active != 1 or made != 1 or drops != 0:
+            return 1
+        let frame = &s.entries[id].frame
+        if tick == 1:
+            handle = frame.first_owner
+        if handle == 0 or frame.first_owner != handle or len(frame.saved_owner) != 0:
+            return 2
+        if len(frame.saved) != 0 or len(frame.saved_str) != 0:
+            return 3
+        if stop == tick:
+            s.cancel(id)?
+            break
+    if stop == 0:
+        if s.tick(0)? != 1 or s.result(id)? != expected:
+            return 4
+    if s.active != 0 or drops != 1 or released != final_n:
+        return 5
+    s.cancel(id)?
+    s.close()?
+    if made != 1 or drops != 1 or released != final_n:
+        return 6
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    # Index zero runs to completion. The other indices cancel at that yield.
+    let whole_n = [9, 3, 7]
+    let field_n = [12, 2, 7]
+    let disjoint_n = [9, 2, 8]
+    for stop in 0..3:
+        let code = check(whole, stop, 9, whole_n[stop])?
+        if code != 0:
+            eprintln(f"whole: stop {stop}, case {code}, made {made}, drops {drops}, released {released}")
+            return code
+        code = check(fields, stop, 12, field_n[stop])?
+        if code != 0:
+            eprintln(f"fields: stop {stop}, case {code}, made {made}, drops {drops}, released {released}")
+            return 10 + code
+        code = check(chain, stop, 52, 2)?
+        if code != 0:
+            eprintln(f"chain: stop {stop}, case {code}, made {made}, drops {drops}, released {released}")
+            return 20 + code
+        code = check(disjoint, stop, 9, disjoint_n[stop])?
+        if code != 0:
+            eprintln(f"disjoint: stop {stop}, case {code}, made {made}, drops {drops}, released {released}")
+            return 30 + code
+    return 0

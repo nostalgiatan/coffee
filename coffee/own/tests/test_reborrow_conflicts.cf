@@ -1,0 +1,75 @@
+from own_probe import *
+
+def main() -> int:
+    let types = "class Pair:\n    n: int\n    other: int\nclass Owner:\n    pair: Pair\n    n: int\n    def __drop__(self): return\n"
+    let run = types + "def run() -> int:\n    let owner = Owner(pair=Pair(n=1, other=2), n=3)\n"
+    let field = run + "    let view = &owner.n\n    let alias = &*view\n"
+    let whole = run + "    let view = &owner\n    let alias = &view.n\n"
+    let change = "    owner.n += 1\n    return *alias\n"
+    let m = origins(field + change, 303)
+    m += origins(whole + change, 303)
+    m += origins(run + "    let view = &owner\n    let alias = &*view\n    owner.n += 1\n    return alias.n\n", 303)
+    m += origins(field + "    let moved = take owner\n    return *alias\n", 303)
+    m += origins(whole + "    del owner\n    return *alias\n", 303)
+    m += origins(whole + "    owner.pair.n += 1\n    return *alias\n", 0)
+    m += origins(whole + "    let old = *alias\n    owner.n += 1\n    return old\n", 0)
+
+    # Every projection is relative to the previous reference.
+    let nested = run + "    let view = &owner.pair\n    let copy = view\n    let part = &copy.n\n    let alias = &*part\n"
+    m += origins(nested + "    owner.pair.n += 1\n    return *alias\n", 303)
+    m += origins(nested + "    owner.pair.other += 1\n    return *alias\n", 0)
+    m += origins(nested + "    owner.n += 1\n    return *alias\n", 0)
+    m += origins(nested + "    owner.pair = Pair(n=4, other=5)\n    return *alias\n", 303)
+
+    let local = "def run() -> int:\n    let x = 1\n    let y = 2\n    let view = &x\n    let alias = &*view\n"
+    m += origins(local + "    view = &y\n    x += 1\n    return *alias\n", 303)
+    m += origins(local + "    view = &y\n    y += 1\n    return *alias\n", 0)
+    m += origins(local + "    let other = &mut x\n    return *alias\n", 401)
+    m += origins(local + "    let other = &x\n    return *other + *alias\n", 0)
+
+    let unique = run + "    let view = &mut owner.n\n    let copy = view\n    let alias = &mut *copy\n"
+    m += origins(unique + change, 303)
+    m += origins(unique + "    let old = owner.n\n    return *alias\n", 303)
+    m += origins(unique + "    let old = *view\n    return *alias\n", 303)
+    m += origins(unique + "    *copy = 2\n    return *alias\n", 303)
+    m += origins(unique + "    let other = &*view\n    return *alias\n", 401)
+    m += origins(unique + "    let other = &mut *view\n    return *alias\n", 401)
+    m += origins(unique + "    *alias += 1\n    let old = *alias\n    *view = 4\n    return old\n", 0)
+    let shared = run + "    let view = &mut owner.n\n    let alias = &*view\n"
+    m += origins(shared + "    *view = 1\n    return *alias\n", 303)
+    m += origins(shared + "    let other = &mut *view\n    return *alias\n", 401)
+    m += origins(shared + "    return *view + *alias\n", 0)
+
+    # Access through a parent uses paths relative to that parent.
+    let parent = types + "def run(view: &mut Owner) -> int:\n    let item = &mut view.pair\n    let part = &item.n\n    let alias = &*part\n"
+    m += origins(parent + "    view.pair.n = 4\n    return *alias\n", 303)
+    m += origins(parent + "    view.pair.other = 4\n    return *alias\n", 0)
+    m += origins(parent + "    view.n = 4\n    return *alias\n", 0)
+    let scalar = "def run(view: &mut int) -> int:\n    let alias = &mut *view\n    let last = &mut *alias\n"
+    m += origins(scalar + "    *view = 1\n    return *last\n", 303)
+    m += origins(scalar + "    let old = *alias\n    return *last\n", 303)
+    m += origins(scalar + "    *last = 1\n    return *view\n", 0)
+    let branch = run + "    let view = &owner\n    let alias = &view.n\n    if owner.pair.n > 0:\n"
+    m += origins(branch + "        owner.n = 0\n        return 0\n    return *alias\n", 0)
+    m += origins(branch + "        owner.n = 0\n    return *alias\n", 303)
+
+    # A loop may make a dereference its own parent.
+    let cycle = run + "    let view = &owner\n    while owner.n < 0:\n        view = &*view\n    let alias = &view.n\n"
+    m += origins(cycle + change, 303)
+    m += origins(cycle + "    owner.pair.n = 1\n    return *alias\n", 0)
+    let read = "def read(x: &int) -> int:\n    return *x\n"
+    m += origins(read + unique + "    let old = read(view)\n    return *alias\n", 303)
+    m += origins(read + unique + "    let old = *alias\n    return read(view)\n", 0)
+    let pair = "def pair(x: &mut int, y: &int):\n    *x = *y\ndef run(view: &mut int):\n"
+    m += origins(pair + "    pair(&mut *view, view)\n", 401)
+    m += origins(pair + "    let alias = &mut *view\n    pair(alias, view)\n", 401)
+    let values = "def put(x: &mut int, y: int):\n    *x = y\ndef run(view: &mut int):\n"
+    m += origins(read + values + "    put(&mut *view, read(view))\n", 0)
+    m += origins(read + values + "    let alias = &mut *view\n    put(alias, read(view))\n    *alias = 1\n", 401)
+    let many = read + run + "    let view = &owner\n    let x = 0\n"
+    for i in 0..61:
+        many += "    read(x)\n"
+    many += "    let alias = &view.n\n"
+    m += origins(many + change, 303)
+    m += origins(many + "    owner.pair.n = 3\n    return *alias\n", 0)
+    return m

@@ -93,11 +93,11 @@ def main() -> int:
     m += expect_loan(job + decl + "    del owner\n" + view + end, 301)
     m += expect_loan(job + decl + "    let moved = take owner\n" + view + end, 300)
 
-    # Only a direct, shared loan of the entire saved owner can be replayed.
+    # An entire owner or a fixed projection can be borrowed again.
     let root = job + decl
     m += expect_loan(root + "    let view: &Box<Box<Guard>> = &owner\n" + end, -1)
-    m += reject_frame(root + "    let view = &mut owner\n" + end, "view")
-    m += reject_frame(root + "    let view = &owner.value\n" + wait + "    return view.value.id\n", "view")
+    m += expect_loan(root + "    let view = &mut owner\n" + end, -1)
+    m += expect_loan(root + "    let view = &owner.value\n" + wait + "    return view.value.id\n", -1)
     m += reject_frame(root + "    let first = &owner\n    let view = &first\n" + end, "view")
     m += reject_frame(root + "    let view = &make()\n" + end, "view")
     m += reject_frame(start + "    let other = make()\n    view = &other\n" + end, "view")

@@ -783,6 +783,21 @@ def coroutine_temporary(a: &Ast, expr: int) -> bool:
         return a.pc[expr] == int(Tk.KwTake) or a.pc[expr] == int(Tk.KwClone)
     return k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or k == int(Nk.Match)
 
+# Clone a validated unary/member path without sharing mutable AST nodes.
+def coroutine_copy_path(a: &mut Ast, path: int) -> int:
+    let head = a.add(a.kind[path], a.tok[path])
+    let part = head
+    while a.kind[path] != int(Nk.Name):
+        a.pc[part] = a.pc[path]
+        a.pd[part] = a.pd[path]
+        a.fin(part)
+        path = a.pa[path]
+        let next = a.add(a.kind[path], a.tok[path])
+        a.pa[part] = next
+        part = next
+    a.fin(part)
+    return head
+
 # Suspension ids are one-based in source order. Each branch and loop
 # contains a contiguous interval of them. On re-entry, skip completed
 # statements and short-circuit conditions along the path to the saved id.
@@ -794,6 +809,9 @@ class Coroutine:
     offset: int
     waits: buf<int>
     uses: buf<int>
+    needed: buf<int>
+    # A shared place, the original mutable borrow, or -1 on failure.
+    invalid: buf<bool>
     saved: buf<int>
     owners: SegmentNames
     boxes: int
@@ -1030,40 +1048,63 @@ class Coroutine:
         a.pb[decl] = ty
         return True
 
-    # Only a direct shared loan can be replayed without evaluating user
-    # code. In particular a boxed buffer has become a Member by spill time.
-    def shared_source(self, a: &Ast, decl: int) -> int:
+    # A recipe is a reference copy or a borrow of a fixed member path.
+    # Return the name or *name below the path. No calls, casts or indices
+    # can be evaluated again, including the private box_buffer projection.
+    def view_base(self, a: &Ast, decl: int) -> int:
         if a.kind[decl] != int(Nk.Let) or a.pd[decl] == 2:
             return -1
         let expr = a.pc[decl]
-        if expr < 0 or a.kind[expr] != int(Nk.Unary) or a.pc[expr] != int(Tk.Amp) or a.pd[expr] == 1:
-            return -1
-        let base = a.pa[expr]
-        if a.kind[base] != int(Nk.Name):
+        if expr < 0:
             return -1
         let ty = a.pb[decl]
         if ty >= 0:
             let q = a.tok[ty]
-            if a.end[ty] < q + 2 or a.toks.kind[q] != int(Tk.Amp) or a.toks.kind[q + 1] != int(Tk.Ident):
+            if a.end[ty] < q + 2 or a.toks.kind[q] != int(Tk.Amp):
                 return -1
-            # An explicit &Box<T> is checked against the same owner as
-            # an inferred loan. Preserve the full type on every resume.
-            if a.end[ty] > q + 2 and a.toks.kind[q + 2] != int(Tk.Lt):
+            if a.toks.kind[q + 1] == int(Tk.KwMut) and a.kind[expr] == int(Nk.Unary) and a.pd[expr] != 1:
                 return -1
+        if a.kind[expr] == int(Nk.Name):
+            return expr
+        if a.kind[expr] != int(Nk.Unary) or a.pc[expr] != int(Tk.Amp):
+            return -1
+        let base = a.pa[expr]
+        while base >= 0 and a.kind[base] == int(Nk.Member):
+            base = a.pa[base]
+        if base < 0:
+            return -1
+        let name = base
+        if a.kind[base] == int(Nk.Unary) and a.pc[base] == int(Tk.Star):
+            name = a.pa[base]
+        if name < 0 or name >= self.offset + len(self.uses) or a.kind[name] != int(Nk.Name):
+            return -1
+        return base
+
+    def view_source(self, a: &Ast, base: int) -> int:
+        if a.kind[base] == int(Nk.Unary):
+            return a.tok[a.pa[base]]
         return a.tok[base]
 
-    # Lookup is by spelling before resolution. Require a proven, already
-    # scheduled owner and an unambiguous, immutable choice of source.
-    def reborrow(self, a: &Ast, decl: int) -> bool:
-        let source = self.shared_source(a, decl)
-        if source < 0:
+    # Every edge must reach an earlier, already validated binding. Only
+    # an owner can start a chain. &view would instead borrow a local slot.
+    def reborrow(self, a: &Ast, decl: int, views: int) -> bool:
+        let base = self.view_base(a, decl)
+        if base < 0:
             return False
-        let owner = -1
-        for i in 0..self.count:
-            let saved = self.saved[i]
-            if saved >= 0 and coroutine_same(a, a.pa[saved], source) and coroutine_storage(a, saved) == 4:
-                owner = saved
-        if owner < 0:
+        let source = self.view_source(a, base)
+        let expr = a.pc[decl]
+        let parent = -1
+        if base != expr and a.kind[base] == int(Nk.Name):
+            for i in 0..self.count:
+                let saved = self.saved[i]
+                if saved >= 0 and coroutine_same(a, a.pa[saved], source) and coroutine_storage(a, saved) == 4:
+                    parent = saved
+        if a.pa[expr] != base or a.kind[base] == int(Nk.Unary):
+            for i in views..len(self.saved):
+                let saved = self.saved[i]
+                if coroutine_same(a, a.pa[saved], source):
+                    parent = saved
+        if parent < 0:
             return False
         let view = a.pa[decl]
         let hidden = segment_names(0)
@@ -1071,7 +1112,7 @@ class Coroutine:
             let k = a.kind[i]
             let name = -1
             if k == int(Nk.Let) or k == int(Nk.For) or k == int(Nk.Fn) or k == int(Nk.Enum):
-                if i != owner and i != decl:
+                if i != parent and i != decl:
                     name = a.pa[i]
             elif k == int(Nk.Param):
                 name = a.tok[i]
@@ -1080,7 +1121,7 @@ class Coroutine:
             elif k == int(Nk.Arm):
                 if coroutine_binding(a, a.pa[i], source, view, &mut hidden) >= 0:
                     return False
-            elif i > decl:
+            elif i >= a.pd[decl]:
                 if k == int(Nk.Assign) or (k == int(Nk.Unary) and (a.pc[i] == int(Tk.KwTake) or (a.pc[i] == int(Tk.Amp) and a.pd[i] == 1))):
                     if a.kind[a.pa[i]] == int(Nk.Name):
                         name = a.tok[a.pa[i]]
@@ -1095,6 +1136,8 @@ class Coroutine:
                             target = a.next[target]
             if name >= 0 and (coroutine_same(a, name, source) or coroutine_same(a, name, view)):
                 return False
+        # Rebuild the original chain in declaration order. The ownership
+        # checker resolves disjoint paths and the last use of each loan.
         return True
 
     # Extending a view can expose an unsupported owner that otherwise
@@ -1102,11 +1145,11 @@ class Coroutine:
     # each dependent view.
     def local_error(self, a: &mut Ast, decl: int) -> void:
         if a.err_count > 0:
-            let source = self.shared_source(a, decl)
-            if source >= 0:
-                for i in 0..a.err_count:
-                    let q = a.err_tok[i]
-                    if q >= self.first and q < a.tok[decl] and a.err_code[i] == int(Ec.AsyncLocal) and coroutine_same(a, q, source):
+            let base = self.view_base(a, decl)
+            if base >= 0:
+                let source = self.view_source(a, base)
+                for i in self.offset..decl:
+                    if self.invalid[i - self.offset] and coroutine_same(a, a.pa[i], source):
                         return
         a.record(a.pa[decl], int(Ec.AsyncLocal))
 
@@ -1144,19 +1187,33 @@ class Coroutine:
                 let s = names.slot(a, a.tok[i])
                 if names.names[s] != 0:
                     self.uses[names.states[s] - self.offset] = i
-        # A view may be the only use after a wait. Extend the source before
-        # deciding which locals cross the first boundary. Outer and with
-        # owners are already kept live until their suite exits.
-        decl = a.child[block]
-        while decl >= 0:
-            let source = self.shared_source(a, decl)
-            if source >= 0:
-                let owner = names.states[names.slot(a, source)]
-                if owner >= self.offset and owner < decl and a.kind[owner] == int(Nk.Let) and coroutine_storage(a, owner) == 4:
-                    let last = self.uses[decl - self.offset]
-                    if last > self.uses[owner - self.offset]:
-                        self.uses[owner - self.offset] = last
-            decl = a.next[decl]
+        # Propagate demand backwards, even when only the last alias is
+        # used after a wait. Rebuilding a copied reference does not add a
+        # read of the old name while the copy has exclusive access.
+        let i = a.pd[block]
+        while i > block + 1:
+            i -= 1
+            if a.kind[i] != int(Nk.Let) or names.states[names.slot(a, a.pa[i])] != i:
+                continue
+            let base = self.view_base(a, i)
+            if base < 0:
+                continue
+            let source = self.view_source(a, base)
+            let parent = names.states[names.slot(a, source)]
+            if parent < self.offset or parent >= i or a.kind[parent] != int(Nk.Let):
+                continue
+            if coroutine_storage(a, parent) == 4:
+                if base == a.pc[i] or a.kind[base] != int(Nk.Name):
+                    continue
+            elif self.view_base(a, parent) < 0 or (base == a.pa[a.pc[i]] and a.kind[base] == int(Nk.Name)):
+                continue
+            let last = self.uses[i - self.offset]
+            if self.needed[i - self.offset] > last:
+                last = self.needed[i - self.offset]
+            if last > self.needed[parent - self.offset]:
+                self.needed[parent - self.offset] = last
+            if base != a.pc[i] and last > self.uses[parent - self.offset]:
+                self.uses[parent - self.offset] = last
 
     def test(self, a: &mut Ast, op: int, value: int) -> int:
         let cursor = a.fin(a.add(int(Nk.Name), self.cursor))
@@ -1196,7 +1253,7 @@ class Coroutine:
             name = a.pa[original]
             origin = a.tok[original]
             storage = coroutine_storage(a, original)
-        # A shared view is a lowering recipe only. On the outgoing path
+        # A view is a lowering recipe only. On the outgoing path
         # its final read keeps the loan live through request evaluation.
         # On re-entry the owner has already been restored and type checked.
         if storage == 0:
@@ -1208,10 +1265,10 @@ class Coroutine:
             a.pa[decl] = name
             if a.pb[original] >= 0:
                 a.pb[decl] = coroutine_copy_type(a, a.pb[original])
-            let ref = a.add(int(Nk.Unary), a.tok[a.pc[original]])
-            a.pc[ref] = int(Tk.Amp)
-            a.pa[ref] = a.fin(a.add(int(Nk.Name), self.shared_source(a, original)))
-            a.pc[decl] = a.fin(ref)
+            # Owners and then views are restored in declaration order.
+            # Copy only the validated path, preserving loan identity for
+            # aliases and the original mutability for each reborrow.
+            a.pc[decl] = coroutine_copy_path(a, a.pc[original])
             return a.fin(decl)
         let arg = coroutine_index(a, slot)
         if restore:
@@ -1484,17 +1541,18 @@ class Coroutine:
             while st != n:
                 if a.kind[st] == int(Nk.Fn) and self.uses[st - self.offset] >= boundary:
                     a.record(a.tok[st], int(Ec.AsyncLocal))
-                if a.kind[st] == int(Nk.Let) and self.uses[st - self.offset] >= boundary:
+                if a.kind[st] == int(Nk.Let) and (self.uses[st - self.offset] >= boundary or self.needed[st - self.offset] >= boundary):
                     let storage = coroutine_storage(a, st)
                     if storage == 4 and not self.owner(a, st, block):
                         storage = 0
                     if a.pd[st] == 2 and storage != 4:
                         a.record(a.tok[st], int(Ec.AwaitPosition))
                     elif storage == 0:
-                        if self.reborrow(a, st):
+                        if self.reborrow(a, st, views):
                             views -= 1
                             self.saved[views] = st
                         else:
+                            self.invalid[st - self.offset] = True
                             self.local_error(a, st)
                     else:
                         if storage == 4:
@@ -1526,10 +1584,11 @@ class Coroutine:
                     last = coroutine_append(a, seg, last, n)
                     save_from = 0
                     read_until = len(self.saved)
-                # Read all live shared views before moving any owner. This
+                # Read all live views before moving any owner. This
                 # includes outer views at waits nested inside a control.
                 for i in views..read_until:
-                    if i >= outer or self.uses[self.saved[i] - self.offset] >= boundary:
+                    let at = self.saved[i] - self.offset
+                    if self.uses[at] >= boundary or (i >= outer and self.needed[at] <= self.uses[at]):
                         last = coroutine_append(a, seg, last, self.spill(a, i, False))
                 # New declarations live inside the guard. Move them through
                 # frame slots to re-establish bindings outside that scope.
@@ -1636,7 +1695,7 @@ def parse_async(a: &mut Ast) -> int:
     for i in 1..len(waits):
         waits[i] += waits[i - 1]
     let cursor = coroutine_token(a, start, int(Tk.Ident), "$resume")
-    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), saved=new_buf(int, count), owners=segment_names(0), boxes=-1, count=0, work=0)
+    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), needed=new_buf(int, count), invalid=new_buf(bool, count), saved=new_buf(int, count), owners=segment_names(0), boxes=-1, count=0, work=0)
     if plan.bound(a, body) == 0:
         plan.index(a, body)
     else:

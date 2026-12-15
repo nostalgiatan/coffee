@@ -1,6 +1,6 @@
 # Body records contain local node offsets and a closed type graph. They
 # cannot certify ownership or stand in for checking global initializers.
-from module_types import *
+from module_environment import *
 from ast_window import *
 
 # Ordinary declarations occupy consecutive nodes. Check this property
@@ -45,6 +45,31 @@ def body_limit(a: &Ast, first: int, stop: int) -> int:
         end += 1
     return end
 
+# Local and imported names use the same visibility decisions as the
+# declaration pass. The checker can only mutate its own rows and the
+# nodes of this range. Listener targets are token identities. The only
+# symbol rows written into syntax are resolved constructor fields.
+def check_body_names(sc: &mut Checker, a: &mut Ast, g: &mut Syms, t: &Tys, members: &BodyMembers, known: &buf<int>, first: int, stop: int) -> void:
+    let end = body_limit(a, first, stop)
+    if end <= first:
+        sc.check_range(a, g, known, first, stop)
+        return
+    let env = body_imports(g, sc.cur, 0)
+    let local = empty_checker(0)
+    env.names(g, &sc.loc, a, first, end, stop, &mut local.loc)
+    local.fn_base = local.loc.n
+    env.resolve(g, t, members)
+    local.check_range(a, &mut env.symbols, known, first, stop)
+    for n in first..end:
+        if a.kind[n] == int(Nk.StructLit):
+            let f = a.child[n]
+            while f >= 0:
+                if a.pd[f] > 0:
+                    a.pd[f] = env.rows.b[a.pd[f]]
+                f = a.next[f]
+    for i in 0..local.diags.n:
+        sc.diags.add(local.diags.tok[i], local.diags.code[i])
+
 # The unit key covers the token stream, target, compiler, CFC input,
 # imports and transitive interfaces. Bind node positions within that unit
 # as well. Elaborations are replayed in checker order.
@@ -68,7 +93,7 @@ def body_key(a: &Ast, key: &Txt, start: int, end: int) -> Txt:
             h.add(a.pd[n])
     return h.hex()
 
-def body_record(ty: &Typer, names: &TypeNames, t: &Tys, base: int, start: int, end: int, key: &Txt) -> Txt:
+def body_record(ty: &Typer, names: &TypeNames, rows: &buf<int>, t: &Tys, base: int, start: int, end: int, key: &Txt) -> Txt:
     let ids = new_buf(int, t.n)
     for i in base..t.n:
         ids[i] = 1
@@ -82,7 +107,7 @@ def body_record(ty: &Typer, names: &TypeNames, t: &Tys, base: int, start: int, e
         j += 2
     close_type_graph(t, &mut ids)
     let out = copy_txt(key)
-    if not write_type_graph(&mut out, names, t, &mut ids):
+    if not write_local_graph(&mut out, names, t, &mut ids, rows):
         return new_txt()
     put_offset(&mut out, ty.edit_n // 2)
     j = 0
@@ -174,6 +199,18 @@ def restore_body(data: &Txt, a: &mut Ast, ty: &mut Typer, names: &TypeNames, t: 
         ty.set(n, ids[cursor.word(data)])
     return True
 
+# The publication map is the only connection back to the consumer.
+# Serialize the body while all its symbol and type numbers are local.
+class BodyFacts:
+    types: Tys
+    imports: BodyImports
+    ids: Col
+
+    def merge(mut self, t: &mut Tys) -> void:
+        for i in self.ids.n..self.types.n:
+            let id = transfer_type(t, &self.types, i, &self.ids.b, &self.imports.rows.b)
+            self.ids.push(id)
+
 # Keep one immutable source/token snapshot for diagnostic coordinates.
 # Only the current range's nodes, scope and type writes are mutable here.
 class BodyWorkspace:
@@ -205,6 +242,22 @@ class BodyWorkspace:
         self.checker.edit_n = 0
         return True
 
+    # Return only the facts produced by this body. The type graph and
+    # member caches used by the checker are private even on a cold build.
+    def check(mut self, source: &Typer, g: &Syms, prefix: &Tys, members: &BodyMembers, none: &buf<int>) -> BodyFacts:
+        let env = body_imports(g, source.cur, prefix.n)
+        let sc = empty_checker(0)
+        env.names(g, &source.rd.sc.loc, &self.tree, 1, self.tree.count, -1, &mut sc.loc)
+        sc.fn_base = sc.loc.n
+        env.resolve(g, prefix, members)
+        self.checker.rd.sc = sc
+        self.checker.arities = new_buf(int, env.rows.n)
+        self.checker.has_generic_fns = False
+        let local = type_pool(True)
+        let ids = env.import_types(prefix, &mut local, &mut self.checker, &source.arities)
+        self.checker.check_local_range(&mut local, &mut env.symbols, &mut self.tree, none, 1, -1)
+        return BodyFacts(types=local, imports=env, ids=ids)
+
     def publish(self, ty: &mut Typer, a: &mut Ast, start: int, end: int) -> void:
         let extra = a.count
         let src = &self.checker
@@ -225,52 +278,60 @@ class BodyWorkspace:
 
 def module_bodies(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: &Col, stop: &Col, names: &TypeNames, pending: &mut PendingTypes) -> void:
     ty.begin_module(t, g, a, known)
-    let batch = range_types(t)
+    # Only complete, validated graphs may enter the consumer type pool.
+    let decoded = type_pool(True)
+    let members = body_members(g)
     let hits = 0
     let saved = 0
     let ordered = False
     let spaces = new_buf(BodyWorkspace, 0)
     let none = new_buf(int, 0)
     let isolated = 0
+    let imported = 0
     for i in 0..first.n:
         let start = first.b[i]
         let finish = stop.b[i]
-        if batch.ordered(ty, t, g, a, known, start, finish):
+        if ordered_declarations(a, start, finish):
+            ty.check_range(t, g, a, known, start, finish)
             ordered = True
             continue
         let end = -1
         let key = new_txt()
         let restored = False
-        if not ordered and pending.keyed[i]:
+        if not ordered:
             end = body_limit(a, start, finish)
-        if end > start:
+        if end > start and pending.keyed[i]:
             key = body_key(a, &pending.keys[i], start, end)
             if not pending.fresh[i]:
                 let data = read_record(&body_path(&pending.paths[i]))
-                restored = restore_body(&data, a, ty, names, &mut batch.local, start, end, &key)
+                reset_type_suffix(&mut decoded, 1, 0, 0, 0, 0)
+                restored = restore_body(&data, a, ty, names, &mut decoded, start, end, &key)
         if restored:
+            let mapping = merge_types(t, &decoded, 1)
+            ty.remap_local_range(g, &mapping, 0)
             hits += 1
         else:
-            batch.discard(t)
             if end > start and len(spaces) == 0:
                 spaces = new_buf(BodyWorkspace, 1)
                 let ast = ast_from_packed(clone a.bytes, a.size, clone a.toks)
-                let checker = body_checker(ty)
+                let checker = make_checker(Reader(sc=empty_checker(0)), new_buf(int, 0), new_buf(int, 0), new_buf(int, 0), False, 0)
                 spaces[0] = BodyWorkspace(tree=ast, checker=checker)
             if end > start and spaces[0].isolate(a, start, end, finish):
                 let local = &mut spaces[0]
-                local.checker.check_local_range(&mut batch.local, g, &mut local.tree, &none, 1, -1)
-                local.publish(ty, a, start, end)
+                let facts = local.check(ty, g, t, &members, &none)
+                imported += facts.imports.rows.n
                 isolated += 1
-                if local.checker.diags.n == 0:
-                    pending.bodies[i] = body_record(&local.checker, names, &batch.local, batch.base, 1, local.tree.count, &key)
+                if key.n > 0 and local.checker.diags.n == 0:
+                    pending.bodies[i] = body_record(&local.checker, names, &facts.imports.rows.b, &facts.types, facts.ids.n, 1, local.tree.count, &key)
                     if pending.bodies[i].n > 0:
                         pending.typed[i] = True
                         saved += 1
+                facts.merge(t)
+                local.publish(ty, a, start, end)
+                ty.remap_local_range(g, &facts.ids.b, 0)
             else:
-                ty.check_local_range(&mut batch.local, g, a, known, start, finish)
-        batch.merge(t)
-        ty.remap_local_range(g, &batch.ids, 0)
+                ty.check_range(t, g, a, known, start, finish)
     if t_on:
         say(f"local AST: {isolated} ranges checked\n")
+        say(f"body symbols: {imported} imported across {isolated} scopes from {g.n} rows\n")
         say(f"typed bodies: {hits} ranges restored, {saved} recorded\n")

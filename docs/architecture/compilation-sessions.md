@@ -93,7 +93,13 @@ the receipt even if the written signature stays the same.
 A [`.cftb` record](../../coffee/driver/src/module_bodies.cf) stores the type
 graph, node writes, implicit reference operations and member call modes.
 On a miss the driver gives a complete range a [private AST](../../coffee/parser/src/ast_window.cf)
-and a private checker. The workspace reuses one source snapshot per build
+and a [private declaration environment](../../coffee/driver/src/module_environment.cf).
+Scope checking selects names from the resolved token stream. Type checking
+closes the selected graph over fields, inherited members, type arguments,
+bounds and error effects. The checker uses local symbol and type numbers.
+The output translates nominal IDs to stable keys for the record and to
+consumer IDs for this build. Replay decodes into an empty type pool.
+The workspace reuses one source snapshot per build
 so diagnostics keep their token coordinates. On a hit, replay first
 validates every edit and type ID. Generated wrapper children follow the
 physical nodes in local creation order. The driver maps them into the current program
@@ -104,8 +110,12 @@ Both are published only after successful checks.
 The [IR unit](../../coffee/ir/src/unit_types.cf) numbers the types it
 uses, including types reached through field layouts and specializations.
 No unit temporarily replaces a field type in the shared symbol table.
-Import binding, ownership checks, incomplete bodies and final assembly
-still use a joined program tree and a common declaration index. These
+The [loan solver](../../coffee/own/tests/test_result_queue.cf) assigns local
+function slots and publishes changed return origins after each unit
+stabilizes. A zero mask also subscribes its readers so recursive calls
+can converge. Export discovery, ordered statements, incomplete bodies,
+the typed input to ownership checks and final assembly still use program
+data. The local queues run serially. These
 files belong to a trusted local cache. Use separate cache directories
 for concurrent writers. `--link-modules` needs only the distribution
 libraries and manifest.

@@ -632,7 +632,7 @@ async def later(mut task: Task) -> int:
 
 静态应用可让有已验证所有权布局的[库资源](docs/reference/async.zh-CN.md#挂起时保留库资源)跨 `await`。请在任务之前导入类和返回该类的库函数，两者均支持 `as` 别名。取消时清理任务仍持有的所有者。
 
-顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 是独立语句，可用于嵌套条件、`while`、整数范围循环和不绑定名字的 `match` 分支。`try` 主体可在挂起后恢复，仍使用原处理器。`except` 处理器的首次 `await` 必须是直接语句。挂起前保存所需字段，挂起后不能再使用原错误绑定。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。任务帧可保存已初始化的 `int`、`bool` 和拥有所有权的 `str` 局部变量。计算得到的初始值须标注类型。先声明字段类型，再声明类和任务。普通类无需自定义 `__drop__` 即可跨挂起点存活。支持[混合嵌套](library/std/tests/test_async_container_shapes.cf)的定长数组与缓冲区，例如 `buf<buf<Ticket>>` 和 `[buf<Ticket>; 2]`。直接构造、可证明的工厂返回值以及每个分支都构造同一个类的 `match` 都可作为来源。[泛型所有者](library/std/tests/test_async_generic_owner.cf)保留具体布局。可直接写 `let view = &box`，恢复所有者后会重建[只读借用](library/std/tests/test_async_reborrow.cf)。可变借用、字段或元素借用须留在同一执行段。参见[等待与取消](docs/reference/async.zh-CN.md)。
+顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 是独立语句，可用于嵌套条件、`while`、整数范围循环和不绑定名字的 `match` 分支。`try` 主体可在挂起后恢复，仍使用原处理器。`except` 处理器的首次 `await` 必须是直接语句。挂起前保存所需字段，挂起后不能再使用原错误绑定。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。任务帧可保存已初始化的 `int`、`bool` 和拥有所有权的 `str` 局部变量。计算得到的初始值须标注类型。先声明字段类型，再声明类和任务。普通类无需自定义 `__drop__` 即可跨挂起点存活。支持[混合嵌套](library/std/tests/test_async_container_shapes.cf)的定长数组与缓冲区，例如 `buf<buf<Ticket>>` 和 `[buf<Ticket>; 2]`。直接构造、可证明的工厂返回值以及每个分支都构造同一个类的 `match` 都可作为来源。[泛型所有者](library/std/tests/test_async_generic_owner.cf)保留具体布局。可写 `let view = &box` 或 `let count = &mut box.n`。恢复所有者之后会重建[只读与可变引用](library/std/tests/test_async_places.cf)。固定字段路径、引用别名和 `&*view` 可跨过等待，调用结果与下标投影不可重放。参见[等待与取消](docs/reference/async.zh-CN.md)。
 
 两次直接等待之间及[含挂起点的分支和循环](library/std/tests/test_async_owner_resume.cf)中，可以用同类构造器或未被遮蔽的直接工厂替换资源类实例。未执行赋值的路径保留原值。赋值时释放旧值，下次挂起时只保存新值。
 

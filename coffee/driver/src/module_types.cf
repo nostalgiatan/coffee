@@ -57,6 +57,15 @@ def close_type_graph(t: &Tys, ids: &mut buf<int>) -> void:
     ids[0] = 0
 
 def write_type_graph(out: &mut Txt, names: &TypeNames, t: &Tys, ids: &mut buf<int>) -> bool:
+    let same = new_buf(int, 0)
+    return write_local_graph(out, names, t, ids, &same)
+
+def graph_symbol(out: &mut Txt, names: &TypeNames, rows: &buf<int>, row: int) -> bool:
+    if row >= 0 and len(rows) > 0:
+        row = rows[row]
+    return type_symbol(out, names, row)
+
+def write_local_graph(out: &mut Txt, names: &TypeNames, t: &Tys, ids: &mut buf<int>, rows: &buf<int>) -> bool:
     let start = out.n
     put_offset(out, 0)
     let count = 0
@@ -82,13 +91,13 @@ def write_type_graph(out: &mut Txt, names: &TypeNames, t: &Tys, ids: &mut buf<in
                 put64(out, t.b[x])
         elif k == int(Ty.Param):
             put_offset(out, arg)
-            if not type_symbol(out, names, t.b[x] - 1):
+            if not graph_symbol(out, names, rows, t.b[x] - 1):
                 return False
         elif type_list(k):
-            if k == int(Ty.Named) and not type_symbol(out, names, arg):
+            if k == int(Ty.Named) and not graph_symbol(out, names, rows, arg):
                 return False
             if k == int(Ty.Fn):
-                if not type_symbol(out, names, t.effect[x] - 1):
+                if not graph_symbol(out, names, rows, t.effect[x] - 1):
                     return False
                 put_offset(out, ids[t.c[x]])
             put_offset(out, t.count_of(x))

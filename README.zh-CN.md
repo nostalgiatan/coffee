@@ -112,7 +112,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
 | 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查类布局、借用与所有权转移。Linux 上可以用 [Tea 同时生成共享库和声明](coffee/tea/README.md#build-a-linux-shared-library)。 |
 | 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后继续使用局部字符串、[泛型资源](library/std/tests/test_async_generic_owner.cf)和[指向帧内所有者的只读借用](library/std/tests/test_async_reborrow.cf)。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。静态应用可让[库资源](docs/reference/async.zh-CN.md#挂起时保留库资源)跨 `await`。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
-| 连接网络服务 | Linux、Windows、macOS 共用 [IPv4 TCP](library/std/tests/test_tcp_loopback.cf)、[HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
+| 连接网络服务 | Linux、Windows、macOS 共用 [IPv4](library/std/tests/test_tcp_loopback.cf) 和 [IPv6 TCP](library/std/tests/test_tcp_ipv6.cf)、[HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
 | 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在 Linux、macOS 和 Windows 上跨工作区文件夹查找引用及重命名。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
 | 给宿主增加脚本能力 | [cfjit](GUIDE.zh-CN.md#嵌入-cfjit) 支持进程内调用和独立工作进程。可以从 [C API](coffee/jit/include/cfjit.h) 或 [Windows 工具包](coffee/platform/windows/README.zh-CN.md)开始。 |
@@ -131,7 +131,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.118 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,230,080 字节**，仅保留宿主目标为 **1,884,968 字节**。两者连续两代自举均逐字节一致。常规自举先从 **172 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。此前 AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,243,280 字节**，仅保留宿主目标为 **1,897,160 字节**。两者连续两代自举均逐字节一致。常规自举先从 **173 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。此前 AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
 
 Linux 的[常驻编译会话](docs/architecture/compilation-sessions.zh-CN.md)可以复用经过校验的导入语法树。[30 组配对测量](docs/architecture/performance-paths.md#local-work)中，修改编译器入口的一行代码，常驻中位数为 **75.0 毫秒**，p95 为 **82.9 毫秒**，新进程中位数为 **112.0 毫秒**。两条路径均完成校验和发布，产物逐字节一致。
 

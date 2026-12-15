@@ -80,8 +80,102 @@ def forward_layout(leaf: str, want: bool) -> int:
         return 1
     return 0
 
+# Two ranges reuse the same local ordinals. A provisional change can
+# wake a local reader, but must be invisible to a subscribed importer.
+def boundary_masks() -> int:
+    let a = parse("def app(x: &int) -> &int:\n    return lib(x)\ndef lib(x: &int) -> &int:\n    return x\ndef relay(x: &int) -> &int:\n    return lib(x)\n")
+    let app = a.child[a.root]
+    let lib = a.next[app]
+    let relay = a.next[lib]
+    let stops = new_buf(int, 2)
+    stops[0] = lib
+    stops[1] = -1
+    let plan = loan_plan(2)
+    plan.add(app)
+    plan.add(lib)
+    plan.add(relay)
+    plan.start(&a, &stops)
+    if len(plan.units[0].local.head) != 1 or len(plan.units[1].local.head) != 2:
+        return 1
+    for u in 0..2:
+        if plan.ready.pop() != u:
+            return 1
+        while plan.units[u].pending.first != 0:
+            plan.units[u].pending.pop()
+    if plan.read(0, 0, lib, -1) != 0 or plan.read(1, 1, lib, -1) != 0:
+        return 1
+    plan.units[1].grow(0, 1)
+    if plan.read(1, 1, lib, -1) != 1 or plan.read(0, 0, lib, -1) != 0:
+        return 1
+    if plan.units[0].local.n != 0 or plan.units[1].local.n != 1 or plan.units[1].pending.pop() != 1:
+        return 1
+    if plan.ready.first != 0 or plan.units[0].pending.first != 0:
+        return 1
+    plan.publish(1)
+    if plan.ready.pop() != 0 or plan.units[0].pending.pop() != 0 or plan.read(0, 0, lib, -1) != 1:
+        return 1
+    plan.units[1].grow(0, 1)
+    plan.publish(1)
+    if plan.ready.first != 0 or plan.units[1].pending.first != 0 or plan.boundary[1].readers.edges.n != 1:
+        return 1
+    # Unknown is a growing result too. Never narrow it on a later pass.
+    plan.units[1].grow(0, -1)
+    plan.units[1].grow(0, 0)
+    if plan.read(0, 0, lib, -1) != 1 or plan.units[1].pending.pop() != 1:
+        return 1
+    plan.publish(1)
+    if plan.ready.pop() != 0 or plan.units[0].pending.pop() != 0 or plan.read(0, 0, lib, 0) != -1:
+        return 1
+    return 0
+
+# A cycle crosses a method boundary and a range containing only a cached
+# function. A malformed attached hit must rejoin the cycle. Its second
+# origin changes both the exported masks and the final E400.
+def partition_cycle() -> int:
+    let src = "def run(x: &int) -> &int:\n    let local = 1\n    return left(x, &local, False)\ndef left(x: &int, y: &int, done: bool) -> &int:\n    let b = Box(value=1)\n    return b.right(y, x, done)\n"
+    src = src + "def pick(x: &int, y: &int) -> &int:\n    return x\nclass Box:\n    value: int\n    def right(self, x: &int, y: &int, done: bool) -> &int:\n        if done:\n            return pick(x, y)\n        return left(x, y, True)\n"
+    let a = parse(src)
+    let run = a.child[a.root]
+    let left = a.next[run]
+    let pick = a.next[left]
+    let box = a.next[pick]
+    let right = a.next[a.child[box]]
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let sc = check(&mut a, &mut g, m)
+    let t = new_tys()
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    let cold = check_own(&t, &mut g, &a, &ty)
+    if a.err_count + sc.diags.errors() + ty.diags.n != 0 or cold.diags.n != 1 or oe_number(cold.diags.code[0]) != 400:
+        say("invalid partition cycle fixture\n")
+        return 1
+    let known = new_buf(int, a.count)
+    let masks = new_buf(int, a.count)
+    known[pick] = 1
+    masks[pick] = own_result(&cold, pick)
+    a.pc[pick] = -1
+    known[right] = 1
+    masks[right] = 16
+    masks[left] = 4
+    let stops = new_buf(int, 3)
+    stops[0] = pick
+    stops[1] = box
+    stops[2] = -1
+    let addr = new_addr_facts()
+    let hot = check_own_partitions(&t, &mut g, &a, &ty, &known, &masks, &mut addr, True, new_buf(int, 0), &stops, 3)
+    if hot.own_reused != 1 or hot.own_checked != 3 or hot.own_inferred != 3 or not own_restored(&hot, pick) or own_restored(&hot, right):
+        return 1
+    if own_result(&hot, left) != 3 or own_result(&hot, right) != 6 or own_result(&hot, run) != 1:
+        return 1
+    if hot.diags.n != 1 or hot.diags.code[0] != cold.diags.code[0] or hot.diags.tok[0] != cold.diags.tok[0] or addr.covers(&a):
+        return 1
+    return 0
+
 def main() -> int:
     let bad = chain_queue() + cycles()
+    bad += boundary_masks()
+    bad += partition_cycle()
     bad += forward_layout("&int", True)
     bad += forward_layout("int", False)
     return bad

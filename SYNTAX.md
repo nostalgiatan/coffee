@@ -850,9 +850,10 @@ Use a direct constructor, a proven factory or a value `match` that
 constructs the same class in every arm. [Resumable branches and loops](library/std/tests/test_async_owner_resume.cf)
 can replace a class owner. Assignment drops the old value. A skipped
 assignment keeps it. A [generic owner](library/std/tests/test_async_generic_owner.cf) keeps its
-concrete layout. A [direct shared loan](library/std/tests/test_async_reborrow.cf)
-such as `let view = &box` is rebuilt when the owner resumes. Keep mutable
-and projected borrows within one segment. See [waits and cancellation](docs/reference/async.md).
+concrete layout. [Shared and mutable references](library/std/tests/test_async_places.cf)
+such as `let view = &box` and `let count = &mut box.n` are rebuilt after
+the owner resumes. Fixed field paths, reference aliases and `&*view` can
+cross a wait. Calls and indexed projections cannot be replayed. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>
 

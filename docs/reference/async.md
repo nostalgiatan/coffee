@@ -144,13 +144,27 @@ on entry and exclude the upper bound.
   field types. Use a type annotation when a constructor argument is a
   local whose type the frame planner cannot infer. A class can define
   `__drop__(self)`. Its specialized hook runs before its owned fields drop.
-- A [shared loan](../../library/std/tests/test_async_reborrow.cf) can cross
-  a wait when it directly names a saved class owner. Write `let view = &box`
-  or `let view: &Box<Guard> = &box`. The frame saves the owner once. Resume
-  restores it before rebuilding the reference. The loan covers the wait
-  expression. Moving, replacing or mutating the owner while the loan is
-  live is an error. Keep mutable loans, projections and indirect references
-  inside a single segment.
+- [Shared and mutable references](../../library/std/tests/test_async_places.cf)
+  can cross a wait when they reach a saved owner through a fixed field
+  path. The frame stores the owner once. Resume reconstructs the references
+  in dependency order. A copied reference or a reborrow such as `&*view`
+  needs no extra frame slot. A mutable scalar can be reborrowed with
+  `&mut *view` when the original reference already grants write access.
+  The loan covers evaluation of the wait request.
+
+  ```coffee
+  let left = &owner.a.b
+  let right = &mut owner.n
+  await yield_now()
+  *right += *left
+  ```
+
+  Disjoint fields can remain live together. An overlapping write, moving
+  the owner, or rebinding a saved reference is rejected. Keep calls,
+  indexed projections and references to local reference slots (`&view`)
+  within one segment. The same overlap rules apply across a wait. A
+  reborrow of `owner.n` still allows writes to `owner.a.b`. Direct
+  writes to `owner.n` can resume after the final use of the reborrow.
 - A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may
   cross `await` when created by `new_buf(T, n)` or an earlier direct,
   non-throwing factory returning `buf<T>`. The same rule applies to
@@ -168,7 +182,7 @@ on entry and exclude the upper bound.
   Resuming preserves field updates. Leaving the block normally or through
   `return`, `break` or `continue` releases the owner once. Cancellation
   unwinds nested blocks from the inside out. You may borrow the owner
-  across a wait with the same direct shared loan. You cannot move, rebind or delete it.
+  across a wait with the same rules for references. You cannot move, rebind or delete it.
 - A statement containing a possible suspension starts a new segment, even
   when the branch is skipped. Keep other borrows and unsupported owners within
   one segment. A local destructor can run at the end of that segment.
