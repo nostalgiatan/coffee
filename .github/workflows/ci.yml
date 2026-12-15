@@ -332,12 +332,19 @@ jobs:
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
           done
+          failed=0
           for test in kind modes size modified metadata mkdirs copy remove create rename reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame async_generic_owner async_reborrow async_borrow_generic net net_async tcp_loopback reactor http http_client websocket macos_net; do
             app="objects/$test-${{ matrix.cpu }}-macos"
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
-            "$app"
+            rc=0
+            "$app" || rc=$?
+            if (( rc != 0 )); then
+              echo "::error::$test exited $rc on ${{ matrix.cpu }}-macos"
+              failed=1
+            fi
           done
+          test "$failed" = 0
           sh objects/mac/link.sh
           sh objects/mac/smoke.sh
           bash coffee/driver/tools/host-module-checks.sh objects/mac/coffee2 "$RUNNER_TEMP/modules" --native

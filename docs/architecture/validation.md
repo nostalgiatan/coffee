@@ -47,7 +47,12 @@ linked 172 libraries and a manifest without source. The import plan had
   ran on Linux. Direct links for both Mac targets passed and each
   Darwin socket probe bound all twelve added functions. The [workflow](../../.github/workflows/ci.yml)
   runs the signed binaries on Mac hosts. Cross-linking alone cannot
-  verify native socket behavior.
+  verify native socket behavior. The first Intel Mac run timed out
+  waiting for refusal on a bound, non-listening socket. On Darwin the
+  [refusal test](../../library/std/tests/test_net_async.cf) releases
+  the ephemeral port before connecting because
+  [XNU drops SYNs in this state](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/tcp_input.c#L3015-L3030).
+  A timeout still fails the test.
 
 ## Nested matches, suspended owners and local type records · 2026-12-15
 

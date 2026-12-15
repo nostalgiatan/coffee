@@ -179,7 +179,7 @@ def check_backpressure(listener: TcpListener) -> bool raises Error:
                 return False
     return False
 
-# Hold a loopback port without listening, avoiding a race with other binders.
+# Reserve a loopback port on hosts that reject connects to bound sockets.
 # The refusal may be immediate or reported by SO_ERROR after polling.
 def check_refusal() -> bool raises Error:
     let guard = TcpStream(fd=net_socket())
@@ -189,6 +189,12 @@ def check_refusal() -> bool raises Error:
     if net_send(guard.fd, "X" as object, 1) != -1:
         return False
     let port = net_port(guard.fd)
+    if port <= 0:
+        return False
+    when target.os == "macos":
+        # XNU drops SYNs for a bound socket in TCPS_CLOSED. Release the
+        # ephemeral port immediately before probing for a refusal.
+        guard.close()
     try:
         let client = TcpStream.connect_nonblocking("127.0.0.1", port)
         wait_for(client.fd, 2)
