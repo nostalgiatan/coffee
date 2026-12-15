@@ -1,0 +1,46 @@
+class Frame:
+    enabled: bool
+    serial: u32
+    delta: i32
+    code: u8
+    payload: Counters
+    total: int
+
+class Counters:
+    tag: u8
+    first: u32
+    last: u32
+    negative: i32
+    high: bool
+    name: str
+
+c def update(mut f: Frame, n: int) -> int:
+    f.payload.first = u32(n)
+    f.serial = f.payload.first + u32(1)
+    f.payload.high = f.payload.first > u32(2147483647)
+    f.delta = f.payload.negative + i32(1)
+    return int(f.serial)
+
+c def select_count(f: Frame) -> int:
+    let x = f.payload.last
+    if f.enabled and f.payload.high:
+        x = f.payload.first
+    return int(x)
+
+c def advance(f: Frame, steps: int) -> int:
+    let x = f.payload.first
+    let i = 0
+    while i < steps:
+        x = x + u32(1)
+        i += 1
+    return int(x)
+
+c def shifted(f: Frame) -> int:
+    return int(f.payload.first >> u32(1))
+
+c def divided(f: Frame) -> int:
+    return int(f.payload.first // u32(3)) + int(f.payload.first % u32(3))
+
+c def finish(take f: Frame) -> int:
+    f.payload.last = f.serial
+    return int(f.payload.last) + int(f.delta) + int(f.code) + int(f.payload.tag) + f.total + len(f.payload.name)

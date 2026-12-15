@@ -542,8 +542,16 @@ class Flow:
             return
         if k == int(Tk.Amp):
             if o >= 0 and a.kind[o] == int(Nk.Unary) and a.pc[o] == int(Tk.Star) and a.pa[o] >= 0 and a.kind[a.pa[o]] == int(Nk.Member):
-                self.ex(t, g, ty, a, a.pa[o], False)
-                self.source[n] = -1 - a.pa[o]
+                let member = a.pa[o]
+                self.ex(t, g, ty, a, member, False)
+                self.source[n] = -1 - member
+                let base = a.pa[member]
+                if a.pd[n] == 1 and is_mut_str(t, ty.node[n]) and base >= 0 and a.kind[base] == int(Nk.Name):
+                    let v = self.source[base] - 1
+                    let field = self.tracked_field(a, v, a.tok[member])
+                    if field >= 0:
+                        # Read the field's current loans during the forward pass.
+                        self.ev_add(int(Ev.Exclusive), v, member, 0, field + 1, 0, 0)
                 return
             self.place_subs(t, g, ty, a, o)
             if self.place(a, o):
@@ -1116,14 +1124,19 @@ class Flow:
     def bit(self, loan: int) -> int:
         return 1 << (loan % 60)
 
+    def tracked_field(self, a: &Ast, v: int, tok: int) -> int:
+        for i in 0..self.nf:
+            if self.field_var[i] == v and same_tok(a, self.field_tok[i], tok):
+                return i
+        return -1
+
     def field_origin(self, a: &Ast, base: int, tok: int, word: int) -> int:
         if base < 0:
             return 0
         if a.kind[base] == int(Nk.Name):
-            let v = self.source[base] - 1
-            for i in 0..self.nf:
-                if self.field_var[i] == v and same_tok(a, self.field_tok[i], tok):
-                    return self.w[self.slot(self.nv + 1 + i) + word]
+            let field = self.tracked_field(a, self.source[base] - 1, tok)
+            if field >= 0:
+                return self.w[self.slot(self.nv + 1 + field) + word]
         if a.kind[base] == int(Nk.StructLit):
             let f = a.child[base]
             while f >= 0:
@@ -1262,8 +1275,11 @@ class Flow:
     # A copy of a mutable reference may take over after the last use.
     # Writing while another live name still holds it is not exclusive.
     def live_alias(self, i: int, v: int) -> bool:
+        let owner = v
+        if self.ek[i] == int(Ev.Exclusive) and self.eb[i] > 0:
+            owner = self.nv + self.eb[i]
         for j in 0..self.words:
-            let m = self.w[self.slot(v) + j]
+            let m = self.w[self.slot(owner) + j]
             if m != 0:
                 for h in 0..self.nv:
                     if h != v and (self.w[self.slot(h) + j] & m) != 0 and self.live_at(i, h):

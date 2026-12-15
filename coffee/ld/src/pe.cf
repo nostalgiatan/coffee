@@ -81,7 +81,7 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if pe_member("_wopen", name):
         spelling.put_all(name)
         return 0
-    if (libraries & 4) != 0 and pe_member("GetCommandLineW GetFileAttributesW DeleteFileW CreateDirectoryW RemoveDirectoryW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
+    if (libraries & 4) != 0 and pe_member("GetCommandLineW GetFileAttributesW DeleteFileW MoveFileExW CreateDirectoryW RemoveDirectoryW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
         spelling.put_all(name)
         return 2
     if (libraries & 8) != 0 and name.is("CommandLineToArgvW"):
@@ -98,6 +98,8 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
 # A symbol refers to a section and offset or to an import thunk. A zero
 # target means undefined. COFF symbol 1 is the .rdata auxiliary record.
 class PeSections:
+    # Native layout fills used[2..] with final RVAs before patching.
+    bound: bool
     release: int
     rs: int
     ds: int
@@ -451,7 +453,7 @@ def pe_read(obj: &Txt, machine: int, units: &mut buf<PeSections>, index: int) ->
     let ds = 0
     if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
         ds = rs + 1
-    let sec = PeSections(release=0, rs=rs, ds=ds, used=new_buf(int, ns), size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
+    let sec = PeSections(bound=False, release=0, rs=rs, ds=ds, used=new_buf(int, ns), size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
     if not pe_sections(obj, n, tab, &mut sec):
         return pe_fail("invalid section bounds")
     units[index] = sec
@@ -577,7 +579,12 @@ def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites
             let offset = rd32(obj, p)
             let id = rd32(obj, p + 4)
             let ty = rd16(obj, p + 8)
-            let dst = rd16(obj, tab + 18 * id + 12)
+            # Native pe_index validates definitions and pe_trace checks
+            # branch targets. Only the private .rdata symbol still needs
+            # COFF lookup. Portable inputs also resolve local definitions.
+            let dst = 0
+            if not sec.bound or id == 0:
+                dst = rd16(obj, tab + 18 * id + 12)
             let target = sec.used[id]
             if dst != 0:
                 target = ld_symbol_rva(sec.rva[dst], rd32(obj, tab + 18 * id + 8), sec.size[dst])

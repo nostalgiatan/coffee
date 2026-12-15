@@ -38,6 +38,13 @@ def tc_eval(f: &Fun, b: int, v0: int, e: int, miss: &mut buf<int>) -> int:
 # An edge that passes constants to a block which does nothing but test them goes straight to the side the test takes: the flag of
 # `while go:` set to false on the way out no longer comes back to the test. The block's values may be used only by its own edges.
 def thread_const_params(f: &mut Fun) -> bool:
+    let graph = new_buf(DomInfo, 1)
+    let dirty = True
+    return thread_const_params_graph(f, &mut graph, &mut dirty)
+
+# A rejected extension may refresh the snapshot. Only an edge write
+# invalidates it again, independently of the pass-wide changed result.
+def thread_const_params_graph(f: &mut Fun, graph: &mut buf<DomInfo>, dirty: &mut bool) -> bool:
     if (strength_mode & 4) == 0:
         return False
     let changed = False
@@ -126,15 +133,21 @@ def thread_const_params(f: &mut Fun) -> bool:
             continue
         # Extending a successor changes parameters, edge arguments and uses.
         # Finish every rejection check before committing those changes.
-        if inb != ext and not tc_extend(f, b, e2, t):
+        if inb != ext and not tc_extend_graph(f, b, e2, t, graph, dirty):
             continue
         tc_redirect(f, e, e2, b)
+        *dirty = True
         changed = True
     return changed
 
 # The parameters of `b` that are used outside it, all in blocks the target of edge `e2` dominates (and that block is entered only
 # along `e2`), are passed along `e2` as parameters the target gets, which the uses there read instead.
 def tc_extend(f: &mut Fun, b: int, e2: int, t: int) -> bool:
+    let graph = new_buf(DomInfo, 1)
+    let dirty = True
+    return tc_extend_graph(f, b, e2, t, &mut graph, &mut dirty)
+
+def tc_extend_graph(f: &mut Fun, b: int, e2: int, t: int, graph: &mut buf<DomInfo>, dirty: &mut bool) -> bool:
     let to = f.eto[e2]
     let nin = 0
     for e in 0..f.ne:
@@ -151,24 +164,18 @@ def tc_extend(f: &mut Fun, b: int, e2: int, t: int) -> bool:
     if nin != 1 or to <= 0 or to2 <= 0 or to2 == b:
         return False
     let nb = f.nb
-    let dom = dominators(f)
+    if *dirty:
+        graph[0] = dominators(f)
+        *dirty = False
     # the blocks `to` dominates
     let inr: buf<int> = new_buf(int, nb + 1)
     let inr2: buf<int> = new_buf(int, nb + 1)
     for r in 0..nb:
-        let y = r
-        let guard = 0
-        while y >= 0 and y != to and dom.idom[y] >= 0 and dom.idom[y] != y and guard < nb + 2:
-            y = dom.idom[y]
-            guard = guard + 1
-        if y == to and r != b:
+        if r == b:
+            continue
+        if dominates(&graph[0].idom, to, r):
             inr[r] = 1
-        y = r
-        guard = 0
-        while y >= 0 and y != to2 and dom.idom[y] >= 0 and dom.idom[y] != y and guard < nb + 2:
-            y = dom.idom[y]
-            guard = guard + 1
-        if y == to2 and r != b and inr[r] == 0:
+        elif dominates(&graph[0].idom, to2, r):
             inr2[r] = 1
     # every use of a parameter of `b` outside `b` must be in that region
     let np = f.npar[b]

@@ -871,15 +871,20 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
                     i = f.nx[i]
             for c in 0..f.ni:
                 if base[c] == c and bad[c] == 0 and f.op[c] == int(Op.Alloc):
-                    for b in 0..f.nb:
-                        let i = f.bfirst[b]
-                        while i >= 0:
-                            let nxt = f.nx[i]
-                            if f.op[i] == int(Op.Free) and f.follow(f.a[i]) == c:
-                                delete_inst(f, i)
-                            i = nxt
                     f.op[c] = int(Op.Slot)
                     result = ExtractWork.NoExtract
+            # Only candidate allocations are their own base. Remove frees
+            # for all promoted roots in one walk after the last drop check.
+            if result != ExtractWork.Unchanged:
+                for b in 0..f.nb:
+                    let i = f.bfirst[b]
+                    while i >= 0:
+                        let nxt = f.nx[i]
+                        if f.op[i] == int(Op.Free):
+                            let root = f.follow(f.a[i])
+                            if base[root] == root and f.op[root] == int(Op.Slot):
+                                delete_inst(f, i)
+                        i = nxt
             if result != ExtractWork.Unchanged and extract:
                 result = ExtractWork.Hoist
                 if insert:

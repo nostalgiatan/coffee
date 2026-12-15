@@ -206,18 +206,20 @@ def graph_passes(f: &mut Fun) -> bool:
     let graph = new_buf(DomInfo, 1)
     return graph_round(f, &mut pending, &mut graph, True)
 
-# Rebuild immediately after threading, even for a redirect that
-# preserves both edge and block counts. Keep value facts local to each pass.
+# Forwarding never reads dominators. Its result invalidates the snapshot
+# before the first extension, even if block and edge counts are unchanged.
 def graph_round(f: &mut Fun, pending: &mut bool, graph: &mut buf<DomInfo>, rebuild: bool) -> bool:
     if rebuild:
         graph[0] = dominators(f)
     let changed = cse_branches(f, &graph[0])
-    let redirected = thread_forward(f)
-    if thread_const_params(f):
+    let dirty = thread_forward(f)
+    let redirected = dirty
+    if thread_const_params_graph(f, graph, &mut dirty):
         redirected = True
     if redirected:
         *pending = True
         changed = True
+    if dirty:
         graph[0] = dominators(f)
     if range_checks(f, &graph[0]):
         changed = True

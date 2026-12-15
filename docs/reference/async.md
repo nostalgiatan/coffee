@@ -131,8 +131,11 @@ on entry and exclude the upper bound.
   The task resumes in the selected arm without evaluating the subject or
   guards again. Use literals, wildcards or patterns that bind no names in
   any arm of a suspending match. A match without waits can still bind names.
-- Keep waits out of expressions, collection loops,
-  `try/except` and nested functions.
+- The [body of a try statement](../../coffee/parser/tests/test_async_try.cf)
+  may suspend. An error after resumption still reaches its handler. Cancellation
+  releases saved owners without entering the handler. See the
+  [resource tests](../../library/std/tests/test_async_group_resources.cf).
+- Keep waits out of expressions, collection loops, `except` handlers and nested functions.
 
 For a custom step driver, the [compiler](../../coffee/parser/src/coroutine.cf)
 reads `pc: int` (initially 0), calls `suspend_at(request, state)` and returns 0

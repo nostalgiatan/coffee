@@ -1,4 +1,4 @@
-from kernel32 import GetFileAttributesW, DeleteFileW, CreateDirectoryW, RemoveDirectoryW of c
+from kernel32 import GetFileAttributesW, DeleteFileW, CreateDirectoryW, RemoveDirectoryW, MoveFileExW of c
 from std.core.files import translate_open_flags
 from wide import wide_text
 from msvcrt import _wopen of c
@@ -43,3 +43,20 @@ def platform_remove_dir(path: &str) -> bool:
     if len(wide) == 0:
         return False
     return RemoveDirectoryW(buf_ptr(wide)) != 0
+
+def platform_rename(source: &str, destination: &str) -> bool:
+    let old_path = wide_text(source)
+    if len(old_path) == 0:
+        return False
+    let new_path = wide_text(destination)
+    if len(new_path) == 0:
+        return False
+    # Only ordinary files may request replacement. Some implementations
+    # also honor REPLACE_EXISTING for a directory over a regular file.
+    let attrs = GetFileAttributesW(buf_ptr(old_path))
+    if (int(attrs) & 0xffffffff) == 0xffffffff:
+        return False
+    let flags = 0
+    if (attrs & 0x10) == 0:
+        flags = 1
+    return MoveFileExW(buf_ptr(old_path), buf_ptr(new_path), flags) != 0

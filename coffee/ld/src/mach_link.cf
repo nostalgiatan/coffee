@@ -218,7 +218,7 @@ def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts
             if not arm:
                 begin -= 1
         else:
-            # The strict final writer rejects unresolved sibling addresses.
+            # Only closed units can defer a zero-offset address.
             if id >= undef:
                 if not closed_unit or target < 2:
                     return False
@@ -370,7 +370,11 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
 # A source client can supply in-memory library objects without writing
 # temporary files. Use exactly the same final section and visibility rules.
 def mach_finish(o: &Obj, a: &Asm, arm: bool, flags: int) -> Txt:
-    let out = write_macho(o, a, arm)
+    return mach_finish_mode(o, a, arm, flags, False)
+
+# Only the in-memory executable path can retain imported addresses.
+def mach_finish_mode(o: &Obj, a: &Asm, arm: bool, flags: int, closed_unit: bool) -> Txt:
+    let out = write_macho_mode(o, a, arm, closed_unit)
     if out.n == 0:
         return out
     # Embedded floats have no remaining relocations to tell the writer
@@ -414,4 +418,4 @@ def mach_merge_units(objects: &buf<Txt>, arm: bool) -> Txt:
             say(f"macho: invalid or unsupported object at index {i}\n")
             return new_txt()
         flags = flags & rd32(&objects[i], 168)
-    return mach_finish(&o, &a, arm, flags)
+    return mach_finish_mode(&o, &a, arm, flags, True)

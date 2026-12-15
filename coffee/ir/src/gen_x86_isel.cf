@@ -247,21 +247,36 @@ def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
         else:
             g.a.cmp_rr(la, g_src(g, f, f.b[i], 1))
         return
-    # Compare the low dword directly. Signed and unsigned conditions
-    # both consume flags at the operand width, regardless of upper bits.
+    # Compare at the operand width. Signed and unsigned predicates use
+    # the same subtraction, ignoring stale bits above the low byte/word.
     let y = g_res(g, f, f.b[i])
-    if wr == int(Rp.I32) and f.op[y] == int(Op.Const) and f.rep[y] == wr and not g.a.acc.sbx:
+    let narrow = wr == int(Rp.I8) or wr == int(Rp.I16) or wr == int(Rp.I32)
+    if narrow and f.op[y] == int(Op.Const) and f.rep[y] == wr and not g.a.acc.sbx:
         let reg = g_src(g, f, f.a[i], 0)
-        # 83 /7 sign extends imm8 to 32 bits, including u32(-1).
         let k = wrap(wr, f.aux[y])
+        if wr == int(Rp.I8):
+            # Force REX for spl/bpl/sil/dil instead of ah/ch/dh/bh.
+            if k == 0:
+                g.a.rr(0, 132, -1, reg, reg, reg >= 4)
+            else:
+                g.a.rr(0, 128, -1, 7, reg, reg >= 4)
+                g.a.byte(k)
+            return
+        if wr == int(Rp.I16):
+            g.a.byte(102)  # operand size before REX
         if k == 0:
             g.a.rr(0, 133, -1, reg, reg, False)
         elif k >= -128 and k <= 127:
+            # 83 /7 sign extends imm8 to the operand width.
             g.a.rr(0, 131, -1, 7, reg, False)
             g.a.byte(k)
         else:
             g.a.rr(0, 129, -1, 7, reg, False)
-            g.a.le32(k)
+            if wr == int(Rp.I16):
+                g.a.byte(k)
+                g.a.byte(k >> 8)
+            else:
+                g.a.le32(k)
         return
     g_ld_ext(g, 0, f, f.a[i], signed)
     # Mirror g_ld_ext on the constant. CMP r64, imm32 sign extends, so

@@ -1,0 +1,55 @@
+# Force a record larger than the initial scratch buffer. A failed read
+# must leave the preceding suite and all following token columns intact.
+from flat import *
+from files import *
+from cstr import *
+from libc import mkdir, chdir, getpid of c
+
+def dense_scan(body: &Txt, want: int) -> int:
+    let fl = new_flat()
+    fl.modules.dir = txt_of(".")
+    fl.modules.compiler = cache_digest(&txt_of("dense"))
+    for part in 0..3:
+        fl.enter(fl.begin_unit(&txt_of("unit")))
+        let src = txt_of("def a() -> int:\n    return 0\n")
+        if part == 1:
+            fl.copy_lines(body, 0, body.n)
+        else:
+            if part == 2:
+                src = txt_of("# gap\r\nlet tail = 3\n")
+            fl.copy_lines(&src, 0, src.n)
+    let tk = new_tokens()
+    let got = lex_spans(&fl, &mut tk)
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    if got != want or tk.count != full.count:
+        say(f"expected {want} bytes reused, got {got}\n")
+        return 1
+    for q in 0..tk.count:
+        if tk.kind[q] != full.kind[q] or tk.col[q] != full.col[q] or tk.line[q] != full.line[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q]:
+            say(f"wrong dense token {q}\n")
+            return 1
+    return 0
+
+def main() -> int:
+    let dir = f"dense-span-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let path = txt_of("tokens-1")
+    let text = txt_of("def f(x: int) -> str:\r\n    if x:\r\n")
+    for i in 0..160:
+        text.put("        x=x+1+2+3+4+5+6+7+8+9\r\n")
+    text.put("    return f\"{x}\"\r\n")
+    let errors = dense_scan(&text, 0)
+    let data = read_file(&path)
+    if data.n <= (text.n // 3 + 3) * 8:
+        return 2
+    errors += dense_scan(&text, text.n)
+    # Damage only bytes beyond the initial read, then verify repair.
+    data.b[data.n - 1] = data.b[data.n - 1] ^ 1
+    write_file(&path, &data)
+    errors += dense_scan(&text, 0)
+    errors += dense_scan(&text, text.n)
+    data.n = (text.n // 3 + 3) * 8
+    write_file(&path, &data)
+    errors += dense_scan(&text, 0)
+    return errors + dense_scan(&text, text.n)

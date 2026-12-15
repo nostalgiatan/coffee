@@ -809,7 +809,20 @@ class Coroutine:
                 break
             let direct = a.kind[n] == int(Nk.Await)
             let scoped = coroutine_with(a, n)
-            if not direct and not scoped and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
+            let protected = a.kind[n] == int(Nk.Try)
+            if protected:
+                # A caught error exists only on an exceptional edge. Reject
+                # the first handler wait, including one inside a nested suite.
+                let handler = a.pb[n]
+                if self.pauses(a, handler):
+                    let at = a.tok[handler]
+                    for i in handler + 1..a.pd[handler]:
+                        if a.kind[i] == int(Nk.Await):
+                            at = a.tok[i]
+                            break
+                    a.record(at, int(Ec.AwaitPosition))
+                    break
+            elif not direct and not scoped and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
                 a.record(a.tok[n], int(Ec.AwaitPosition))
                 break
             let after = a.next[n]
@@ -895,6 +908,10 @@ class Coroutine:
                     if scoped:
                         # Keep the with scope around both entry and resume.
                         self.suite(a, n)
+                    elif protected:
+                        # Keep both normal returns and error cleanup inside
+                        # the original try. Only its body has resume ids.
+                        self.suite(a, a.pa[n])
                     elif a.kind[n] == int(Nk.For):
                         node = self.range_loop(a, n)
                     else:

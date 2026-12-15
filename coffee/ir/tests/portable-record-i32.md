@@ -7,14 +7,14 @@ remain handles. Public scalar signatures are unchanged.
 
 ## Record directory
 
-Only records containing `i32` start their field count with the otherwise
-invalid byte zero. The next byte is the [existing count and flags](portable-record-bytes.md).
+For records containing `i32` without `u32`, prefix the field count with
+one zero byte. [Records with `u32`](portable-record-u32.md) use a two-byte prefix. The next byte is the [existing count and flags](portable-record-bytes.md).
 Write the optional `bool` and `u8` maps in that order, then the required
 `i32` map. Each present map is a nonzero little-endian bitmap of exactly
 `ceil(n / 8)` bytes. All bits must be in range, pairwise disjoint across
 maps and attached to wire kind zero. Unmarked zero still means `int`.
 Tags 1–255 retain their previous meanings. Older readers reject the
-escape. Other records keep their existing encoding.
+escape. Records without 32-bit fields keep their existing encoding.
 
 The internal kind 258 contributes to the layout fingerprint, recursively
 including unused children. The existing 51-bit fingerprint can collide.

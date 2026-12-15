@@ -47,6 +47,7 @@ class Cli:
     # the directory of the object cache when the build is incremental
     cache: Txt
     modular: bool
+    function_units: bool
     link_modules: bool
     # the processes that build units at once; 0 means one per processor
     jobs: int
@@ -134,7 +135,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -217,6 +218,8 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 want_lines = True
             elif w.is("-I"):
                 want_inc = True
+            elif w.is("--function-units"):
+                cli.function_units = True
             elif w.is("--link-modules"):
                 if cli.link_modules:
                     cli.set_bad()
@@ -358,10 +361,10 @@ def usage() -> int:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
+        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--function-units]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--function-units] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -398,6 +401,9 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return usage()
     if fl.errs > 0:
         return 1
+    if cli.function_units and (cli.cache.n == 0 or cli.debug or cli.link_only or cli.link_modules or cli.emit_only or cli.flat_only or cli.gen_cfc or cli.emit_lib or cli.runtime_lib or cli.shared):
+        say("error: --function-units requires a source build with --incremental or --modules and no -g\n")
+        return 2
     if windows_driver() and cli.cache.n > 0 and not cli.modular and not cli.link_modules:
         say("error: --incremental on Windows requires --link-modules\n")
         return 2
@@ -688,7 +694,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if jobs > 16:
             jobs = 16
         hoist_classes(&mut tree)
-        return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug, allow_reuse, &mut suites, cli.modular)
+        return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug, allow_reuse, &mut suites, cli.modular, cli.function_units)
     time_object(t_on)
     let obj = build_ast(tree, opt, fl.cfc_str())
     if obj.n > 0:

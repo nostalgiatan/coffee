@@ -2,11 +2,22 @@
 # Build the same caller and callee for each object target. Native hosts
 # consume the uploaded objects. Only these independent checks need LLD.
 set -euo pipefail
-cc=$(realpath "${1:?pass a Linux coffee2 executable}")
-mkdir -p "${2:?pass an output directory}"
-out=$(realpath "$2")
+unset CDPATH
+cc=${1:?pass a Linux coffee2 executable}
+[[ $cc == /* ]] || cc="$PWD/$cc"
+mkdir -p -- "${2:?pass an output directory}"
+out=$(cd -- "$2" && pwd -P)
 export TMPDIR="$out" TMP="$out" TEMP="$out"
 cd "$(dirname "$0")/../../.."
+# Generate a real indirect import for dyld on both Mac runners.
+"$cc" coffee/ld/tests/test_mach_callback.cf -I coffee/ld/src -I coffee/ir/src \
+    -I coffee/driver/src -I coffee/lexer/src -j 1 --verify --static -o "$out/make-callback"
+(
+    cd "$out"
+    ./make-callback
+    mv callback-False.exe callback.x86_64-macos
+    mv callback-True.exe callback.aarch64-macos
+)
 src=coffee/driver/tests/portable
 # Reuse the same portable library for every target in the native matrix.
 "$cc" "$src/host.cf" --emit-lib -O0 -o "$out/host.cflib"
@@ -16,6 +27,7 @@ src=coffee/driver/tests/portable
 "$cc" "$src/octets.cf" --emit-lib --verify -o "$out/octets.cflib"
 signed=coffee/ir/tests/portable
 "$cc" "$signed/signed_fields.cf" --emit-lib --verify -o "$out/signed_fields.cflib"
+"$cc" "$signed/unsigned_fields.cf" --emit-lib --verify -o "$out/unsigned_fields.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
@@ -30,6 +42,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     esac
     case "$target" in
         *-macos)
+            "$cc" library/std/tests/test_rename_path.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/rename-$target"
             "$cc" library/std/tests/test_path_kind.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/kind-$target"
             "$cc" library/std/tests/test_file_modes.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modes-$target"
             "$cc" library/std/tests/test_remove_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/remove-$target"
@@ -40,6 +53,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/switch_client.cf" -I "$out/switches.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/switches.$target"
             "$cc" "$src/octet_client.cf" -I "$out/octets.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/octets.$target"
             "$cc" "$signed/client/signed_client.cf" -I "$out/signed_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/signed.$target"
+            "$cc" "$signed/client/unsigned_client.cf" -I "$out/unsigned_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/unsigned.$target"
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
@@ -66,6 +80,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/switch_client.cf" -I "$out/switches.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/switches.exe"
             "$cc" "$src/octet_client.cf" -I "$out/octets.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/octets.exe"
             "$cc" "$signed/client/signed_client.cf" -I "$out/signed_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/signed.exe"
+            "$cc" "$signed/client/unsigned_client.cf" -I "$out/unsigned_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/unsigned.exe"
             "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
@@ -83,6 +98,8 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
 done
 
 cp "$src/check.c" "$out/"
+"$cc" library/std/tests/test_rename_path.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/rename-path.o"
+"$cc" library/std/tests/test_rename_path.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/rename-path.exe"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/path-kind.o"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/path-kind.exe"
 # A standalone main, kept separate from the object interop harness.

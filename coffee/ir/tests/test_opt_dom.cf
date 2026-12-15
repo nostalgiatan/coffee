@@ -107,6 +107,112 @@ def same_graph(a: &DomInfo, b: &DomInfo, nb: int) -> bool:
             return False
     return True
 
+# Build the inner edge first. Bypassing inner strands its edge to join.
+# Only then does yes dominate join, so bypassing outer must extend yes.
+def consecutive_extensions(standalone: bool) -> bool:
+    set_strength(4)
+    let r = int(Rp.I8)
+    let f = new_fun("consecutive", r)
+    let entry = f.new_block()
+    let outer = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    let inner = f.new_block()
+    let done = f.new_block()
+    let join = f.new_block()
+    let one = f.cint(r, 1)
+    f.set_block(no)
+    f.arg(one)
+    let first = f.ne
+    f.br(inner)
+    f.set_block(entry)
+    f.arg(one)
+    let second = f.ne
+    f.br(outer)
+    f.set_block(outer)
+    let p = f.param(outer, r, -1)
+    let out = f.mk_edge(yes)
+    f.condbr(p, out, f.mk_edge(no))
+    f.set_block(yes)
+    f.br(join)
+    f.set_block(inner)
+    let q = f.param(inner, r, -1)
+    f.condbr(q, f.mk_edge(done), f.mk_edge(join))
+    f.set_block(done)
+    let a = f.ret_v(q)
+    f.set_block(join)
+    let b = f.ret_v(p)
+    let nb = f.nb
+    let ne = f.ne
+    if verify(&f).n != 0 or dominators(&f).idom[join] != outer:
+        return False
+    if standalone:
+        if not thread_const_params(&mut f):
+            return False
+    else:
+        let pending = False
+        let graph = new_buf(DomInfo, 1)
+        if not graph_round(&mut f, &mut pending, &mut graph, True) or not pending:
+            return False
+        if not same_graph(&graph[0], &dominators(&f), nb) or graph[0].idom[join] != yes:
+            return False
+    if f.nb != nb or f.ne != ne or f.eto[first] != done or f.eto[second] != yes:
+        return False
+    if f.npar[done] != 1 or f.a[a] != f.pfirst[done] or f.npar[yes] != 1 or f.a[b] != f.pfirst[yes]:
+        return False
+    if f.eargn[out] != 1 or f.pool[f.eargs[out]] != p or f.uses[p] != 2:
+        return False
+    return f.eargn[second] == 1 and f.pool[f.eargs[second]] == one and verify(&f).n == 0
+
+# Forwarding strands via. Its outgoing argument still counts as a use of
+# p, but is no longer dominated by yes. A stale snapshot permits extension.
+def reject_after_forward() -> bool:
+    set_strength(4)
+    let r = int(Rp.I8)
+    let f = new_fun("forward", r)
+    let entry = f.new_block()
+    let test = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    let via = f.new_block()
+    let sink = f.new_block()
+    f.set_block(entry)
+    let one = f.cint(r, 1)
+    f.arg(one)
+    f.br(test)
+    f.set_block(test)
+    let p = f.param(test, r, -1)
+    let out = f.mk_edge(yes)
+    let t = f.condbr(p, out, f.mk_edge(no))
+    f.set_block(yes)
+    f.arg(one)
+    let edge = f.ne
+    f.br(via)
+    f.set_block(via)
+    f.param(via, r, -1)
+    f.arg(p)
+    f.br(sink)
+    f.set_block(sink)
+    f.ret_v(f.param(sink, r, -1))
+    f.set_block(no)
+    f.ret_v(one)
+    let graph = new_buf(DomInfo, 1)
+    graph[0] = dominators(&f)
+    if verify(&f).n != 0 or graph[0].idom[via] != yes:
+        return False
+    let ni = f.ni
+    let np = f.np
+    let pending = False
+    if not graph_round(&mut f, &mut pending, &mut graph, False) or not pending:
+        return False
+    if f.eto[edge] != sink or graph[0].idom[via] != -1 or not same_graph(&graph[0], &dominators(&f), f.nb):
+        return False
+    if f.eto[0] != test or f.ni != ni or f.np != np + 1 or f.npar[yes] != 0 or f.eargn[out] != 0:
+        return False
+    if tc_extend(&mut f, test, out, t) or thread_const_params(&mut f):
+        return False
+    return f.pool[f.eargs[edge]] == p and f.uses[p] == 3 and verify(&f).n == 0
+
 def main() -> int:
     if not check_dag():
         say("bad switch predecessors or reachability\n")
@@ -114,4 +220,10 @@ def main() -> int:
     if not check_redirect():
         say("stale loop entry after threading or preheader insertion\n")
         return 1
+    if not consecutive_extensions(False) or not consecutive_extensions(True):
+        say("missed extension after same-size redirect\n")
+        return 2
+    if not reject_after_forward():
+        say("stale extension after forwarding\n")
+        return 3
     return 0

@@ -1,0 +1,80 @@
+from drive import *
+
+# Reverse releases make a forward search from each allocation quadratic.
+def nested(n: int, used: bool) -> int:
+    let f = new_fun("nested", int(Rp.Void))
+    f.set_block(f.new_block())
+    let roots = new_buf(int, n)
+    let v = f.param(0, int(Rp.I64), -1)
+    for i in 0..n:
+        roots[i] = f.alloc(8)
+        if used:
+            f.store(roots[i], v)
+    for i in 0..n:
+        f.free_n(roots[n - i - 1], 8)
+    let end = f.ret_void()
+    if verify(&f).n != 0 or own_opt(&mut f) == used or stack_alloc(&mut f) != used:
+        return 1
+    let j = f.bfirst[0]
+    if used:
+        for i in 0..n:
+            if j != roots[i] or f.op[j] != int(Op.Slot) or f.uses[j] != 1:
+                return 1
+            j = f.nx[j]
+            if j < 0 or f.op[j] != int(Op.Store):
+                return 1
+            j = f.nx[j]
+    if j != end or verify(&f).n != 0:
+        return 1
+    return 0
+
+def barriers() -> int:
+    let f = new_fun("barriers", int(Rp.Void))
+    f.set_block(f.new_block())
+    let out = f.param(0, int(Rp.Ptr), -1)
+    let p = f.alloc(16)
+    let a = f.field(p, 8)
+    f.store(out, a)
+    let x = f.alloc(8)
+    f.arg(x)
+    let call = f.call(int(Rp.Void), -1, 99)
+    let d = f.alloc(8)
+    let drop = f.drop_of(d, 12)
+    let fx = f.free(x)
+    let fp = f.free(p)
+    let y = f.alloc(8)
+    let next = f.new_block()
+    f.br(next)
+    f.set_block(next)
+    let fy = f.free(y)
+    f.ret_void()
+    if verify(&f).n != 0 or own_opt(&mut f) or stack_alloc(&mut f):
+        return 1
+    if f.nx[call] != d or f.nx[d] != drop or f.nx[drop] != fx or f.nx[fx] != fp or f.bfirst[next] != fy:
+        return 1
+    return 0
+
+# A folded zero-offset field leaves the original operand in Free.
+def forwarded_release() -> int:
+    let f = new_fun("forwarded", int(Rp.Void))
+    f.set_block(f.new_block())
+    let v = f.param(0, int(Rp.I64), -1)
+    let p = f.alloc(4096)
+    let addr = f.field(p, 0)
+    f.store(addr, v)
+    f.free(addr)
+    let q = f.alloc(4097)
+    f.store(q, v)
+    let fq = f.free(q)
+    let end = f.ret_void()
+    replace_inst(&mut f, addr, p)
+    if verify(&f).n != 0 or own_opt(&mut f) or not stack_alloc(&mut f):
+        return 1
+    if f.op[p] != int(Op.Slot) or f.op[q] != int(Op.Alloc) or f.nx[fq] != end or verify(&f).n != 0:
+        return 1
+    return 0
+
+def main() -> int:
+    let failures = nested(256, False) + nested(256, True) + barriers() + forwarded_release()
+    say(f"release pair failures {failures}\n")
+    return failures

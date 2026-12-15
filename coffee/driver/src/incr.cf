@@ -1,5 +1,5 @@
-# Incremental builds: one object per source file, kept in a cache directory and reused while
-# nothing it depends on changed.
+# Incremental builds keep one object per file, optionally separating
+# entry functions. Reuse each unit until one of its inputs changes.
 #
 # On a manifest miss a separate ownership record certifies which bodies
 # may be skipped by the front end. A file's object is rebuilt when
@@ -286,6 +286,95 @@ def unit_spans(fl: &Flat, a: &Ast, n: int) -> buf<Col>:
         spans[u].push(q)
     return spans
 
+# A code-generation partition never changes the physical file/line map.
+# Keep main, globals, classes, generic templates and synthetic declarations
+# with their file. Only split plain definitions occupying one source span.
+def entry_piece(a: &Ast, f: int) -> bool:
+    if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0 or a.pd[f] != 0 or type_param_count(a, f) != 0:
+        return False
+    let lo = a.tok[f]
+    if a.toks.kind[lo] != int(Tk.KwDef) or a.pa[f] != lo + 1 or tok_is(a, a.pa[f], "main"):
+        return False
+    let p = a.child[f]
+    while p >= 0:
+        if a.tok[p] < lo:
+            return False
+        p = a.next[p]
+    return a.end[f] > lo and a.end[f] <= a.toks.count
+
+def split_entry(a: &Ast, take spans: buf<Col>, plan: &mut OwnPlan, context: &mut Txt) -> buf<Col>:
+    if len(spans) == 0:
+        return spans
+    let funcs = new_col()
+    let i = 0
+    let last = 0
+    let top = a.child[a.root]
+    while top >= 0:
+        if entry_piece(a, top) and a.tok[top] >= last:
+            let lo = a.tok[top]
+            while i < spans[0].n and spans[0].b[i + 1] <= lo:
+                i += 2
+            if i < spans[0].n and lo >= spans[0].b[i] and a.end[top] <= spans[0].b[i + 1]:
+                funcs.push(top)
+                last = a.end[top]
+        top = a.next[top]
+    if funcs.n == 0:
+        return spans
+    let n = len(spans)
+    spans = buf_resize(spans, n + funcs.n)
+    plan.pieces = new_buf(int, a.count + 1)
+    let root = new_col()
+    let j = 0
+    i = 0
+    while i < spans[0].n:
+        let start = spans[0].b[i]
+        let stop = spans[0].b[i + 1]
+        while j < funcs.n and a.tok[funcs.b[j]] < stop:
+            let f = funcs.b[j]
+            let lo = a.tok[f]
+            if start < lo:
+                root.push(start)
+                root.push(lo)
+            let u = n + j
+            plan.pieces[f] = u
+            spans[u] = new_col()
+            spans[u].push(lo)
+            spans[u].push(a.end[f])
+            start = a.end[f]
+            # Keep file names short even for very long identifiers.
+            let name = a.pa[f]
+            let h = new_hash()
+            h.add_packed(&a.bytes, a.toks.start[name], a.toks.end[name])
+            plan.paths.put_all(&txt_of("fn_"))
+            plan.paths.put_all(&h.hex())
+            plan.paths.put_byte(10)
+            j += 1
+        if start < stop:
+            root.push(start)
+            root.push(stop)
+        i += 2
+    spans[0] = root
+    # The parser appends interpolation tokens outside the function's
+    # lexical range. Include those references in the owner's closure too.
+    plan.literals = literal_index(a)
+    for k in 0..funcs.n:
+        let f = funcs.b[k]
+        for q in a.tok[f]..a.end[f]:
+            if a.toks.kind[q] == int(Tk.FStr):
+                let lit = plan.literals[literal_slot(a, &plan.literals, q)] - 1
+                if lit >= 0:
+                    spans[n + k].push(a.pa[lit])
+                    spans[n + k].push(a.pb[lit])
+    let layout = cache_digest(&plan.paths)
+    context.put_all(&layout)
+    plan.shape.add_txt(&layout)
+    return spans
+
+def placed_unit(fl: &Flat, a: &Ast, top: int, n: int, plan: &OwnPlan) -> int:
+    if top < len(plan.pieces) and plan.pieces[top] != 0:
+        return plan.pieces[top]
+    return node_unit(fl, a, top, n)
+
 # The hash of the tokens of each file, one line of 32 hex digits each.
 def unit_bodies(a: &Ast, spans: &buf<Col>) -> Txt:
     let out = Txt(b=new_buf(int, 33 * len(spans)), n=0)
@@ -360,7 +449,8 @@ def items_named(it: &Items, a: &Ast, tok: int, out: &mut buf<int>) -> int:
     return n
 
 def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
-    let literals = literal_index(a)
+    if len(plan.literals) == 0:
+        plan.literals = literal_index(a)
     let cap = 16
     let top = a.child[a.root]
     let named = 0
@@ -374,7 +464,7 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
     top = a.child[a.root]
     let cimp = new_walk()
     while top >= 0:
-        let u = node_unit(fl, a, top, n)
+        let u = placed_unit(fl, a, top, n, plan)
         plan.shape.add(u)
         plan.shape.add(a.kind[top])
         plan.shape.add(a.pd[top])
@@ -398,11 +488,11 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
             # Include unnamed statements, imported bindings and synthesized
             # declarations that have no corresponding source object.
             let w = new_walk()
-            walk_tokens(&mut w, a, a.tok[top], a.end[top], &literals)
+            walk_tokens(&mut w, a, a.tok[top], a.end[top], &plan.literals)
             plan.shape.add(w.a)
             plan.shape.add(w.b)
             if a.kind[top] == int(Nk.Import) and a.pc[top] == 1:
-                walk_tokens(&mut cimp, a, a.tok[top], a.end[top], &literals)
+                walk_tokens(&mut cimp, a, a.tok[top], a.end[top], &plan.literals)
         top = a.next[top]
     it.cimp_a = cimp.a
     it.cimp_b = cimp.b
@@ -414,15 +504,18 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
     let nm = 0
     for x in 0..it.count:
         w.reset()
-        walk_interface(&mut w, a, it.node[x], &literals, True)
+        # Split functions stay out of their callers, even below the normal
+        # inline threshold. Their header still invalidates every consumer.
+        let separate = it.unit[x] >= fl.nunit
+        walk_interface(&mut w, a, it.node[x], &plan.literals, not separate)
         it.ia[x] = w.a
         it.ib[x] = w.b
         # Inlining needs small bodies. Semantic identity only needs their
         # signatures plus the separately checked return-origin dependency.
-        if small_fn(a, it.node[x]) or a.kind[it.node[x]] == int(Nk.Class):
+        if not separate and (small_fn(a, it.node[x]) or a.kind[it.node[x]] == int(Nk.Class)):
             it.inline_node[x] = it.node[x] + 1
             sig.reset()
-            walk_interface(&mut sig, a, it.node[x], &literals, False)
+            walk_interface(&mut sig, a, it.node[x], &plan.literals, False)
             plan.shape.add(sig.a)
             plan.shape.add(sig.b)
         else:
@@ -438,7 +531,6 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
                 it.m_list[nm] = found[f]
                 nm = nm + 1
     it.m_at[it.count] = nm
-    plan.literals = literals
     return it
 
 # The keys of the files, and for each file the nodes whose small functions it gets to inline.
@@ -498,7 +590,7 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
     let n = len(spans)
     let it = build_items(fl, a, n, plan)
     let base = plan.prefix_size(bodies)
-    plan.references = reference_table(&it, a, ch, &fl.units)
+    plan.references = reference_table(&it, a, ch, &plan.paths)
     let rows = reference_rows(prev, base, &plan.references, &it, n)
     if len(rows) > 0:
         plan.references.b = buf_resize(plan.references.b, prev.n - base)
@@ -566,9 +658,9 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
         k.add(opt)
         # Walk the newline-separated paths once, in unit order.
         let end = start
-        while end < fl.units.n and fl.units.b[end] != 10:
+        while end < plan.paths.n and plan.paths.b[end] != 10:
             end += 1
-        let path = slice(&fl.units, start, end)
+        let path = slice(&plan.paths, start, end)
         start = end + 1
         k.add_txt(&path)
         names[u] = object_name(&path)
@@ -678,7 +770,7 @@ def online_cpus() -> int:
     return total
 
 # Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
-def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache, modular: bool) -> int:
+def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache, modular: bool, function_units: bool) -> int:
     if not ensure_cache_directory(dir):
         say(f"incremental: cannot create directory '{txt_str(dir)}'\n")
         return 1
@@ -708,9 +800,14 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let cfc = fl.cfc_str()
     let n = fl.nunit
     let spans = unit_spans(fl, &a0, n)
+    let plan = own_plan(&ch, &fl.units, &cfc)
+    if function_units:
+        spans = split_entry(&a0, spans, &mut plan, &mut ch)
+        n = len(spans)
+        if t_on:
+            say(f"function units: {n - fl.nunit} split from entry\n")
     let bodies = unit_bodies(&a0, &spans)
     phase("hashes")
-    let plan = own_plan(&ch, &fl.units, &cfc)
     let prev = new_txt()
     if allow_reuse:
         prev = read_record(&cache_path(dir, &txt_of("ownership"), ""))
@@ -763,7 +860,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let cost = new_buf(int, n + 1)
     let top = a0.child[a0.root]
     while top >= 0:
-        let u = node_unit(fl, &a0, top, n)
+        let u = placed_unit(fl, &a0, top, n, &plan)
         unit[top] = u
         if u < n:
             cost[u] += a0.end[top] - a0.tok[top] + 1

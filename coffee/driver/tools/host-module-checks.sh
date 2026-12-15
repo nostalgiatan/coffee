@@ -43,6 +43,40 @@ def main() -> int:
 CF
 
 flags=(-j 1 --no-cc --verify)
+# Build a separate fixture to keep the ordinary per-file cache checks.
+split_roundtrip() (
+    mkdir "$1"
+    cd "$1"
+    shift
+    cat > split.cf <<'CF'
+def base() -> int:
+    return 38
+def score() -> int:
+    return base() + 1
+def main() -> int:
+    return score() + 2
+CF
+    for value in 38 39; do
+        if [[ $value == 39 ]]; then
+            sed 's/return 38/return 39/' split.cf > changed
+            mv changed split.cf
+        fi
+        "$compiler" split.cf "${flags[@]}" "$@" --function-units --modules units --time -o direct.exe > build.log 2>&1 || { cat build.log; exit 1; }
+        grep -F 'function units: 2 split' build.log
+    done
+    grep -F '1 compiled, 2 reused' build.log
+    mkdir dist
+    cp units/{*.cflib,modules.manifest} dist/
+    mv split.cf units/
+    "$compiler" --link-modules dist "${flags[@]}" "$@" -o relinked.exe
+    cmp direct.exe relinked.exe
+    if [[ $# == 0 ]]; then
+        check_image relinked.exe
+        rc=0
+        ./relinked.exe || rc=$?
+        test "$rc" = 42
+    fi
+)
 if [[ ${3:-} == --native ]]; then
     check_image() {
         if [[ $(uname -s) == Darwin ]]; then
@@ -58,6 +92,7 @@ if [[ ${3:-} == --native ]]; then
             test "${machine// /}" = "${PE_MACHINE:?set the expected PE machine}"
         fi
     }
+    split_roundtrip native-split
     mkdir dist
     for run in 1 2; do
         "$compiler" src/entry.cf "${flags[@]}" --modules "unit cache" --time -o direct.exe > build.log 2>&1 || { cat build.log; exit 1; }
@@ -104,6 +139,7 @@ reject() {
 }
 
 for target in {x86_64,aarch64}-{windows,macos}; do
+    split_roundtrip "$target-split" --target="$target"
     mkdir -p "$target/dist"
     cp -R src "$target/producer"
     (

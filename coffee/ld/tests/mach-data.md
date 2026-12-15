@@ -31,13 +31,13 @@ entry in `__text` comes from a negative test with a data symbol named
   The x86-64 object carries inline float constants in its text section.
 - In-memory fixtures cover function addresses, an interior pointer 4104
   bytes into a global, and rejection of invalid section records, duplicate
-  offsets, cross-symbol addends, mismatched ARM64 pairs, imported addresses
+  offsets, cross-symbol addends, mismatched ARM64 pairs, unresolved addresses in strict object reads
   and branches into data.
 
 The input contract is the Coffee object writer's section order and symbol
-layout. Address loads refer to a definition in the same input or its
+layout. Address loads can refer to local or sibling definitions or the
 literal pool. Direct calls may resolve across inputs. The final link needs
-a text entry. Remaining calls may target [supported libSystem functions](mach-imports.md).
+a text entry. Remaining calls and closed-unit function addresses may target [supported libSystem functions](mach-imports.md).
 The data payload contains file bytes and has no pointer fixups. The test
 checks file structure on the build host. Startup through dyld and system
 signature verification require a separate macOS run.

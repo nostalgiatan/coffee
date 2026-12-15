@@ -245,13 +245,16 @@ def bad_imports(obj: &mut Txt, arm: bool) -> bool:
     if link_mach_executable(obj, arm).n != 0:
         return False
     obj.b[op] = original
-    # Redirect a genuine LEA or ADRP/ADD of the global to an import.
+    # Redirect a global address to an import with an illegal inline offset.
     let last = rel + 8 * (rd32(obj, 164) - 1)
+    let field = rd32(obj, 152) + rd32(obj, last)
     if arm:
         wr32(obj, last - 4, 0x4c000000 + first)
         wr32(obj, last + 4, 0x3d000000 + first)
+        wr32(obj, field + 4, rd32(obj, field + 4) | 0x400)
     else:
         wr32(obj, last + 4, 0x1d000000 + first)
+        obj.b[field] = 1
     return link_mach_executable(obj, arm).n == 0
 
 # A tail call must preserve the caller's link register.

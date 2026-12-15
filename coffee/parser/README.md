@@ -16,7 +16,52 @@ See [node capacity](NODE_CAPACITY.md) for allocation costs and limits.
 skips completed branches and re-enters loops at the suspended statement.
 A suspending `match` records its chosen arm. Re-entry skips evaluation of
 the subject and guards. Pattern bindings are rejected in that match.
-See [supported control flow and frame types](../../docs/reference/async.md).
+See the [async reference](../../docs/reference/async.md) for frame types and scheduling.
+
+### Suspending inside a `try` block
+
+An async function can wait in the protected body of a `try`. Keep the
+`except` handler synchronous. To wait after handling an error, save the
+needed data in an outer local and put the wait after the handler.
+
+```coffee
+from std.tasks import Task, yield_now
+
+async def read_code(mut task: Task) -> int:
+    let code = 0
+    try:
+        await yield_now()
+        if task.value < 0:
+            raise Error(7, "negative input")
+        code = task.value
+    except Error as err:
+        code = err.code
+    await yield_now()
+    return code
+```
+
+The parser keeps the original `try` and lowers its body in place. Each
+resume reinstalls the handler and skips work that already ran. A call
+that throws while constructing a wait reaches the handler before any
+suspension. An error raised after resumption also reaches that handler.
+Both paths unwind the protected scope before the handler starts. An
+enclosing `with` owner stays live. Nested handlers can rethrow.
+
+Cancellation releases saved owners without entering a handler. Wait
+registration and `task.fail` are processed by the scheduler after the
+step returns, so their errors reach `tick` or `run`. A handler cannot
+suspend, even inside another block. The parser reports the first such
+`await` because the frame does not store a caught exception.
+
+See the [parser checks](tests/test_async_try.cf) and the
+[task group test](../../library/std/tests/test_async_group_resources.cf).
+The latter checks child cleanup before parent cleanup, nested rethrow,
+and reuse of a released frame slot by a different owner type.
+
+```bash
+work/coffee2 library/std/tests/test_async_group_resources.cf -I library -j 1 --verify -o work/test_async_group_resources
+work/test_async_group_resources
+```
 
 ### Owned classes across `await`
 

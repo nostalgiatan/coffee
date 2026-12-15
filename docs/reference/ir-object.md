@@ -39,9 +39,11 @@ A nonzero count introduces an [index](../../coffee/ir/src/cflib_index.cf)
 at byte 12. If bit 31 is set, read a class count (u8, 1–254) first. Each
 class has a name, a count byte and ordered fields. Bits 0–5 give the field
 count (1–32). Bits 7 and 6 select a `bool` bitmap and a `u8` bitmap,
-respectively. A zero byte before the count selects an additional required
-[`i32` bitmap](../../coffee/ir/tests/portable-record-i32.md). Store the
-selected maps after the count in `bool`, `u8`, `i32` order. Each occupies `ceil(count / 8)` little-endian bytes. Bit `j`
+respectively. An escape before the count selects required 32-bit maps.
+In hex, `00` selects [i32](../../coffee/ir/tests/portable-record-i32.md),
+`00 00` selects [u32](../../coffee/ir/tests/portable-record-u32.md)
+and `00 40` selects both. Neither 00 nor 40 is a legal count byte.
+Store the selected maps after the count in `bool`, `u8`, `i32`, `u32` order. Each occupies `ceil(count / 8)` little-endian bytes. Bit `j`
 refines field `j` of wire kind 0. Reject empty, overlapping or out-of-range
 masks and bits set on other kinds. [Verifier cases](../../coffee/ir/tests/portable-record-bytes.md)
 cover byte loads, branch conditions and block arguments.
@@ -92,18 +94,18 @@ portable body cannot request arbitrary frees or forward the owner.
 A [class parameter](../../coffee/ir/tests/test_portable_records.cf) has
 `ty = -3 - (mode | (id << 2) | (layout << 10))`.
 Flat records of integers and strings use `layout = fieldCount | (stringBits << 6)`.
-Records with `bool`, `u8`, `i32` or nested classes
+Records with `bool`, `u8`, `i32`, `u32` or nested classes
 set bit 51 and store a 51-bit fingerprint. Starting with the field count,
-fold each kind in order (use 256 for `bool`, 257 for `u8` and 258 for `i32`), then the child's layout for a class field.
+fold each kind in order (use 256 for `bool`, 257 for `u8`, 258 for `i32` and 259 for `u32`), then the child's layout for a class field.
 Each fold computes `((stamp ^ value) * 1099511628211) & ((1 << 51) - 1)`.
 This compact check can collide. The reader also validates field paths and
 permissions against the directory.
 Modes 0, 1 and 2 mean read, write and take. The index reader computes offsets in
 declaration order. Booleans and unsigned bytes use one byte with alignment one.
-Signed `i32` fields use four bytes with alignment four. `int` and
+Both `i32` and `u32` fields use four bytes with alignment four. `int` and
 pointers use eight bytes with alignment eight. Padding and partial field
 accesses are invalid. The selected body must match its
-directory even when it never accesses a field. Only `int`, `bool`, `u8` and `i32` fields are
+directory even when it never accesses a field. Only `int`, `bool`, `u8`, `i32` and `u32` fields are
 writable through an exclusive or transferred root. A pointer load may
 traverse a child or read a string length. No interior pointer may escape. A returned
 class must be a consumed entry parameter of that class. At every return

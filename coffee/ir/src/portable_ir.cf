@@ -245,9 +245,9 @@ def portable_addresses(f: &Fun, refs: int, layouts: &buf<CflRecord>, kinds: &mut
     return True
 
 # Negative field kinds are fixed types. Zero is an invalid definition,
-# -1 is unconstrained (e.g. an interned 0/1 literal), -2 requires unsigned
-# 32-bit semantics. Positive links are one-based SSA rows. Unify operands
-# and block arguments even across backedges and out-of-order definitions.
+# -1 is unconstrained (e.g. an interned literal). Positive links are
+# one-based SSA rows. Unify operands and block arguments even across
+# backedges and out-of-order definitions.
 def portable_kind_root(kinds: &mut buf<int>, key: int) -> int:
     let root = key
     while root > 0 and kinds[root - 1] != root:
@@ -276,9 +276,11 @@ def portable_kind_match(kinds: &mut buf<int>, left: int, right: int) -> bool:
 def portable_field_values(f: &Fun, kinds: &mut buf<int>) -> bool:
     let flag = 0 - cfl_bool_kind()
     let octet = 0 - cfl_u8_kind()
+    let signed32 = 0 - cfl_i32_kind()
+    let unsigned32 = 0 - cfl_u32_kind()
     let check32 = False
     for i in 0..f.ni:
-        if kinds[i] == 0 - cfl_i32_kind():
+        if kinds[i] == signed32 or kinds[i] == unsigned32:
             check32 = True
         if f.op[i] == int(Op.Const) and f.rep[i] == int(Rp.I8):
             if f.aux[i] == 0 or f.aux[i] == 1:
@@ -312,8 +314,10 @@ def portable_field_values(f: &Fun, kinds: &mut buf<int>) -> bool:
                     kinds[i] = octet
             elif check32 and f.rep[i] == int(Rp.I32):
                 if op == int(Op.UDiv) or op == int(Op.URem) or op == int(Op.LShr) or op == int(Op.UMulHi):
-                    kinds[i] = -2
-                elif (op >= int(Op.Add) and op <= int(Op.Not)) or op == int(Op.SMulHi) or op == int(Op.Trunc) or op == int(Op.SExt) or op == int(Op.ZExt):
+                    kinds[i] = unsigned32
+                elif op == int(Op.SDiv) or op == int(Op.SRem) or op == int(Op.AShr) or op == int(Op.SMulHi):
+                    kinds[i] = signed32
+                elif (op >= int(Op.Add) and op <= int(Op.Not)) or op == int(Op.Trunc) or op == int(Op.SExt) or op == int(Op.ZExt):
                     kinds[i] = i + 1
             i = f.nx[i]
     for b in 0..f.nb:
@@ -323,15 +327,27 @@ def portable_field_values(f: &Fun, kinds: &mut buf<int>) -> bool:
             for k in 0..f.nval(i):
                 let v = f.follow(f.val_at(i, k))
                 if check32 and f.rep[v] == int(Rp.I32):
-                    # Rp.I32 is signless. A field-connected value must
-                    # widen with SExt, even after arithmetic or a join.
+                    # Rp.I32 is signless. Constrain every use, including
+                    # both sides of equality and values reaching a join.
                     let need = -1
                     if op == int(Op.Store):
                         need = kinds[i]
                     elif (op >= int(Op.Add) and op <= int(Op.Not)) or op == int(Op.SMulHi) or op == int(Op.UMulHi):
                         need = i + 1
-                    elif op == int(Op.ZExt) or (op == int(Op.Cmp) and (f.aux[i] < int(Pr.Eq) or f.aux[i] > int(Pr.SGe))):
-                        need = -2
+                    elif op == int(Op.ZExt):
+                        need = unsigned32
+                    elif op == int(Op.SExt):
+                        need = signed32
+                    elif op == int(Op.Cmp):
+                        let pred = f.aux[i]
+                        if pred < int(Pr.Eq) or pred > int(Pr.UGe):
+                            return False
+                        if pred == int(Pr.Eq) or pred == int(Pr.Ne):
+                            need = f.follow(f.a[i]) + 1
+                        elif pred <= int(Pr.SGe):
+                            need = signed32
+                        else:
+                            need = unsigned32
                     if not portable_kind_match(kinds, v + 1, need):
                         return False
                     continue

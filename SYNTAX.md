@@ -810,6 +810,7 @@ async def later(mut task: Task) -> int:
 A top-level `async def` takes one mutable task and returns an integer.
 Write `await` as a statement. It can appear in nested conditionals,
 `while` loops, integer ranges and `match` arms whose patterns bind no names.
+A `try` body may suspend and resume under the same handler. An `except` handler must finish without suspending.
 Register the function with `Scheduler.spawn`. A direct call executes one
 segment. The task frame can save initialized `int`, `bool` and owned `str`
 locals. A class with `__drop__` on itself, a nested field or a typed

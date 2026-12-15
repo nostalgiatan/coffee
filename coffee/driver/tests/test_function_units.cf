@@ -1,0 +1,66 @@
+# A body edit must not be hidden by either cache. Keep the same source
+# path, command line, function lengths and output across transitions.
+from cstr import *
+from files import *
+from flat import *
+from libc import chdir, getpid, mkdir, system of c
+
+def check_build(flags: str, message: &str, expected: int) -> bool:
+    let rc = system(f"coffee2 app.cf --static -j 2 --verify --time --function-units {flags} -o app >output 2>&1")
+    let log = read_file(&txt_of("output"))
+    if find_in(&log, 0, log.n, message) < 0:
+        say(txt_str(&log))
+        return False
+    if expected < 0:
+        return rc == 256
+    return rc == 0 and system("./app") == expected * 256
+
+def exercise(flags: str) -> bool:
+    let tail = "\ndef side() -> int:\n    return answer() + 3\ndef main() -> int:\n    return side() + answer()\n"
+    let head = "def answer() -> int:\n    return "
+    write_file(&txt_of("app.cf"), &txt_of(&(head + "7" + tail)))
+    if not check_build(flags, "function units: 2 split", 17):
+        return False
+    if not check_build(flags, "manifest hit", 17):
+        return False
+    if flags == "--modules units":
+        if system("set -- units/fn_*.cflib && test $# = 2 && printf 'bad' > \"$1\"") != 0:
+            return False
+        if not check_build(flags, "1 compiled, 2 reused", 17) or not check_build(flags, "manifest hit", 17):
+            return False
+    write_file(&txt_of("app.cf"), &txt_of(&(head + "9" + tail)))
+    if not check_build(flags, "1 compiled, 2 reused", 21):
+        return False
+    write_file(&txt_of("app.cf"), &txt_of(&(head + "missing" + tail)))
+    if not check_build(flags, "app.cf:2: scope error", -1):
+        return False
+    write_file(&txt_of("app.cf"), &txt_of(&("def answer(x: int) -> int:\n    return x" + tail)))
+    if not check_build(flags, "type finding", -1):
+        return False
+    write_file(&txt_of("app.cf"), &txt_of(&(head + "7" + tail)))
+    if not check_build(flags, "1 compiled, 2 reused", 17):
+        return False
+    # Removing both definitions must replace the unit list on disk.
+    write_file(&txt_of("app.cf"), &txt_of("def main() -> int:\n    return 42\n"))
+    return check_build(flags, "function units: 0 split", 42)
+
+def main() -> int:
+    let dir = f"function-units-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    if not exercise("--incremental cache") or not exercise("--modules units"):
+        return 2
+    if system("coffee2 --link-modules units -o linked") != 0 or system("./linked") != 42 * 256:
+        return 3
+    if system("coffee2 app.cf --function-units >output 2>&1") != 512 or system("coffee2 app.cf --function-units --incremental cache -g >output 2>&1") != 512:
+        return 4
+    # The only reference to digit is inside a formatted string. A change
+    # to this imported inline body must refresh its split caller.
+    write_file(&txt_of("app.cf"), &txt_of("from calc import digit\ndef label() -> str:\n    return f\"{digit()}\"\ndef main() -> int:\n    let s = label()\n    return int(s[0])\n"))
+    write_file(&txt_of("calc.cf"), &txt_of("def digit() -> int: return 4\n"))
+    if not check_build("--modules text", "function units: 1 split", 52):
+        return 5
+    write_file(&txt_of("calc.cf"), &txt_of("def digit() -> int: return 8\n"))
+    if not check_build("--modules text", "compiled,", 56):
+        return 6
+    return 0

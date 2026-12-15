@@ -21,6 +21,7 @@ on the stack. The built-in Mach-O linker resolves `open`, `close`, `read`,
 `write`, `unlink` and `getattrlist` directly from libSystem.
 [`std.fs.create_dir(&path)`](create-dir.md) creates a single directory on Linux, Windows, macOS and FreeBSD. The parent must exist. It returns `True` only for a newly created directory.
 [`std.fs.remove_dir(&path)`](create-dir.md) removes one empty directory on the same platforms. It never walks the directory tree.
+[`std.fs.rename_path(&source, &destination)`](rename-path.md) renames a file or directory and can replace an existing file.
 
 [`std.fs.remove_file(&path)`](remove-file.md) removes one file and returns
 a boolean on Linux, Windows, macOS and FreeBSD. It never walks directories.

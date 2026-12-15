@@ -1,0 +1,48 @@
+# Each owner reads its buffer during cleanup, after the last mutable borrow.
+let trace = 0
+
+class Ticket:
+    data: buf<i32>
+
+    def __drop__(self):
+        trace = trace * 10 + int(self.data[0]) + 3
+
+def advance(slot: &mut i32, delta: i32):
+    *slot = *slot + delta
+
+def visit(total: &mut i32, count: int, stop: int, seed: int) -> int:
+    let outer = Ticket(data=new_buf(i32, 1))
+    outer.data[0] = i32(6)
+    for i in 0..count:
+        let item = Ticket(data=new_buf(i32, 1))
+        item.data[0] = i32(seed + i)
+        advance(&mut item.data[0], i32(i))
+        let x = item.data[0]
+        *total = *total * i32(3) + x
+        if x < i32(0):
+            continue
+        if i == stop:
+            # Snapshot before the current item and outer ticket are dropped.
+            return trace
+    return trace
+
+def check(count: int, stop: int, snapshot: int, final_trace: int, score: int) -> bool:
+    trace = 0
+    let total = i32(1)
+    let seen = visit(&mut total, count, stop, 4294967294)
+    return seen == snapshot and trace == final_trace and int(total) == score
+
+def main() -> int:
+    # Narrowing and the borrowed add yield -2, 0, 2, 4.
+    # Their cleanup digits are 1, 3, 5, 7. The outer ticket appends 9.
+    if not check(0, 0, 0, 9, 1):
+        return 1
+    if not check(1, 0, 1, 19, 1):
+        return 2
+    if not check(4, 1, 1, 139, 3):
+        return 3
+    if not check(4, 2, 13, 1359, 11):
+        return 4
+    if not check(4, 0, 1357, 13579, 37):
+        return 5
+    return 0

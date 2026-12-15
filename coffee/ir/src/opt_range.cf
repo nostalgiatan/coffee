@@ -15,6 +15,7 @@ class RgCtx:
     lhs: buf<int>
     rhs: buf<int>
     need: buf<int>
+    fact: buf<int>
     rl: int
     rh: int
 
@@ -86,49 +87,53 @@ def rg_global(c: &mut RgCtx, f: &Fun, v: int) -> void:
 # block that dominates it.
 def rg_at(c: &mut RgCtx, f: &Fun, dom: &DomInfo, v0: int, b: int) -> void:
     let v = f.follow(v0)
-    rg_global(c, f, v)
-    let lo = c.rl
-    let hi = c.rh
-    if f.is_const(v) or f.rep[v] != int(Rp.I64):
+    if f.rep[v] != int(Rp.I64):
+        rg_global(c, f, v)
         return
-    let x = b
+    if f.op[v] == int(Op.Const):
+        let k = rg_clamp(f.cval(v))
+        c.rl = k
+        c.rh = k
+        return
+    let lo = c.lo[v]
+    let hi = c.hi[v]
+    let x = c.fact[b]
     while x >= 0:
         let fc = c.fcmp[x]
-        if fc >= 0:
-            let a = c.lhs[x]
-            let bb = c.rhs[x]
-            if (a == v or bb == v) and a != bb:
-                let pr = f.aux[fc]
-                if c.fpol[x] == 0:
-                    pr = rg_negate(pr)
-                let other = bb
-                if bb == v:
-                    other = a
-                    pr = rg_mirror(pr)
-                if pr >= 0:
-                    rg_global(c, f, other)
-                    let ol = c.rl
-                    let oh = c.rh
-                    if pr == int(Pr.SLt) and oh < rg_inf:
+        let a = c.lhs[x]
+        let bb = c.rhs[x]
+        if (a == v or bb == v) and a != bb:
+            let pr = f.aux[fc]
+            if c.fpol[x] == 0:
+                pr = rg_negate(pr)
+            let other = bb
+            if bb == v:
+                other = a
+                pr = rg_mirror(pr)
+            if pr >= 0:
+                rg_global(c, f, other)
+                let ol = c.rl
+                let oh = c.rh
+                if pr == int(Pr.SLt) and oh < rg_inf:
+                    hi = rg_min(hi, oh - 1)
+                elif pr == int(Pr.SLe) and oh < rg_inf:
+                    hi = rg_min(hi, oh)
+                elif pr == int(Pr.SGt) and ol > 0 - rg_inf:
+                    lo = rg_max(lo, ol + 1)
+                elif pr == int(Pr.SGe) and ol > 0 - rg_inf:
+                    lo = rg_max(lo, ol)
+                elif pr == int(Pr.Eq):
+                    lo = rg_max(lo, ol)
+                    hi = rg_min(hi, oh)
+                elif (pr == int(Pr.ULt) or pr == int(Pr.ULe)) and ol >= 0 and oh < rg_inf:
+                    lo = rg_max(lo, 0)
+                    if pr == int(Pr.ULt):
                         hi = rg_min(hi, oh - 1)
-                    elif pr == int(Pr.SLe) and oh < rg_inf:
+                    else:
                         hi = rg_min(hi, oh)
-                    elif pr == int(Pr.SGt) and ol > 0 - rg_inf:
-                        lo = rg_max(lo, ol + 1)
-                    elif pr == int(Pr.SGe) and ol > 0 - rg_inf:
-                        lo = rg_max(lo, ol)
-                    elif pr == int(Pr.Eq):
-                        lo = rg_max(lo, ol)
-                        hi = rg_min(hi, oh)
-                    elif (pr == int(Pr.ULt) or pr == int(Pr.ULe)) and ol >= 0 and oh < rg_inf:
-                        lo = rg_max(lo, 0)
-                        if pr == int(Pr.ULt):
-                            hi = rg_min(hi, oh - 1)
-                        else:
-                            hi = rg_min(hi, oh)
-        if x == 0 or dom.idom[x] == x or dom.idom[x] < 0:
+        if x == 0:
             break
-        x = dom.idom[x]
+        x = c.fact[dom.idom[x]]
     c.rl = lo
     c.rh = hi
 
@@ -334,7 +339,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
         return False
     # a check against a length that is not a constant can only be settled by a loop condition against the
     # same value
-    let upper: buf<int> = new_buf(int, f.ni + 1)
+    let upper: buf<int> = new_buf(int, rg_max(f.ni, f.nb) + 1)
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
@@ -361,6 +366,10 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     for b in 0..nb:
         inh[b] = -1
         sedge[b] = -1
+    # Reuse upper for RPO ranks. A strict dominator must precede its
+    # descendant, so forward edges need no ancestor walk.
+    for r in 0..dom.np:
+        upper[dom.rpo[r]] = r
     for e in 0..f.ne:
         let from = f.efrom[e]
         let to = f.eto[e]
@@ -371,7 +380,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             # outside decides what holds in the target and the blocks it dominates (a value does not change)
             let y = from
             let inside = False
-            while not inside:
+            while not inside and upper[y] >= upper[to]:
                 if y == to:
                     inside = True
                 elif y == 0 or dom.idom[y] == y or dom.idom[y] < 0:
@@ -399,7 +408,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                         fpol[b] = 0
     # Reuse the incoming-edge scratch space. Forwarding links stay fixed
     # throughout range analysis, so all rounds can share the resolved pair.
-    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), rl=0, rh=0)
+    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), fact=upper, rl=0, rh=0)
     for v in 0..f.ni:
         c.lo[v] = rg_inf
         c.hi[v] = 0 - rg_inf
@@ -425,6 +434,17 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             if f.op[cm] == int(Op.Cmp) and f.aux[cm] == int(Pr.ULt) and not f.is_const(cm):
                 c.need[f.follow(f.a[cm])] = 1
                 c.need[f.follow(f.b[cm])] = 1
+    # Now reuse the ranks for the nearest comparison on each reachable
+    # idom path (including the block itself). Only cache locations, since
+    # the operand ranges can still change in every round.
+    for r in 0..dom.np:
+        let b = dom.rpo[r]
+        if c.fcmp[b] >= 0:
+            c.fact[b] = b
+        elif b == 0:
+            c.fact[b] = -1
+        else:
+            c.fact[b] = c.fact[dom.idom[b]]
     let grew = True
     while grew:
         grew = False
@@ -494,14 +514,14 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                     let ll = c.rl
                     let ok = xl >= 0 and xl <= xh and xh < ll
                     # or the loop condition `x < len` on the way in, with x not negative
-                    let y = b
-                    while not ok and y >= 0:
+                    let y = c.fact[b]
+                    while xl >= 0 and not ok and y >= 0:
                         let fc = c.fcmp[y]
-                        if fc >= 0 and c.fpol[y] == 1 and f.aux[fc] == int(Pr.SLt) and c.lhs[y] == x and c.rhs[y] == lv and xl >= 0:
+                        if c.fpol[y] == 1 and f.aux[fc] == int(Pr.SLt) and c.lhs[y] == x and c.rhs[y] == lv:
                             ok = True
-                        if y == 0 or dom.idom[y] == y or dom.idom[y] < 0:
+                        if y == 0:
                             break
-                        y = dom.idom[y]
+                        y = c.fact[dom.idom[y]]
                     if ok:
                         let kc = f.cint(int(Rp.I8), 1)
                         f.uses[cm] = f.uses[cm] - 1

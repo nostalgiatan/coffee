@@ -74,62 +74,58 @@ def last_clones(f: &mut Fun) -> buf<int>:
             i = f.nx[i]
     return releases
 
-# An allocation used only by a matching free needs no storage.
+# Valid SSA puts the definition before its use in the same block. Walk
+# releases once instead of searching the suffix of every allocation.
 def own_opt(f: &mut Fun) -> bool:
     let changed = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
             let nxt = f.nx[i]
-            let o = f.op[i]
-            if o == int(Op.Alloc) and f.uses[i] == 1:
-                let j = nxt
-                while j >= 0 and not (f.op[j] == int(Op.Free) and f.follow(f.a[j]) == i):
-                    j = f.nx[j]
-                if j >= 0:
-                    if nxt == j:
-                        nxt = f.nx[j]
-                    delete_inst(f, j)
+            if f.op[i] == int(Op.Free):
+                let x = f.follow(f.a[i])
+                if f.op[x] == int(Op.Alloc) and f.blk[x] == b and f.uses[x] == 1:
                     delete_inst(f, i)
+                    delete_inst(f, x)
                     changed = True
             i = nxt
     return changed
 
-# An `alloc` that is freed in its own block and used only by loads and stores through it (and
-# field and index addresses of it) in between does not outlive the block: it becomes a `slot`
-# and the `free` goes. A pointer that is passed, stored, returned or used elsewhere keeps it on the heap.
+# own_opt may have removed the last pair. Avoid all scratch buffers
+# unless there is still a same-block release of a small allocation.
 def stack_alloc(f: &mut Fun) -> bool:
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == int(Op.Free):
+                let x = f.follow(f.a[i])
+                if f.op[x] == int(Op.Alloc) and f.blk[x] == b and f.ty[x] > 0 and f.ty[x] <= 4096:
+                    return promote_local_pairs(f)
+            i = f.nx[i]
+    return False
+
+# Record the first release while numbering the block. A second release
+# fails the ordinary use check below. f.blk already records membership.
+def promote_local_pairs(f: &mut Fun) -> bool:
     let ipos: buf<int> = new_buf(int, f.ni + 1)
     let free_of: buf<int> = new_buf(int, f.ni + 1)
     let base: buf<int> = new_buf(int, f.ni + 1)
     let bad: buf<int> = new_buf(int, f.ni + 1)
-    let blk_of: buf<int> = new_buf(int, f.ni + 1)
-    let any = False
     for i in 0..f.ni:
         free_of[i] = -1
         base[i] = -1
     for b in 0..f.nb:
         let i = f.bfirst[b]
-        let n = 0
+        let n = 1
         while i >= 0:
             ipos[i] = n
-            blk_of[i] = b
-            n = n + 1
+            n += 1
+            if f.op[i] == int(Op.Free):
+                let x = f.follow(f.a[i])
+                if f.op[x] == int(Op.Alloc) and f.blk[x] == b and ipos[x] > 0 and free_of[x] < 0 and f.ty[x] > 0 and f.ty[x] <= 4096:
+                    free_of[x] = i
+                    base[x] = x
             i = f.nx[i]
-    for b in 0..f.nb:
-        let i = f.bfirst[b]
-        while i >= 0:
-            if f.op[i] == int(Op.Alloc) and f.fwd[i] < 0 and f.ty[i] > 0 and f.ty[i] <= 4096:
-                let j = f.nx[i]
-                while j >= 0 and not (f.op[j] == int(Op.Free) and f.follow(f.a[j]) == i):
-                    j = f.nx[j]
-                if j >= 0:
-                    free_of[i] = j
-                    base[i] = i
-                    any = True
-            i = f.nx[i]
-    if not any:
-        return False
     # addresses derived from a candidate
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -149,7 +145,7 @@ def stack_alloc(f: &mut Fun) -> bool:
                         let c = base[x]
                         if c >= 0:
                             let ok = False
-                            if blk_of[i] == blk_of[c] and ipos[i] > ipos[c] and ipos[i] <= ipos[free_of[c]] and q == 0:
+                            if f.blk[i] == f.blk[c] and ipos[i] > ipos[c] and ipos[i] <= ipos[free_of[c]] and q == 0:
                                 if o == int(Op.Load) or o == int(Op.Store) or o == int(Op.Field) or o == int(Op.Index):
                                     ok = True
                                 if o == int(Op.Free) and i == free_of[c] and x == c:

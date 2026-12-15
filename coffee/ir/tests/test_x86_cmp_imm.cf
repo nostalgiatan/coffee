@@ -1,4 +1,27 @@
 from gen import *
+# Literal instruction bytes in display order, independent of assembler helpers.
+def narrow_case(r: int, reg: int, k: int, code: int) -> int:
+    let f = new_fun("narrow", int(Rp.I8))
+    f.set_block(f.new_block())
+    let x = f.param(0, r, -1)
+    let y = f.cint(r, k)
+    let i = f.cmp(int(Pr.Eq), x, y)
+    let g = new_gen()
+    g.home[x] = reg
+    g.home[y] = -1
+    g_cmp_flags(&mut g, &f, i)
+    let want = new_asm()
+    let shift = 40
+    while (code >> shift) == 0:
+        shift -= 8
+    while shift >= 0:
+        want.byte(code >> shift)
+        shift -= 8
+    if g.err != 0 or not g.a.c.same(&want.c):
+        say(f"bad narrow compare r={r} reg={reg} k={k}\n")
+        return 1
+    return 0
+
 
 # Match the emitted flags producer independently of register allocation.
 def cmp_case(r: int, pred: int, k: int, signed: bool, imm: int, short_imm: bool) -> int:
@@ -8,6 +31,8 @@ def cmp_case(r: int, pred: int, k: int, signed: bool, imm: int, short_imm: bool)
     let y = f.cint(r, k)
     let i = f.cmp(pred, x, y)
     let g = new_gen()
+    # Keep the original extension checks for sandboxed byte and word compares.
+    g.a.acc.sbx = r != int(Rp.I32)
     g.home[x] = 10
     g.home[y] = -1
     g_cmp_flags(&mut g, &f, i)
@@ -54,4 +79,15 @@ def main() -> int:
     m += cmp_case(c, int(Pr.UGt), 4294967167, False, -129, False)
     m += cmp_case(c, int(Pr.Eq), 127, False, 127, True)
     m += cmp_case(c, int(Pr.Ne), 128, False, 128, False)
+    m += narrow_case(a, 3, 0, 0x84db)
+    m += narrow_case(a, 6, 0, 0x4084f6)
+    m += narrow_case(a, 7, -1, 0x4080ffff)
+    m += narrow_case(a, 10, 128, 0x4180fa80)
+    m += narrow_case(a, 12, 0, 0x4584e4)
+    m += narrow_case(b, 10, 0, 0x664585d2)
+    m += narrow_case(b, 10, 65408, 0x664183fa80)
+    m += narrow_case(b, 10, -129, 0x664181fa7fff)
+    m += narrow_case(b, 3, 127, 0x6683fb7f)
+    m += narrow_case(b, 3, 128, 0x6681fb8000)
+    m += narrow_case(b, 3, -32768, 0x6681fb0080)
     return m

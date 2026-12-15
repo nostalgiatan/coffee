@@ -161,17 +161,19 @@ Both sides must use the same Coffee allocator and layout.
 
 The [binary directory](../reference/ir-object.md#portable-directory) carries
 up to 254 named classes with 1–32 ordered fields each. Fields may be
-`int`, `bool`, `u8`, `i32`, `str` or another owned class.
-[Signed fields](../../coffee/ir/tests/portable-record-i32.md) occupy four bytes
-at four-byte boundaries. The verifier tracks signed loads across arithmetic
-and block arguments, including at loop joins. Forward references are allowed.
+`int`, `bool`, `u8`, `i32`, `u32`, `str` or another owned class.
+[Signed](../../coffee/ir/tests/portable-record-i32.md) and
+[unsigned](../../coffee/ir/tests/portable-record-u32.md) 32-bit fields occupy
+four bytes at four-byte boundaries. The verifier tracks signedness across
+arithmetic and block arguments, including at loop joins. It checks extension,
+comparison, division and shifts before selecting native instructions. Forward references are allowed.
 [Boolean fields](../../coffee/driver/tests/portable/switches.cf) and [unsigned bytes](../../coffee/driver/tests/portable/octets.cf) have distinct types and one-byte alignment. Use `u8(n)` to narrow and `int(v.code)` to widen a byte. Scalar signatures still use `int` or `bool`.
 The reader computes aligned offsets once and reuses them for field access
 and recursive cleanup. Padding is inaccessible.
 Every root must expand to at most 512 fields, counting repeated children.
 Cycles are rejected before code generation. A
 read-only parameter may use `T` or `&T`. Use `mut p: T` or `p: &mut T` to
-update integers (including `i32`), booleans or bytes and `take p: T` to transfer ownership. The portable body
+update integers (including `i32` and `u32`), booleans or bytes and `take p: T` to transfer ownership. The portable body
 can read string lengths. In [the parcel library](../../coffee/driver/tests/portable/parcels.cf),
 `raise_cost` writes `p.item.cost` through the exclusive root. `select_parcel`
 returns one whole owner and destroys the other from the inside out. The
@@ -216,6 +218,18 @@ The Linux [managed owner](../../coffee/jit/README.md) also offers
 transitive imports until return, even through repeated replacements.
 Surviving import slots then switch to the latest published providers
 before retired images are unmapped. Raw addresses have no such guarantee.
+
+A [managed checked call](../../coffee/jit/tests/leases/host.cf) can also
+overlap other readers when every imported module function is a pure integer
+leaf and all host callbacks allow concurrent access. The importer and each
+distinct provider stay pinned. Publication can advance the logical binding
+while existing readers use the old slots. A call that needs stale slots
+returns `-6` until the last such reader installs the newest addresses.
+A stateful provider requires exclusive execution.
+
+Portable user-defined destructors are still outside the checked ABI.
+[The design note](../../coffee/ir/tests/portable-drop-plan.md) tracks hook
+identity, declaration order, cleanup roots and pending owners at suspension.
 
 ### Designing an external provider
 

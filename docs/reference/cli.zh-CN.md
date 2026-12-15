@@ -37,6 +37,7 @@ coffee2 -c header.h [-o output.cfc]
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
+| `--function-units` | 将入口文件中的普通顶层函数拆成[独立编译单元](../architecture/modular-bootstrap.md#function-units)。与 `--incremental` 或 `--modules` 一同用于源码构建，不支持 `-g`。拆出的函数不会内联到调用方。 |
 | `--modules dir` | 构建自包含的 Linux 静态、Windows PE 或 macOS Mach-O 程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。Windows 和 macOS 宿主使用 `-j 1`。 |
 | `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或在 Linux ELF 回放布局兼容的代码和等长活跃字面量修改。Windows PE 与 macOS Mach-O 在库变化后重新布局。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |

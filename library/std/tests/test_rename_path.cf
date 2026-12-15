@@ -1,0 +1,47 @@
+from std.fs import rename_path, create_dir, remove_dir, is_dir, is_file, write_file, read_file, remove_file
+
+def rename_error(err: Error) -> int:
+    return 30 + err.code
+
+@catch(rename_error)
+def main() -> int:
+    let root = "rename path-咖啡"
+    if not create_dir(&root):
+        return 1
+    let src = root + "/原"
+    let dst = root + "/新"
+    let bad_src = src + "\0ignored"
+    let bad_dst = dst + "\0ignored"
+    write_file(&src, "new")
+    write_file(&dst, "old")
+    if rename_path("", &dst) or rename_path(&src, ""):
+        return 2
+    if rename_path(&bad_src, &dst) or rename_path(&src, &bad_dst):
+        return 3
+    if read_file(&src) != "new" or read_file(&dst) != "old":
+        return 4
+    if not rename_path(&src, &dst) or is_file(&src) or read_file(&dst) != "new":
+        return 5
+    if rename_path(&src, &dst) or read_file(&dst) != "new":
+        return 6
+    if not create_dir(&src) or rename_path(&dst, &src) or rename_path(&src, &dst):
+        return 7
+    let child = src + "/item"
+    let moved = dst + "/item"
+    if not rename_path(&dst, &child) or not rename_path(&src, &dst):
+        return 8
+    if is_dir(&src) or not is_dir(&dst) or read_file(&moved) != "new":
+        return 9
+    if not create_dir(&src) or rename_path(&src, &dst):
+        return 10
+    when target.os == "windows":
+        if rename_path(&dst, &src) or not remove_dir(&src):
+            return 11
+    else:
+        if not rename_path(&dst, &src) or not rename_path(&src, &dst):
+            return 12
+    if read_file(&moved) != "new" or not remove_file(&moved):
+        return 13
+    if not remove_dir(&dst) or not remove_dir(&root):
+        return 14
+    return 0

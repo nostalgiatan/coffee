@@ -1,0 +1,88 @@
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+# Relink an unchanged caller against two layouts of the same provider.
+def layout_object(arm: bool, caller: bool, pad: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let cell = o.sym(&txt_of("shared_cell"))
+    let fn = o.sym(&txt_of("provider"))
+    let entry = fn
+    if caller:
+        entry = o.sym(&txt_of("main"))
+        if arm:
+            a64_bl_sym(&mut a, fn)
+        else:
+            a.call_sym(fn)
+    else:
+        let prefix = o.sym(&txt_of("prefix"))
+        o.define_data(prefix, 8 + pad)
+        o.define_data(cell, 8)
+        put_zeros(&mut o.ro, pad)
+    let msg = o.rodata(&txt_of("private"))
+    if arm:
+        a64_adr_sym(&mut a, 0, 1, msg)
+        a64_adr_sym(&mut a, 1, cell, 3)
+        a64_adr_sym(&mut a, 2, cell, 5)
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(0, 1, msg)
+        a.lea_rip(1, cell, 3)
+        a.lea_rip(2, cell, 5)
+        a.ret()
+    o.define(entry, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def fingerprint(e: &Txt) -> int:
+    let h = 1469598103934665603
+    for i in 0..e.n:
+        h = (h ^ e.b[i]) * 1099511628211
+    return h & 0x7fffffffffffffff
+
+def relayout(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let objects = new_buf(Txt, 2)
+    objects[0] = layout_object(arm, False, 0)
+    objects[1] = layout_object(arm, True, 0)
+    let first = pe_link_objects(&objects, 1, machine)
+    objects[0] = layout_object(arm, False, 4096)
+    let changed = pe_link_objects(&objects, 1, machine)
+    if first.n < 1024 or changed.n != first.n + 8192:
+        return 1
+    let x = fingerprint(&first)
+    let y = fingerprint(&changed)
+    say(f"machine={machine} first={x} changed={y}\n")
+    # Full-image golden values from e62a873.
+    if arm:
+        if x != 7488895181511147296 or y != 4980570057862943216:
+            return 4
+    elif x != 6882580801702897579 or y != 7961584241962712747:
+        return 5
+    objects[0] = layout_object(arm, False, 0)
+    if not first.same(&pe_link_objects(&objects, 1, machine)):
+        return 2
+    # A private section symbol is not an indexed external definition.
+    let tab = rd32(&objects[1], 8)
+    wr32(&mut objects[1], tab + 8, 0xffffffff)
+    if pe_link_objects(&objects, 1, machine).n != 0:
+        return 3
+    objects[1] = layout_object(arm, True, 0)
+    if arm:
+        # Redirect the caller's BL to the provider's data symbol (id 2).
+        let rel = rd32(&objects[1], 44)
+        wr32(&mut objects[1], rel + 4, 2)
+        if pe_link_objects(&objects, 1, machine).n != 0:
+            return 6
+        objects[1] = layout_object(arm, True, 0)
+    # Reject an out-of-bounds definition before using prebound RVAs.
+    let provider = rd32(&objects[0], 8)
+    wr32(&mut objects[0], provider + 2 * 18 + 8, 17)
+    if pe_link_objects(&objects, 1, machine).n != 0:
+        return 7
+    return 0
+
+def main() -> int:
+    return relayout(0x8664) + relayout(0xaa64)

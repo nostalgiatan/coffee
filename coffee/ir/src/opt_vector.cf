@@ -749,13 +749,19 @@ def vectorize(f: &mut Fun) -> bool:
                             ok = False
         if not ok:
             continue
-        # a store along with loads of the same buffers: only the plain `buf[i]` form is known not to depend across lanes
+        # A single interned unit-stride stream may also update itself at an offset.
+        # v_ptr matches the base and both invariant terms, so distinct iterations
+        # touch distinct elements. Never extend this to shifted pairs or reductions.
         let plain = True
         for q in 0..c.nptr:
             if c.pta[q] >= 0 or c.pts[q] != 1 or c.ptv[q] >= 0:
                 plain = False
         if nstore > 0 and not plain and (c.nload > 0 or nstore > 1):
-            continue
+            if nstore != 1 or rk != 0 or c.lane != 5 or c.nptr != 1 or c.pts[0] != 1 or c.ptv[0] >= 0 or stp >= 0 or nx != 0:
+                continue
+            # Require an endpoint guard for this exact affine index.
+            if nchk != 1 or cks[0] != 1 or cksv[0] >= 0 or cka[0] != c.pta[0] or ckb[0] != c.ptb[0]:
+                continue
         if stp >= 0:
             for q in 0..nchk:
                 if cks[q] != 1 or cksv[q] >= 0:

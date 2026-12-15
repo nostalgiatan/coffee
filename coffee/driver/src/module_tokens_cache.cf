@@ -65,6 +65,15 @@ def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: i
     if fd < 0:
         return False
     let got = read(fd, buf_ptr(rows.b), len(rows.b) * 8)
+    # A dense span may fill the estimate. Continue at the same file
+    # offset, never growing past the original one-word-per-byte bound.
+    if got == len(rows.b) * 8 and len(rows.b) < hi - lo:
+        rows.b = buf_resize(rows.b, hi - lo)
+        let rest = read(fd, (int(buf_ptr(rows.b)) + got) as object, len(rows.b) * 8 - got)
+        if rest < 0:
+            close(fd)
+            return False
+        got += rest
     let extra = new_buf(u8, 1)
     let eof = read(fd, buf_ptr(extra), 1)
     if close(fd) != 0 or got < 8 or rows.b[0] != span_magic:
@@ -77,31 +86,38 @@ def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: i
     h.add_words(&rows.b, 1, n)
     if rows.b[n] != h.a or rows.b[n + 1] != h.b:
         return False
-    # Reserve the whole checked batch. Publish the count only if every
+    # Reserve the whole batch. Publish the count only if every
     # row is valid, so a failed decode can simply lex at the old cursor.
     let first = tk.count
     while first + n - 1 > len(tk.kind):
         tk.grow()
-    let prev = lo
-    let ln = line
+    if not decode_span(&rows.b, n, tk, first, lo, hi, line, after):
+        return False
+    tk.count = first + n - 1
+    return True
+
+def decode_span(words: &buf<int>, n: int, tk: &mut Tokens, first: int, lo: int, hi: int, line: int, after: int) -> bool:
+    let prev = 0
+    let ln = 0
+    let size = hi - lo
+    let lines = after - line
     for i in 1..n:
-        let w = rows.b[i]
+        let w = words[i]
         let k = w & 127
         let col = (w >> 7) & 2047
-        let start = lo + (w >> 44)
+        let start = w >> 44
         let end = start + ((w >> 18) & 8191)
-        let at = line + ((w >> 31) & 8191)
-        if w < 0 or k <= int(Tk.Error) or k > int(Tk.Question) or col == 0 or start < prev or end > hi or at < ln or at > after:
+        let at = (w >> 31) & 8191
+        if w < 0 or k <= int(Tk.Error) or k > int(Tk.Question) or col == 0 or start < prev or end > size or at < ln or at > lines:
             return False
         let q = first + i - 1
         tk.kind[q] = u8(k)
-        tk.start[q] = u32(start)
-        tk.end[q] = u32(end)
-        tk.line[q] = u32(at)
+        tk.start[q] = u32(lo + start)
+        tk.end[q] = u32(lo + end)
+        tk.line[q] = u32(line + at)
         tk.col[q] = u32(col)
         prev = end
         ln = at
-    tk.count = first + n - 1
     return True
 
 # An isolated scan must begin at top level and end with a real logical
@@ -137,8 +153,10 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
             path.n = prefix
             path.put_int(s)
             key = span_key(fl, s, lo, hi)
-            if len(rows.b) < size:
-                rows.b = new_buf(int, size)
+            # Match the initial token table estimate, plus record framing.
+            let estimate = size // 3 + 3
+            if len(rows.b) < estimate:
+                rows.b = new_buf(int, estimate)
             hit = load_span(&path, key, &mut rows, tk, lo, hi, line, after)
         if hit:
             reused += size
@@ -159,6 +177,9 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
         if tk.col[first] != 1 or tk.kind[first] == int(Tk.Indent) or tail < first or tk.kind[tail] != int(Tk.Newline) or tk.start[tail] == tk.end[tail]:
             return -1
         if cache and not hit:
+            let need = tk.count - first + 3
+            if need > len(rows.b) and need <= size:
+                rows.b = new_buf(int, need)
             save_span(&path, key, &mut rows, tk, first, lo, line)
         # In the full stream the previous suite closes at this token,
         # including any intervening blank and comment-only spans.

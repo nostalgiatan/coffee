@@ -40,6 +40,14 @@ jobs:
           grep -F 'manifest hit' "$w/warm.log"
           "$w/seed" --link-modules "$w/compiler-units" --verify -o "$w/relinked"
           cmp "$w/coffee2-modular" "$w/relinked"
+      - name: Rebuild the entry as separate function units
+        run: |
+          w="$RUNNER_TEMP/split"
+          coffee/driver/tools/build-from-seed.sh "$w" --modules-only --function-units
+          parts=("$w/compiler-units"/fn_*.cflib)
+          test -s "${parts[0]}"
+          "$w/seed" --link-modules "$w/compiler-units" --verify -o "$w/relinked"
+          cmp "$w/coffee2-modular" "$w/relinked"
       - name: Bootstrap the compiler from source-free CFL2 units
         run: coffee/driver/tools/modular-bootstrap.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/units"
       - name: Check the example in both READMEs
@@ -123,7 +131,7 @@ jobs:
         run: coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
       - name: Cross gates with required QEMU execution
         run: coffee/driver/tools/cross-gates.sh "$RUNNER_TEMP/w"
-      - name: Check optimizer interactions and signed CFL2 fields on three architectures
+      - name: Check optimizer interactions and mixed 32-bit CFL2 fields on three architectures
         run: bash coffee/driver/tools/check-optimizer.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/joint"
       - name: Link source-free compiler distributions under QEMU
         run: coffee/driver/tools/cross-modular-bootstrap.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/cross-units"
@@ -227,6 +235,8 @@ jobs:
           ./remove-file
           cc objects/create-dir.o -o create-dir
           ./create-dir
+          cc objects/rename-path.o -o rename-path
+          ./rename-path
           cc objects/path-kind.o -o path-kind
           ./path-kind
 
@@ -257,7 +267,7 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
-          for app in objects/{direct,binary,boxes,parcels,switches,octets,signed,calls}.${{ matrix.cpu }}-macos; do
+          for app in objects/{direct,binary,boxes,parcels,switches,octets,signed,unsigned,calls,callback}.${{ matrix.cpu }}-macos; do
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
             rc=0
@@ -267,7 +277,7 @@ jobs:
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
           done
-          for test in kind modes remove create; do
+          for test in kind modes remove create rename; do
             app="objects/$test-${{ matrix.cpu }}-macos"
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
@@ -308,7 +318,7 @@ jobs:
         shell: pwsh
         working-directory: objects
         run: |
-          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './octets.exe', './signed.exe', './three.exe') {
+          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './octets.exe', './signed.exe', './unsigned.exe', './three.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
           }
@@ -318,6 +328,8 @@ jobs:
           if ($LASTEXITCODE) { throw "ARM64 file modes failed ($LASTEXITCODE)" }
           & ./remove-file.exe
           if ($LASTEXITCODE) { throw "ARM64 file removal failed ($LASTEXITCODE)" }
+          & ./rename-path.exe
+          if ($LASTEXITCODE) { throw "ARM64 rename failed ($LASTEXITCODE)" }
           & ./create-dir.exe
           if ($LASTEXITCODE) { throw "ARM64 directory creation failed ($LASTEXITCODE)" }
           $hello = & ./hello.exe

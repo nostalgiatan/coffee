@@ -31,7 +31,9 @@ coffee/driver/tools/build-from-seed.sh "$W"
 [The bootstrap](tools/build-from-seed.sh) unpacks the x86-64 or AArch64 seed from
 `coffee/driver/seed/`. Stage zero builds `coffee2-modular` from `compiler-units/*.cflib`.
 For local compiler edits, run `coffee/driver/tools/build-from-seed.sh "$W" --modules-only`
-again with the same directory. A full build uses this compiler to produce
+again with the same directory. Add [`--function-units`](../../docs/architecture/modular-bootstrap.md#function-units)
+when iterating on the entry file. Keep a separate cache for that mode.
+A full build uses the file-based modular compiler to produce
 `gen1`. It compares `gen1` with `gen2` byte for byte. If they differ,
 `gen2` must reproduce itself as `gen3`. This needs no C compiler, Rust or LLVM.
 The script installs `coffee2`, `tea`, [`cflsp`](../lsp/README.md), `cfjit` and `cfprof` in `$W`.

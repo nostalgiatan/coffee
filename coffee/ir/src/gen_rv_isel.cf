@@ -111,6 +111,29 @@ def gr_set_pred(g: &mut Gen, d: int, p: int, ra: int, rb: int) -> void:
         rv_sltu(&mut g.a, d, ra, rb)
         rv_opi(&mut g.a, 4, d, d, 1)
 
+# Materialized XLEN comparisons only. Narrow operands need gr_cmp_cond's
+# width normalization, and fused branches need the original register pair.
+def gr_cmp_imm(g: &mut Gen, f: &Fun, i: int, d: int) -> bool:
+    let b = g_res(g, f, f.b[i])
+    if f.op[b] != int(Op.Const) or g.home[b] >= 0 or f.rep[b] != int(Rp.I64):
+        return False
+    let k = f.aux[b]
+    if k == 0 or k < -2048 or k > 2047 or f.rep[g_res(g, f, f.a[i])] != int(Rp.I64):
+        return False
+    let p = f.aux[i]
+    if p == int(Pr.Eq) or p == int(Pr.Ne):
+        let ra = gr_src(g, f, f.a[i], tr_s0())
+        rv_opi(&mut g.a, 4, d, ra, k)
+        gr_set_pred(g, d, p, d, 0)
+        return True
+    if p == int(Pr.SLt) or p == int(Pr.SGe):
+        let ra = gr_src(g, f, f.a[i], tr_s0())
+        rv_opi(&mut g.a, 2, d, ra, k)
+        if p == int(Pr.SGe):
+            rv_opi(&mut g.a, 4, d, d, 1)
+        return True
+    return False
+
 # Loads the operands of the integer compare `i` and sets `rv_cp`, `rv_ca` and `rv_cb`.
 def gr_cmp_cond(g: &mut Gen, f: &Fun, i: int) -> void:
     let signed = g_is_signed_pred(g, f.aux[i])
@@ -332,9 +355,10 @@ def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
     if op == int(Op.Cmp):
         if g_fused(g, f, i):
             return
-        gr_cmp_cond(g, f, i)
         let d = gr_dst(g, i, tr_s2())
-        gr_set_pred(g, d, rv_cp, rv_ca, rv_cb)
+        if not gr_cmp_imm(g, f, i, d):
+            gr_cmp_cond(g, f, i)
+            gr_set_pred(g, d, rv_cp, rv_ca, rv_cb)
         gr_st(g, i, d)
         return
     if op == int(Op.FCmp):

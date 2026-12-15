@@ -6,8 +6,8 @@ malformed input. Run it with the usual IR test includes and `-j 1 --verify`.
 
 ## Encoding and validation
 
-For records with [signed 32-bit fields](portable-record-i32.md), a zero
-escape precedes this count and a third bitmap follows the byte maps.
+Records with [signed](portable-record-i32.md) or [unsigned](portable-record-u32.md)
+32-bit fields use a prefix before the count. Their maps follow the byte maps.
 
 The low six bits of the record count byte hold 1–32 fields. Bit 7 adds
 the existing `bool` bitmap. Bit 6 adds a `u8` bitmap. Emit the present

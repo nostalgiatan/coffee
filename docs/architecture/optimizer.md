@@ -8,6 +8,34 @@ facts hold. The twenty experiments below tested where work can move
 across a pass boundary, where a second walk can be avoided and where a
 shorter instruction sequence hurts throughput.
 
+## Interactions in the modular compiler
+
+Only the code inside an emitted unit is available for optimization.
+With [function units](modular-bootstrap.md#function-units), moving a small
+definition out of a caller trades an inlining opportunity for a smaller
+rebuild. Inside each remaining function the following passes share work.
+
+| Boundary | Reused work | When to stop |
+| --- | --- | --- |
+| Jump threading → range analysis | Reuse the dominator graph even after an unsuccessful parameter extension. Skip forward edges when looking for backedges. Cache the nearest dominating comparison in reverse postorder. | Any redirect dirties the graph even when counts stay constant. Only cache the location of a comparison. Bounds can change every iteration. |
+| Forwarding → CSE | Read a load's first forwarding link directly. Compare canonical operands with the stored triple before normalizing it again. | Follow aliases and normalize commuted operands on mismatch. Writes and calls still invalidate load facts. |
+| Ownership → escape analysis | Walk releases to find same-block single-use allocations. After checking all unresolved drops, remove frees for every promoted root in one walk. | An escaping pointer, an unresolved drop or a use outside the live interval blocks promotion. |
+| Hoisting → vectorization → late strength reduction | Match one in-place 64-bit stream with a loop-invariant offset while the index is visible. | Require one store and one matching endpoint guard. Bail out on shifted pairs, reductions or extra induction variables. |
+| Register homes → instruction selection | x86-64 compares low bytes and words to immediates. AArch64 reads a resident boolean directly. RV64 folds signed 12-bit immediates into selected materialized comparisons. | Preserve operand width, predicate and live registers. Keep the existing sandbox and fused-branch paths. |
+
+Isolated counters on the `e62a873` compiler input distinguish avoided work
+from elapsed time. Jump threading saved 97 dominator builds at strength 5
+and 156 at strength 7. The default made no extension queries. CSE rebuilt
+10,189 stored keys instead of 23,460 and retained all 22,746 pure and
+5,581 load substitutions. Batched escape cleanup reduced instruction visits
+from 62,660 to 39,670 with the same 457 deletions.
+
+The [combined gate](../../coffee/driver/tools/check-optimizer.sh) runs at
+`-O0` and `-O1` on three architectures. It checks mixed-width CFL2 fields,
+[cleanup on loop exits](../../coffee/ir/tests/test_combined_ownership.cf)
+and the target-specific comparisons. Use [paired wall times](performance-paths.md#entry-functions)
+for end-to-end conclusions. The counter reductions overlap.
+
 ## One function through the pipeline
 
 ```text

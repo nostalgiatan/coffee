@@ -1,0 +1,26 @@
+# Only shift_in_place should contain a vloop in the emitted IR.
+def shift_in_place(mut a: buf<int>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[i + off] = a[i + off] + 7
+
+def carry(mut a: buf<int>, n: int) -> void:
+    for i in 0..n:
+        a[i + 1] = a[i] + 1
+
+def check(n: int) -> int:
+    let a: buf<int> = new_buf(int, 40)
+    shift_in_place(a, 3, n)
+    for j in 0..40:
+        let want = 0
+        if j >= 3 and j < n + 3:
+            want = 7
+        if a[j] != want:
+            return 1
+    carry(a, 39)
+    for j in 0..40:
+        if a[j] != j:
+            return 2
+    return 0
+
+def main() -> int:
+    return check(0) + check(1) + check(2) + check(3) + check(16) + check(37)

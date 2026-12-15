@@ -1,0 +1,19 @@
+from own_probe import *
+
+def main() -> int:
+    let edit = "def edit(x: &mut str) -> void:\n    *x = \"ok\"\n"
+    let start = edit + "def run(r: &mut str) -> int:\n    let q = r\n"
+    let m = origins(start + "    edit(&mut *q)\n    return len(r)\n", 401)
+    m += origins(start + "    edit(&mut *q)\n    return len(q)\n", 0)
+    let fields = edit + "class Holder:\n    p: &mut str\ndef run(r: &mut str) -> int:\n    let h = Holder(p=r)\n"
+    m += origins(fields + "    edit(&mut *h.p)\n    return len(r)\n", 401)
+    m += origins(fields + "    edit(&mut *h.p)\n    return len(h.p)\n", 0)
+    m += origins(fields + "    let old = len(r)\n    edit(&mut *h.p)\n    return old\n", 0)
+    m += origins(fields + "    let view: &str = r\n    edit(&mut *h.p)\n    return len(view)\n", 401)
+    m += origins(fields + "    let view: &str = r\n    let old = len(view)\n    edit(&mut *h.p)\n    return old\n", 0)
+    let pair = edit + "class Pair:\n    p: &mut str\n    other: &mut str\ndef run(r: &mut str, s: &mut str) -> int:\n    let h = Pair(p=r, other=s)\n"
+    m += origins(pair + "    edit(&mut *h.p)\n    return len(s)\n", 0)
+    m += origins(pair + "    edit(&mut *h.other)\n    return len(s)\n", 401)
+    m += origins(pair + "    h.p = s\n    edit(&mut *h.p)\n    return len(r)\n", 0)
+    m += origins(pair + "    h.p = s\n    edit(&mut *h.p)\n    return len(s)\n", 401)
+    return m

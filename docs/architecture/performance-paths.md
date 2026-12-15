@@ -2,6 +2,69 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="entry-functions"></a>
+
+## Splitting the entry file · 2026-12-15
+
+The [development build](modular-bootstrap.md#function-units) can emit
+separate units for ordinary entry functions. The test changed the last
+`return 2` in `usage()` to `return 3`, executed the resulting compiler and
+required exit 3. Restoring the input had to restore exit 2 and the original
+image bytes for that configuration. Every timed edit rebuilt exactly one
+unit. The split command reused 152 others, up from 147 in the file build.
+
+Same Linux x86-64 machine, logical CPU 7, warm OS cache, seven rounds,
+`--static --verify --time -j 1`. All three commands built the same
+`e62a873` source archive. A used the old compiler (`7b55cd7b9b5b`), B
+used `75e11b0782e8` and C added `--function-units` to B. Rotate command
+order and give each a separate cache under the same pathname. Times below
+are median process wall times in milliseconds. Startup is included.
+The second two-file experiment alternated A and B only.
+
+| Input | Objects A | B | C | Modules A | B | C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No edits | 26.8 | 26.7 | 27.0 | 50.1 | 49.4 | 49.7 |
+| Entry body | 176.9 | 174.9 | **130.5** | 226.8 | 219.9 | **161.2** |
+| Restore entry | 177.4 | 175.1 | 131.2 | 223.1 | 219.0 | 158.7 |
+| Change digit in `cheader.cf` | 161.4 | 159.2 | 159.0 | 203.2 | 193.1 | 194.2 |
+| Change trim test in `cheader.cf` | 160.6 | 157.8 | 158.8 | 195.9 | 195.8 | 193.0 |
+| Change two messages | 182.3 | 180.1 | — | 219.7 | 216.7 | — |
+
+A single cold observation for A/B/C took 2.164/2.175/2.672 seconds with
+objects and 2.678/2.662/2.653 seconds with modules. The object result
+requires repeated cold runs to separate overhead from noise. Splitting
+stays opt-in. These tests measure build time and output correctness.
+They do not quantify the cost of missed inlining in a deployed application.
+
+For a whole build, A and B took 1,658.5 and 1,656.6 ms. Their optimization
+medians were 429 and 422 ms. The 1.9 ms wall difference is too small to
+claim a general speedup. The fixed input produced stable images of
+1,907,080 and 1,906,904 bytes. The current compiler itself has more code.
+
+### Where the next 30 ms could come from
+
+On the entry edit B → C, lowering went from 26 to 1 ms and the front end
+from 25 to 18 ms in object mode. In module mode unit generation went from
+55 to 2 ms. The split object build still spent 54 ms flattening, 15 ms
+renaming, 8 ms hashing, 6 ms constructing keys and 22 ms linking. Phase
+medians need not add up to the wall median. The **100 ms goal remains open**.
+
+1. Profile the already validated bytes of unchanged imports. Reuse packed
+   spans without expanding every byte when neither a binding nor a location
+   changes. Keep negative probes and interpolation streams in the key.
+2. Separate receipt verification from native relocation time. Measure a
+   one-object replay that streams unchanged ranges into the new file and
+   checks them in the same pass. Require a byte match with a fresh link.
+3. Extend splitting to a selected imported file only after measuring the
+   helper edit, caller invalidation, cache growth and runtime of small calls.
+   A global switch that creates a unit for every function would multiply
+   file and key scans.
+
+Use the [edit sequence](#paired-measurements) below. For C add the flag
+to each source command, including the cold and unchanged builds. The
+[regression](../../coffee/driver/tests/test_function_units.cf) checks
+restoration, interface changes and distribution damage independently.
+
 ## Sharing graph analysis and measuring edits · 2026-12-15
 
 Both compilers built the same `bbc4411` sources on Linux x86-64. A is

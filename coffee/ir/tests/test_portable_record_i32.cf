@@ -142,9 +142,16 @@ def signed_payload() -> int:
             f.aux[i] = pred
             cases = cases | 8
         elif op == int(Op.Add) and f.rep[i] == int(Rp.I32):
-            f.op[i] = int(Op.LShr)
-            if signed_read(&t, start, size_at, f) != cfl_bad_range():
-                return 21
+            for k in 0..4:
+                f.op[i] = int(Op.LShr)
+                if k == 1:
+                    f.op[i] = int(Op.UDiv)
+                elif k == 2:
+                    f.op[i] = int(Op.URem)
+                elif k == 3:
+                    f.op[i] = int(Op.UMulHi)
+                if signed_read(&t, start, size_at, f) != cfl_bad_range():
+                    return 21
             f.op[i] = op
             cases = cases | 16
         elif op == int(Op.Const) and f.rep[i] == int(Rp.I32) and f.aux[i] == -1:
@@ -185,7 +192,7 @@ def main() -> int:
         let rc = signed_layout(opt)
         if rc != 0:
             return rc
-        if signed_lib("class A:\n    x: u32\nc def bad(a: A) -> int: return int(a.x)\n", opt).n != 0:
+        if signed_lib("class A:\n    x: u16\nc def bad(a: A) -> int: return int(a.x)\n", opt).n != 0:
             return 28
         if signed_lib("c def bad(x: i32) -> int: return int(x)\n", opt).n != 0 or signed_lib("c def bad(x: int) -> i32: return i32(x)\n", opt).n != 0:
             return 29

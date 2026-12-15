@@ -1,0 +1,24 @@
+from unsigned_fields import Frame, Counters, update, select_count, advance, shifted, divided, finish of c
+
+def main() -> int:
+    let c = Counters(tag=u8(255), first=u32(0), last=u32(4000000000), negative=i32(-2147483648), high=False, name="Cof" + "fee")
+    let f = Frame(enabled=True, serial=u32(0), delta=i32(0), code=u8(200), payload=c, total=9)
+    if select_count(f) != 4000000000:
+        return 1
+    if update(f, -1) != 0 or select_count(f) != 4294967295:
+        return 2
+    if shifted(f) != 2147483647 or divided(f) != 1431655765:
+        return 3
+    if advance(f, 3) != 2 or advance(f, 0) != 4294967295:
+        return 9
+    if update(f, 4294967297) != 2 or f.payload.high or select_count(f) != 4000000000:
+        return 4
+    if update(f, 2147483648) != 2147483649 or select_count(f) != 2147483648:
+        return 5
+    if shifted(f) != 1073741824 or divided(f) != 715827884:
+        return 6
+    if not f.enabled or int(f.payload.negative) != -2147483648 or int(f.delta) != -2147483647:
+        return 7
+    if finish(f) != 472:
+        return 8
+    return 42

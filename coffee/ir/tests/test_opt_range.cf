@@ -1,0 +1,58 @@
+from opt_range import *
+
+# A backward-numbered DAG. The entry guard reaches the check across
+# intervening jumps. An unreachable predecessor must not hide the guard.
+def guarded(depth: int, mode: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("guarded", r)
+    let entry = f.new_block()
+    let done = f.new_block()
+    let first = f.new_block()
+    let dead = f.new_block()
+    let fail = f.new_block()
+    f.set_block(entry)
+    let p = f.param(entry, r, -1)
+    let limit = f.param(entry, r, -1)
+    let alias = f.param(entry, r, -1)
+    let x = f.bin(int(Op.And), p, f.cint(r, 15))
+    let guard = f.cmp(int(Pr.SLt), x, alias)
+    if mode == 1:
+        f.condbr(guard, f.mk_edge(done), f.mk_edge(first))
+    elif mode == 2:
+        f.condbr(guard, f.mk_edge(first), f.mk_edge(first))
+    else:
+        f.condbr(guard, f.mk_edge(first), f.mk_edge(done))
+    f.set_block(dead)
+    f.br(first)
+    f.set_block(first)
+    for i in 0..depth:
+        let next = f.new_block()
+        f.br(next)
+        f.set_block(next)
+    if mode == 3:
+        # For p = 1 the sum wraps to INT64_MIN.
+        x = f.bin(int(Op.Add), x, f.cint(r, 9223372036854775807))
+        limit = f.cint(r, 16)
+    let check = f.cmp(int(Pr.ULt), x, limit)
+    let t = f.condbr(check, f.mk_edge(done), f.mk_edge(fail))
+    f.set_block(done)
+    f.ret_v(p)
+    f.set_block(fail)
+    f.ret_v(f.cint(r, -1))
+    f.fwd[alias] = limit
+    let dom = dominators(&f)
+    if dom.cyclic or dom.idom[dead] >= 0:
+        return False
+    let changed = range_checks(&mut f, &dom)
+    if f.fwd[alias] != limit:
+        return False
+    if mode == 0:
+        return changed and f.is_const(f.a[t]) and f.cval(f.a[t]) == 1
+    return not changed and f.a[t] == check
+
+def main() -> int:
+    for mode in 0..4:
+        if not guarded(0, mode) or not guarded(64, mode):
+            say(f"range guard failed {mode}\n")
+            return 1
+    return 0

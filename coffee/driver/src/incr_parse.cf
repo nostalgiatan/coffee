@@ -110,22 +110,23 @@ def suite_hash(a: &Ast, start: int, after: int) -> Hash:
     let seed = new_hash()
     let x = seed.a
     let y = seed.b
-    let lo = int(a.toks.start[start])
+    let tokens = &a.toks
+    let lo = int(tokens.start[start])
     for q in start..after:
-        let k = int(a.toks.kind[q])
-        let at = int(a.toks.start[q])
+        let k = int(tokens.kind[q])
+        let at = int(tokens.start[q])
         let begin = at - lo
-        let width = int(a.toks.end[q]) - at
+        let width = int(tokens.end[q]) - at
         if k == int(Tk.FStr) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or (k == int(Tk.KwDef) and q != start):
-            return Hash(a=0, b=0)
-        if width == 5 and k == int(Tk.Ident) and a.bytes[at] == 'p' and a.is_word(q, "parse"):
             return Hash(a=0, b=0)
         # A u32 width and a u8 kind fit together without truncation.
         let word = (width << 8) | k
+        if word == ((5 << 8) | int(Tk.Ident)) and a.bytes[at] == 'p' and a.is_word(q, "parse"):
+            return Hash(a=0, b=0)
         x = token_lane_a(token_lane_a(x, begin), word)
         y = token_lane_b(token_lane_b(y, begin), word)
     let h = Hash(a=x, b=y)
-    hash_suite_bytes(&mut h, &a.bytes, lo, int(a.toks.end[after - 1]))
+    hash_suite_bytes(&mut h, &a.bytes, lo, int(tokens.end[after - 1]))
     return h
 
 def clean_cursor(a: &Ast) -> bool:
@@ -151,32 +152,42 @@ class SuiteCursor:
         self.index += 1
         let index = self.index
         let p = self.row
-        while p < prev.n and get_offset(prev, p) < index:
+        # Consume each matching ordinal once. Later definitions have larger indices.
+        let ordinal = -1
+        while p < prev.n:
+            ordinal = get_offset(prev, p)
+            if ordinal >= index:
+                break
             p += 28
         self.row = p
         let start = a.pos
         let f = a.parse_fn_head(0, -1, False)
         let block = a.pos
-        let u = fl.unit_of_line(a.toks.line[start])
         let after = -1
         let nodes = 0
         let h = Hash(a=0, b=0)
+        let hashed_stop = -1
         if clean_cursor(a):
             # A sealed row was written only after suite_end and parse_block
             # agreed. Its length is a hint until the current token layout
             # (including every Indent and Dedent) and bytes match again.
-            if self.same[u] == 1 and p < prev.n and get_offset(prev, p) == index:
+            if ordinal == index and self.same[fl.unit_of_line(a.toks.line[start])] == 1:
+                self.row = p + 28
                 let stop = block + get_offset(prev, p + 4)
                 if suite_candidate(&a.toks, start, block, stop, self.eof):
                     h = suite_hash(a, start, stop)
+                    hashed_stop = stop
                     if (h.a != 0 or h.b != 0) and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
                         nodes = get_offset(prev, p + 8)
                         after = stop
             if after < 0:
                 after = suite_end(&a.toks, block, self.eof)
-                h = Hash(a=0, b=0)
-                if after - start > 60:
-                    h = suite_hash(a, start, after)
+                # A mismatched receipt cannot authorize a skip. Reuse only
+                # the current digest if the independent scan agrees.
+                if after != hashed_stop:
+                    h = Hash(a=0, b=0)
+                    if after - start > 60:
+                        h = suite_hash(a, start, after)
         if nodes > 0 and (h.a != 0 or h.b != 0):
             let b = a.add(int(Nk.Block), block)
             a.pos = after

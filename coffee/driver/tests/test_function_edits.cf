@@ -1,0 +1,96 @@
+# Run with the integrated coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def save_edit(path: &str, src: str) -> void:
+    write_file(&txt_of(path), &txt_of(&src))
+
+# Keep the output path stable for cache reuse. Check compiler status
+# before executing the image from each successful build.
+def check_edit(step: int, mode: str, flags: str, expected: int, diagnostic: &str) -> bool:
+    let out = f"app-{mode}"
+    let rc = system(f"coffee2 app.cf --static --verify -j 1 {flags} -o {out} > {out}-{step}.log 2>&1")
+    let log = read_file(&txt_of(&f"{out}-{step}.log"))
+    if step == 2 and mode != "whole" and find_in(&log, 0, log.n, "manifest hit") < 0:
+        say(txt_str(&log))
+        return False
+    if len(diagnostic) > 0:
+        if rc == 256 and find_in(&log, 0, log.n, diagnostic) >= 0:
+            return True
+    else:
+        if rc == 0 and system(f"./{out}") == expected * 256:
+            return True
+    say(f"{out}-{step} compile status {rc}, expected {expected} {diagnostic}\n{txt_str(&log)}")
+    return False
+
+def compare_edit(step: int, expected: int, diagnostic: &str) -> bool:
+    if not check_edit(step, "whole", "", expected, diagnostic):
+        return False
+    if not check_edit(step, "native", "--incremental obj", expected, diagnostic):
+        return False
+    if not check_edit(step, "units", "--modules units", expected, diagnostic):
+        return False
+    if len(diagnostic) > 0:
+        return True
+    return system(f"coffee2 --link-modules units --incremental replay -j 1 --verify -o linked") == 0 and system(f"./linked") == expected * 256
+
+# External portable inputs are supported by the incremental static linker.
+def external_edit(step: int, provider: str, expected: int, diagnostic: &str) -> bool:
+    save_edit("provider.cf", provider)
+    if system("coffee2 provider.cf --emit-lib --verify -j 1 -o adjust.cflib") != 0:
+        return False
+    return check_edit(step, "whole", "-I adjust.cflib", expected, diagnostic) and check_edit(step, "native", "--incremental ext -I adjust.cflib", expected, diagnostic)
+
+def main() -> int:
+    let ready = False
+    for attempt in 0..1024:
+        let dir = f"function-edits-{getpid()}-{attempt}"
+        if mkdir(dir, 493) == 0:
+            ready = chdir(dir) == 0
+            break
+    if not ready:
+        return 1
+    save_edit("app.cf", "from calc import Pair, ping, pong\ndef main() -> int:\n    let p = Pair(n=10)\n    return p.left() + p.right() + ping(2) + pong(2)\n")
+    # Keep both methods above the small-body threshold.
+    let pad = "        let z = 0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0\n"
+    let left = "class Pair:\n    n: int\n    def left(self) -> int:\n" + pad + "        return z + self."
+    let right = "\n    def right(self) -> int:\n" + pad + "        return z + self.left() + "
+    let ping = "\ndef ping(n: int) -> int:\n    if n == 0:\n        return "
+    let pong = "\n    return pong(n - 1) + 1\ndef pong(n: int) -> int:\n    if n == 0:\n        return 5\n    return ping(n - 1) + "
+    let cycle = ping + "4" + pong
+    save_edit("calc.cf", left + "n + 2" + right + "3" + cycle + "2\n")
+    if not compare_edit(1, 42, "") or not compare_edit(2, 42, ""):
+        return 2
+    # Changing left affects its direct caller and the sibling method.
+    save_edit("calc.cf", left + "n + 4" + right + "3" + cycle + "2\n")
+    if not compare_edit(3, 46, ""):
+        return 3
+    save_edit("calc.cf", left + "n + 4" + right + "6" + cycle + "2\n")
+    if not compare_edit(4, 49, ""):
+        return 4
+    save_edit("calc.cf", left + "n + 4" + right + "6" + cycle + "5\n")
+    if not compare_edit(5, 55, ""):
+        return 5
+    # Retarget one call without moving any later source offsets.
+    let direct = "\n    return ping(n - 1) + 1\ndef pong(n: int) -> int:\n    if n == 0:\n        return 5\n    return ping(n - 1) + "
+    save_edit("calc.cf", left + "n + 4" + right + "6" + ping + "4" + direct + "5\n")
+    if not compare_edit(13, 50, ""):
+        return 13
+    save_edit("calc.cf", left + "q + 4" + right + "6" + cycle + "5\n")
+    if not compare_edit(6, 0, "calc.cf:5: scope error E106") or not compare_edit(7, 0, "calc.cf:5: scope error E106"):
+        return 6
+    save_edit("calc.cf", left + "n + 2" + right + "3" + cycle + "2\n")
+    if not compare_edit(8, 42, ""):
+        return 8
+    # Keep all consumer sources fixed while replacing the same library.
+    save_edit("calc.cf", "from adjust import shift of c\n" + left + "n + 2" + right + "3" + ping + "shift(4)" + pong + "2\n")
+    let shift = "c def shift(x: int) -> int: return x + "
+    if not external_edit(9, shift + "1\n", 43, "") or not external_edit(10, shift + "7\n", 49, ""):
+        return 9
+    if not external_edit(11, "c def shift(x: bool) -> int:\n    if x:\n        return 2\n    return 3\n", 0, "calc.cf:12: type finding E100"):
+        return 11
+    if not external_edit(12, shift + "1\n", 43, ""):
+        return 12
+    return 0

@@ -82,6 +82,16 @@ def main() -> int:
     let c = parse_suites(&fl, new_tokens(), &mut changed, &cold.data, True)
     if c.err_count != 0 or changed.omitted.n != 2 or not c.is_word(c.pa[changed.omitted.b[0]], "later"):
         return 10
+    # A digest mismatch with the same boundary must publish the new
+    # digest, exactly as a fresh scan would. The next visit may skip it.
+    let fresh = new_suite_cache()
+    let full = parse_suites(&fl, new_tokens(), &mut fresh, &new_txt(), True)
+    if full.err_count != 0 or changed.data.same(&cold.data) or not changed.data.same(&fresh.data):
+        return 13
+    let replay = new_suite_cache()
+    let again = parse_suites(&fl, new_tokens(), &mut replay, &changed.data, True)
+    if again.err_count != 0 or replay.omitted.n != 3 or not replay.data.same(&fresh.data):
+        return 14
     fl.out.b[pos] = '1'
     # A field error before the first candidate poisons the cursor. Keep
     # the receipt and file digests fixed so only parser checks can stop it.

@@ -118,8 +118,8 @@ def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
         base = ends.b[i]
     return lit == l.literals.n
 
-# Only the ELF header needs the wide little-endian readers. Keep the
-# rest of the previous file in its original byte representation.
+# Keep the entire previous file, including the ELF header, in its
+# original byte representation.
 class ReplayImage:
     b: buf<u8>
     n: int
@@ -192,11 +192,21 @@ def check_literals(l: &mut Linker, plan: &Txt, at: int, table: int) -> bool:
 def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, cursor: &mut ReplayCursor, text_end: int, table: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     if limit < 64 or obj.n < limit or obj.n > len(obj.b) or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2:
         return False
+    # The ELF reader needs the header and metadata, never instruction
+    # bytes. Keep original offsets for its extent checks. relink_sections
+    # rejects any table in the skipped interval before we use the result.
+    # The swaps and final digest still use the entire original input.
+    let sh = rd64(obj, 40)
+    if sh < limit or sh != obj.n - 64 * (10 + count * 2):
+        return False
     let l = new_linker()
-    # This linker reads exactly one verified-length object.
-    l.blob = Txt(b=new_buf(int, obj.n), n=0)
+    l.blob = Txt(b=new_buf(int, obj.n), n=obj.n)
+    for i in 0..64:
+        l.blob.b[i] = obj.b[i]
+    for i in limit..obj.n:
+        l.blob.b[i] = obj.b[i]
     l.quiet = True
-    l.add_file(obj, &txt_of("relink"))
+    l.add_object(0, &txt_of("relink"))
     if l.errs != 0 or l.pools.n != 1 or l.sc_off.b[2] != limit:
         return False
     if not relink_sections(&l, 0, 0, obj.n, limit, l.sc_type.n):
@@ -246,6 +256,9 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
             obj.b[src + k] = old
         pos += size
     return True
+
+def replay_u16(exe: &ReplayImage, at: int) -> int:
+    return int(exe.b[at]) | (int(exe.b[at + 1]) << 8)
 
 # Program header fields in the verified image. begin_replay guarantees
 # at least 176 valid bytes for the first two program headers.
@@ -308,18 +321,17 @@ def begin_replay(plan: &Txt, start: int, n: int, exe: &ReplayImage, cursor: &mut
         return False
     if exe.n < 120 or exe.n > len(exe.b):
         return False
-    let head = new_txt()
-    for i in 0..120:
-        head.put_byte(int(exe.b[i]))
-    if rd32(&head, 0) != 0x464c457f or rd32(&head, 4) != 0x010102 or rd16(&head, 16) != 2:
+    # Check the ELF identification, type and machine in place. The first
+    # program header must be PT_LOAD with PF_R | PF_X at offset zero.
+    if replay_u64(exe, 0) != 0x010102464c457f or replay_u16(exe, 16) != 2 or replay_u16(exe, 18) != machine_of(ld_arch):
         return False
-    if rd64(&head, 32) != 64 or rd16(&head, 54) != 56 or rd64(&head, 72) != 0:
+    if replay_u64(exe, 32) != 64 or replay_u16(exe, 54) != 56 or replay_u64(exe, 72) != 0:
         return False
-    if rd16(&head, 18) != machine_of(ld_arch) or rd32(&head, 64) != 1 or rd32(&head, 68) != 5:
+    if replay_u64(exe, 64) != 0x500000001:
         return False
     cursor.at = start
-    cursor.prev = 64 + 56 * rd16(&head, 56)
-    cursor.last = rd64(&head, 96)
+    cursor.prev = 64 + 56 * replay_u16(exe, 56)
+    cursor.last = replay_u64(exe, 96)
     return cursor.prev >= 176 and cursor.last >= cursor.prev and cursor.last <= exe.n
 
 def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:

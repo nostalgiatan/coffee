@@ -44,6 +44,43 @@ alone. Use the full build for fixed-point or release checks. A modular
 and a whole-program image have different layouts, so compare like with
 like. A second, relocated gate below also compares all member bytes.
 
+## Function units
+
+If you are editing the driver entry, try a separate development directory.
+
+```bash
+out="$PWD/target/entry"
+coffee/driver/tools/build-from-seed.sh "$out" --modules-only --function-units
+"$out/seed" --link-modules "$out/compiler-units" --verify -o "$out/relinked"
+cmp "$out/coffee2-modular" "$out/relinked"
+```
+
+For an application, pass `--function-units` to the source build alongside
+`--incremental DIR` or `--modules DIR`. With `--time` the driver reports
+how many definitions it separated. Link the resulting distribution with
+the ordinary `--link-modules` command. Source-free consumers need no new
+flag or format. This option is unavailable with `-g`.
+
+[The partitioner](../../coffee/driver/src/incr.cf) gives each eligible
+top-level function in the entry file its own token spans and name digest.
+The physical source map stays intact. The main function, types, generic
+templates, globals, declarations without bodies and definitions crossing
+a span boundary remain in their source unit. Imported files retain their
+usual granularity. Changing the partition changes the build context.
+
+A split function stays out of its callers even if it is small. Its signature
+still participates in their keys. The ownership pass separately checks
+which argument can reach a returned borrow. A changed origin can require
+rechecking an unchanged caller. Interpolated expressions contribute their
+appended token streams to the split function's dependencies. Tests cover
+[body and signature edits, missing names, interpolation, damaged libraries
+and removed definitions](../../coffee/driver/tests/test_function_units.cf).
+
+[Timings](performance-paths.md#entry-functions) show where the extra units
+pay off. There are more files to verify on a cold build. A caller may
+also retain a call that would normally be inlined. Keep the normal
+whole-program path for release measurements.
+
 ## Reproduce it
 
 Run in the repository root with a full Linux toolchain built from the same

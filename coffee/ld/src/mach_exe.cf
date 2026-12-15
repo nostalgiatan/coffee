@@ -7,7 +7,7 @@ from ldcore import ld_adrp, ld_branch26
 # mach_add already checked each opcode, addend, symbol and relocation pair.
 # Use file offsets as RVAs: __TEXT starts at file offset zero.
 def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm: bool,
-                      stubs: int, imports: int) -> bool:
+                      stubs: int, got: int, imports: int) -> bool:
     for k in 0..a.nrl:
         let at = a.rl_at[k]
         let pc = code + at
@@ -15,11 +15,26 @@ def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm
         let id = a.rl_sym[k]
         let target = pool
         if id != 1 and o.s_def[id - 2] < 0:
-            # mach_code allows only zero-addend E8 or B/BL to an import.
             let slot = id - 2 - (o.ns - imports)
-            if slot < 0 or slot >= imports or not macho_branch(a, k, arm):
+            if slot < 0 or slot >= imports:
                 return False
-            target = stubs + slot * mach_stub_size(arm)
+            if macho_branch(a, k, arm):
+                target = stubs + slot * mach_stub_size(arm)
+            else:
+                # mach_code validated a zero-offset address load. Preserve
+                # its size and destination, loading dyld's actual pointer
+                # instead of returning the address of a local call stub.
+                target = got + slot * 8
+                if not arm:
+                    if ty != r_pc32() or a.rl_add[k] != -4:
+                        return False
+                    a.c.b[at - 2] = 0x8b  # RIP-relative LEA -> MOV
+                elif ty == r_a64_add_lo12():
+                    let regs = a64_get(a, at) & 0x3ff
+                    a64_set(a, at, 0xf9400000 | ((target & 4095) << 7) | regs)
+                    continue
+                elif ty != r_a64_adr_page():
+                    return False
         elif id != 1 and o.s_sec[id - 2] == 8:
             target = data + o.s_def[id - 2]
         elif id != 1:
@@ -204,7 +219,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     o.ro.clear()
     let a = new_asm()
     let seen = new_col()
-    if not mach_add(obj, arm, &mut o, &mut a, &mut seen):
+    if not mach_add_mode(obj, arm, &mut o, &mut a, &mut seen, True):
         say("macho: invalid or unsupported object for executable\n")
         return new_txt()
     let main_id = o.sym(&txt_of("main"))
@@ -249,7 +264,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let got = text
     let data = align_to(got + 8 * imports, 16)
     let linkedit = align_to(data + o.data.n, page)
-    if not mach_exe_relocate(&o, &mut a, code, pool, data, arm, stubs, imports):
+    if not mach_exe_relocate(&o, &mut a, code, pool, data, arm, stubs, got, imports):
         say("macho: relocation out of range\n")
         return new_txt()
 

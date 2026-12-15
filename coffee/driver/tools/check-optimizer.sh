@@ -10,17 +10,25 @@ for opt in 0 1; do
    d="$out/$opt"
    mkdir -p "$d"
    c=( "$cc" -j 1 --verify "-O$opt" )
-   "${c[@]}" "$src/signed_fields.cf" --emit-lib -o "$d/signed_fields.cflib"
-   "${c[@]}" -c "$d/signed_fields.cflib" -o "$d/signed_fields.cfc"
+   for kind in signed unsigned; do
+      "${c[@]}" "$src/${kind}_fields.cf" --emit-lib -o "$d/${kind}_fields.cflib"
+      "${c[@]}" -c "$d/${kind}_fields.cflib" -o "$d/${kind}_fields.cfc"
+   done
    for a in x86_64 aarch64 riscv64; do
       runner=()
-      case $a in x86_64) extra=x86_cmp_dword_run;; aarch64) runner=(qemu-aarch64); extra=a64_narrow_run;; riscv64) runner=(qemu-riscv64);extra=rv_zero;;esac
-      "${c[@]}" "$src/client/signed_client.cf" -I "$d/signed_fields.cflib" --static --target="$a-linux" -o "$d/client-$a"
-      rc=0; "${runner[@]}" "$d/client-$a" || rc=$?; test "$rc" = 42
-      for test in joint_pipeline "$extra";do
+      case $a in
+         x86_64) extra=(x86_cmp_dword_run x86_cmp_narrow_run);;
+         aarch64) runner=(qemu-aarch64); extra=(a64_narrow_run a64_bool_branch_run);;
+         riscv64) runner=(qemu-riscv64); extra=(rv_zero rv_cmp_imm);;
+      esac
+      for kind in signed unsigned; do
+         "${c[@]}" "$src/client/${kind}_client.cf" -I "$d/${kind}_fields.cflib" --static --target="$a-linux" -o "$d/$kind-$a"
+         rc=0; "${runner[@]}" "$d/$kind-$a" || rc=$?; test "$rc" = 42
+      done
+      for test in joint_pipeline combined_ownership "${extra[@]}"; do
          "${c[@]}" coffee/ir/tests/test_$test.cf --target="$a-linux" -o "$d/$test-$a"
          "${runner[@]}" "$d/$test-$a"
       done
-      echo "PASS $a -O$opt signed fields + borrowed generic, joint pipeline and $extra"
+      echo "PASS $a -O$opt i32/u32 fields, generics, ownership and ${extra[*]}"
    done
 done

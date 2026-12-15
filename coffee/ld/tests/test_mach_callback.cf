@@ -1,0 +1,80 @@
+# Return strlen through an indirect tail call. The first import forces
+# the callback to use a nonzero slot even on a page-aligned GOT.
+from mach_exe import *
+
+def callback(arm: bool, name: &str) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let main_id = o.sym(&txt_of("main"))
+    o.sym(&txt_of("puts"))
+    let fn = o.sym(&txt_of(name))
+    let s = o.rodata(&txt_of("012345678901234567890123456789012345678901"))
+    if arm:
+        a64_adr_sym(&mut a, 0, 1, s)
+        a64_adr_sym(&mut a, 9, fn, 0)
+        w32(&mut a.c, 0xd61f0120)  # br x9
+    else:
+        a.lea_rip(7, 1, s)
+        a.lea_rip(9, fn, 0)
+        a.c.put_byte(0x41)
+        a.c.put_byte(0xff)
+        a.c.put_byte(0xe1)  # jmp *%r9
+    o.define(main_id, 0, a.pos())
+    return write_macho_mode(&o, &a, arm, True)
+
+def callback_image(b: &Txt, arm: bool) -> bool:
+    if b.n < 4096:
+        return False
+    let code = rd32(b, 224)
+    let rw = 104 + rd32(b, 108)
+    let got = rd32(b, rw + 120)
+    if not cstr_at(b, rw + 72).is("__got") or rd64(b, rw + 112) != 16:
+        return False
+    if arm:
+        let page = rd32(b, code + 8)
+        let pages = ((page >> 29) & 3) | (((page >> 5) & 0x7ffff) << 2)
+        if (page & 0x9f00001f) != 0x90000009 or ((code + 8) & -4096) + pages * 4096 != got:
+            return False
+        if rd32(b, code + 12) != 0xf9400529 or rd32(b, code + 16) != 0xd61f0120:
+            return False
+    else:
+        if (rd32(b, code + 7) & 0xffffff) != 0x0d8b4c or code + 14 + rd32(b, code + 10) != got + 8:
+            return False
+        if (rd32(b, code + 14) & 0xffffff) != 0xe1ff41:
+            return False
+    let bind = False
+    let p = 32
+    for i in 0..rd32(b, 16):
+        if rd32(b, p) == 0x80000022:
+            let start = rd32(b, p + 16)
+            bind = cstr_at(b, start + 5).is("_puts") and cstr_at(b, start + 13).is("_strlen")
+        p += rd32(b, p + 4)
+    return bind
+
+def check_callback(arm: bool) -> int:
+    let obj = callback(arm, &"strlen")
+    let b = link_mach_executable(&obj, arm)
+    # Merging another unit must preserve the reference through re-encoding.
+    let extra = new_obj()
+    let a = new_asm()
+    if arm:
+        a64_ret(&mut a)
+    else:
+        a.ret()
+    extra.define(extra.sym(&txt_of("helper")), 0, a.pos())
+    let pair = new_buf(Txt, 2)
+    pair[0] = obj
+    pair[1] = write_macho(&extra, &a, arm)
+    let merged = link_mach_units(&pair, arm)
+    if not callback_image(&b, arm) or not callback_image(&merged, arm):
+        return 1
+    let bad = callback(arm, &"strleX")
+    if bad.n == 0 or link_mach_executable(&bad, arm).n != 0:
+        return 1
+    if not write_complete(&txt_of(&f"callback-{arm}.exe"), &b):
+        return 1
+    say(f"PASS indirect strlen arm={arm}\n")
+    return 0
+
+def main() -> int:
+    return check_callback(False) + check_callback(True)

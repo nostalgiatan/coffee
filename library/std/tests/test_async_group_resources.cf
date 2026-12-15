@@ -1,0 +1,202 @@
+from std import eprintln
+from std.tasks import Task, Wait, Scheduler, yield_now, delay, join_children, join_task
+
+let made = 0
+let drops = 0
+let order = 0
+let requests = 0
+let resumed = 0
+let caught = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops += 1
+        order = order * 10 + self.id
+
+def acquire(id: int) -> Ticket:
+    made += 1
+    return Ticket(id=id)
+
+def pair() -> [Ticket; 2]:
+    return [acquire(3), acquire(4)]
+
+# A throwing request never reaches suspend_at or transfers its owners.
+def request(mode: int) -> Wait raises Error:
+    requests += 1
+    if mode == 1:
+        raise Error(41, "before")
+    return yield_now()
+
+def check_ticket(id: int) -> void raises Error:
+    raise Error(42, f"after {id}")
+
+async def child(mut task: Task) -> int:
+    with acquire(2) as outer:
+        let answer = 0
+        try:
+            with pair() as row:
+                await request(task.value)?
+                resumed += 1
+                row[0].id += 2
+                if task.value == 2 or task.value == 3:
+                    check_ticket(row[0].id)?
+                if task.value == 4:
+                    await delay(-1)
+                if task.value == 6:
+                    await delay(60000)
+                await yield_now()
+                answer = row[0].id + row[1].id
+        except Error as err:
+            caught += 1
+            # Only the array has left scope. The outer and parent tickets
+            # remain live, including when the handler reports task failure.
+            if drops != 2 or outer.id != 2:
+                return -1
+            if err.code == 41:
+                if order != 34 or err.note != "before":
+                    return -2
+            elif err.code != 42 or order != 54 or err.note != "after 5":
+                return -3
+            if task.value == 3:
+                return task.fail(err.code, clone(err.note))
+            answer = err.code
+        # Skip the entire protected region on this resume.
+        await yield_now()
+        return answer + outer.id
+
+async def parent(mut task: Task) -> int:
+    try:
+        with acquire(1) as root:
+            await task.start_child(child, task.value)
+            let id: int = task.joined
+            await join_children()
+            await join_task(id)
+            return task.joined + root.id
+    except Error as err:
+        caught += 1
+        return -4
+
+# 0 succeeds, 1 throws while building the request, 2 recovers after resume,
+# 3 reports the caught error, 4 fails to park, 5 cancels at the first wait,
+# and 6 cancels with a timer armed after the array mutation.
+def check(mode: int) -> int raises Error:
+    made = 0
+    drops = 0
+    order = 0
+    requests = 0
+    resumed = 0
+    caught = 0
+    let s = Scheduler.new(2)?
+    let root = s.spawn(parent, mode)?
+    if s.tick(0)? != 1 or made != 1 or drops != 0:
+        return 1
+    if s.tick(0)? != 2 or made != 4 or requests != 1 or resumed != 0:
+        return 2
+    if mode != 1 and (caught != 0 or drops != 0):
+        return 3
+    let expected = 5421
+    let handlers = 0
+    let resumes = 1
+    if mode == 3 or mode == 4:
+        try:
+            s.run()
+            return 4
+        except Error as err:
+            if mode == 3:
+                handlers = 1
+                if err.code != 42 or err.note != "after 5":
+                    return 5
+            elif err.code != 1 or err.note != "invalid task timeout":
+                return 6
+    elif mode >= 5:
+        if mode == 5:
+            expected = 3421
+            resumes = 0
+        elif s.tick(0)? != 1 or s.reactor.deadlines[1] == 0 or drops != 0:
+            return 7
+        s.cancel(root)?
+    else:
+        let result = 12
+        if mode == 1:
+            expected = 3421
+            handlers = 1
+            resumes = 0
+            result = 44
+        elif mode == 2:
+            handlers = 1
+            result = 45
+        s.run()?
+        if s.result(root)? != result or s.result(1)? != result - 1:
+            return 8
+    if s.active != 0 or s.reactor.deadlines[1] != 0 or made != 4 or drops != 4 or order != expected:
+        return 9
+    if mode >= 3 and (not s.entries[0].cancelled or not s.entries[1].cancelled):
+        return 10
+    s.cancel(root)?
+    s.cancel(root)?
+    s.close()?
+    if requests != 1 or resumed != resumes or caught != handlers or made != 4 or drops != 4 or order != expected:
+        return 11
+    return 0
+
+# Each handler sees only its own protected scope unwound. The final array
+# then reuses slot zero with a different cleanup callback.
+async def rethrow(mut task: Task) -> int:
+    try:
+        with acquire(6) as middle:
+            try:
+                let row = pair()
+                await yield_now()
+                raise Error(row[0].id, "nested")
+            except Error as inside:
+                if order != 34 or middle.id != 6:
+                    return -1
+                caught += 1
+                raise inside
+    except Error as outside:
+        if order != 346 or outside.code != 3 or outside.note != "nested":
+            return -2
+        caught += 1
+    with pair() as replacement:
+        await yield_now()
+        return replacement[1].id
+
+def check_rethrow(cancel: bool) -> int raises Error:
+    made = 0
+    drops = 0
+    order = 0
+    caught = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(rethrow, 0)?
+    if s.tick(0)? != 1 or made != 3 or drops != 0 or caught != 0:
+        return 12
+    if s.tick(0)? != 1 or made != 5 or order != 346 or drops != 3 or caught != 2:
+        return 13
+    if cancel:
+        s.cancel(id)?
+    else:
+        s.run()?
+        if s.result(id)? != 4:
+            return 14
+    s.close()?
+    if s.active != 0 or caught != 2 or made != 5 or drops != 5 or order != 34634:
+        return 15
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..7:
+        let code = check(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}, order {order}, requests {requests}, resumed {resumed}, caught {caught}")
+            return code
+    let result = check_rethrow(False)?
+    if result != 0:
+        return result
+    return check_rethrow(True)?

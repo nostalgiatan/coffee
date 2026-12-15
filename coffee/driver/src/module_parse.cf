@@ -31,6 +31,33 @@ class ModuleBytes:
                 return True
             pos += got
 
+    # A cold read can still leave the body packed. Only column-one
+    # imports matter, but an indented when anywhere needs the full file.
+    # Keep the exact keyword and token checks in the ordinary parser.
+    def prefix_end(self) -> int:
+        if self.n >= 4294967295:
+            return self.n
+        let end = 0
+        let i = 0
+        while i < self.n:
+            let candidate = self.b[i] == 'f' or self.b[i] == 'i'
+            while i < self.n and self.b[i] == 32:
+                i += 1
+            if i + 4 < self.n and self.b[i] == 'w' and self.b[i + 1] == 'h' and self.b[i + 2] == 'e' and self.b[i + 3] == 'n' and (self.b[i + 4] == 32 or self.b[i + 4] == 9):
+                return self.n
+            while i < self.n and self.b[i] != 10:
+                i += 1
+            if i < self.n:
+                i += 1
+            if candidate:
+                end = i
+        # The lexer can look beyond the physical line for a closing
+        # comment or string delimiter. Preserve its full input then.
+        for p in 0..end:
+            if self.b[p] == '/' or self.b[p] == 34 or self.b[p] == 39:
+                return self.n
+        return end
+
     def widen(self, end: int, text: &mut Txt) -> void:
         text.b = new_buf(int, end + 1)
         text.n = end
@@ -101,12 +128,18 @@ class ModuleCache:
         let key = new_txt()
         let hit = self.lookup_imports(path, &h.hex(), raw.n, &mut file, &mut key)
         if hit.count == 0:
-            raw.widen(raw.n, prefix)
+            let limit = raw.prefix_end()
+            raw.widen(limit, prefix)
             # Only cache unconditional prefixes. A zero count asks Flat
             # to evaluate the original text under this request's config.
-            if may_have_when(prefix):
+            if limit == raw.n and may_have_when(prefix):
                 return new_tokens()
-            return parse_module_imports(prefix, &file, &key)
+            let parsed = collect_imports(prefix, &file, &key, raw.n)
+            if parsed.count > 0:
+                return parsed
+            if limit < raw.n:
+                raw.widen(raw.n, prefix)
+            return lex_bytes(&prefix.b, raw.n)
         let end = 0
         # The synthetic EOF is relative to the whole file, not the prefix.
         for q in 0..hit.count - 1:
@@ -181,20 +214,27 @@ def import_start(src: &Txt, tk: &Tokens, q: int) -> bool:
 # body a second time just to cache its single-line import tokens. If the
 # prefix is malformed, give the resolver the full stream for diagnostics.
 def parse_module_imports(src: &Txt, file: &Txt, key: &Txt) -> Tokens:
-    if src.n >= 4294967295:
+    let parsed = collect_imports(src, file, key, src.n)
+    if parsed.count == 0:
         return lex_bytes(&src.b, src.n)
+    return parsed
+
+# An empty result requests full-source diagnostics.
+def collect_imports(src: &Txt, file: &Txt, key: &Txt, size: int) -> Tokens:
+    if src.n >= 4294967295:
+        return new_tokens()
     let prefix = import_prefix(src)
     let data = copy_txt(key)
     let tk = new_tokens()
     for i in 0..prefix.count:
         if prefix.kind[i] == int(Tk.Error):
-            return lex_bytes(&src.b, src.n)
+            return new_tokens()
         if not import_start(src, &prefix, i):
             continue
         let module = new_txt()
         let end = -1
         if import_members(src, &prefix, i, &mut module, &mut end) < 0:
-            return lex_bytes(&src.b, src.n)
+            return new_tokens()
         # A wildcard may suppress Newline. Stop at the physical line.
         let q = i
         while q < prefix.count and prefix.line[q] == prefix.line[i] and prefix.kind[q] != int(Tk.Eof):
@@ -208,7 +248,7 @@ def parse_module_imports(src: &Txt, file: &Txt, key: &Txt) -> Tokens:
             put_offset(&mut data, hi)
             put_offset(&mut data, line)
             q += 1
-    tk.push(int(Tk.Eof), src.n, src.n, src.n + 1, 1)
+    tk.push(int(Tk.Eof), size, size, size + 1, 1)
     seal_record(&mut data)
     write_file(file, &data)
     return tk

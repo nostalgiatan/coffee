@@ -1,0 +1,175 @@
+# Run with the tested coffee2 on PATH. Two exports use different instances
+# of one private template. Each selected closure has the same cardinality.
+from cstr import *
+from files import *
+from flat import *
+from cflib_emit import *
+from libc import system, chdir, mkdir, getpid of c
+
+def publish(opt: int, comparison: str, label: str) -> Txt:
+    let src = "def pick<T>(take x: T, n: &int, take y: T) -> T:\n"
+    src += f"    if *n {comparison} 0:\n        return x\n    return y\n"
+    src += f"c def score(take s: str, n: &int, {label}) -> int:\n    return pick(len(s), n, len(label))\n"
+    src += "c def choose(take x: str, n: &int, take y: str) -> str:\n    if pick(True, n, False):\n        return x\n    return y\n"
+    write_file(&txt_of("provider.cf"), &txt_of(&src))
+    if system(f"coffee2 provider.cf -O{opt} --emit-lib --verify -j 1 -o choice.cflib") != 0:
+        return new_txt()
+    return read_file(&txt_of("choice.cflib"))
+
+# One consumed string dies at score's exit. Each choose exit drops the
+# unreturned input. Neither private instance must acquire owner cleanup.
+def check_root(data: &Txt, name: str, mask: int, drops: int) -> bool:
+    let lw = reader_lower()
+    if load_portable(data, &mut lw, &txt_of(&name)) != 0 or lw.lib.nf != 2:
+        return False
+    let x = cfl_index(data)
+    let id = lw.lib.f_id[1]
+    if x.names[id].n != 0 or x.refs[id] != 2 or x.bools[id] != mask or x.arity[id] != 3:
+        return False
+    for k in 0..2:
+        let count = 0
+        for i in lw.lib.f_i0[k]..lw.lib.f_i0[k] + lw.lib.f_ni[k]:
+            if lw.lib.op[i] == int(Op.Free):
+                count += 1
+        if (k == 0 and count != drops) or (k == 1 and count != 0):
+            return False
+    return True
+
+def check_api(data: &Txt) -> bool:
+    let x = cfl_index(data)
+    let api = "c def score(take p0: str, p1: &int, p2: &str) -> int:\nc def choose(take p0: str, p1: &int, take p2: str) -> str:\n"
+    if x.count != 4 or not x.declarations().is(&api):
+        return False
+    return check_root(data, "score", 0, 1) and check_root(data, "choose", 261, 2)
+
+def bridge(imports: str, body: str) -> void:
+    let src = f"from choice import {imports} of c\ndef apply(take s: str, n: &int, label: &str) -> int:\n    {body}\n"
+    write_file(&txt_of("bridge.cf"), &txt_of(&src))
+
+def command(opt: int) -> str:
+    return f"coffee2 client.cf -I choice.cflib -O{opt} --static --verify --time --incremental obj -j 1 -o client > build.log 2>&1"
+
+# A zero decode count means the selected native object must be reused.
+def run_case(opt: int, decoded: int, result: int, reuse: bool) -> bool:
+    let status = system(command(opt))
+    let log = read_file(&txt_of("build.log"))
+    let hit = find_in(&log, 0, log.n, "cflib: native cache hit") >= 0
+    let full = find_in(&log, 0, log.n, "incremental: 0 compiled, 2 reused") >= 0
+    let ok = find_in(&log, 0, log.n, &f"cflib: {decoded}/4 functions decoded") >= 0
+    if decoded == 0:
+        ok = find_in(&log, 0, log.n, "functions decoded") < 0
+    if status != 0 or not ok or hit != (decoded == 0) or (reuse and not full):
+        say(txt_str(&log))
+        return False
+    let actual = system("./client")
+    if actual != result * 256:
+        say(f"expected {result}, got wait status {actual}\n")
+        return False
+    return True
+
+def reject_case(opt: int, msg: str) -> bool:
+    let status = system(command(opt))
+    let log = read_file(&txt_of("build.log"))
+    if status != 256 or find_in(&log, 0, log.n, &msg) < 0:
+        say(txt_str(&log))
+        return False
+    return True
+
+def specialized(opt: int) -> int:
+    let original = publish(opt, ">", "label: &str")
+    if not check_api(&original):
+        return 2
+    let client = "from bridge import apply\ndef main() -> int:\n    let n = 1\n    let label = \"ab\" + \"c\"\n"
+    client += "    let a = apply(\"ab\" + \"cde\", &n, &label)\n    n = -1\n"
+    client += "    let b = apply(\"123\" + \"456\", &n, &label)\n    return a * 10 + b + len(label)\n"
+    write_file(&txt_of("client.cf"), &txt_of(&client))
+    let score = "return score(s, n, label)"
+    let choose = "let selected = choose(s, n, \"xx\" + \"xx\")\n    return len(selected)"
+    bridge("score", score)
+    if not run_case(opt, 2, 56, False) or not run_case(opt, 0, 56, True):
+        return 3
+    bridge("choose", choose)
+    if not run_case(opt, 2, 57, False):
+        return 4
+    bridge("choose, score", "let selected = choose(s, n, \"xx\" + \"xx\")\n    return score(selected, n, label)")
+    if not run_case(opt, 4, 56, False):
+        return 5
+    bridge("score", score)
+    if not run_case(opt, 0, 56, False):
+        return 6
+    # Change only the template. Both client units stay warm while the
+    # library digest invalidates both previously cached native closures.
+    let edited = publish(opt, "<", "label: &str")
+    if not check_api(&edited) or edited.same(&original):
+        return 7
+    # The two export bodies stay byte-identical at -O0. An export-only
+    # cache key would silently reuse the wrong private code.
+    let before = cfl_index(&original)
+    let after = cfl_index(&edited)
+    if opt == 0:
+        for i in 0..4:
+            let old = slice(&original, before.start[i], before.start[i + 1])
+            let current = slice(&edited, after.start[i], after.start[i + 1])
+            if old.same(&current) != (before.names[i].n > 0):
+                return 14
+    if not run_case(opt, 2, 39, True) or not run_case(opt, 0, 39, True):
+        return 8
+    bridge("choose", choose)
+    if not run_case(opt, 2, 49, False):
+        return 9
+    bridge("score", score)
+    if not run_case(opt, 0, 39, False):
+        return 10
+    # An unchanged bridge may no longer pass a borrowed label as an owner.
+    let changed = publish(opt, "<", "take label: str")
+    if cfl_index(&changed).count != 4 or not reject_case(opt, "bridge.cf:3: type finding E100"):
+        return 11
+    write_file(&txt_of("choice.cflib"), &original)
+    if not run_case(opt, 0, 56, False):
+        return 12
+    # With both original closures cached, invalidate only the boolean
+    # instance's body ID. A valid envelope must still link score. Selecting
+    # choose must neither decode successfully nor reuse the old object.
+    let broken = clone original
+    let damaged = False
+    for i in 0..before.count:
+        if before.names[i].n == 0 and before.bools[i] == 261:
+            broken.b[before.start[i]] = 0
+            damaged = True
+    cfl_finish(&mut broken)
+    if not damaged or cfl_index(&broken).count != 4:
+        return 15
+    write_file(&txt_of("choice.cflib"), &broken)
+    if not run_case(opt, 2, 56, True):
+        return 16
+    bridge("choose", choose)
+    if not reject_case(opt, "cannot materialize 'choice.cflib'"):
+        return 17
+    write_file(&txt_of("choice.cflib"), &original)
+    if not run_case(opt, 0, 57, False):
+        return 18
+    bridge("score", score + " + len(s)")
+    if not reject_case(opt, "bridge.cf:3: ownership finding E302"):
+        return 13
+    return 0
+
+def main() -> int:
+    let ready = False
+    for attempt in 0..1024:
+        let dir = f"specialized-{getpid()}-{attempt}"
+        if mkdir(dir, 493) == 0:
+            ready = chdir(dir) == 0
+            break
+    if not ready:
+        return 1
+    for opt in 0..2:
+        let sub = f"level{opt}"
+        if mkdir(sub, 493) != 0 or chdir(sub) != 0:
+            return 1
+        let rc = specialized(opt)
+        if rc != 0:
+            say(f"specialized -O{opt} check {rc} failed\n")
+            return rc
+        if chdir("..") != 0:
+            return 1
+    return 0

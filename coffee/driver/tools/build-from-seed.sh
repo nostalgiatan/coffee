@@ -2,18 +2,22 @@
 # Builds the self-hosted compiler with no C compiler, no Rust and no LLVM: the committed seed is a
 # static executable of the compiler (x86-64 or aarch64, by the machine); it compiles the sources, and the
 # resulting modular compiler builds the ordinary whole-program fixed point.
-# For an edit loop: tools/build-from-seed.sh <work dir> --modules-only
+# For an edit loop: tools/build-from-seed.sh <work dir> --modules-only [--function-units]
 # Reuse the same directory. The development executable is coffee2-modular.
 # Usage: tools/build-from-seed.sh <work dir>      (leaves <work dir>/coffee2, <work dir>/tea, <work dir>/cflsp, <work dir>/cfjit and <work dir>/cfprof)
 # Refresh the seeds after a compiler change: tools/build-from-seed.sh <work dir> --refresh
 # On x86-64 the aarch64 seed is the compiler cross compiled for aarch64 (--target=aarch64-linux --static); it is
 # compared with the committed one and refreshed with it. On aarch64 only the aarch64 seed is built and refreshed.
 set -euo pipefail
-if [[ $# -lt 1 || $# -gt 2 || -z $1 || ( $# -eq 2 && $2 != --refresh && $2 != --modules-only ) ]]; then
-    echo "usage: build-from-seed.sh DIR [--modules-only | --refresh]" >&2
+mode=${2:-}
+if [[ $# -lt 1 || $# -gt 3 || -z ${1:-} ||
+      ( $# -ge 2 && $mode != --refresh && $mode != --modules-only ) ||
+      ( $# -eq 3 && ( $mode != --modules-only || $3 != --function-units ) ) ]]; then
+    echo "usage: build-from-seed.sh DIR [--modules-only [--function-units] | --refresh]" >&2
     exit 2
 fi
-mode=${2:-}
+options=()
+if [[ $# -eq 3 ]]; then options+=(--function-units); fi
 unset CDPATH
 H=$(cd "$(dirname "$0")/.." && pwd -P)
 mkdir -p -- "$1"
@@ -32,7 +36,7 @@ esac
 gunzip -c "$H/seed/coffee2-$ARCH.gz" > seed.new
 chmod +x seed.new
 mv -f seed.new seed
-./seed "$H/src/main.cf" "${INC[@]}" --modules compiler-units --verify -j 2 -o coffee2-modular
+./seed "$H/src/main.cf" "${INC[@]}" --modules compiler-units "${options[@]}" --verify -j 2 -o coffee2-modular
 if [[ $mode == --modules-only ]]; then
     echo "modular compiler built in $D/coffee2-modular"
     exit 0

@@ -101,3 +101,13 @@ outer argument. Inputs excluded by the mask do not trigger this check.
 The [reuse tests](tests/test_reuse.cf) check the same diagnostic and token
 with a detached body. Unknown masks and inputs beyond the 60 explicit
 bits do not identify bindings for this check.
+
+## Reborrowing a mutable string field
+
+If a local holder stores `r: &mut str` in `h.p`, passing `&mut *h.p` to
+a mutating function can replace the text. A shared view of that text
+used after the call gives E401. Reading the view for the last time before
+the call is valid. The check uses the current loans of the selected field,
+so replacing the field changes which aliases conflict. A distinct string
+in a sibling field does not interfere. See the [field cases](tests/test_reborrow_mut.cf)
+and the [detached relay](tests/test_reuse.cf).

@@ -1,0 +1,51 @@
+# Cold import extraction must preserve physical offsets even when the
+# source body never enters the temporary wide text.
+from cstr import *
+from files import *
+from flat import *
+
+def check_prefix(head: &str, body: &str, full: bool, conditional: bool) -> int:
+    let path = txt_of("cold-prefix.cf")
+    let text = txt_of(head)
+    text.put(body)
+    write_file(&path, &text)
+    let raw = no_module_bytes()
+    if not raw.load(&path):
+        return 1
+    let cache = new_module_cache()
+    cache.dir = txt_of(".")
+    cache.compiler = cache_digest(&txt_of("cold"))
+    let record = cache_path(&cache.dir, &cache_digest(&path), ".imports")
+    remove_file(&record)
+    let wide = new_txt()
+    let tk = cache.packed_imports(&path, &raw, &mut wide)
+    let want = len(head)
+    if full:
+        want = text.n
+    if cache.parsed != 1 or not wide.same(&slice(&text, 0, want)):
+        say(f"wrong cold prefix {wide.n} expected {want}\n")
+        return 1
+    if conditional:
+        if tk.count != 0 or read_file(&record).n >= 0:
+            return 1
+        return 0
+    if tk.count == 0 or tk.end[tk.count - 1] != text.n:
+        return 1
+    if not full:
+        let hit = cache.packed_imports(&path, &raw, &mut wide)
+        if cache.reused != 1 or hit.count != tk.count:
+            return 1
+        for q in 0..tk.count:
+            if tk.start[q] != hit.start[q] or tk.end[q] != hit.end[q] or tk.kind[q] != hit.kind[q] or tk.line[q] != hit.line[q]:
+                return 1
+    return 0
+
+def main() -> int:
+    let body = "def value() -> int: return 42"
+    let errors = check_prefix("", &body, False, False)
+    errors += check_prefix("from leaf import * # trailing\r\n", &body, False, False)
+    errors += check_prefix("def early() -> int: return 1\nimport leaf as l\n", &body, False, False)
+    errors += check_prefix("from leaf import *\n", "    when\tbuild.test:\n        pass", True, True)
+    errors += check_prefix("/*\nfrom fake import *\n", "*/\n", True, False)
+    errors += check_prefix("from leaf import (\n", &body, True, False)
+    return errors

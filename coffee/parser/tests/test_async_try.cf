@@ -1,0 +1,41 @@
+from tree_shape import *
+
+# A protected suspension must stay inside the original exception region.
+def protected_wait() -> int:
+    let a = parse("async def job(mut task: Task) -> int:\n    try:\n        await wait()\n        check()?\n    except Error as err:\n        return err.code\n    return 0\n")
+    if a.err_count != 0:
+        return 1
+    let body = a.pc[a.child[a.root]]
+    let region = a.next[a.child[body]]
+    if region < 0 or a.kind[region] != int(Nk.Try) or not a.is_word(a.pc[region], "err") or not a.is_word(a.pd[region], "Error"):
+        return 1
+    let guard = a.child[a.pa[region]]
+    if guard < 0 or a.kind[guard] != int(Nk.If):
+        return 1
+    let wait = a.child[a.pb[guard]]
+    if wait < 0 or a.kind[wait] != int(Nk.ExprStmt) or not a.is_word(a.tok[a.pa[a.pa[wait]]], "suspend_at"):
+        return 1
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Await):
+            return 1
+    return 0
+
+def main() -> int:
+    let head = "async def job(mut task: Task) -> int:\n    try:\n"
+    let tail = "    except Error as err:\n        return err.code\n    return 0\n"
+    let pause = "        await wait()\n"
+    let handler = "    except Error as err:\n"
+    let bad = int(Ec.AwaitPosition)
+    let local = int(Ec.AsyncLocal)
+    let m = protected_wait()
+    m += miss_error(head + "        await make_wait()?\n" + pause + tail, 0, 0)
+    m += miss_error(head + "        try: await wait()\n        except Error as inner: raise inner\n" + tail, 0, 0)
+    m += miss_error(head + "        check()?\n" + handler + pause + "    return 0\n", bad, 1)
+    let nested = parse(head + pause + handler + "        if err.code == 1:\n            await wait()\n    return 0\n")
+    if nested.err_count != 1 or nested.err_code[0] != bad or nested.toks.line[nested.err_tok[0]] != 6 or not nested.is_word(nested.err_tok[0], "await"):
+        m += 1
+    m += miss_error(head + "        try: check()?\n        except Error as e: await wait()\n" + tail, bad, 1)
+    m += miss_error(head + "        let r = &task.value\n" + pause + "        return *r\n" + tail, local, 1)
+    m += miss_error(head + "        let owner = unknown()\n" + pause + "        return owner.id\n" + tail, local, 1)
+    m += miss_error(head + "        for x in items:\n            await wait()\n" + tail, bad, 1)
+    return m
