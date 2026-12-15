@@ -1,0 +1,51 @@
+from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary of c
+from std.net import tcp_ipv4
+
+# Load only from System32. BCRYPT_USE_SYSTEM_PREFERRED_RNG needs no handle.
+def windows_dns_id() -> int raises Error:
+    let dll = LoadLibraryExA("bcrypt.dll", 0, 2048)
+    if dll != 0:
+        let generate = GetProcAddress(dll, "BCryptGenRandom")
+        let bytes = new_buf(u8, 2)
+        let ok = generate != 0 and u32(call_addr(generate, 0, buf_ptr(bytes), 2, 2)) == 0
+        FreeLibrary(dll)
+        if ok:
+            return int(bytes[0]) * 256 + int(bytes[1])
+    raise Error(27, "cannot generate secure DNS transaction ID with BCryptGenRandom")
+
+# Win64 FIXED_INFO starts with two 132-byte names, CurrentDnsServer,
+# then DnsServerList.Next and a 16-byte NUL-terminated IPv4 address.
+def fixed_info_server(data: &buf<u8>) -> str raises Error:
+    let start = 280
+    if len(data) >= start + 16:
+        let n = 0
+        while n < 16 and data[start + n] != 0:
+            n += 1
+        if n > 0 and n < 16:
+            let server = str_alloc(n)
+            for i in 0..n:
+                str_put(server, i, int(data[start + i]))
+            try:
+                let ip = tcp_ipv4(&server)
+                if ip != 0:
+                    return server
+            except Error as err:
+                raise Error(26, "invalid Windows DNS address, specify a DNS server explicitly")
+    raise Error(26, "no usable Windows DNS server, specify a DNS server explicitly")
+
+def windows_nameserver() -> str raises Error:
+    let dll = LoadLibraryExA("iphlpapi.dll", 0, 2048)
+    if dll != 0:
+        let query = GetProcAddress(dll, "GetNetworkParams")
+        let size = new_buf(u32, 1)
+        if query != 0 and u32(call_addr(query, 0, buf_ptr(size))) == 111:  # ERROR_BUFFER_OVERFLOW
+            let n = int(size[0])
+            if n >= 296 and n <= 65536:
+                let data = new_buf(u8, n)
+                let status = u32(call_addr(query, buf_ptr(data), buf_ptr(size)))
+                FreeLibrary(dll)
+                if status == 0:
+                    return fixed_info_server(&data)?
+                raise Error(26, "GetNetworkParams failed, specify a DNS server explicitly")
+        FreeLibrary(dll)
+    raise Error(26, "cannot query Windows DNS settings, specify a DNS server explicitly")

@@ -18,3 +18,6 @@ c def CreateDirectoryW(path: object, attributes: object) -> int(4)+
 c def RemoveDirectoryW(path: object) -> int(4)+
 c def MoveFileExW(source: object, destination: object, flags: int(4)) -> int(4)+
 c def GetFileAttributesExW(path: object, level: int(4)+, data: object) -> int(4)+
+c def LoadLibraryExA(name: str, file: int, flags: int(4)) -> int:
+c def GetProcAddress(module: int, name: str) -> int:
+c def FreeLibrary(module: int) -> int(4)+:

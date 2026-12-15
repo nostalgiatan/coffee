@@ -1,0 +1,59 @@
+from System import socket, bind, setsockopt, sendto, recvfrom of c
+from std.platform.net_host import darwin_socket, darwin_errno, net_close, net_valid_fd
+
+# Darwin uses a one-byte length followed by a one-byte family.
+def udp_header(size: int) -> int:
+    if size == 28:
+        return (30 << 8) | 28
+    return (2 << 8) | 16
+
+def udp_socket(ipv6: bool, dual: bool) -> int:
+    let family = 2
+    if ipv6:
+        family = 30
+    # Reuse FD_CLOEXEC and SO_NOSIGPIPE setup for SOCK_DGRAM.
+    let fd = darwin_socket(socket(family, 2, 17))
+    if fd < 0:
+        return -1
+    if ipv6:
+        let only: i32 = 1
+        if dual:
+            only = 0
+        if setsockopt(fd, 41, 27, &only, 4) != 0:  # IPV6_V6ONLY
+            net_close(fd)
+            return -1
+    return fd
+
+def udp_bind(fd: int, addr: &buf<u8>) -> int:
+    if not net_valid_fd(fd) or (len(addr) != 16 and len(addr) != 28):
+        return -1
+    return bind(fd, buf_ptr(*addr), u32(len(addr)))
+
+def udp_send(fd: int, data: &str, addr: &buf<u8>) -> int:
+    if not net_valid_fd(fd) or len(data) > 65527:
+        return -1
+    while True:
+        let result = sendto(fd, data as object, len(data), 0, buf_ptr(*addr), u32(len(addr)))
+        if result >= 0:
+            return result
+        let code = darwin_errno()
+        if code == 35:  # EAGAIN / EWOULDBLOCK
+            return -2
+        if code != 4:  # EINTR
+            return -1
+
+def udp_recv(fd: int, data: object, n: int, addr: &mut buf<u8>) -> int:
+    if not net_valid_fd(fd) or n <= 0 or n > 65528 or int(data) == 0:
+        return -1
+    while True:
+        let size = u32(len(addr))
+        let result = recvfrom(fd, data, n, 0, buf_ptr(*addr), &mut size)
+        if result >= 0:
+            if int(size) != len(addr):
+                return -1
+            return result
+        let code = darwin_errno()
+        if code == 35:
+            return -2
+        if code != 4:
+            return -1

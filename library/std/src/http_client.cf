@@ -2,7 +2,7 @@ from std.http import HttpFrame, http_header_limit, http_body_limit, http_host, h
 from std.http import http_digit, http_hex, http_token_end, http_name, http_ows, http_skip_ows, http_length
 from std.mem import StrBuf
 from std.strings import StringBuilder, bytes_equal, str_slice, starts_with
-from std.net import TcpStream, tcp_ipv4, tcp_ipv6_candidate, tcp_ipv6
+from std.net import TcpStream, tcp_ipv4, tcp_ipv6_candidate, scoped_ipv6
 from std.reactor import Reactor
 from std.time import monotonic_ns
 
@@ -353,15 +353,19 @@ def http_wait(mut reactor: Reactor, fd: int, interest: int, deadline: int) -> in
         raise Error(408, "HTTP request timed out")
     return events
 
-# TCP takes a bare literal. Only the HTTP Host field brackets IPv6.
+# Validate the full transport literal, but never send a local zone in
+# the bracketed Host field (RFC 9844 section 6).
 def http_request_host(ip: &str, port: int) -> str raises Error:
     if port < 1 or port > 65535:
         raise Error(1, "invalid HTTP port")
     let host = StringBuilder.new()
     if tcp_ipv6_candidate(ip):
-        tcp_ipv6(ip)?
+        scoped_ipv6(ip)?
         host.append("[")
-        host.append(ip)
+        for i in 0..len(ip):
+            if ip[i] == '%':
+                break
+            host.append_byte(int(ip[i]))
         host.append("]")
     else:
         tcp_ipv4(ip)?
@@ -371,19 +375,28 @@ def http_request_host(ip: &str, port: int) -> str raises Error:
         host.append_int(port)
     return host.build()
 
-def http_request(method: str, ip: str, port: int, target: str, headers: HttpHeaders, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+def http_deadline(timeout_ms: int) -> int raises Error:
     if timeout_ms <= 0 or timeout_ms > 2147483647:
         raise Error(1, "invalid HTTP timeout")
-    let host = http_request_host(&ip, port)?
-    let request = build_request(method, host, target, headers, body)?
-    let reactor = Reactor.new(1)?
-    let deadline = monotonic_ns()? + timeout_ms * 1000000
+    return monotonic_ns()? + timeout_ms * 1000000
+
+# A caller may try another address only while establishing the connection.
+# Leave the initial write readiness in slot 0 for http_send_request.
+def http_connect(mut reactor: Reactor, ip: str, port: int, deadline: int) -> TcpStream raises Error:
+    if monotonic_ns()? >= deadline:
+        raise Error(408, "HTTP request timed out")
     let stream = TcpStream.connect_nonblocking(ip, port)?
-    let writable = http_wait(reactor, stream.fd, 2, deadline)?
+    http_wait(reactor, stream.fd, 2, deadline)?
     stream.finish_connect()?
+    return stream
+
+# Send the bytes from build_request once on the connected stream. Even a
+# failed write may have delivered part of the request to the server.
+def http_send_request(mut reactor: Reactor, stream: TcpStream, request: &str, deadline: int) -> HttpResponse raises Error:
+    let writable = reactor.events(0)?
     let offset = 0
     while True:
-        let n = stream.try_write(&request, offset)?
+        let n = stream.try_write(request, offset)?
         if n == 0 and (writable & 4) != 0:
             raise Error(5, "connection closed during HTTP write")
         offset += n
@@ -401,12 +414,24 @@ def http_request(method: str, ip: str, port: int, target: str, headers: HttpHead
             if err.code != 11 or (events & 4) != 0:
                 raise err
 
+def http_request(method: str, ip: str, port: int, target: str, headers: HttpHeaders, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+    let deadline = http_deadline(timeout_ms)?
+    let host = http_request_host(&ip, port)?
+    let request = build_request(method, host, target, headers, body)?
+    let reactor = Reactor.new(1)?
+    let stream = http_connect(&mut reactor, ip, port, deadline)?
+    return http_send_request(&mut reactor, stream, &request, deadline)?
+
 def http_get(ip: str, port: int, target: str, timeout_ms: int) -> HttpResponse raises Error:
     return http_request("GET", ip, port, target, HttpHeaders.new(), "", timeout_ms)?
 
-def http_post(ip: str, port: int, target: str, content_type: str, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+def http_post_headers(content_type: str) -> HttpHeaders raises Error:
     if len(content_type) > http_header_limit or not http_media_type(&content_type):
         raise Error(400, "invalid HTTP Content-Type")
     let headers = HttpHeaders.new()
     headers.add("Content-Type", content_type)?
+    return headers
+
+def http_post(ip: str, port: int, target: str, content_type: str, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+    let headers = http_post_headers(content_type)?
     return http_request("POST", ip, port, target, headers, body, timeout_ms)?

@@ -1,0 +1,99 @@
+from std import eprintln
+from std.encoding import hex_decode
+from std.net import scoped_ipv6, tcp_ipv6
+from std.http_client import HttpHeaders, build_request, http_request_host
+from std.strings import bytes_equal
+
+def scope_bytes(host: &str, hex: &str) -> bool raises Error:
+    let ip = scoped_ipv6(host)?
+    let expected = hex_decode(hex)?
+    if len(ip) != len(expected):
+        return False
+    for i in 0..len(ip):
+        if ip[i] != expected[i]:
+            return False
+    return True
+
+def scope_wire(ip: &str, port: int, expected: &str) -> bool raises Error:
+    let host = http_request_host(ip, port)?
+    let wire = build_request("GET", host, "/", HttpHeaders.new(), "")?
+    let request = "GET / HTTP/1.1\r\nHost: " + expected + "\r\nConnection: close\r\n\r\n"
+    return bytes_equal(&wire, &request)
+
+# A caller supplying the complete Host field must not bypass zone removal.
+def rejects_zone_field(host: str) -> bool:
+    try:
+        let wire = build_request("GET", host, "/", HttpHeaders.new(), "")
+        return False
+    except Error as err:
+        return err.code == 400
+
+def rejects_scope(host: &str) -> bool:
+    try:
+        let ip = scoped_ipv6(host)
+        return False
+    except Error as err:
+        if err.code != 1:
+            return False
+    try:
+        let field = http_request_host(host, 80)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def named_scope(host: &str) -> bool raises Error:
+    let ip = scoped_ipv6(host)?
+    if len(ip) != 20 or (ip[16] == 0 and ip[17] == 0 and ip[18] == 0 and ip[19] == 0):
+        return False
+    return scope_wire(host, 80, "[fe80::1]")?
+
+def unexpected_scope(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(unexpected_scope)
+def main() -> int:
+    if not scope_bytes("fe80::1", "fe800000000000000000000000000001"):
+        return 1
+    if not scope_bytes("fe80::1%0", "fe80000000000000000000000000000100000000"):
+        return 2
+    if not scope_bytes("fe80::1%16909060", "fe80000000000000000000000000000104030201"):
+        return 3
+    if not scope_bytes("::ffff:192.0.2.1%4294967295", "00000000000000000000ffffc0000201ffffffff"):
+        return 4
+    if not scope_bytes("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%25", "ffffffffffffffffffffffffffffffff19000000"):
+        return 5
+    try:
+        let ip = tcp_ipv6("fe80::1%2")
+        return 6
+    except Error as err:
+        if err.code != 1:
+            return 7
+    if not scope_wire("fe80::1%25", 80, "[fe80::1]") or not scope_wire("FE80::a%12", 8080, "[FE80::a]:8080"):
+        return 8
+    if not scope_wire("::ffff:192.0.2.1%2", 65535, "[::ffff:192.0.2.1]:65535"):
+        return 9
+    when target.os == "linux":
+        if not named_scope("fe80::1%lo"):
+            return 10
+    when target.os == "macos":
+        if not named_scope("fe80::1%lo0"):
+            return 11
+    if not rejects_zone_field("[fe80::1%1]") or not rejects_zone_field("[fe80::1%25lo]:8080"):
+        return 12
+    let oversized = str_alloc(1024)
+    for i in 0..len(oversized):
+        str_put(oversized, i, '0')
+    let long_host = "::1%" + oversized
+    if not rejects_scope(&long_host):
+        return 13
+    let bad = [
+        "%1", "127.0.0.1%1", "[::1%1]", "::1%1:80", "1::2::3%2", "::ffff:192.0.2.01%1",
+        "::1%", "::1%%1", "::1%1%2", "::1% 2", "::1%2 ", "::1%+1", "::1%-1",
+        "::1%4294967296", "::1%18446744073709551617", "::1%lo\0x", "::1%lo:1",
+        "::1%lo/1", "::1%lo\r\nHost: x", "::1%1\0", "::1%cf_no_such_if"
+    ]
+    for i in 0..len(bad):
+        if not rejects_scope(&bad[i]):
+            return 20 + i
+    return 0

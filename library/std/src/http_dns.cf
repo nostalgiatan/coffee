@@ -1,0 +1,61 @@
+from std.dns import DnsAnswer, dns_hostname, dns_resolve
+from std.http_client import HttpHeaders, HttpResponse, build_request, http_post_headers
+from std.http_client import http_deadline, http_connect, http_send_request
+from std.net import TcpStream
+from std.reactor import Reactor
+from std.time import monotonic_ns
+
+# Validate the DNS name but preserve the caller's spelling, including a
+# final root dot. Neither a CNAME target nor an address replaces Host.
+def http_dns_host(name: str, port: int) -> str raises Error:
+    if port < 1 or port > 65535:
+        raise Error(1, "invalid HTTP port")
+    dns_hostname(&name)?
+    if port == 80:
+        return clone name
+    return f"{name}:{port}"
+
+def http_dns_lookup(name: str, qtype: int, server: str, server_port: int, deadline: int) -> DnsAnswer raises Error:
+    let left = deadline - monotonic_ns()?
+    if left <= 0:
+        raise Error(408, "HTTP request timed out")
+    # Only DNS takes relative milliseconds. Round up here and enforce the
+    # original nanosecond deadline again before opening any TCP socket.
+    let ms = (left - 1) // 1000000 + 1
+    try:
+        let answer = dns_resolve(name, qtype, server, server_port, ms)
+        return answer
+    except Error as err:
+        if err.code == 25 or monotonic_ns()? >= deadline:
+            raise Error(408, "HTTP request timed out")
+        raise err
+
+# Try the finite answer set in wire order. Only TCP connect failure (3)
+# permits fallback. No request bytes have been sent at this point.
+def http_dns_connect(mut reactor: Reactor, answer: DnsAnswer, port: int, deadline: int) -> TcpStream raises Error:
+    for i in 0..answer.addresses.len:
+        try:
+            let stream = http_connect(reactor, answer.addresses.get(i), port, deadline)
+            return stream
+        except Error as err:
+            if err.code != 3 or i + 1 == answer.addresses.len:
+                raise err
+    raise Error(23, "no matching DNS address")
+
+# qtype is std.dns.dns_a or dns_aaaa. The explicit numeric DNS server is
+# independent of the HTTP port and address family. No system resolver.
+def http_dns_request(method: str, name: str, port: int, target: str, headers: HttpHeaders, body: &str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
+    let deadline = http_deadline(timeout_ms)?
+    let host = http_dns_host(name, port)?
+    let request = build_request(method, host, target, headers, body)?
+    let answer = http_dns_lookup(name, qtype, server, server_port, deadline)?
+    let reactor = Reactor.new(1)?
+    let stream = http_dns_connect(&mut reactor, answer, port, deadline)?
+    return http_send_request(&mut reactor, stream, &request, deadline)?
+
+def http_dns_get(name: str, port: int, target: str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
+    return http_dns_request("GET", name, port, target, HttpHeaders.new(), "", qtype, server, server_port, timeout_ms)?
+
+def http_dns_post(name: str, port: int, target: str, content_type: str, body: &str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
+    let headers = http_post_headers(content_type)?
+    return http_dns_request("POST", name, port, target, headers, body, qtype, server, server_port, timeout_ms)?

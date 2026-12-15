@@ -1,0 +1,59 @@
+from ws2_32 import socket, bind, setsockopt, sendto, recvfrom, WSAGetLastError, WSACleanup of c
+from std.platform.net_host import winsock_start, net_close
+
+def udp_header(size: int) -> int:
+    if size == 28:
+        return 23  # AF_INET6
+    return 2  # AF_INET
+
+# Each socket owns one startup reference, released by net_close.
+def udp_socket(ipv6: bool, dual: bool) -> int:
+    if not winsock_start():
+        return -1
+    let family = 2
+    if ipv6:
+        family = 23
+    let fd = socket(family, 2, 17)  # SOCK_DGRAM, IPPROTO_UDP
+    if fd == -1:
+        WSACleanup()
+        return -1
+    if ipv6:
+        let only: i32 = 1
+        if dual:
+            only = 0
+        if setsockopt(fd, 41, 27, &only, 4) != 0:  # IPV6_V6ONLY
+            net_close(fd)
+            return -1
+    return fd
+
+def udp_bind(fd: int, addr: &buf<u8>) -> int:
+    if fd == -1 or (len(addr) != 16 and len(addr) != 28):
+        return -1
+    return bind(fd, buf_ptr(*addr), len(addr))
+
+def udp_failure(receiving: bool) -> int:
+    let code = WSAGetLastError()
+    if code == 10035 or code == 10060:  # WSAEWOULDBLOCK / WSAETIMEDOUT
+        return -2
+    if receiving and code == 10040:  # WSAEMSGSIZE
+        return -3
+    return -1
+
+def udp_send(fd: int, data: &str, addr: &buf<u8>) -> int:
+    if fd == -1 or len(data) > 65527:
+        return -1
+    let result = sendto(fd, data as object, len(data), 0, buf_ptr(*addr), len(addr))
+    if result < 0:
+        return udp_failure(False)
+    return result
+
+def udp_recv(fd: int, data: object, n: int, addr: &mut buf<u8>) -> int:
+    if fd == -1 or n <= 0 or n > 65528 or int(data) == 0:
+        return -1
+    let size = i32(len(addr))
+    let result = recvfrom(fd, data, n, 0, buf_ptr(*addr), &mut size)
+    if result < 0:
+        return udp_failure(True)
+    if int(size) != len(addr):
+        return -1
+    return result

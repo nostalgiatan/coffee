@@ -1,0 +1,448 @@
+from std.udp import UdpSocket, Datagram
+from std.net import tcp_ipv4, tcp_ipv6_candidate, scoped_ipv6
+from std.mem import StrBuf
+from std.strings import StringBuilder, ascii_lower_byte, ascii_space, bytes_equal, str_slice
+from std.time import monotonic_ns
+when target.os == "windows":
+    from std.platform.dns_host import windows_nameserver, windows_dns_id
+else:
+    from std.fs import read_file_limited
+    from std.sys import sys_open, sys_read_into, sys_close
+
+# A single IN question over UDP. No search list, cache, EDNS or TCP retry.
+let dns_a = 1
+let dns_aaaa = 28
+let dns_packet_limit = 4096
+let dns_alias_limit = 8
+
+# Addresses are unique bare literals in answer order. ttl is in seconds,
+# minimized over the whole CNAME chain and terminal RRset. Zero is valid.
+class DnsAnswer:
+    canonical: str
+    addresses: StrBuf
+    ttl: int
+
+def dns_hostname(name: &str) -> str raises Error:
+    let n = len(name)
+    if n > 0 and name[n - 1] == '.':
+        n -= 1
+    if n < 1 or n > 253:
+        raise Error(1, "invalid DNS host length")
+    let result = str_alloc(n)
+    let start = 0
+    for i in 0..n:
+        let c = ascii_lower_byte(int(name[i]))
+        if c == '.':
+            if i == start or name[i - 1] == '-':
+                raise Error(1, "invalid DNS label")
+            start = i + 1
+        else:
+            if i - start >= 63 or (i == start and c == '-'):
+                raise Error(1, "invalid DNS label")
+            if c != '-' and (c < 'a' or c > 'z') and (c < '0' or c > '9'):
+                raise Error(1, "expected ASCII DNS host name")
+        str_put(result, i, c)
+    if start == n or name[n - 1] == '-':
+        raise Error(1, "invalid final DNS label")
+    return result
+
+def dns_check_question(qtype: int, id: int) -> void raises Error:
+    if (qtype != dns_a and qtype != dns_aaaa) or id < 0 or id > 65535:
+        raise Error(1, "invalid DNS question type or transaction ID")
+
+def dns_build_query(name: str, qtype: int, id: int) -> str raises Error:
+    dns_check_question(qtype, id)?
+    let host = dns_hostname(&name)?
+    let out = StringBuilder.new()
+    out.append_byte(id >> 8)
+    out.append_byte(id & 255)
+    out.append("\x01\0\0\x01\0\0\0\0\0\0")  # RD, QDCOUNT=1
+    let start = 0
+    for i in 0..len(host) + 1:
+        if i == len(host) or host[i] == '.':
+            out.append_byte(i - start)
+            for j in start..i:
+                out.append_byte(int(host[j]))
+            start = i + 1
+    out.append("\0\0")
+    out.append_byte(qtype)
+    out.append("\0\x01")
+    return out.build()
+
+# Each caller checks its complete fixed-size field before decoding.
+def dns_word(data: &str, at: int) -> int:
+    return int(data[at]) * 256 + int(data[at + 1])
+
+class DnsReader:
+    pos: int
+    labels: buf<u8>
+
+    # Only jump to known label boundaries in earlier names. Shrink the
+    # readable prefix on every jump, so a pointer cannot re-enter this
+    # name. The original cursor stops immediately after the first pointer.
+    def name(mut self, data: &str, end: int) -> str raises Error:
+        let out = StringBuilder.new()
+        let start = self.pos
+        let at = start
+        let jumps = 0
+        while at < end:
+            let n = int(data[at])
+            if n == 0:
+                self.labels[at] = 1
+                if jumps == 0:
+                    self.pos = at + 1
+                return out.build()
+            if n >= 192:
+                if at + 2 > end or jumps >= 32:
+                    raise Error(20, "invalid DNS pointer length or depth")
+                let target = (n & 63) * 256 + int(data[at + 1])
+                if target >= start or self.labels[target] == 0:
+                    raise Error(20, "invalid DNS pointer target")
+                if jumps == 0:
+                    self.pos = at + 2
+                    self.labels[at] = 1
+                jumps += 1
+                end = start
+                start = target
+                at = target
+                continue
+            if n > 63 or at + 1 + n > end:
+                raise Error(20, "invalid DNS label length")
+            self.labels[at] = 1
+            at += 1
+            if out.length() > 0:
+                out.append_byte('.')
+            if out.length() + n > 253:
+                raise Error(20, "expanded DNS name too long")
+            for i in at..at + n:
+                let b = int(data[i])
+                if b <= 32 or b > 126 or b == '.':
+                    raise Error(20, "invalid byte in DNS label")
+                out.append_byte(ascii_lower_byte(b))
+            at += n
+        raise Error(20, "unterminated DNS name")
+
+# Emit the first longest run of two or more zero groups as ::.
+def dns_ipv6_text(data: &str, at: int) -> str:
+    let best = -1
+    let count = 1
+    let run = 0
+    for i in 0..8:
+        if dns_word(data, at + 2 * i) == 0:
+            run += 1
+            if run > count:
+                best = i + 1 - run
+                count = run
+        else:
+            run = 0
+    let out = StringBuilder.new()
+    let i = 0
+    while i < 8:
+        if i == best:
+            out.append("::")
+            i += count
+        else:
+            if i > 0 and (best < 0 or i != best + count):
+                out.append_byte(':')
+            let word = dns_word(data, at + 2 * i)
+            out.append(&f"{word:x}")
+            i += 1
+    return out.build()
+
+class DnsRecord:
+    owner: str
+    kind: int
+    ttl: int
+    value: str
+
+# Walk all sections, including authority and additional, before using any
+# answer. Decode common compressed name fields so glue can refer to them.
+def dns_record(mut reader: DnsReader, data: &str) -> DnsRecord raises Error:
+    let owner = reader.name(data, len(data))?
+    let at = reader.pos
+    if at + 10 > len(data):
+        raise Error(20, "short DNS record header")
+    let kind = dns_word(data, at)
+    let rrclass = dns_word(data, at + 2)
+    let ttl = dns_word(data, at + 4) * 65536 + dns_word(data, at + 6)
+    if ttl > 2147483647:
+        ttl = 0
+    let size = dns_word(data, at + 8)
+    at += 10
+    let end = at + size
+    if end > len(data):
+        raise Error(20, "short DNS record data")
+    reader.pos = at
+    let value = ""
+    if rrclass != 1:
+        kind = 0
+    elif kind == dns_a:
+        if size != 4:
+            raise Error(20, "invalid DNS A length")
+        value = f"{int(data[at])}.{int(data[at + 1])}.{int(data[at + 2])}.{int(data[at + 3])}"
+    elif kind == dns_aaaa:
+        if size != 16:
+            raise Error(20, "invalid DNS AAAA length")
+        value = dns_ipv6_text(data, at)
+    elif kind == 5 or kind == 2 or kind == 12 or kind == 15 or kind == 6:
+        if kind == 15:
+            reader.pos += 2
+        value = reader.name(data, end)?
+        if kind == 6:
+            let mailbox = reader.name(data, end)?
+            reader.pos += 20
+        if reader.pos != end or (kind == 5 and len(value) == 0):
+            raise Error(20, "invalid DNS name record data")
+    reader.pos = end
+    return DnsRecord(owner=owner, kind=kind, ttl=ttl, value=value)
+
+def dns_records(data: &str, host: &str, qtype: int, id: int) -> buf<DnsRecord> raises Error:
+    if len(data) < 12 or len(data) > dns_packet_limit:
+        raise Error(20, "invalid DNS packet size")
+    let flags = dns_word(data, 2)
+    if dns_word(data, 0) != id or (flags & 0xf840) != 0x8000 or dns_word(data, 4) != 1:
+        raise Error(21, "DNS transaction or header mismatch")
+    if (flags & 0x0200) != 0:
+        raise Error(22, "truncated DNS response")
+    let reader = DnsReader(pos=12, labels=new_buf(u8, len(data)))
+    let question = reader.name(data, len(data))?
+    if reader.pos + 4 > len(data) or not bytes_equal(&question, host):
+        raise Error(21, "DNS question name mismatch")
+    if dns_word(data, reader.pos) != qtype or dns_word(data, reader.pos + 2) != 1:
+        raise Error(21, "DNS question type or class mismatch")
+    reader.pos += 4
+    let count = dns_word(data, 6)
+    let total = count + dns_word(data, 8) + dns_word(data, 10)
+    if total > (len(data) - reader.pos) // 11:
+        raise Error(20, "impossible DNS record count")
+    let records = new_buf(DnsRecord, count)
+    for i in 0..total:
+        let rr = dns_record(&mut reader, data)?
+        if i < count:
+            records[i] = rr
+    if reader.pos != len(data):
+        raise Error(20, "trailing DNS packet data")
+    let rcode = flags & 15
+    if rcode != 0:
+        raise Error(100 + rcode, f"DNS server response code {rcode}")
+    return records
+
+def dns_contains(names: &StrBuf, value: &str) -> bool:
+    for i in 0..names.len:
+        if bytes_equal(&names.items[i], value):
+            return True
+    return False
+
+# Follow only the answer chain rooted at the question, regardless of wire
+# order. The visited set and TTL also span follow-up UDP exchanges.
+class DnsChain:
+    names: StrBuf
+    ttl: int
+
+    def new(name: &str) -> DnsChain raises Error:
+        let names = StrBuf.new()
+        names.push(dns_hostname(name)?)
+        return DnsChain(names=names, ttl=2147483647)
+
+    def current(self) -> str:
+        return self.names.get(self.names.len - 1)
+
+    def parse(mut self, data: &str, qtype: int, id: int) -> DnsAnswer raises Error:
+        let host = self.current()
+        let records = dns_records(data, &host, qtype, id)?
+        let addresses = StrBuf.new()
+        while True:
+            let target = ""
+            let has_address = False
+            for i in 0..len(records):
+                let rr = &records[i]
+                if not bytes_equal(&rr.owner, &host):
+                    continue
+                if rr.kind == dns_a or rr.kind == dns_aaaa:
+                    has_address = True
+                if rr.kind == 5:
+                    if len(target) > 0 and not bytes_equal(&rr.value, &target):
+                        raise Error(24, "conflicting DNS aliases")
+                    target = dns_hostname(&rr.value)?
+                elif rr.kind == qtype:
+                    if not dns_contains(&addresses, &rr.value):
+                        addresses.push(clone rr.value)
+                else:
+                    continue
+                if rr.ttl < self.ttl:
+                    self.ttl = rr.ttl
+            if len(target) == 0:
+                break
+            if has_address or self.names.len > dns_alias_limit or dns_contains(&self.names, &target):
+                raise Error(24, "conflicting, cyclic or excessive DNS alias chain")
+            self.names.push(clone target)
+            host = target
+        return DnsAnswer(canonical=host, addresses=addresses, ttl=self.ttl)
+
+# Offline parser. Source validation belongs to the UDP exchange. A CNAME
+# without an address in this packet produces the same error as NODATA.
+def dns_parse_response(data: &str, name: str, qtype: int, id: int) -> DnsAnswer raises Error:
+    dns_check_question(qtype, id)?
+    let chain = DnsChain.new(&name)?
+    let result = chain.parse(data, qtype, id)?
+    if result.addresses.len == 0:
+        raise Error(23, "no matching DNS address")
+    return result
+
+# Compare binary IPs, including the scope ID for a zoned IPv6 server.
+def dns_server_ip(server: &str) -> buf<u8> raises Error:
+    if tcp_ipv6_candidate(server):
+        let ip = scoped_ipv6(server)?
+        # recv_from omits a zero scope and prints mapped peers as IPv4.
+        # Keep nonzero scopes significant even for identical address bytes.
+        if len(ip) == 20:
+            for i in 16..20:
+                if ip[i] != 0:
+                    return ip
+            ip = buf_resize(ip, 16)
+        if ip[10] == 255 and ip[11] == 255:
+            for i in 0..10:
+                if ip[i] != 0:
+                    return ip
+            let v4 = new_buf(u8, 4)
+            for i in 0..4:
+                v4[i] = ip[12 + i]
+            return v4
+        return ip
+    let v4 = tcp_ipv4(server)?
+    let ip = new_buf(u8, 4)
+    for i in 0..4:
+        ip[i] = u8((v4 >> (24 - 8 * i)) & 255)
+    return ip
+
+def dns_source(ip: &buf<u8>, port: int, packet: Datagram) -> bool raises Error:
+    if packet.port != port:
+        return False
+    let peer = dns_server_ip(&packet.host)?
+    if len(ip) != len(peer):
+        return False
+    for i in 0..len(ip):
+        if ip[i] != peer[i]:
+            return False
+    return True
+
+def dns_transaction() -> int raises Error:
+    when target.os == "windows":
+        return windows_dns_id()?
+    else:
+        let fd = sys_open("/dev/urandom", 0)
+        if fd >= 0:
+            let bytes = new_buf(u8, 2)
+            let n = sys_read_into(fd, &mut bytes, 0)
+            sys_close(fd)
+            if n == 2:
+                return int(bytes[0]) * 256 + int(bytes[1])
+        raise Error(27, "cannot read secure DNS transaction ID from /dev/urandom")
+
+def dns_remaining(start: int, timeout_ms: int) -> int raises Error:
+    let elapsed = monotonic_ns()? - start
+    let left = timeout_ms - elapsed // 1000000
+    if elapsed < 0 or left <= 0:
+        raise Error(25, "DNS query timed out")
+    return left
+
+# Normalize an expired socket wait to the DNS deadline error. Preserve
+# other transport errors, including failures before the budget expired.
+def dns_receive(socket: UdpSocket, start: int, timeout_ms: int) -> Datagram raises Error:
+    socket.set_timeout(dns_remaining(start, timeout_ms)?)?
+    try:
+        let packet = socket.recv_from(dns_packet_limit + 1)
+        dns_remaining(start, timeout_ms)?
+        return packet
+    except Error as err:
+        dns_remaining(start, timeout_ms)?
+        raise err
+
+def dns_exchange(socket: UdpSocket, server: str, ip: &buf<u8>, port: int, timeout_ms: int, mut chain: DnsChain, qtype: int) -> DnsAnswer raises Error:
+    let start = monotonic_ns()?
+    let id = dns_transaction()?
+    while True:
+        let count = chain.names.len
+        let query = dns_build_query(chain.current(), qtype, id)?
+        socket.set_timeout(dns_remaining(start, timeout_ms)?)?
+        if socket.send_to(server, port, &query)? != len(query):
+            raise Error(20, "short DNS datagram write")
+        while True:
+            # Discard unrelated packets without restarting the budget.
+            let packet = dns_receive(socket, start, timeout_ms)?
+            if not dns_source(ip, port, packet)?:
+                continue
+            if len(packet.data) < 2 or dns_word(&packet.data, 0) != id:
+                continue
+            let result = chain.parse(&packet.data, qtype, id)?
+            if result.addresses.len > 0:
+                return result
+            if chain.names.len == count:
+                raise Error(23, "no matching DNS address")
+            # The response ended at an alias. Request its target with a
+            # different ID, still under the original deadline.
+            let previous = id
+            while id == previous:
+                dns_remaining(start, timeout_ms)?
+                id = dns_transaction()?
+            break
+
+def dns_resolve(name: str, qtype: int, server: str, port: int, timeout_ms: int) -> DnsAnswer raises Error:
+    dns_check_question(qtype, 0)?
+    if port < 1 or port > 65535 or timeout_ms < 1 or timeout_ms > 2147483647:
+        raise Error(1, "invalid DNS server port or timeout")
+    let chain = DnsChain.new(&name)?
+    let ip = dns_server_ip(&server)?
+    let local = "0.0.0.0"
+    if tcp_ipv6_candidate(&server):
+        local = "::"
+    let socket = UdpSocket.bind(local, 0)?
+    try:
+        let answer = dns_exchange(socket, server, &ip, port, timeout_ms, &mut chain, qtype)
+        socket.close()
+        return answer
+    except Error as err:
+        socket.close()
+        raise err
+
+def resolve_a(name: str, server: str, port: int, timeout_ms: int) -> DnsAnswer raises Error:
+    return dns_resolve(name, dns_a, server, port, timeout_ms)?
+
+def resolve_aaaa(name: str, server: str, port: int, timeout_ms: int) -> DnsAnswer raises Error:
+    return dns_resolve(name, dns_aaaa, server, port, timeout_ms)?
+
+# Select the first usable numeric nameserver. Ignore search/options and
+# comments. No fallback to a public DNS service or implicit file reads.
+def dns_nameserver(config: &str) -> str raises Error:
+    let pos = 0
+    while pos < len(config):
+        let start = pos
+        while pos < len(config) and config[pos] != '\n' and config[pos] != '#' and config[pos] != ';':
+            pos += 1
+        let end = pos
+        while pos < len(config) and config[pos] != '\n':
+            pos += 1
+        pos += 1
+        while start < end and ascii_space(int(config[start])):
+            start += 1
+        if end - start <= 10 or str_slice(config, start, start + 10) != "nameserver" or not ascii_space(int(config[start + 10])):
+            continue
+        start += 10
+        while start < end and ascii_space(int(config[start])):
+            start += 1
+        while end > start and ascii_space(int(config[end - 1])):
+            end -= 1
+        let server = str_slice(config, start, end)
+        try:
+            let ip = dns_server_ip(&server)
+            return server
+        except Error as err:
+            continue
+    raise Error(26, "no numeric DNS nameserver configured")
+
+def system_nameserver() -> str raises Error:
+    when target.os == "windows":
+        return windows_nameserver()?
+    else:
+        let config = read_file_limited("/etc/resolv.conf", 65536)?
+        return dns_nameserver(&config)?

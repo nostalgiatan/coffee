@@ -1,0 +1,162 @@
+# Linux-only peers. The parent binds both loopback ports before fork.
+from libc import fork, waitpid, _exit of c
+from std import eprintln, println
+from std.dns import dns_a, dns_aaaa, dns_build_query, dns_word
+from std.http_client import HttpHeaders
+from std.http_dns import http_dns_get, http_dns_post, http_dns_request
+from std.net import TcpListener, TcpStream
+from std.reactor import Reactor
+from std.strings import bytes_equal, str_matches_at, str_slice
+from std.udp import UdpSocket
+
+def answer_query(server: UdpSocket, scenario: str) -> void raises Error:
+    let packet = server.recv_from(512)?
+    let qtype = dns_a
+    if scenario == "AAAA":
+        qtype = dns_aaaa
+    if len(packet.data) < 12:
+        raise Error(20, "short DNS query")
+    let query = dns_build_query("mixed.test", qtype, dns_word(&packet.data, 0))?
+    if not bytes_equal(&packet.data, &query):
+        raise Error(21, "wrong DNS query")
+    let id = str_slice(&query, 0, 2)
+    let question = str_slice(&query, 12, len(query))
+    let header = id + "\x81\x80\0\x01\0"
+    let alias = "\x05alias\x04test\0"
+    let cname = "\xc0\x0c\0\x05\0\x01\0\0\0\x3c\0\x0c" + alias
+    let a = alias + "\0\x01\0\x01\0\0\0\x3c\0\x04\x7f\0\0"
+    let records = "\x02\0\0\0\0" + question + cname
+    let reply = header + records + a + "\x01"
+    if scenario == "AAAA":
+        let aaaa = alias + "\0\x1c\0\x01\0\0\0\x3c\0\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"
+        reply = header + records + aaaa
+    elif scenario == "fallback" or scenario == "no replay":
+        let ips = a + "\x02" + a + "\x01"
+        if scenario == "no replay":
+            ips = a + "\x01" + a + "\x02"
+        reply = header + "\x03\0\0\0\0" + question + cname + ips
+    elif scenario == "NXDOMAIN":
+        reply = id + "\x81\x83\0\x01\0\0\0\0\0\0" + question
+    elif scenario == "deadline":
+        let delay = Reactor.new(1)?
+        delay.wait(350)?
+    server.send_to(packet.host, packet.port, &reply)?
+
+def check_request(peer: TcpStream, expected: &str) -> void raises Error:
+    let pos = 0
+    while pos < len(expected):
+        let data = peer.read(1024)?
+        if len(data) == 0 or not str_matches_at(expected, &data, pos):
+            raise Error(22, "wrong HTTP request bytes")
+        pos += len(data)
+
+def serve(server: UdpSocket, listener: TcpListener, scenario: str) -> void raises Error:
+    answer_query(server, scenario)?
+    if scenario == "NXDOMAIN":
+        return
+    let reactor = Reactor.new(1)?
+    reactor.arm(0, listener.fd, 1, 0)?
+    if reactor.wait(2500)? != 1:
+        raise Error(23, "missing HTTP connection")
+    let peer = listener.accept()?
+    peer.set_timeout(2500)?
+    let port = listener.port()?
+    let fields = f" /echo HTTP/1.1\r\nHost: MiXeD.test.:{port}\r\nConnection: close\r\n"
+    if scenario == "AAAA" or scenario == "no replay":
+        check_request(peer, &("POST" + fields + "Content-Length: 3\r\nContent-Type: application/octet-stream\r\n\r\nx\0\xff"))?
+    elif scenario == "fallback":
+        check_request(peer, &("GET" + fields + "X-Test: ok\r\n\r\n"))?
+    else:
+        check_request(peer, &("GET" + fields + "\r\n"))?
+    if scenario == "no replay":
+        peer.write_all("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nx")?
+        return
+    if scenario == "deadline":
+        # 350 ms for DNS plus 400 ms for HTTP exceeds the single 550 ms
+        # budget. A fresh HTTP timeout would leave the socket open here.
+        reactor.arm(0, peer.fd, 1, 0)?
+        if reactor.wait(400)? != 1 or len(peer.read(1)?) != 0:
+            raise Error(24, "client reset the deadline after DNS")
+        return
+    peer.write_all("HTTP/1.1 201 Created\r\nContent-Length: 3\r\n\r\nx\0\xff")?
+
+def child(server: UdpSocket, listener: TcpListener, scenario: str) -> int:
+    try:
+        serve(server, listener, scenario)
+        return 0
+    except Error as err:
+        eprintln(err.note)
+        return 1
+
+def client(server: str, dns_port: int, port: int, scenario: str) -> bool raises Error:
+    let name = "MiXeD.test."
+    if scenario == "fallback":
+        let h = HttpHeaders.new()
+        h.add("X-Test", "ok")?
+        let response = http_dns_request("GET", name, port, "/echo", h, "", dns_a, server, dns_port, 2000)?
+        return response.status == 201 and bytes_equal(&response.body, "x\0\xff")
+    if scenario == "AAAA":
+        let response = http_dns_post(name, port, "/echo", "application/octet-stream", "x\0\xff", dns_aaaa, server, dns_port, 2000)?
+        return response.status == 201 and bytes_equal(&response.body, "x\0\xff")
+    if scenario == "no replay":
+        # A second address is reachable. Any retry would queue another
+        # connection here, even if the client then failed reading it.
+        let other = TcpListener.bind("127.0.0.2", port)?
+        let reactor = Reactor.new(1)?
+        reactor.arm(0, other.fd, 1, 0)?
+        try:
+            let bad = http_dns_post(name, port, "/echo", "application/octet-stream", "x\0\xff", dns_a, server, dns_port, 2000)
+            return False
+        except Error as err:
+            return err.code == 400 and reactor.wait(0)? == 0
+    try:
+        let bad = http_dns_get(name, port, "/echo", dns_a, server, dns_port, 550)
+        return False
+    except Error as err:
+        if scenario == "deadline":
+            return err.code == 408
+        return err.code == 103
+
+def exchange(scenario: str) -> bool raises Error:
+    let server_ip = "::1"
+    let ip = "127.0.0.1"
+    if scenario == "AAAA":
+        server_ip = "127.0.0.1"
+        ip = "::1"
+    let server = UdpSocket.bind(server_ip, 0)?
+    server.set_timeout(2500)?
+    let dns_port = server.port()?
+    let listener = TcpListener.bind(ip, 0)?
+    listener.set_nonblocking(True)?
+    let port = listener.port()?
+    let pid = fork()
+    if pid < 0:
+        raise Error(25, "cannot fork DNS and HTTP peer")
+    if pid == 0:
+        _exit(child(server, listener, scenario))
+    server.close()
+    listener.close()
+    let ok = False
+    try:
+        ok = client(server_ip, dns_port, port, scenario)
+    except Error as err:
+        eprintln(err.note)
+    let status = new_buf(int, 1)
+    let result = waitpid(pid, buf_ptr(status), 0)
+    while result == -4:
+        result = waitpid(pid, buf_ptr(status), 0)
+    return result == pid and status[0] == 0 and ok
+
+def unexpected(err: Error) -> int:
+    eprintln(err.note)
+    return 10
+
+@catch(unexpected)
+def main() -> int:
+    let cases = ["fallback", "AAAA", "no replay", "deadline", "NXDOMAIN"]
+    for i in 0..len(cases):
+        if not exchange(cases[i]):
+            eprintln(f"HTTP DNS loopback failed for {cases[i]}")
+            return i + 1
+    println("HTTP DNS loopback passed for all five scenarios")
+    return 0

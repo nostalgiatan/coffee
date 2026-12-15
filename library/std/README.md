@@ -37,11 +37,51 @@ the built-in PE linker. The JIT exposes fewer host functions.
 [std.net](src/net.cf) supports blocking and nonblocking TCP over IPv4 and
 [IPv6](tests/test_tcp_ipv6.cf). Supply bare addresses such as `127.0.0.1`
 or `::1` and a separate port number. The [literal parser](tests/test_net_ipv6.cf)
-accepts compressed IPv6 and dotted tails. It rejects hostnames, zone IDs,
-brackets and leading zeros in decimal IPv4 octets. Use separate listeners
-for each family. Linux uses `/proc/self/exe` to select the
+accepts compressed IPv6 and dotted tails. It rejects hostnames, brackets
+and leading zeros in decimal IPv4 octets. Use separate TCP listeners for
+each family. Linux uses `/proc/self/exe` to select the
 x86-64, AArch64 or RV64 system calls. Windows uses Winsock 2. Sockets close
 automatically on scope exit. Use `raises Error` and `?` to propagate failures.
+
+[TCP bind and connect](tests/test_tcp_ipv6_scope.cf) and UDP accept a raw
+IPv6 zone such as `fe80::1%3` or `fe80::1%eth0`. Use a decimal 32-bit unsigned
+index (`%0` selects the default) or a local interface name. Windows also
+accepts interface aliases. Unknown names fail. [`scoped_ipv6(&host)?`](tests/test_net_ipv6_scope.cf)
+returns 16 address bytes followed by a four-byte native-order index if a
+zone was supplied. `tcp_ipv6(&host)?` still rejects zones.
+
+In [std.udp](src/udp.cf), `UdpSocket.bind(host, 0)?` selects an ephemeral
+port. Read it with `socket.port()?`. Bind `::` for [dual stack](tests/test_udp_ipv6.cf)
+or `::1` for IPv6 loopback. `send_to(host, port, &data)?` sends one datagram,
+even when empty, and returns its byte count. Payload limits are 65,507 bytes
+for IPv4 (including mapped destinations) and 65,527 for IPv6.
+`recv_from(limit)?` requires a positive limit and returns a `Datagram` with
+`host`, `port` and `data`. Mapped peers use dotted IPv4. IPv6 peers retain
+nonzero numeric zones. An oversized packet is consumed and raises error 14.
+`set_timeout(ms)?` applies to each blocking operation (zero disables it).
+Error 11 means timeout or would block. After `set_nonblocking(True)?`, use
+[`std.net.poll` on `socket.fd`](tests/test_udp.cf) before retrying.
+
+[std.dns](src/dns.cf) provides `dns_resolve(name, qtype, server, port, timeout_ms)?`.
+Choose `dns_a` or `dns_aaaa`, or call `resolve_a` or `resolve_aaaa` with
+`qtype` omitted. Supply an ASCII hostname and an explicit IPv4 or IPv6
+server address. `DnsAnswer` contains the canonical name (`canonical`),
+unique `addresses` in answer order and the minimum `ttl` in seconds across
+aliases and matching records. The [UDP resolver](tests/test_dns_loopback.cf)
+checks the source, transaction ID and question. Source matching treats
+`%0` as the default scope and accepts mapped peers in dotted IPv4 form.
+Nonzero scope IDs must match. It follows up to eight CNAME
+links within one `timeout_ms` (1–2,147,483,647 ms, error 25 on expiry).
+It rejects truncated replies
+and packets over 4,096 bytes. There is no TCP fallback, EDNS, cache or search list.
+
+For [offline packets](tests/test_dns.cf), use `dns_build_query(name, qtype, id)?`
+and `dns_parse_response(&data, name, qtype, id)?`. The parser needs a matching
+address in that reply. `dns_nameserver(&config)?` selects the first valid
+numeric `nameserver`. [`system_nameserver()?`](tests/test_dns_host.cf) reads
+`/etc/resolv.conf` on Linux and macOS or checks the first IPv4 DNS entry
+from `GetNetworkParams` on Windows. Discovery is optional and has no public
+DNS fallback.
 
 <a id="阻塞-tcp"></a>
 
@@ -288,15 +328,32 @@ for the commands.
 
 [std.http_client](src/http_client.cf) makes one synchronous HTTP/1.1 request
 per connection. Supply a bare IPv4 or IPv6 literal and a target starting
-with `/`. The client derives `Host` from the address and port, adding brackets
-for IPv6 (for example `[::1]:8080`). It does no DNS lookup or
-redirect handling. One positive `timeout_ms` covers connect, writes and reads.
+with `/`. These calls connect directly without DNS. The IPv6 zone is local
+to the connection, so `fe80::1%3` on port 8080 yields `Host: [fe80::1]:8080`.
+`build_request` rejects zones in a supplied `Host`. The client does not follow
+redirects. One `timeout_ms` (1–2,147,483,647 ms) covers connect, writes and reads.
 
 | Call | Request |
 |---|---|
 | `http_get(ip, port, target, timeout_ms)?` | GET without a body |
 | `http_post(ip, port, target, content_type, &body, timeout_ms)?` | POST with a media type and a byte count |
 | `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | GET or POST with custom fields from `HttpHeaders.new()` and `headers.add(name, value)?`. The client controls `Host`, framing and connection fields. |
+
+For hostnames, import the corresponding calls from [std.http_dns](src/http_dns.cf).
+Use `dns_a` or `dns_aaaa` from `std.dns` and pass the DNS server IP and port
+separately from the HTTP port.
+
+| Call | Request |
+|---|---|
+| `http_dns_get(name, port, target, qtype, server, server_port, timeout_ms)?` | GET |
+| `http_dns_post(name, port, target, content_type, &body, qtype, server, server_port, timeout_ms)?` | POST |
+| `http_dns_request(method, name, port, target, headers, &body, qtype, server, server_port, timeout_ms)?` | GET or POST with custom fields |
+
+`Host` preserves the original name, including case and a final dot, and adds
+the port unless it is 80. [One deadline](tests/test_http_dns.cf) covers DNS,
+TCP connection attempts, writes and reads (timeout error 408). Only a TCP
+connect failure (error 3) advances to the next address in answer order.
+The client never replays a request after writing starts.
 
 Inspect `HttpResponse.status` even for 4xx and 5xx replies. `headers.get(name)`
 returns the first case-insensitive match. `body` holds the decoded bytes.

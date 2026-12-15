@@ -7,7 +7,8 @@ local definitions first. Its [function list](../src/mach_imports.cf) covers
 `read`, `write`, `getattrlist`, `unlink`, `getenv`, `clock_gettime`, `poll`, `getcwd`,
 `access`, `mkdir`, `rmdir`, `rename`, `remove`, `chmod`, `fflush`, `_exit`, `getpid`,
 `socket`, `bind`, `listen`, `accept`, `connect`, `getsockname`, `getsockopt`,
-`setsockopt`, `recv`, `send`, `__error` and `fcntl`. Darwin binds the errno
+`setsockopt`, `recv`, `send`, `recvfrom`, `sendto`, `if_nametoindex`,
+`__error` and `fcntl`. Darwin binds the errno
 accessor as `___error`. On Apple Silicon, `open` and `fcntl` pass their
 variadic argument on the stack. The [socket test](../../../library/std/tests/host/macos_net.cf)
 checks descriptor flags and timeouts on the native host. See the [Darwin ABI tests](../../ir/tests/darwin_varargs.md).

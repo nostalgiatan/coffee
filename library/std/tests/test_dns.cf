@@ -1,0 +1,253 @@
+from std import eprintln
+from std.dns import dns_a, dns_aaaa, dns_build_query, dns_parse_response, dns_nameserver
+from std.dns import dns_source, dns_server_ip, resolve_a
+from std.udp import Datagram
+from std.net import tcp_ipv6
+from std.strings import bytes_equal, str_slice, StringBuilder
+
+def bad_query(name: str, qtype: int, id: int) -> bool:
+    try:
+        let ignored = dns_build_query(name, qtype, id)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def check_queries() -> int raises Error:
+    let query = dns_build_query("WwW.TeSt.", dns_aaaa, 0xabcd)?
+    if not bytes_equal(&query, "\xab\xcd\x01\0\0\x01\0\0\0\0\0\0\x03www\x04test\0\0\x1c\0\x01"):
+        return 1
+    let invalid = ["", ".", "..", "a..", "a..b", ".a", "a-", "-a", "a.-x", "b-.a", "a b", "host:80", "a\0b", "a\n", "茶", "a_b"]
+    for i in 0..len(invalid):
+        if not bad_query(invalid[i], 1, 0):
+            return 2
+    let label = "012345678901234567890123456789012345678901234567890123456789abc"
+    let full = label + "." + label + "." + label + "." + str_slice(&label, 0, 61)
+    let packet = dns_build_query(full + ".", dns_a, 65535)?
+    if len(packet) != 271 or not bad_query(full + "a", 1, 0) or not bad_query(label + "a", 28, 1):
+        return 3
+    if not bad_query("a", 5, 1) or not bad_query("a", 1, -1) or not bad_query("a", 28, 65536):
+        return 4
+    return 0
+
+# Wire offsets for the question are 12 (www), 16 (test), 21 (root).
+# The first answer starts at 26.
+def response(count: int, qtype: int, records: &str) -> str:
+    let head = "\x12\x34\x81\x80\0\x01\0\0\0\0\0\0\x03WwW\x04TeSt\0\0\0\0\x01"
+    let packet = head + records
+    str_put(packet, 7, count)
+    str_put(packet, 23, qtype)
+    return packet
+
+def rejected(packet: &str, code: int) -> bool:
+    try:
+        let ignored = dns_parse_response(packet, "www.test.", 1, 0x1234)
+        return False
+    except Error as err:
+        return code == 0 or err.code == code
+
+def change(data: &str, at: int, b: int) -> str:
+    let copy = str_slice(data, 0, len(data))
+    str_put(copy, at, b)
+    return copy
+
+def check_records() -> int raises Error:
+    let first = "\xc0\x0c\0\x01\0\x01\0\x01\0\x02\0\x04\xc0\0\x02\x01"
+    let second = "\xc0\x0c\0\x01\0\x01\0\x02\0\x01\0\x04\xc0\0\x02\xff"
+    let other = "\xc0\x10\0\x01\0\x01\0\0\0\x01\0\x04\x7f\0\0\x01"
+    let records = other + first + first + second
+    let packet = response(4, 1, &records)
+    let answer = dns_parse_response(&packet, "WWW.TEST", dns_a, 0x1234)?
+    if answer.ttl != 65538 or answer.canonical != "www.test" or answer.addresses.length() != 2:
+        return 10
+    if answer.addresses.get(0) != "192.0.2.1" or answer.addresses.get(1) != "192.0.2.255":
+        return 11
+    let single = response(1, 1, &first)
+    let high = change(&single, 32, 128)
+    let zero = dns_parse_response(&high, "www.test", dns_a, 0x1234)?
+    if zero.ttl != 0:
+        return 12
+    # Neither authority nor additional data may satisfy an address lookup.
+    let more = response(0, 1, &first)
+    if not rejected(&change(&more, 9, 1), 23) or not rejected(&change(&more, 11, 1), 23):
+        return 13
+    if not rejected(&response(1, 1, &other), 23) or not rejected(&change(&single, 31, 3), 23):
+        return 14
+    # The NS record starts at 42. Glue points into its RDATA at 54.
+    let ns = "\xc0\x10\0\x02\0\x01\0\0\0\x07\0\x05\x02ns\xc0\x10"
+    let glue = "\xc0\x36\0\x01\0\x01\0\0\0\x01\0\x04\xc0\0\x02\x02"
+    let all = response(1, 1, &(first + ns + glue))
+    str_put(all, 9, 1)
+    str_put(all, 11, 1)
+    let extra = dns_parse_response(&all, "www.test", 1, 0x1234)?
+    if extra.addresses.length() != 1 or extra.ttl != 65538:
+        return 15
+    for i in 0..len(all):
+        if not rejected(&str_slice(&all, 0, i), 0):
+            return 16
+    return 0
+
+def check_ipv6() -> int raises Error:
+    let head = "\xc0\x0c\0\x1c\0\x01\0\0\0\x10\0\x10"
+    let a = head + "\x20\x01\x0d\xb8\0\0\0\0\0\0\0\0\0\0\0\x01"
+    let b = head + "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+    let c = head + "\x20\x01\0\0\0\0\xaa\xbb\0\0\0\0\x01\x02\0\x01"
+    let d = head + "\xfe\x80\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+    let packet = response(4, 28, &(a + b + c + d))
+    let result = dns_parse_response(&packet, "www.test", dns_aaaa, 0x1234)?
+    let expected = ["2001:db8::1", "::", "2001::aabb:0:0:102:1", "fe80::"]
+    if result.addresses.len != 4 or result.ttl != 16:
+        return 20
+    for i in 0..4:
+        let ip = result.addresses.get(i)
+        let parsed = tcp_ipv6(&ip)?
+        if ip != expected[i] or len(parsed) != 16:
+            return 21 + i
+    if not rejected(&response(1, 1, &a), 23):
+        return 25
+    if not rejected(&response(1, 1, &change(&a, 11, 15)), 20):
+        return 26
+    return 0
+
+def check_aliases() -> int raises Error:
+    # Out of order. The target of the CNAME points back into the earlier
+    # A owner, which in turn uses a compressed suffix from the question.
+    let terminal = "\x03cdn\xc0\x10\0\x01\0\x01\0\0\0\x40\0\x04\xc0\0\x02\x03"
+    let alias = "\xc0\x0c\0\x05\0\x01\0\0\0\x18\0\x02\xc0\x1a"
+    let packet = response(2, 1, &(terminal + alias))
+    let result = dns_parse_response(&packet, "www.test", 1, 0x1234)?
+    if result.canonical != "cdn.test" or result.addresses.get(0) != "192.0.2.3" or result.ttl != 24:
+        return 30
+    let self_alias = change(&alias, 13, 12)
+    if not rejected(&response(1, 1, &self_alias), 24):
+        return 31
+    let to_cdn = "\xc0\x0c\0\x05\0\x01\0\0\0\x18\0\x06\x03cdn\xc0\x10"
+    let back = change(&self_alias, 1, 38)
+    if not rejected(&response(2, 1, &(to_cdn + back)), 24):
+        return 32
+    if not rejected(&response(2, 1, &(to_cdn + self_alias)), 24):
+        return 33
+    if not rejected(&response(1, 1, &to_cdn), 23):
+        return 34
+    let mixed = "\xc0\x0c\0\x01\0\x01\0\0\0\0\0\x04\xc0\0\x02\x01"
+    if not rejected(&response(2, 1, &(to_cdn + mixed)), 24):
+        return 35
+    if not rejected(&response(1, 1, &change(&to_cdn, 11, 5)), 20):
+        return 36
+    # Nine distinct aliases exceed the chain bound, independently of
+    # compression depth. Every target points to the next owner by name.
+    let long_chain = StringBuilder.new()
+    for i in 0..9:
+        if i == 0:
+            long_chain.append("\xc0\x0c")
+        else:
+            long_chain.append_byte(1)
+            long_chain.append_byte('a' + i - 1)
+            long_chain.append_byte(0)
+        long_chain.append("\0\x05\0\x01\0\0\0\x01\0\x03\x01")
+        long_chain.append_byte('a' + i)
+        long_chain.append_byte(0)
+    if not rejected(&response(9, 1, &long_chain.build()), 24):
+        return 37
+    return 0
+
+def check_malformed() -> int:
+    let rr = "\xc0\x0c\0\x01\0\x01\0\0\0\x42\0\x04\x7f\0\0\x01"
+    let packet = response(1, 1, &rr)
+    # ID, QR, opcode, Z, QDCOUNT, label, type and class.
+    let at = [0, 2, 2, 3, 5, 13, 23, 25]
+    let bad = [0, 1, 137, 192, 2, 88, 28, 2]
+    for i in 0..len(at):
+        if not rejected(&change(&packet, at[i], bad[i]), 21):
+            return 40 + i
+    if not rejected(&change(&packet, 2, 131), 22):
+        return 48
+    if not rejected(&change(&packet, 3, 131), 103):
+        return 49
+    # Header, middle of a label, question type, self, forward and past end.
+    let pointers = [0, 13, 22, 26, 28, 255]
+    for i in 0..len(pointers):
+        if not rejected(&change(&packet, 27, pointers[i]), 20):
+            return 50 + i
+    if not rejected(&change(&packet, 12, 64), 20) or not rejected(&change(&packet, 12, 128), 20):
+        return 56
+    if not rejected(&change(&packet, 13, '.'), 20) or not rejected(&change(&packet, 14, 0), 20):
+        return 57
+    if not rejected(&change(&packet, 37, 3), 20) or not rejected(&change(&packet, 37, 5), 20):
+        return 58
+    if not rejected(&change(&packet, 6, 255), 20) or not rejected(&(packet + "\0"), 20):
+        return 59
+    if not rejected(&str_alloc(4097), 20):
+        return 60
+    # Legal individual labels, but their expanded sum exceeds 255 wire bytes.
+    let long = StringBuilder.new()
+    for i in 0..4:
+        long.append_byte(63)
+        for j in 0..63:
+            long.append_byte('x')
+    long.append_byte(0)
+    long.append(&str_slice(&rr, 2, len(rr)))
+    if not rejected(&response(1, 1, &long.build()), 20):
+        return 61
+    # Each RR owner points to the preceding owner. The 33rd hop must fail.
+    let chain = StringBuilder.new()
+    let previous = 12
+    for i in 0..33:
+        let next = 26 + chain.length()
+        chain.append_byte(192 + (previous >> 8))
+        chain.append_byte(previous & 255)
+        chain.append(&str_slice(&rr, 2, len(rr)))
+        previous = next
+    if not rejected(&response(33, 1, &chain.build()), 20):
+        return 62
+    return 0
+
+def check_config() -> int raises Error:
+    let config = "search test\n# nameserver 1.1.1.1\nnameserver X\n nameserverX 127.0.0.1\n\tnameserver\t::1 ; loopback\r\nnameserver 127.0.0.1\n"
+    if dns_nameserver(&config)? != "::1" or dns_nameserver("nameserver 127.0.0.1#end")? != "127.0.0.1":
+        return 70
+    try:
+        let ignored = dns_nameserver("nameserver 127.0.0.01\nnameserver 127.0.0.1\0\nnameserver not-an-ip\n")
+        return 71
+    except Error as err:
+        if err.code != 26:
+            return 72
+    let ip = dns_server_ip("2001:db8::1")?
+    let peer = Datagram(host="2001:0DB8:0:0:0:0:0:1", port=5300, data="")
+    if not dns_source(&ip, 5300, peer)? or dns_source(&ip, 53, peer)?:
+        return 73
+    let other = dns_server_ip("2001:db8::2")?
+    if dns_source(&other, 5300, peer)?:
+        return 74
+    let scoped = dns_server_ip("fe80::1%2")?
+    let zone = Datagram(host="fe80::1%3", port=53, data="")
+    if dns_source(&scoped, 53, zone)?:
+        return 75
+    let unzoned = dns_server_ip("2001:db8::1%0")?
+    let mapped = dns_server_ip("::ffff:127.0.0.1")?
+    let local = Datagram(host="127.0.0.1", port=53, data="")
+    if not dns_source(&unzoned, 5300, peer)? or not dns_source(&mapped, 53, local)?:
+        return 78
+    if dns_source(&scoped, 53, Datagram(host="fe80::1", port=53, data=""))?:
+        return 79
+    let ports = [0, 65536, 53, 53, 53]
+    let waits = [1, 1, 0, -1, 2147483648]
+    for i in 0..len(ports):
+        try:
+            let ignored = resolve_a("www.test", "127.0.0.1", ports[i], waits[i])
+            return 76
+        except Error as err:
+            if err.code != 1:
+                return 77
+    return 0
+
+def dns_failure(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(dns_failure)
+def main() -> int:
+    let codes = [check_queries()?, check_records()?, check_ipv6()?, check_aliases()?, check_malformed(), check_config()?]
+    for i in 0..len(codes):
+        if codes[i] != 0:
+            return codes[i]
+    return 0

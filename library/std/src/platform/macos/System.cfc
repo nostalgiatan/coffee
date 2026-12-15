@@ -12,3 +12,6 @@ c def recv(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+) -> int:
 c def send(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+) -> int:
 c def __error() -> object:
 c def fcntl(fd: int(4)+, command: int(4)+, args: object) -> int(4)+:
+c def recvfrom(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+, address: object, size: object) -> int:
+c def sendto(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+, address: object, size: int(4)-) -> int:
+c def if_nametoindex(name: str) -> int(4)-:

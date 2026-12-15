@@ -49,6 +49,26 @@ def net_socket() -> int:
     # AF_INET, SOCK_STREAM | SOCK_CLOEXEC
     return net_call(41, 198, 2, 0x80001, 0, 0, 0)
 
+# SIOCGIFINDEX uses a 40-byte LP64 ifreq. The first 16 bytes hold a
+# terminated interface name and the next four hold the returned index.
+def net_interface_index(name: &str) -> int:
+    if len(name) == 0 or len(name) >= 16:
+        return 0
+    let req = new_buf(u8, 40)
+    for i in 0..len(name):
+        req[i] = name[i]
+    let fd = net_call(41, 198, 2, 0x80002, 0, 0, 0)  # AF_INET, SOCK_DGRAM | SOCK_CLOEXEC
+    if fd < 0:
+        return 0
+    let status = net_call(16, 29, fd, 0x8933, int(buf_ptr(req)), 0, 0)
+    net_close(fd)
+    if status != 0:
+        return 0
+    let index = 0
+    for i in 0..4:
+        index = index | (int(req[16 + i]) << (8 * i))
+    return index
+
 def net_socket6() -> int:
     # AF_INET6, SOCK_STREAM | SOCK_CLOEXEC
     let fd = net_call(41, 198, 10, 0x80001, 0, 0, 0)
@@ -88,12 +108,12 @@ def net_address(fd: int, ip: int, port: int, connecting: bool) -> int:
     return net_bind_or_connect(fd, &mut addr, port, connecting)
 
 def net_address6(fd: int, ip: &buf<u8>, port: int, connecting: bool) -> int:
-    if len(ip) != 16:
+    if len(ip) != 16 and len(ip) != 20:
         return -1
-    # sockaddr_in6 leaves flowinfo and scope_id zero. The IP is already in network order.
+    # Copy sin6_addr at 8 and the optional native sin6_scope_id at 24.
     let addr = new_buf(u8, 28)
     addr[0] = 10
-    for i in 0..16:
+    for i in 0..len(ip):
         addr[8 + i] = ip[i]
     return net_bind_or_connect(fd, &mut addr, port, connecting)
 

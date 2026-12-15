@@ -1,0 +1,174 @@
+from std.udp import UdpSocket, Datagram
+from std.net import poll
+from std.platform.net_host import net_port
+from std.strings import bytes_equal
+from std import eprintln
+
+def bind_error(host: str, port: int, code: int) -> bool:
+    try:
+        let sock = UdpSocket.bind(host, port)
+        return False
+    except Error as err:
+        return err.code == code
+
+def send_error(sock: UdpSocket, host: str, port: int, data: &str, code: int) -> bool:
+    try:
+        let n = sock.send_to(host, port, data)
+        return False
+    except Error as err:
+        return err.code == code
+
+def receive_error(sock: UdpSocket, limit: int, code: int) -> bool:
+    try:
+        let packet = sock.recv_from(limit)
+        return False
+    except Error as err:
+        return err.code == code
+
+def timeout_error(sock: UdpSocket, ms: int, code: int) -> bool:
+    try:
+        sock.set_timeout(ms)
+        return False
+    except Error as err:
+        return err.code == code
+
+def udp_ready(fd: int, interest: int, ms: int) -> bool raises Error:
+    let fds = new_buf(int, 1)
+    let interests = new_buf(int, 1)
+    let events = new_buf(int, 1)
+    fds[0] = fd
+    interests[0] = interest
+    let n = poll(&fds, &interests, &mut events, 1, ms)?
+    return n == 1 and (events[0] & interest) == interest
+
+def matches(packet: Datagram, host: &str, port: int, data: &str) -> bool:
+    return bytes_equal(&packet.host, host) and packet.port == port and bytes_equal(&packet.data, data)
+
+def udp_exchange(host: str, other: str) -> int raises Error:
+    let server = UdpSocket.bind(host, 0)?
+    let port = server.port()?
+    if port < 1 or port > 65535 or not bind_error(host, port, 7):
+        return 1
+    let client = UdpSocket.bind(host, 0)?
+    let src = client.port()?
+    if src == port or not send_error(client, other, port, "", 1):
+        return 2
+    server.set_timeout(0)?
+    server.set_timeout(2000)?
+    client.set_timeout(2000)?
+    let data = "\0\xff\x80咖啡\0"
+    if client.send_to(host, port, &data)? != len(data):
+        return 3
+    # An invalid limit must leave the packet queued. An exact fit succeeds.
+    if not receive_error(server, 0, 1) or not receive_error(server, -1, 1):
+        return 4
+    let first = server.recv_from(len(data))?
+    if not matches(first, &host, src, &data):
+        return 5
+    if server.send_to(first.host, first.port, "")? != 0:
+        return 6
+    let empty = client.recv_from(1)?
+    if not matches(empty, &host, port, ""):
+        return 7
+    # One byte over the limit and more than one byte over exercise both
+    # the extra-byte check and Winsock's WSAEMSGSIZE path. No tail survives.
+    client.send_to(host, port, "abcd")?
+    client.send_to(host, port, &data)?
+    client.send_to(host, port, "end")?
+    if not receive_error(server, 3, 14) or not receive_error(server, 3, 14):
+        return 8
+    let last = server.recv_from(9223372036854775807)?
+    if not matches(last, &host, src, "end") or not matches(first, &host, src, &data):
+        return 9
+    server.set_nonblocking(True)?
+    client.set_nonblocking(True)?
+    if udp_ready(server.fd, 1, 0)? or not receive_error(server, 32, 11):
+        return 10
+    if not udp_ready(client.fd, 2, 2000)? or client.send_to(host, port, "")? != 0:
+        return 11
+    if not udp_ready(server.fd, 1, 2000)?:
+        return 12
+    let zero = server.recv_from(32)?
+    if not matches(zero, &host, src, "") or not receive_error(server, 32, 11):
+        return 13
+    # Both sockets are still nonblocking. Reply using the empty packet's source.
+    if server.send_to(zero.host, zero.port, &data)? != len(data) or not udp_ready(client.fd, 1, 2000)?:
+        return 15
+    let reply = client.recv_from(len(data))?
+    if not matches(reply, &host, port, &data):
+        return 16
+    server.set_nonblocking(False)?
+    server.set_timeout(50)?
+    if not receive_error(server, 1, 11):
+        return 14
+    return 0
+
+# Leaving a normal function scope must also drop an unclosed socket.
+def udp_dropped_fd() -> int raises Error:
+    let sock = UdpSocket.bind("127.0.0.1", 0)?
+    return sock.fd
+
+def udp_lifetime() -> int raises Error:
+    let host = "127.0.0.1"
+    let fd = -1
+    with UdpSocket.bind(host, 0)? as scoped:
+        fd = scoped.fd
+    if net_port(fd) != -1 or net_port(udp_dropped_fd()?) != -1:
+        return 1
+    let sock = UdpSocket.bind(host, 0)?
+    let port = sock.port()?
+    sock.close()
+    let replacement = UdpSocket.bind(host, port)?
+    sock.close()
+    if sock.fd != -1 or not send_error(sock, host, port, "", 5) or not receive_error(sock, 1, 4):
+        return 2
+    if not timeout_error(sock, 10, 6):
+        return 3
+    try:
+        sock.set_nonblocking(True)
+        return 4
+    except Error as err:
+        if err.code != 12:
+            return 5
+    try:
+        let stale = sock.port()
+        return 6
+    except Error as err:
+        if err.code != 9:
+            return 7
+    del sock
+    if replacement.port()? != port:
+        return 8
+    return 0
+
+def udp_unexpected(err: Error) -> int:
+    eprintln(err.note)
+    return 100 + err.code
+
+@catch(udp_unexpected)
+def main() -> int:
+    let host = "127.0.0.1"
+    if not bind_error(host, -1, 1) or not bind_error(host, 65536, 1):
+        return 1
+    let bad = ["", "localhost", "127.0.0.01", "127.0.0.1\0", "[::1]", "::1%", "1:::2"]
+    let s = UdpSocket.bind(host, 0)?
+    for i in 0..len(bad):
+        if not bind_error(bad[i], 0, 1) or not send_error(s, bad[i], 1, "", 1):
+            return 2
+    if not send_error(s, host, 0, "", 1) or not send_error(s, host, 65536, "", 1):
+        return 3
+    if not timeout_error(s, -1, 1) or not timeout_error(s, 4294967296, 1):
+        return 4
+    let over = str_alloc(65508)
+    if not send_error(s, host, s.port()?, &over, 1):
+        return 5
+    let v4 = udp_exchange(host, "::1")?
+    if v4 != 0:
+        return 10 + v4
+    let v6 = udp_exchange("::1", host)?
+    if v6 != 0:
+        return 30 + v6
+    let lifetime = udp_lifetime()?
+    if lifetime != 0:
+        return 50 + lifetime
+    return 0

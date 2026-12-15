@@ -14,3 +14,5 @@ c def send(fd: int, data: object, n: int(4)+, flags: int(4)+) -> int(4)+:
 c def getsockopt(fd: int, level: int(4)+, option: int(4)+, value: object, size: object) -> int(4)+:
 c def setsockopt(fd: int, level: int(4)+, option: int(4)+, value: object, size: int(4)+) -> int(4)+:
 c def closesocket(fd: int) -> int(4)+:
+c def recvfrom(fd: int, data: object, n: int(4)+, flags: int(4)+, address: object, size: object) -> int(4)+:
+c def sendto(fd: int, data: object, n: int(4)+, flags: int(4)+, address: object, size: int(4)+) -> int(4)+:

@@ -1,5 +1,6 @@
 from System import poll, socket, bind, listen, accept, connect, getsockname of c
 from System import getsockopt, setsockopt, recv, send, __error, fcntl of c
+from System import if_nametoindex of c
 from libc import close, memcpy of c
 
 # Darwin pollfd is one little-endian 64-bit word on both supported CPUs.
@@ -67,6 +68,11 @@ def darwin_socket(fd: int) -> int:
 def net_socket() -> int:
     return darwin_socket(socket(2, 1, 6))  # AF_INET, SOCK_STREAM, IPPROTO_TCP
 
+def net_interface_index(name: &str) -> int:
+    if len(name) == 0 or len(name) >= 16:  # IFNAMSIZ includes the terminator
+        return 0
+    return int(if_nametoindex(name))
+
 def net_socket6() -> int:
     let fd = darwin_socket(socket(30, 1, 6))  # AF_INET6, SOCK_STREAM, IPPROTO_TCP
     if fd < 0:
@@ -122,13 +128,13 @@ def net_address(fd: int, ip: int, port: int, connecting: bool) -> int:
     return net_bind_or_connect(fd, &mut addr, port, connecting)
 
 def net_address6(fd: int, ip: &buf<u8>, port: int, connecting: bool) -> int:
-    if len(ip) != 16:
+    if len(ip) != 16 and len(ip) != 20:
         return -1
-    # sockaddr_in6 leaves flowinfo and scope_id zero. The IP is already in network order.
+    # Copy sin6_addr at 8 and the optional native sin6_scope_id at 24.
     let addr = new_buf(u8, 28)
     addr[0] = 28
     addr[1] = 30
-    for i in 0..16:
+    for i in 0..len(ip):
         addr[8 + i] = ip[i]
     return net_bind_or_connect(fd, &mut addr, port, connecting)
 

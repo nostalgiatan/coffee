@@ -1,0 +1,65 @@
+# Linux static binary: (ulimit -n 3; ./test_dns_host) must exit 27.
+from std.dns import dns_transaction, system_nameserver, dns_server_ip, dns_nameserver
+from std import eprintln
+when target.os == "windows":
+    from std.platform.dns_host import fixed_info_server
+
+    def invalid_server(data: &buf<u8>) -> bool:
+        try:
+            let server = fixed_info_server(data)
+        except Error as err:
+            return err.code == 26
+        return False
+
+    def check_fixed_info() -> bool raises Error:
+        let short = new_buf(u8, 295)
+        let data = new_buf(u8, 600)
+        if not invalid_server(&short) or not invalid_server(&data):
+            return False
+        let empty = "0.0.0.0"
+        for i in 0..len(empty):
+            data[280 + i] = u8(empty[i])
+        if not invalid_server(&data):
+            return False
+        let address = "192.168.100.101"
+        for i in 0..len(address):
+            data[280 + i] = u8(address[i])
+        if fixed_info_server(&data)? != address:
+            return False
+        data[295] = u8('1')
+        if not invalid_server(&data):
+            return False
+        data[295] = 0
+        data[280] = u8('9')
+        return invalid_server(&data)
+
+def dns_host_error(err: Error) -> int:
+    eprintln(err.note)
+    return err.code
+
+@catch(dns_host_error)
+def main() -> int:
+    when target.os == "windows":
+        if not check_fixed_info():
+            return 1
+    for i in 0..8:
+        let id = dns_transaction()
+        if id < 0 or id > 65535:
+            return 2
+    # An explicit numeric server works independently of system discovery.
+    let explicit = dns_nameserver("nameserver 192.0.2.1\n")
+    if explicit != "192.0.2.1":
+        return 3
+    let server = explicit
+    try:
+        server = system_nameserver()
+    except Error as err:
+        if len(err.note) == 0:
+            return 4
+        when target.os == "windows":
+            if err.code != 26:
+                return 5
+    let ip = dns_server_ip(&server)
+    if len(ip) != 4 and len(ip) != 16 and len(ip) != 20:
+        return 6
+    return 0

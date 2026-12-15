@@ -1,0 +1,116 @@
+from std import eprintln
+from std.dns import dns_server_ip, dns_source, dns_build_query, resolve_a, resolve_aaaa
+from std.udp import UdpSocket, Datagram
+from std.strings import bytes_equal
+from std.time import monotonic_ns
+
+# Queue a request at a bound but silent loopback peer on every platform.
+# Verify a datagram really arrived before accepting a timeout as success.
+def silent_peer() -> bool raises Error:
+    let peer = UdpSocket.bind("127.0.0.1", 0)?
+    peer.set_timeout(2000)?
+    let port = peer.port()?
+    let start = monotonic_ns()?
+    try:
+        let unexpected = resolve_a("www.test", "127.0.0.1", port, 50)
+        return False
+    except Error as err:
+        let elapsed = monotonic_ns()? - start
+        let request = peer.recv_from(512)?
+        return err.code == 25 and request.host == "127.0.0.1" and len(request.data) == 26 and elapsed >= 40000000 and elapsed < 5000000000
+
+when target.os == "linux":
+    from libc import fork, waitpid, _exit of c
+
+    # Bind before fork, without guessing a free port. All traffic stays
+    # on loopback. Query both types over each server address family.
+    def receive_query(peer: UdpSocket, ip: str, name: str, qtype: int) -> Datagram raises Error:
+        let request = peer.recv_from(512)?
+        let expected_ip = dns_server_ip(&ip)?
+        if request.port <= 0 or len(request.data) < 12 or not dns_source(&expected_ip, request.port, request)?:
+            raise Error(30, "invalid DNS client address or header")
+        let id = int(request.data[0]) * 256 + int(request.data[1])
+        let expected = dns_build_query(name, qtype, id)?
+        if not bytes_equal(&expected, &request.data):
+            raise Error(31, "unexpected DNS question")
+        return request
+
+    def reply(peer: UdpSocket, request: Datagram, answer: &str, wrong_id: bool) -> void raises Error:
+        let data = request.data + answer
+        str_put(data, 2, 129)
+        str_put(data, 3, 128)
+        str_put(data, 7, 1)
+        if wrong_id:
+            str_put(data, 1, int(request.data[1]) ^ 1)
+        if peer.send_to(request.host, request.port, &data)? != len(data):
+            raise Error(32, "short DNS reply")
+
+    def serve(peer: UdpSocket, ip: str) -> void raises Error:
+        let other = UdpSocket.bind(ip, 0)?
+        other.set_timeout(2000)?
+        let first = receive_query(peer, ip, "www.test", 1)?
+        let unrelated = "\xc0\x0c\0\x01\0\x01\0\0\0\x01\0\x04\x7f\0\0\x01"
+        reply(other, first, &unrelated, False)?
+        reply(peer, first, &unrelated, True)?
+        reply(peer, first, "\xc0\x0c\0\x05\0\x01\0\0\0\x09\0\x06\x03cdn\xc0\x10", False)?
+        let second = receive_query(peer, ip, "cdn.test", 1)?
+        if first.data[0] == second.data[0] and first.data[1] == second.data[1]:
+            raise Error(33, "reused DNS transaction ID")
+        reply(peer, second, "\xc0\x0c\0\x01\0\x01\0\0\0\x42\0\x04\xc0\0\x02\x01", False)?
+        let third = receive_query(peer, ip, "www.test", 28)?
+        reply(peer, third, "\xc0\x0c\0\x1c\0\x01\0\0\0\0\0\x10\x20\x01\x0d\xb8\0\0\0\0\0\0\0\0\0\0\0\x01", False)?
+
+    def child(peer: UdpSocket, ip: str) -> int:
+        try:
+            serve(peer, ip)
+            return 0
+        except Error as err:
+            eprintln(err.note)
+            return 1
+
+    def client(ip: str, port: int) -> bool raises Error:
+        let a = resolve_a("www.test.", ip, port, 2000)?
+        let aaaa = resolve_aaaa("WWW.TEST", ip, port, 2000)?
+        if a.canonical != "cdn.test" or a.ttl != 9 or a.addresses.get(0) != "192.0.2.1":
+            return False
+        return aaaa.canonical == "www.test" and aaaa.ttl == 0 and aaaa.addresses.get(0) == "2001:db8::1"
+
+    def loopback(ip: str) -> bool raises Error:
+        let peer = UdpSocket.bind(ip, 0)?
+        peer.set_timeout(2000)?
+        let port = peer.port()?
+        let pid = fork()
+        if pid < 0:
+            raise Error(34, "cannot fork local DNS peer")
+        if pid == 0:
+            _exit(child(peer, ip))
+        peer.close()
+        let ok = False
+        try:
+            ok = client(ip, port)
+        except Error as err:
+            eprintln(err.note)
+        let status = new_buf(int, 1)
+        let result = waitpid(pid, buf_ptr(status), 0)
+        while result == -4:
+            result = waitpid(pid, buf_ptr(status), 0)
+        return result == pid and status[0] == 0 and ok
+
+def failure(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(failure)
+def main() -> int:
+    if not silent_peer():
+        return 1
+    when target.os == "linux":
+        if not loopback("127.0.0.1"):
+            return 2
+        if not loopback("::1"):
+            return 3
+        if not loopback("::1%0"):
+            return 4
+        if not loopback("::ffff:127.0.0.1"):
+            return 5
+    return 0

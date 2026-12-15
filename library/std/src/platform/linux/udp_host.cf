@@ -1,0 +1,62 @@
+from std.platform.net_host import net_call, net_valid_fd, net_close
+
+def udp_header(size: int) -> int:
+    if size == 28:
+        return 10  # AF_INET6
+    return 2  # AF_INET
+
+def udp_socket(ipv6: bool, dual: bool) -> int:
+    let family = 2
+    if ipv6:
+        family = 10
+    # SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP
+    let fd = net_call(41, 198, family, 0x80002, 17, 0, 0)
+    if fd < 0:
+        return -1
+    if ipv6:
+        # Set IPV6_V6ONLY explicitly, independent of the system default.
+        let only = new_buf(i32, 1)
+        if not dual:
+            only[0] = 1
+        if net_call(54, 208, fd, 41, 26, int(buf_ptr(only)), 4) != 0:
+            net_close(fd)
+            return -1
+    return fd
+
+def udp_bind(fd: int, addr: &buf<u8>) -> int:
+    if not net_valid_fd(fd) or (len(addr) != 16 and len(addr) != 28):
+        return -1
+    return net_call(49, 200, fd, int(buf_ptr(*addr)), len(addr), 0, 0)
+
+# Both peer-aware calls need a sixth syscall argument. AArch64 and RV64
+# share the generic numbers. Retry EINTR and normalize EAGAIN/EWOULDBLOCK.
+def udp_transfer(number: int, fd: int, data: object, n: int, addr: object, size: int) -> int:
+    if not net_valid_fd(fd) or n < 0 or n > 65528 or (n > 0 and int(data) == 0):
+        return -1
+    while True:
+        let result = syscall(number, fd, int(data), n, 0, int(addr), size)
+        if result >= 0:
+            return result
+        if result == -11:
+            return -2
+        if result != -4:
+            return -1
+
+def udp_send(fd: int, data: &str, addr: &buf<u8>) -> int:
+    when target.arch == "x86_64":
+        let sendto = 44
+    else:
+        let sendto = 206
+    return udp_transfer(sendto, fd, data as object, len(data), buf_ptr(*addr), len(addr))
+
+def udp_recv(fd: int, data: object, n: int, addr: &mut buf<u8>) -> int:
+    when target.arch == "x86_64":
+        let recvfrom = 45
+    else:
+        let recvfrom = 207
+    let size = new_buf(i32, 1)
+    size[0] = i32(len(addr))
+    let result = udp_transfer(recvfrom, fd, data, n, buf_ptr(*addr), int(buf_ptr(size)))
+    if result >= 0 and int(size[0]) != len(addr):
+        return -1
+    return result

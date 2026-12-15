@@ -6,7 +6,17 @@ Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`
 
 ## TCP 和 HTTP
 
-[std.net](src/net.cf) 支持阻塞与非阻塞 IPv4 和 [IPv6 TCP](tests/test_tcp_ipv6.cf)。地址与端口分开传入，例如 `127.0.0.1` 或 `::1`。[解析器](tests/test_net_ipv6.cf)接受压缩 IPv6 和点分十进制尾段，拒绝域名、区域标识、方括号和带前导零的 IPv4 字段。两种地址族请分别监听。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
+[std.net](src/net.cf) 支持阻塞与非阻塞 IPv4 和 [IPv6 TCP](tests/test_tcp_ipv6.cf)。地址与端口分开传入，例如 `127.0.0.1` 或 `::1`。[解析器](tests/test_net_ipv6.cf)接受压缩 IPv6 和点分十进制尾段，拒绝域名、方括号和带前导零的 IPv4 字段。TCP 的两种地址族请分别监听。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
+
+[TCP 绑定和连接](tests/test_tcp_ipv6_scope.cf)以及 UDP 都接受带作用域的 IPv6 地址，例如 `fe80::1%3` 或 `fe80::1%eth0`。`%` 后可写十进制 32 位无符号索引（`%0` 选用默认作用域）或本机接口名。Windows 也接受接口别名。未知名称会报错。[`scoped_ipv6(&host)?`](tests/test_net_ipv6_scope.cf) 返回 16 字节地址，若指定作用域则追加 4 字节本机字节序的索引。`tcp_ipv6(&host)?` 仍拒绝作用域后缀。
+
+[std.udp](src/udp.cf) 的 `UdpSocket.bind(host, 0)?` 选择临时端口，调用 `socket.port()?` 可查询。绑定 `::` 可用[双栈](tests/test_udp_ipv6.cf)，`::1` 仅用于 IPv6 回环。`send_to(host, port, &data)?` 每次发送一个数据报，允许空包，返回发送字节数。IPv4（含映射地址）和 IPv6 的载荷上限分别为 65,507 和 65,527 字节。`recv_from(limit)?` 要求上限为正数，返回含 `host`、`port` 和 `data` 的 `Datagram`。映射地址以点分十进制 IPv4 返回，IPv6 地址保留非零数字作用域。超限数据报会被丢弃并抛出错误 14。`set_timeout(ms)?` 对每次阻塞收发生效，零表示无限等待。错误 11 表示超时或操作会阻塞。调用 `set_nonblocking(True)?` 后，可用 [`std.net.poll` 等待 `socket.fd` 就绪](tests/test_udp.cf)再重试。
+
+接收 DNS 应答时，`%0` 表示默认作用域，映射地址与对应的 IPv4 地址等价。非零作用域编号必须一致。
+
+[std.dns](src/dns.cf) 提供 `dns_resolve(name, qtype, server, port, timeout_ms)?`。`qtype` 选 `dns_a` 或 `dns_aaaa`，也可调用 `resolve_a` 或 `resolve_aaaa` 省略该参数。传入 ASCII 主机名并显式指定 DNS 服务器的 IPv4 或 IPv6 地址。`DnsAnswer` 包含规范名 `canonical`、按应答顺序去重的 `addresses`，以及别名链和匹配记录中的最小 `ttl`（秒）。[UDP 解析器](tests/test_dns_loopback.cf)核对来源、事务 ID 和查询内容，最多跟随 8 跳 CNAME，所有查询共用一个 `timeout_ms`（1 至 2,147,483,647 毫秒，超时抛出错误 25）。拒绝截断或超过 4,096 字节的应答，不支持 TCP 回退、EDNS、缓存或搜索域列表。
+
+[离线处理报文](tests/test_dns.cf)可用 `dns_build_query(name, qtype, id)?` 和 `dns_parse_response(&data, name, qtype, id)?`，当前应答须含匹配地址。`dns_nameserver(&config)?` 选择首个有效的 IP 格式 `nameserver`。[`system_nameserver()?`](tests/test_dns_host.cf) 在 Linux 和 macOS 上读取 `/etc/resolv.conf`，在 Windows 上检查 `GetNetworkParams` 返回的首个 IPv4 DNS 条目。可按需调用，不会回退到公共 DNS。
 
 ### 阻塞 TCP
 
@@ -153,13 +163,23 @@ Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf
 
 ### HTTP 客户端
 
-[std.http_client](src/http_client.cf) 每条连接同步发送一个 HTTP/1.1 请求。传入不带括号的 IPv4 或 IPv6 地址和以 `/` 开头的请求目标。客户端自动为 `Host` 中的 IPv6 地址加括号，例如 `[::1]:8080`，不解析域名，也不跟随重定向。连接、写入和读取共用一个正数 `timeout_ms`。
+[std.http_client](src/http_client.cf) 每条连接同步发送一个 HTTP/1.1 请求。传入不带括号的 IPv4 或 IPv6 地址和以 `/` 开头的请求目标。下列接口直连 IP，不查询 DNS。IPv6 作用域仅用于本机连接，例如连接 `fe80::1%3` 的 8080 端口时发送 `Host: [fe80::1]:8080`。`build_request` 拒绝带作用域的 `Host`。客户端不跟随重定向。连接、写入和读取共用一个 `timeout_ms`（1 至 2,147,483,647 毫秒）。
 
 | 调用 | 请求 |
 |---|---|
 | `http_get(ip, port, target, timeout_ms)?` | 无正文的 GET |
 | `http_post(ip, port, target, content_type, &body, timeout_ms)?` | 带媒体类型和正文字节数的 POST |
 | `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | 用 `HttpHeaders.new()` 和 `headers.add(name, value)?` 为 GET 或 POST 添加自定义字段。`Host`、消息定界和连接字段由客户端控制。 |
+
+按域名请求时，从 [std.http_dns](src/http_dns.cf) 导入对应接口。`qtype` 选用 `std.dns` 的 `dns_a` 或 `dns_aaaa`。DNS 服务器 IP 和端口与 HTTP 端口分开传入。
+
+| 调用 | 请求 |
+|---|---|
+| `http_dns_get(name, port, target, qtype, server, server_port, timeout_ms)?` | GET |
+| `http_dns_post(name, port, target, content_type, &body, qtype, server, server_port, timeout_ms)?` | POST |
+| `http_dns_request(method, name, port, target, headers, &body, qtype, server, server_port, timeout_ms)?` | 带自定义字段的 GET 或 POST |
+
+`Host` 保留原域名的大小写和末尾的点，端口非 80 时追加端口。DNS 查询、TCP 连接尝试、写入和读取[共用一个截止时间](tests/test_http_dns.cf)（超时错误 408）。仅在 TCP 连接失败（错误 3）时按应答顺序尝试下一个地址。一旦开始写入就不会重发请求。
 
 4xx 和 5xx 响应也通过 `HttpResponse.status` 判断。`headers.get(name)` 忽略大小写，返回首个匹配值。`body` 保存解码后的字节。客户端支持按 `Content-Length`、分块传输或正常 EOF 确定响应正文边界，拒绝长度冲突和协议切换（101）。请求和响应的正文各限 1 MiB，头部各限 16 KiB。临时响应和尾部字段计入响应头部上限。分块格式开销另限 64 KiB。
 

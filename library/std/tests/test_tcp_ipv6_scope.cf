@@ -1,0 +1,42 @@
+from std import eprintln
+from std.net import TcpListener, TcpStream
+from std.reactor import Reactor
+
+def scope_exchange(listener: TcpListener, mut client: TcpStream, pending: bool) -> bool raises Error:
+    let reactor = Reactor.new(1)?
+    if pending:
+        reactor.arm(0, client.fd, 2, 0)?
+        if reactor.wait(2000)? != 1:
+            return False
+        client.finish_connect()?
+    reactor.arm(0, listener.fd, 1, 0)?
+    if reactor.wait(2000)? != 1:
+        return False
+    let peer = listener.accept()?
+    peer.set_timeout(2000)?
+    if client.try_write("Z", 0)? != 1:
+        return False
+    let data = peer.read(1)?
+    return data == "Z"
+
+def unexpected_scope_tcp(err: Error) -> int:
+    eprintln(err.note)
+    return 10 + err.code
+
+@catch(unexpected_scope_tcp)
+def main() -> int:
+    # The default zone is portable. Also exercise a nonzero local interface
+    # index on Linux without requiring a configured link-local address.
+    let host = "::1%0"
+    when target.os == "linux":
+        host = "::1%lo"
+    let listener = TcpListener.bind(host, 0)?
+    let port = listener.port()?
+    let blocking = TcpStream.connect("::1%0", port)?
+    if not scope_exchange(listener, blocking, False):
+        return 1
+    blocking.close()
+    let client = TcpStream.connect_nonblocking(host, port)?
+    if not scope_exchange(listener, client, True):
+        return 2
+    return 0

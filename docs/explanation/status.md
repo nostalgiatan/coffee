@@ -13,7 +13,7 @@
 - [CFL2](../architecture/cflib.zh-CN.md) 支持带 `bool`、`u8`、`i32`、`u32` 字段的无环嵌套类和私有泛型函数的具名 `&int` 借用。Tea 可以[离线更新二进制依赖](../../coffee/tea/README.md#update-a-portable-library-offline)并核对可选摘要。LSP 可显示包含所有权的库签名，并复用未变化的磁盘引用结果，重命名仍会重新检查。Tea 可随 Linux 共享应用发布清单并用 `tea deploy --verify DIR` 离线核对。协程可持有包含多维定长数组和 `buf<[T; N]>` 的资源类，借用和切片仍不能任意跨挂起点。
 
 - [条件编译](../../SYNTAX.zh-CN.md)支持按宿主、目标、特性、调试和测试模式选择分支。Tea 支持按目标系统选择依赖，LSP 跟随构建配置。Linux 有[四种构建预设](../reference/profiles.zh-CN.md)。
-- Mac 可直接链接可写全局变量和 [46 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)，其他导入仍需 SDK。macOS 和 Windows ARM64 的托管 JIT 对象已接入并发调用和旧代回收。子进程入口仍要求单线程宿主，尚无沙盒。
+- Mac 可直接链接可写全局变量和 [49 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)，其他导入仍需 SDK。macOS 和 Windows ARM64 的托管 JIT 对象已接入并发调用和旧代回收。子进程入口仍要求单线程宿主，尚无沙盒。
 
 - [模块化自举](../architecture/modular-bootstrap.md)允许从已联合检查的编译器库和清单直接重建程序。独立发布的[可移植库](../architecture/cflib.zh-CN.md)支持整数、布尔值、整数借用、只读长度、定长数组、字符串和无环嵌套类所有权转移，私有泛型在生产端特化。Linux x86-64、AArch64 和 RV64 的 Tea 支持混合静态和共享依赖，可用 [tea deploy](../reference/tea.zh-CN.md#部署-linux-共享应用) 将程序及其直接需要的共享库放入新目录。原生共享库输出支持自包含 Linux x86-64、AArch64、RV64 程序。Linux 线程库的 `cfjit_owner_replace` 可以让旧调用完成后再回收。跨库资源析构 ABI 尚未实现。
 - [协程](../reference/async.zh-CN.md)支持嵌套控制流、等待 I/O、取消和自动关闭。构造器或工厂函数可直接返回多维定长数组，产生的资源可包含嵌套资源和带类型的缓冲区，并跨挂起点保存。`with` 支持这类资源，取消时也会清理。调度器单线程协作运行。父任务支持创建、等待和取消子任务组。

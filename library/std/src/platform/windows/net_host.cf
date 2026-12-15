@@ -1,6 +1,8 @@
 from ws2_32 import WSAStartup, WSACleanup, WSAGetLastError, WSAPoll, socket, ioctlsocket of c
 from ws2_32 import bind, listen, accept, connect, getsockname, recv, send, getsockopt, setsockopt, closesocket of c
 from kernel32 import WaitForSingleObject of c
+from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary of c
+from std.platform.wide import wide_text
 
 # Each live SOCKET owns one startup reference, including accepted sockets
 # that can outlive their listener. Win64 WSADATA is 408 bytes, wVersion first.
@@ -28,6 +30,29 @@ def net_socket() -> int:
 def net_socket6() -> int:
     return winsock_socket(23)  # AF_INET6
 
+# Accept both the interface name and its user-visible Unicode alias.
+# Limit the lookup to the system IP Helper DLL. Numeric zones need no DLL.
+def net_interface_index(name: &str) -> int:
+    let wide = wide_text(name)
+    if len(wide) == 0 or (len(wide) > 256 and wide[256] != 0):
+        return 0
+    let dll = LoadLibraryExA("iphlpapi.dll", 0, 2048)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    if dll == 0:
+        return 0
+    let by_name = GetProcAddress(dll, "ConvertInterfaceNameToLuidW")
+    let by_alias = GetProcAddress(dll, "ConvertInterfaceAliasToLuid")
+    let to_index = GetProcAddress(dll, "ConvertInterfaceLuidToIndex")
+    let luid = new_buf(int, 1)
+    let index = new_buf(u32, 1)
+    let found = by_name != 0 and u32(call_addr(by_name, buf_ptr(wide), buf_ptr(luid))) == 0
+    if not found and by_alias != 0:
+        found = u32(call_addr(by_alias, buf_ptr(wide), buf_ptr(luid))) == 0
+    let result = 0
+    if found and to_index != 0 and u32(call_addr(to_index, buf_ptr(luid), buf_ptr(index))) == 0:
+        result = int(index[0])
+    FreeLibrary(dll)
+    return result
+
 # Both layouts start with a native family and a network-order port.
 def winsock_bind_or_connect(fd: int, address: &mut buf<u8>, port: int, connecting: bool) -> int:
     if port < 0 or port > 65535 or (connecting and port == 0):
@@ -52,12 +77,12 @@ def winsock_ipv4(fd: int, ip: int, port: int, connecting: bool) -> int:
     return winsock_bind_or_connect(fd, &mut address, port, connecting)
 
 def winsock_ipv6(fd: int, ip: &buf<u8>, port: int, connecting: bool) -> int:
-    if len(ip) != 16:
+    if len(ip) != 16 and len(ip) != 20:
         return -1
-    # sockaddr_in6 leaves flowinfo (4..8) and scope ID (24..28) zero.
+    # Copy sin6_addr at 8 and the optional native sin6_scope_id at 24.
     let address = new_buf(u8, 28)
     address[0] = u8(23)
-    for i in 0..16:
+    for i in 0..len(ip):
         address[8 + i] = ip[i]
     return winsock_bind_or_connect(fd, &mut address, port, connecting)
 

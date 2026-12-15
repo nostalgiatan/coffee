@@ -1,0 +1,64 @@
+from std.udp import UdpSocket, udp_address, udp_peer_host
+from std.strings import bytes_equal
+from std import eprintln
+
+def udp_literal(host: &str, expected: &str) -> bool raises Error:
+    let addr = udp_address(host, 12345, False)?
+    let result = udp_peer_host(&addr)
+    return bytes_equal(&result, expected)
+
+# A single wildcard socket must receive from both families and send back
+# to the returned bare address, including normalized IPv4-mapped peers.
+def udp_reply(server: UdpSocket, host: str) -> bool raises Error:
+    let client = UdpSocket.bind(host, 0)?
+    client.set_timeout(2000)?
+    let port = server.port()?
+    if client.send_to(host, port, "Q")? != 1:
+        return False
+    let request = server.recv_from(1)?
+    if not bytes_equal(&request.host, &host) or request.port != client.port()? or not bytes_equal(&request.data, "Q"):
+        return False
+    if server.send_to(request.host, request.port, "R")? != 1:
+        return False
+    let reply = client.recv_from(1)?
+    return bytes_equal(&reply.host, &host) and reply.port == port and bytes_equal(&reply.data, "R")
+
+def udp_too_large(sock: UdpSocket, host: str, size: int) -> bool raises Error:
+    let data = str_alloc(size)
+    let port = sock.port()?
+    try:
+        let n = sock.send_to(host, port, &data)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def udp_ipv6_unexpected(err: Error) -> int:
+    eprintln(err.note)
+    return 100 + err.code
+
+@catch(udp_ipv6_unexpected)
+def main() -> int:
+    if not udp_literal("::", "::") or not udp_literal("0:0:0:0:0:0:0:1", "::1"):
+        return 1
+    if not udp_literal("2001:DB8:0:0:1:0:0:1", "2001:db8::1:0:0:1"):
+        return 2
+    if not udp_literal("fd00:0:1:2::", "fd00:0:1:2::") or not udp_literal("1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8"):
+        return 3
+    if not udp_literal("::ffff:c000:201", "192.0.2.1"):
+        return 4
+    # No dependency on a particular host interface being present.
+    let scoped = udp_address("fe80::abcd%16909060", 0xabcd, False)?
+    if len(scoped) != 28 or scoped[2] != 0xab or scoped[3] != 0xcd:
+        return 5
+    if scoped[24] != 4 or scoped[25] != 3 or scoped[26] != 2 or scoped[27] != 1:
+        return 6
+    let literal = udp_peer_host(&scoped)
+    if not bytes_equal(&literal, "fe80::abcd%16909060"):
+        return 7
+    let server = UdpSocket.bind("::", 0)?
+    server.set_timeout(2000)?
+    if not udp_too_large(server, "127.0.0.1", 65508)? or not udp_too_large(server, "::1", 65528)?:
+        return 9
+    if not udp_reply(server, "127.0.0.1")? or not udp_reply(server, "::1")?:
+        return 8
+    return 0

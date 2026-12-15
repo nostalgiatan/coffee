@@ -1,0 +1,86 @@
+from std import eprintln
+from std.dns import dns_a, dns_aaaa
+from std.http_client import HttpHeaders
+from std.http_dns import http_dns_host, http_dns_request, http_dns_get, http_dns_post
+from std.reactor import Reactor
+from std.time import monotonic_ns
+from std.udp import UdpSocket
+
+def rejects_get(name: str, port: int, target: str, qtype: int, server: str, server_port: int, ms: int, code: int) -> bool:
+    try:
+        let response = http_dns_get(name, port, target, qtype, server, server_port, ms)
+        return False
+    except Error as err:
+        return err.code == code
+
+def check_arguments(port: int) -> int raises Error:
+    let name = "MiXeD.test."
+    let ip = "127.0.0.1"
+    if http_dns_host(name, 80)? != name or http_dns_host(name, 8080)? != "MiXeD.test.:8080":
+        return 1
+    let names = ["", "bad..test", "host:80", "bad\0.test", "bad\r\nX: x", "[::1]", "-bad.test"]
+    for i in 0..len(names):
+        if not rejects_get(names[i], 80, "/", dns_a, ip, port, 100, 1):
+            return 2
+    let ports = [0, 65536]
+    for i in 0..len(ports):
+        if not rejects_get(name, ports[i], "/", dns_a, ip, port, 100, 1):
+            return 3
+        if not rejects_get(name, 80, "/", dns_aaaa, ip, ports[i], 100, 1):
+            return 4
+    let timeouts = [-1, 0, 2147483648]
+    for i in 0..len(timeouts):
+        if not rejects_get(name, 80, "/", dns_a, ip, port, timeouts[i], 1):
+            return 5
+    if not rejects_get(name, 80, "/", 5, ip, port, 100, 1):
+        return 6
+    if not rejects_get(name, 80, "/", dns_a, "resolver.test", port, 100, 1):
+        return 7
+    if not rejects_get(name, 80, "bad", dns_aaaa, ip, port, 100, 400):
+        return 8
+    let headers = HttpHeaders.new()
+    headers.add("hOsT", "other.test")?
+    try:
+        let response = http_dns_request("POST", name, 80, "/", headers, "x", dns_a, ip, port, 100)
+        return 9
+    except Error as err:
+        if err.code != 400:
+            return 10
+    try:
+        let response = http_dns_post(name, 80, "/", "bad\r\nX: x", "", dns_a, ip, port, 100)
+        return 11
+    except Error as err:
+        if err.code != 400:
+            return 12
+    let large = str_alloc(1048577)
+    try:
+        let response = http_dns_post(name, 80, "/", "text/plain", &large, dns_a, ip, port, 100)
+        return 13
+    except Error as err:
+        if err.code != 413:
+            return 14
+    return 0
+
+def unexpected(err: Error) -> int:
+    eprintln(err.note)
+    return 20
+
+@catch(unexpected)
+def main() -> int:
+    # No packet may reach this silent local resolver for invalid requests.
+    let server = UdpSocket.bind("127.0.0.1", 0)?
+    let port = server.port()?
+    let status = check_arguments(port)
+    if status != 0:
+        return status
+    let reactor = Reactor.new(1)?
+    reactor.arm(0, server.fd, 1, 0)?
+    if reactor.wait(0) != 0:
+        return 15
+    let start = monotonic_ns()?
+    if not rejects_get("silent.test", 80, "/", dns_a, "127.0.0.1", port, 40, 408):
+        return 16
+    let elapsed = monotonic_ns()? - start
+    if elapsed < 40000000 or elapsed > 5000000000 or reactor.wait(0) != 1:
+        return 17
+    return 0

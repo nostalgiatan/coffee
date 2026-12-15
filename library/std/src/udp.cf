@@ -1,0 +1,189 @@
+from std.net import tcp_ipv4, tcp_ipv6_candidate, scoped_ipv6
+from std.platform.net_host import net_port, net_timeout, net_nonblock, net_close
+from std.platform.udp_host import udp_header, udp_socket, udp_bind, udp_send, udp_recv
+from std.strings import StringBuilder, str_slice
+
+class Datagram:
+    host: str
+    port: int
+    data: str
+
+# All supported hosts put the port at offset 2 and the IP at 4 or 8.
+# The two-byte header includes sin_len on Darwin. Flowinfo stays zero.
+def udp_address(host: &str, port: int, map_ipv4: bool) -> buf<u8> raises Error:
+    let v6 = tcp_ipv6_candidate(host)
+    let size = 16
+    if v6 or map_ipv4:
+        size = 28
+    let addr = new_buf(u8, size)
+    let header = udp_header(size)
+    addr[0] = u8(header & 255)
+    addr[1] = u8(header >> 8)
+    addr[2] = u8(port >> 8)
+    addr[3] = u8(port & 255)
+    if v6:
+        # A numeric scope, if present, already has native byte order.
+        let ip = scoped_ipv6(host)?
+        for i in 0..len(ip):
+            addr[8 + i] = ip[i]
+    else:
+        let ip = tcp_ipv4(host)?
+        let start = 4
+        if map_ipv4:
+            addr[18] = 255
+            addr[19] = 255
+            start = 20
+        for i in 0..4:
+            addr[start + i] = u8((ip >> (24 - 8 * i)) & 255)
+    return addr
+
+def udp_mapped(addr: &buf<u8>) -> bool:
+    if len(addr) != 28 or addr[18] != 255 or addr[19] != 255:
+        return False
+    for i in 8..18:
+        if addr[i] != 0:
+            return False
+    return True
+
+def udp_wildcard6(addr: &buf<u8>) -> bool:
+    if len(addr) != 28:
+        return False
+    for i in 8..28:
+        if addr[i] != 0:
+            return False
+    return True
+
+# Format the peer as a bare, reusable literal. Compress only the first
+# longest run of at least two zero words (RFC 5952).
+def udp_peer_host(addr: &buf<u8>) -> str:
+    if len(addr) == 16 or udp_mapped(addr):
+        let i = 4
+        if len(addr) == 28:
+            i = 20
+        return f"{int(addr[i])}.{int(addr[i + 1])}.{int(addr[i + 2])}.{int(addr[i + 3])}"
+    let best = -1
+    let longest = 1
+    let run = 0
+    for i in 0..8:
+        if addr[8 + 2 * i] == 0 and addr[9 + 2 * i] == 0:
+            run += 1
+            if run > longest:
+                best = i + 1 - run
+                longest = run
+        else:
+            run = 0
+    let out = StringBuilder.new()
+    let i = 0
+    while i < 8:
+        if i == best:
+            out.append("::")
+            i += longest
+            continue
+        if i > 0 and i != best + longest:
+            out.append_byte(':')
+        let word = int(addr[8 + 2 * i]) * 256 + int(addr[9 + 2 * i])
+        let digits = f"{word:x}"
+        out.append(&digits)
+        i += 1
+    let scope = 0
+    for j in 0..4:
+        scope = scope | (int(addr[24 + j]) << (8 * j))
+    if scope != 0:
+        out.append_byte('%')
+        out.append_int(scope)
+    return out.build()
+
+class UdpSocket:
+    fd: int
+    ipv6: bool
+    dual: bool
+
+    # Port zero selects an ephemeral port. The IPv6 wildcard accepts both
+    # families. Use a specific IPv6 address for an IPv6-only endpoint.
+    def bind(host: str, port: int) -> UdpSocket raises Error:
+        if port < 0 or port > 65535:
+            raise Error(1, "invalid UDP bind port")
+        let addr = udp_address(&host, port, False)?
+        let ipv6 = len(addr) == 28
+        let dual = udp_wildcard6(&addr) or udp_mapped(&addr)
+        let fd = udp_socket(ipv6, dual)
+        if fd == -1:
+            raise Error(2, "cannot create UDP socket")
+        if udp_bind(fd, &addr) != 0:
+            net_close(fd)
+            raise Error(7, "UDP bind failed")
+        return UdpSocket(fd=fd, ipv6=ipv6, dual=dual)
+
+    def port(self) -> int raises Error:
+        let port = net_port(self.fd)
+        if port < 1 or port > 65535:
+            raise Error(9, "cannot query UDP port")
+        return port
+
+    # Exactly one packet, including for zero bytes. Error 11 is retryable.
+    def send_to(self, host: str, port: int, data: &str) -> int raises Error:
+        if self.fd == -1:
+            raise Error(5, "UDP socket is closed")
+        if port < 1 or port > 65535:
+            raise Error(1, "invalid UDP destination port")
+        let addr = udp_address(&host, port, self.dual)?
+        let mapped = udp_mapped(&addr)
+        if self.ipv6 != (len(addr) == 28) or (mapped and not self.dual):
+            raise Error(1, "UDP address family mismatch")
+        # Exclude IPv6 jumbograms. Mapped destinations use IPv4 headers.
+        if len(data) > 65527 or ((not self.ipv6 or mapped) and len(data) > 65507):
+            raise Error(1, "UDP datagram too large")
+        let n = udp_send(self.fd, data, &addr)
+        if n == -2:
+            raise Error(11, "UDP send would block or timed out")
+        if n != len(data):
+            raise Error(5, "UDP send failed")
+        return n
+
+    # One extra byte distinguishes an exact fit from a truncated datagram
+    # on Unix. Winsock may instead report WSAEMSGSIZE (-3). Either way the
+    # packet has been consumed and its prefix must never be returned.
+    def recv_from(self, limit: int) -> Datagram raises Error:
+        if self.fd == -1:
+            raise Error(4, "UDP socket is closed")
+        if limit <= 0:
+            raise Error(1, "UDP receive limit must be positive")
+        let count = limit
+        if count > 65527:
+            count = 65527
+        let size = 16
+        if self.ipv6:
+            size = 28
+        let addr = new_buf(u8, size)
+        let data = str_alloc(count + 1)
+        let n = udp_recv(self.fd, data as object, count + 1, &mut addr)
+        if n == -2:
+            raise Error(11, "UDP receive would block or timed out")
+        if n == -3 or n > count:
+            raise Error(14, "UDP datagram truncated")
+        if n < 0 or int(addr[0]) + 256 * int(addr[1]) != udp_header(size):
+            raise Error(4, "UDP receive failed")
+        let port = int(addr[2]) * 256 + int(addr[3])
+        return Datagram(host=udp_peer_host(&addr), port=port, data=str_slice(&data, 0, n))
+
+    # In nonblocking mode use std.net.poll with fd and retry on error 11.
+    def set_nonblocking(self, enabled: bool) -> void raises Error:
+        if self.fd == -1 or net_nonblock(self.fd, enabled) != 0:
+            raise Error(12, "cannot change UDP socket mode")
+
+    # Per blocking send or receive. Zero restores an infinite timeout.
+    def set_timeout(self, ms: int) -> void raises Error:
+        if ms < 0 or ms > 0xffffffff:
+            raise Error(1, "invalid UDP timeout")
+        if self.fd == -1 or net_timeout(self.fd, ms) != 0:
+            raise Error(6, "cannot set UDP timeout")
+
+    def close(mut self) -> void:
+        let fd = self.fd
+        if fd != -1:
+            self.fd = -1
+            net_close(fd)
+
+    def __drop__(self) -> void:
+        if self.fd != -1:
+            net_close(self.fd)
