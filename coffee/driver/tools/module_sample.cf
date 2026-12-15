@@ -3,15 +3,13 @@ from std.strings import find, find_from, str_slice, split, split_lines, starts_w
 from std.numbers import parse_int
 from std.mem import IntBuf
 
-# Only the final, top-level return in usage() is the Linux exit code.
+# Keep --help successful. Only an invalid invocation calls usage(2).
 def edit_usage(src: &str) -> str raises Error:
-    let start = find(src, "def usage() -> int:\n")
-    let stop = find_from(src, "\ndef main()", start)
-    let marker = "\n    return 2\n"
-    let at = find_from(src, &marker, start)
-    if start < 0 or at < 0 or at >= stop or trim(&str_slice(src, at + len(marker), stop)) != "":
-        raise Error(1, "cannot isolate the final return 2 in usage()")
-    let digit = at + len(marker) - 2
+    let marker = "\n        return usage(2)\n"
+    let at = find(src, &marker)
+    if at < 0 or find_from(src, &marker, at + 1) >= 0:
+        raise Error(1, "expected one return usage(2) in the driver")
+    let digit = at + len(marker) - 3
     return str_slice(src, 0, digit) + "3" + str_slice(src, digit + 1, len(src))
 
 # Determine the two populations separately. The source counters and the

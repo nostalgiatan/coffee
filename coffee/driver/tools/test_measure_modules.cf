@@ -9,9 +9,9 @@ def rejects(text: &str, source: bool, units: int, hot: bool) -> bool:
         return True
     return False
 
-def ambiguous() -> bool:
+def rejects_edit(src: &str) -> bool:
     try:
-        let bad = edit_usage("def usage() -> int:\n    return 2\n    return 2\n\ndef main() -> int:\n")
+        let bad = edit_usage(src)
     except Error as err:
         return True
     return False
@@ -22,9 +22,11 @@ def fail(err: Error) -> int:
 
 @catch(fail)
 def main() -> int:
-    let src = "def usage() -> int:\n    if win():\n        return 2\n    return 2\n\ndef main() -> int:\n    return 2\n"
+    let src = "def main() -> int:\n    if help:\n        return usage(0)\n    if bad:\n        return usage(2)\n    return 2\n"
     let edited = edit_usage(&src)?
-    if edited != "def usage() -> int:\n    if win():\n        return 2\n    return 3\n\ndef main() -> int:\n    return 2\n" or not ambiguous():
+    if edited != "def main() -> int:\n    if help:\n        return usage(0)\n    if bad:\n        return usage(3)\n    return 2\n":
+        return 2
+    if not rejects_edit(&edited) or not rejects_edit("\n        return usage(2)\n        return usage(2)\n"):
         return 2
     let cold = check_log("modules: 7 parsed, 0 reused\nincremental: 9 compiled, 0 reused\n  link              104 ms\n", True, 0, False)?
     let edit = check_log("incremental: 1 compiled, 8 reused\nincremental: replayed static link (one object)\n  link   0 ms\n", True, cold.units, False)?

@@ -22,8 +22,7 @@ for stage in driver ir ld own types sema parser lexer; do
     args+=(-I "coffee/$stage/src")
 done
 cp "$main" original
-sed '/^def usage()/,/^def main()/s/^    return 2$/    return 3/' original > edited
-if cmp -s original edited; then echo "Could not find the usage exit code" >&2; exit 1; fi
+awk -f coffee/driver/tools/edit-usage.awk original > edited
 measure() {
     local name=$1
     shift

@@ -22,8 +22,10 @@ alternates A/B order and gives each compiler empty build and native caches.
 Both use the same private snapshot, include order and paths, with
 `--static --verify --time -j 1`. The runner leaves the OS page cache alone.
 
-* **cold, edit, restore** run `--modules`. Change only the final Linux
-  `usage()` return from 2 to 3 and back, following [measure-bootstrap.sh](measure-bootstrap.sh).
+* **cold, edit, restore** run `--modules`. Change the invalid invocation's
+  `return usage(2)` to `return usage(3)` and back. The [Coffee runner](module_sample.cf)
+  and [shell fixtures](edit-usage.awk) require exactly one matching line. The
+  [entry-only test](check-import-view.sh) also checks that `--help` still succeeds.
   Both changes must compile one unit and replay the static link.
 * After each build copy only the manifest and libraries into a separate
   directory, as in [modular-bootstrap.sh](modular-bootstrap.sh). Run

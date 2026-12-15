@@ -8,6 +8,7 @@ dir=$(cd "$2" && pwd -P)
 export TMPDIR="$dir" TMP="$dir" TEMP="$dir"
 work=$(mktemp -d "$dir/entry.XXXXXXXX")
 cd "$(dirname "$0")/../../.."
+editor=$PWD/coffee/driver/tools/edit-usage.awk
 args=()
 for pkg in driver ir ld own types sema parser lexer; do
     mkdir -p "$work/coffee/$pkg"
@@ -17,8 +18,7 @@ done
 cd "$work"
 entry=coffee/driver/src/main.cf
 cp "$entry" orig
-sed '/^def usage()/,/^def main()/s/^    return 2$/    return 3/' orig >edit
-if cmp -s orig edit; then echo 'Missing usage return' >&2; exit 1; fi
+awk -f "$editor" orig >edit
 build() {
     PATH=/nonexistent "$cc" "$entry" "${args[@]}" --modules units --function-units \
         -j 1 --static --verify --time -o app "$@"
@@ -28,6 +28,8 @@ run() {
     ./app >usage || status=$?
     test "$status" = "$1"
     grep -q '^usage: coffee2 ' usage
+    ./app --help >help
+    cmp usage help
 }
 build >cold.log 2>&1
 run 2

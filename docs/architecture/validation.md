@@ -35,7 +35,11 @@ generations matched each other and reproduced the whole-program binary.
   loads and stores were not instrumented by Clang.
 * A 30-edit session reported 29 local edits. Clean comparisons, dependency
   invalidation, repair after errors, import diagnostics and EOF coordinates
-  passed. The combined AST and final type table are still build-local.
+  passed. After updating the [edit fixture](../../coffee/driver/tools/edit-usage.awk)
+  for `usage(status)`, the offline driver edit compiled one unit and reused 173
+  with function splitting. Restoration and a clean edit both matched byte for
+  byte. The [paired runner](../../coffee/driver/tools/measure_modules.md) passed
+  a one-pair smoke test with the same compiler on both sides. The combined AST and final type table are still build-local.
 * The six Linux executables total 4,130,952 bytes. The [installation check](../../coffee/driver/tools/check-installed.sh)
   verified their versions and the extracted SDK outside the checkout.
   The [sensor example](../../library/std/examples/sensor_preview.cf) ran
