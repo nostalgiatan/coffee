@@ -27,7 +27,7 @@
 在 Linux x86-64 用完整工具链执行[英文页的命令](cflib.md#build-once-and-choose-a-consumer)，或运行 `coffee/driver/tools/check-cflib.sh "$PWD/target/bin" target/check`，其中 `target/bin` 是已构建工具的目录。
 
 - `coffee2 scale.cf --emit-lib` 生成 `scale.cflib`。Linux、Windows 和 macOS 上的 `tea build --lib` 写入 `target/build/<包名>.cflib`。
-- `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。Windows 和 macOS 的 x86-64 与 ARM64 可用 `-I host.cflib --no-cc` 生成[带可写全局变量的程序](../../coffee/driver/tests/portable/binary.cf)。Windows 可从 CRT 导入清理函数，macOS 内置链接器可解析[33 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。两者均可用 `--emit-obj` 读取声明，把符号解析留到最终链接。
+- `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。Windows 和 macOS 的 x86-64 与 ARM64 可用 `-I host.cflib --no-cc` 生成[带可写全局变量的程序](../../coffee/driver/tests/portable/binary.cf)。Windows 可从 CRT 导入清理函数，macOS 内置链接器可解析[46 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。两者均可用 `--emit-obj` 读取声明，把符号解析留到最终链接。
 - `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成允许部分 libc 内存操作、`strcmp`、`strlen` 和 `exit` 的 Linux 共享库（x86-64、AArch64 或 RV64）。共享库中的越界检查失败可能终止宿主。`-c scale.cflib` 导出配套的 `.cfc`。
 - `cfjit --worker` 可直接调用指定导出。常驻 JIT 加载所有导出。示例中 `scale(11)` 为 40，原生客户端另加 2。
 

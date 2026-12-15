@@ -1,0 +1,88 @@
+from std import eprintln
+from std.net import TcpListener, TcpStream
+from std.platform.net_host import net_port
+from std.reactor import Reactor
+from std.strings import str_matches_at
+from std.time import monotonic_ns
+
+# All phases share one absolute deadline, including retries after short writes.
+def wait_socket(mut reactor: Reactor, fd: int, interest: int, due: int) -> void raises Error:
+    reactor.arm(0, fd, interest, due)?
+    if reactor.wait(5000)? != 1 or (reactor.events(0)? & (interest | 4)) == 0 or (reactor.events(0)? & 8) != 0:
+        raise Error(20, "loopback socket readiness timed out")
+    reactor.cancel(0)?
+
+def send_frame(mut reactor: Reactor, stream: TcpStream, frame: &str, due: int) -> void raises Error:
+    let offset = 0
+    while offset < len(frame):
+        wait_socket(reactor, stream.fd, 2, due)?
+        let n = stream.try_write(frame, offset)?
+        if n < 0 or n > len(frame) - offset:
+            raise Error(21, "invalid loopback write count")
+        offset += n
+
+def read_chunk(stream: TcpStream, expected: &str, pos: int) -> int raises Error:
+    let data = stream.try_read(3)?
+    if len(data) == 0 or len(data) > 3 or not str_matches_at(expected, &data, pos):
+        raise Error(22, "unexpected loopback frame or premature EOF")
+    return pos + len(data)
+
+# Queue both directions before draining either. The shorter frame may finish
+# first. Cancel only its slot and keep the other registration live.
+def duplex(mut reactor: Reactor, client: TcpStream, peer: TcpStream, due: int) -> void raises Error:
+    let request = "client\0咖啡\0end"
+    let reply = "ok\0!"
+    send_frame(reactor, client, &request, due)?
+    send_frame(reactor, peer, &reply, due)?
+    reactor.arm(0, client.fd, 1, due)?
+    reactor.arm(1, peer.fd, 1, due)?
+    let received = 0
+    let replied = 0
+    while received < len(request) or replied < len(reply):
+        let ready = reactor.wait(5000)?
+        let client_mask = reactor.events(0)?
+        let peer_mask = reactor.events(1)?
+        if ready == 0 or (client_mask | peer_mask) != 1:
+            raise Error(23, "unexpected duplex event or timeout")
+        if client_mask == 1:
+            replied = read_chunk(client, &reply, replied)?
+            if replied == len(reply):
+                reactor.cancel(0)?
+        if peer_mask == 1:
+            received = read_chunk(peer, &request, received)?
+            if received == len(request):
+                reactor.cancel(1)?
+
+def unexpected_loopback(err: Error) -> int:
+    eprintln(err.note)
+    return 30 + err.code
+
+@catch(unexpected_loopback)
+def main() -> int:
+    let host = "127.0.0.1"
+    let due = monotonic_ns()? + 5000000000
+    let reactor = Reactor.new(2)?
+    let listener = TcpListener.bind(host, 0)?
+    listener.set_nonblocking(True)?
+    let port = listener.port()?
+    if port <= 0 or port > 65535:
+        return 1
+    let client = TcpStream.connect_nonblocking(host, port)?
+    wait_socket(reactor, client.fd, 2, due)?
+    client.finish_connect()?
+    wait_socket(reactor, listener.fd, 1, due)?
+    let peer = listener.try_accept()?
+    if peer.fd == -1 or net_port(peer.fd) != port:
+        return 2
+    let source = net_port(client.fd)
+    if source <= 0 or source > 65535 or source == port:
+        return 3
+    # Closing the listener must leave both connected endpoints usable.
+    listener.close()
+    duplex(reactor, client, peer, due)?
+    peer.close()
+    wait_socket(reactor, client.fd, 1, due)?
+    let eof = client.try_read(1)?
+    if len(eof) != 0:
+        return 4
+    return 0

@@ -1,0 +1,63 @@
+# Darwin-only checks for socket state that a successful exchange cannot see.
+from std.net import TcpListener, TcpStream
+from std.platform.net_host import net_close, net_port, net_nonblock
+from System import fcntl, getsockopt of c
+
+def socket_flags(fd: int, nonblocking: bool) -> bool:
+    let descriptor = int(fcntl(fd, 1))  # F_GETFD
+    let status = int(fcntl(fd, 3))  # F_GETFL
+    if descriptor < 0 or (descriptor & 1) == 0 or status < 0:
+        return False
+    if ((status & 4) != 0) != nonblocking:
+        return False
+    let enabled: i32 = 0
+    let size: u32 = 4
+    if getsockopt(fd, 0xffff, 0x1022, &mut enabled, &mut size) != 0:  # SO_NOSIGPIPE
+        return False
+    return size == 4 and enabled != 0
+
+def timeout_matches(fd: int, option: int, ms: int) -> bool:
+    let tv: [int; 2] = [-1, -1]
+    let size: u32 = 16
+    if getsockopt(fd, 0xffff, option, &mut tv[0], &mut size) != 0:
+        return False
+    # Ignore the padding after the signed 32-bit microseconds.
+    return size == 16 and tv[0] == ms // 1000 and (tv[1] & 0xffffffff) == (ms % 1000) * 1000
+
+def check_darwin() -> int raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    let port = listener.port()?
+    if not socket_flags(listener.fd, False):
+        return 1
+    # Truncating this number to a C int would operate on the listener.
+    let alias = listener.fd + 4294967296
+    if net_port(alias) != -1 or net_nonblock(alias, True) != -1:
+        return 2
+    net_close(alias)
+    if listener.port()? != port or not socket_flags(listener.fd, False):
+        return 3
+    let client = TcpStream.connect("127.0.0.1", port)?
+    let peer = listener.accept()?
+    listener.close()
+    if not socket_flags(client.fd, False) or not socket_flags(peer.fd, False):
+        return 4
+    peer.set_nonblocking(True)?
+    if not socket_flags(peer.fd, True):
+        return 5
+    peer.set_nonblocking(False)?
+    if not socket_flags(peer.fd, False):
+        return 6
+    peer.set_timeout(1500)?
+    if not timeout_matches(peer.fd, 0x1005, 1500) or not timeout_matches(peer.fd, 0x1006, 1500):
+        return 7
+    peer.set_timeout(0)?
+    if not timeout_matches(peer.fd, 0x1005, 0) or not timeout_matches(peer.fd, 0x1006, 0):
+        return 8
+    return 0
+
+def unexpected_darwin(err: Error) -> int:
+    return 10 + err.code
+
+@catch(unexpected_darwin)
+def main() -> int:
+    return check_darwin()

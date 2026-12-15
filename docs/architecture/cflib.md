@@ -118,7 +118,7 @@ on x86-64 and ARM64. Both paths recheck each library digest and decode the
 functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
 combines a writable global with a call into the same portable library on
 all four targets. PE can import cleanup from the CRT. The built-in Mac linker resolves
-[33 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
+[46 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
 With `--emit-obj`, both targets read the binary declarations and leave
 client references unresolved for the final link.
 

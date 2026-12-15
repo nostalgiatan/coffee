@@ -1,2 +1,14 @@
 c def getattrlist(path: str, attrs: object, result: object, size: int, options: int) -> int(4)+:
 c def poll(fds: object, count: int(4)-, timeout_ms: int(4)+) -> int(4)+:
+c def socket(family: int(4)+, kind: int(4)+, protocol: int(4)+) -> int(4)+:
+c def bind(fd: int(4)+, address: object, size: int(4)-) -> int(4)+:
+c def listen(fd: int(4)+, backlog: int(4)+) -> int(4)+:
+c def accept(fd: int(4)+, address: object, size: object) -> int(4)+:
+c def connect(fd: int(4)+, address: object, size: int(4)-) -> int(4)+:
+c def getsockname(fd: int(4)+, address: object, size: object) -> int(4)+:
+c def getsockopt(fd: int(4)+, level: int(4)+, option: int(4)+, value: object, size: object) -> int(4)+:
+c def setsockopt(fd: int(4)+, level: int(4)+, option: int(4)+, value: object, size: int(4)-) -> int(4)+:
+c def recv(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+) -> int:
+c def send(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+) -> int:
+c def __error() -> object:
+c def fcntl(fd: int(4)+, command: int(4)+, args: object) -> int(4)+:

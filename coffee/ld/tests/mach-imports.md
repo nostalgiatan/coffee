@@ -5,8 +5,12 @@ local definitions first. Its [function list](../src/mach_imports.cf) covers
 `puts`, `putchar`, `strlen`, `strcmp`, `strncmp`, `malloc`, `calloc`, `realloc`,
 `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `exit`, `abort`, `open`, `close`,
 `read`, `write`, `getattrlist`, `unlink`, `getenv`, `clock_gettime`, `poll`, `getcwd`,
-`access`, `mkdir`, `rmdir`, `rename`, `remove`, `chmod`, `fflush`, `_exit` and `getpid`. On Apple Silicon, `open` passes its
-optional creation mode on the stack. See the [Darwin ABI tests](../../ir/tests/darwin_varargs.md).
+`access`, `mkdir`, `rmdir`, `rename`, `remove`, `chmod`, `fflush`, `_exit`, `getpid`,
+`socket`, `bind`, `listen`, `accept`, `connect`, `getsockname`, `getsockopt`,
+`setsockopt`, `recv`, `send`, `__error` and `fcntl`. Darwin binds the errno
+accessor as `___error`. On Apple Silicon, `open` and `fcntl` pass their
+variadic argument on the stack. The [socket test](../../../library/std/tests/host/macos_net.cf)
+checks descriptor flags and timeouts on the native host. See the [Darwin ABI tests](../../ir/tests/darwin_varargs.md).
 The caller
 must use the correct C ABI. Objects carry no function signatures.
 

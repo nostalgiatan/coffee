@@ -151,6 +151,12 @@ def import_calls(b: &Txt, obj: &Txt, arm: bool, first: int, n: int, stubs: int, 
                     return False
             elif counts[i] != 1 or not tool_import(&name):
                 return False
+        elif n == 15:
+            let expected = 1
+            if name.is("_fcntl") or name.is("_setsockopt"):
+                expected = 3
+            if counts[i] != expected:
+                return False
         elif name.is("_memcpy"):
             if counts[i] != 2:
                 return False
@@ -291,6 +297,32 @@ def reject_misspelling(obj: &mut Txt, arm: bool, name: &str) -> bool:
             return link_mach_executable(obj, arm).n == 0
     return False
 
+# Exercise the TCP host's branch relocations without requiring a Mac or
+# opening sockets. F_SETFD, F_GETFL and F_SETFL share one fcntl stub.
+# SO_NOSIGPIPE and the two timeout options share one setsockopt stub.
+def tcp_imports(arm: bool) -> bool:
+    let o = new_obj()
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    let calls = ["socket", "fcntl", "setsockopt", "bind", "listen", "getsockname", "fcntl", "fcntl",
+                 "connect", "poll", "getsockopt", "accept", "setsockopt", "setsockopt",
+                 "send", "recv", "__error", "memcpy", "close"]
+    for i in 0..len(calls):
+        let fn = o.sym(&txt_of(&calls[i]))
+        if arm:
+            a64_bl_sym(&mut a, fn)
+        else:
+            a.call_sym(fn)
+    o.define(entry, 0, a.pos())
+    let obj = write_macho(&o, &a, arm)
+    let image = link_mach_executable(&obj, arm)
+    if not inspect_imports(&image, &obj, arm, 15):
+        return False
+    # __error is the C function. Mach-O adds exactly one underscore.
+    if mach_system_function(&txt_of("errno")) or mach_system_function(&txt_of("_error")) or mach_system_function(&txt_of("___error")):
+        return False
+    return reject_misspelling(&mut obj, arm, &"___error")
+
 def check_target(target: str, arm: bool) -> int:
     let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
     if system(f"{cc} mach_entry.cf -o mach_entry.o") != 0:
@@ -343,6 +375,9 @@ def check_target(target: str, arm: bool) -> int:
     # C _exit is __exit in Mach-O. Do not strip an extra underscore or
     # accept arbitrary names starting with the same prefix.
     if not reject_misspelling(&mut worker, arm, &"__exit"):
+        return 1
+    if not tcp_imports(arm):
+        say(f"bad TCP imports for {target}\n")
         return 1
     if arm and not arm_tail_import():
         return 1
