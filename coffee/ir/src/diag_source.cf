@@ -18,6 +18,44 @@ let diag_unit = -1
 # old byte offset (+1) only for drivers displaying source and only on demand.
 let diag_offsets = new_buf(int, 0)
 
+# Sparse rows: absolute rewritten start, exclusive end, original byte count.
+# Keep only offsets. The binding pass owns and may reuse its scratch buffer.
+let diag_moves = new_buf(int, 0)
+let diag_moves_n = 0
+
+def clear_diag_positions() -> void:
+    diag_offsets = new_buf(int, 0)
+    diag_moves = new_buf(int, 0)
+    diag_moves_n = 0
+
+# apply_bindings reports (old start, old end, new end) within each fragment.
+# A malformed table invalidates the entire map, including any partial prefix.
+def record_diag_moves(base: int, moves: &buf<int>, n: int) -> void:
+    if not diag_source_on or diag_moves_n < 0 or n == 0:
+        return
+    let limit = 4294967295
+    if base < 0 or base > limit or n < 0 or n > len(moves) or n % 3 != 0 or (diag_moves_n > 0 and base < diag_moves[diag_moves_n - 2]):
+        diag_moves_n = -1
+        return
+    if diag_moves_n + n > len(diag_moves):
+        diag_moves = buf_resize(diag_moves, (diag_moves_n + n) * 2)
+    let old = 0
+    let next = 0
+    for row in 0..n // 3:
+        let i = row * 3
+        let lo = moves[i]
+        let hi = moves[i + 1]
+        let after = moves[i + 2]
+        if lo < old or hi <= lo or hi > limit or after > limit - base or after <= next + (lo - old):
+            diag_moves_n = -1
+            return
+        diag_moves[diag_moves_n] = base + next + (lo - old)
+        diag_moves[diag_moves_n + 1] = base + after
+        diag_moves[diag_moves_n + 2] = hi - lo
+        diag_moves_n += 3
+        old = hi
+        next = after
+
 def remember_diag_offset(a: &Ast, tok: int) -> void:
     if not diag_source_on:
         return
@@ -27,6 +65,7 @@ def remember_diag_offset(a: &Ast, tok: int) -> void:
         diag_offsets[tok] = int(a.toks.start[tok]) + 1
 
 def set_diag_files(take entry: Txt, reader: def(&Txt) -> Txt) -> void:
+    clear_diag_positions()
     diag_entry = entry
     diag_read = reader
     diag_unit = -1
@@ -35,7 +74,7 @@ def set_diag_files(take entry: Txt, reader: def(&Txt) -> Txt) -> void:
 def set_diag_source(on: bool) -> void:
     diag_source_on = on
     if not on:
-        diag_offsets = new_buf(int, 0)
+        clear_diag_positions()
         diag_entry = new_txt()
         diag_import = new_txt()
         diag_unit = -1
@@ -172,9 +211,83 @@ def put_diag_window(out: &mut Txt, b: &buf<int>, start: int, end: int, at: int, 
     out.put_int(column)
     out.put_byte(10)
 
-# Flattening may replace a qualified name or lengthen a local class name.
-# Recover the offset from an unchanged prefix or suffix. If both sides
-# changed, show the exact compiled text and label its coordinate explicitly.
+# A binding replaces one identifier or a qualified pair with one identifier.
+# In particular, never consume punctuation or an arbitrary stretch of stale
+# source as an alias. A split qualification cannot be mapped on this line.
+def diag_alias(src: &Txt, start: int, stop: int) -> bool:
+    let i = start
+    for part in 0..2:
+        if i >= stop or not is_alpha(src.b[i]):
+            return False
+        i += 1
+        while i < stop and is_ident(src.b[i]):
+            i += 1
+        if i == stop:
+            return True
+        while i < stop and (src.b[i] == 32 or src.b[i] == 9):
+            i += 1
+        if i >= stop or src.b[i] != '.':
+            return False
+        i += 1
+        while i < stop and (src.b[i] == 32 or src.b[i] == 9):
+            i += 1
+    return False
+
+# Seek by rewritten byte position. Check every unchanged run, even those
+# after the caret: imported source may have been reread from a different
+# revision. Return -1 on an unsafe match, -2 if this line has no edits.
+def diag_original_at(src: &Txt, start: int, end: int, a: &Ast, lo: int, hi: int, at: int) -> int:
+    let left = 0
+    let right = diag_moves_n // 3
+    while left < right:
+        let mid = (left + right) // 2
+        if diag_moves[mid * 3 + 1] <= lo:
+            left = mid + 1
+        else:
+            right = mid
+    let i = left * 3
+    # A split qualified name can start with a replacement newline at hi.
+    # Reject it on both lines, including an end-of-line diagnostic.
+    if i == diag_moves_n or diag_moves[i] > hi:
+        return -2
+    let pos = lo
+    let orig = start
+    let caret = start + at - lo
+    while i < diag_moves_n and diag_moves[i] <= hi:
+        let first = diag_moves[i]
+        let after = diag_moves[i + 1]
+        let size = diag_moves[i + 2]
+        if first < pos or after > hi or first - pos + size > end - orig:
+            return -1
+        while pos < first:
+            if a.bytes[pos] != src.b[orig]:
+                return -1
+            pos += 1
+            orig += 1
+        if not diag_alias(src, orig, orig + size) or not is_alpha(a.bytes[first]):
+            return -1
+        if (first > lo and is_ident(a.bytes[first - 1])) or (after < hi and is_ident(a.bytes[after])):
+            return -1
+        for j in first + 1..after:
+            if not is_ident(a.bytes[j]):
+                return -1
+        # Only the start of a generated name denotes the original alias.
+        # Interior bytes have no individual source correspondence.
+        if at >= after:
+            caret += size - (after - first)
+        elif at > first:
+            return -1
+        pos = after
+        orig += size
+        i += 3
+    if hi - pos != end - orig:
+        return -1
+    for j in pos..hi:
+        if a.bytes[j] != src.b[orig + j - pos]:
+            return -1
+    return caret
+
+# Without an edit record, retain the original prefix/suffix recovery.
 def put_original_line(out: &mut Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int, at: int) -> bool:
     if src.n <= 0 or line < 1:
         return False
@@ -191,6 +304,22 @@ def put_original_line(out: &mut Txt, src: &Txt, line: int, a: &Ast, lo: int, hi:
         end += 1
     if end > start and src.b[end - 1] == 13:
         end -= 1
+    if diag_moves_n > 0:
+        let mapped = diag_original_at(src, start, end, a, lo, hi, at)
+        if mapped >= 0:
+            put_diag_line(out, &src.b, start, end, mapped, False)
+            return True
+        if mapped == -1:
+            return False
+    if diag_moves_n < 0:
+        # A broken table cannot establish a displacement.
+        if hi - lo != end - start:
+            return False
+        for i in lo..hi:
+            if a.bytes[i] != src.b[start + i - lo]:
+                return False
+        put_diag_line(out, &src.b, start, end, start + at - lo, False)
+        return True
     let prefix = 0
     while lo + prefix < at and start + prefix < end and a.bytes[lo + prefix] == src.b[start + prefix]:
         prefix += 1

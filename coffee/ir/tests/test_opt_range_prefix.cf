@@ -1,0 +1,80 @@
+from opt_range import *
+from verify import *
+
+# A backward-numbered join precedes the loop. Both live inputs matter,
+# while an unreachable -1 must not pollute the join. The loop can also
+# supply an unknown value after an initially safe iteration.
+def prefix(depth: int, unsafe_join: bool, unsafe_step: bool, size: int, expected: bool) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("prefix", r)
+    let entry = f.new_block()
+    let join = f.new_block()
+    let left = f.new_block()
+    let right = f.new_block()
+    let dead = f.new_block()
+    let head = f.new_block()
+    let body = f.new_block()
+    let out = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let input = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let zero = f.cint(r, 0)
+    f.condbr(f.cmp(int(Pr.SLt), input, zero), f.mk_edge(left), f.mk_edge(right))
+    f.set_block(left)
+    f.arg(zero)
+    f.br(join)
+    f.set_block(right)
+    let initial = one
+    if unsafe_join:
+        initial = f.cint(r, 50)
+    f.arg(initial)
+    f.br(join)
+    f.set_block(dead)
+    f.arg(f.cint(r, -1))
+    f.br(join)
+    f.set_block(join)
+    let start = f.param(join, r, -1)
+    for j in 0..depth:
+        start = f.raw(int(Op.Add), r, -1, start, one, -1, 0)
+    f.arg(start)
+    f.br(head)
+    f.set_block(head)
+    let i = f.param(head, r, -1)
+    f.condbr(f.cmp(int(Pr.SLt), i, f.cint(r, depth + 32)), f.mk_edge(body), f.mk_edge(out))
+    f.set_block(body)
+    let next = input
+    if not unsafe_step:
+        next = f.bin(int(Op.Add), i, one)
+    f.arg(next)
+    f.br(head)
+    f.set_block(out)
+    let check = f.cmp(int(Pr.ULt), i, f.cint(r, depth + size))
+    let t = f.condbr(check, f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(yes)
+    f.ret_v(i)
+    f.set_block(no)
+    f.ret_v(input)
+    let dom = dominators(&f)
+    if verify(&f).n != 0 or dom.idom[dead] >= 0:
+        return False
+    if range_checks(&mut f, &dom) != expected or verify(&f).n != 0:
+        return False
+    if expected:
+        return f.is_const(f.a[t]) and f.cval(f.a[t]) == 1 and f.uses[check] == 0
+    return f.a[t] == check
+
+def main() -> int:
+    let depths = [0, 96, 2048]
+    for j in 0..3:
+        let n = depths[j]
+        if not prefix(n, False, False, 33, True):
+            return 1
+        if not prefix(n, False, False, 32, False):
+            return 2
+        if not prefix(n, True, False, 33, False):
+            return 3
+        if not prefix(n, False, True, 33, False):
+            return 4
+    return 0

@@ -711,6 +711,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     # A full retry can replace an obsolete view, but cannot consume it.
     fl.view.modular = cli.modular
     fl.view.replay = fl.view.enabled and short
+    if not cli.flat_only:
+        fl.parts = new_buf(ModuleSource, 16)
     let prior = previous_suites(&mut fl, short and not cli.debug)
     if t_on and short and not cli.debug and fl.modules.context.n == 32:
         phase("suite cache")
@@ -718,7 +720,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     let scope = new_module_scope()
     let tokens = fl.flatten_with_scope(&src, &dir, &cli.input, &mut scope)
     if t_on:
-        # Discovery or replay, flattening and import name resolution.
+        # Discovery or replay, local lexing and import name resolution.
         phase("imports")
     if fl.view.frozen and not fl.view.active:
         if fl.errs == 0:
@@ -738,6 +740,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     let tree = parse_suites(&fl, tokens, &mut suites, &prior, not cli.debug)
     if t_on:
         phase("parse")
+    fl.parts = new_buf(ModuleSource, 0)
     if fl.view.active and suites.restored != fl.view.cuts.n:
         return -3
     # Flat output stops before the normal front end reports parse failures.

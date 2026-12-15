@@ -3,6 +3,7 @@
 from short_ast import *
 from module_parse import *
 from exe import *
+from module_trees import *
 
 class SuiteCache:
     data: Txt
@@ -50,7 +51,7 @@ def previous_suites(fl: &mut Flat, enabled: bool) -> Txt:
     if data.n < 68 or not slice(&data, 0, 32).same(&fl.modules.context):
         return new_txt()
     let size = get_offset(&data, 64)
-    if size > 4096 and not session_active:
+    if size > 4096 and len(fl.parts) == 0 and not session_active:
         size += 4096
         if size > 2621440:
             size = 2621440
@@ -63,7 +64,7 @@ def previous_suites(fl: &mut Flat, enabled: bool) -> Txt:
 def suite_header(fl: &Flat) -> Txt:
     let data = copy_txt(&fl.modules.context)
     data.put_all(&cache_digest(&fl.units))
-    put_offset(&mut data, fl.out.n)
+    put_offset(&mut data, fl.input_size())
     data.put_all(&fl.modules.sources)
     return data
 
@@ -309,13 +310,15 @@ def suite_demote_c(a: &mut Ast) -> void:
 # descendants, two digest words. Skips still leave a real Block boundary
 # for interface hashing and a full main token stream for dependency edges.
 def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt, enabled: bool) -> Ast:
-    if not enabled or fl.modules.context.n != 32 or fl.nunit < 2 or fl.modules.sources.n != 32 * fl.nunit:
+    let use_suites = enabled and fl.modules.context.n == 32 and fl.nunit >= 2 and fl.modules.sources.n == 32 * fl.nunit
+    if not use_suites and len(fl.parts) == 0:
         return fl.parse_resolved(tk)
-    if not fl.view.active:
+    if use_suites and not fl.view.active:
         cache.data = suite_header(fl)
     let p = cache.data.n
     let same = new_buf(u8, fl.nunit)
-    if not fl.view.active and prev.n >= p and (prev.n - p) % 28 == 0 and binding_equal(prev, 0, &cache.data, 0) and binding_equal(prev, 32, &cache.data, 32):
+    # An invalid declaration projection also invalidates omitted suites.
+    if use_suites and not fl.view.stale_declarations and not fl.view.active and prev.n >= p and (prev.n - p) % 28 == 0 and binding_equal(prev, 0, &cache.data, 0) and binding_equal(prev, 32, &cache.data, 32):
         # Leave room for the seal without resizing for each group of rows.
         if len(cache.data.b) < prev.n + 32:
             cache.data.b = buf_resize(cache.data.b, prev.n + 32)
@@ -325,8 +328,6 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
                 same[u] = 1
     else:
         p = prev.n
-    let a = fl.resolved_ast(tk)
-    let eof = a.toks.count - 1
     # The prior gap count is only a capacity hint. A mismatch or an
     # edited file can grow the table using the regular parser policy.
     let saved = 0
@@ -334,23 +335,40 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
     while row < prev.n:
         saved += get_offset(prev, row + 8)
         row += 28
+    let cursor = SuiteCursor(index=0, row=p, eof=0, same=same, segment=0)
+    if len(fl.parts) > 0:
+        return parse_module_trees(fl, &mut cursor, cache, prev, use_suites, saved)
+    let a = fl.resolved_ast(tk)
+    cursor.eof = a.toks.count - 1
     a.reserve_nodes(saved)
     suite_demote_c(&mut a)
     a.root = a.add(int(Nk.Program), 0)
-    let last = -1
-    let cursor = SuiteCursor(index=0, row=p, eof=eof, same=same, segment=0)
-    while a.pos < eof and not a.at(int(Tk.Eof)):
+    let end = cursor.eof
+    suite_items(&mut a, &mut cursor, fl, cache, prev, -1, end)
+    a.fin(a.root)
+    install_gaps(&mut a, cache)
+    return a
+
+def install_gaps(a: &mut Ast, cache: &SuiteCache) -> void:
+    if cache.gaps.n > 0:
+        a.gaps = new_buf(int, cache.gaps.n)
+        for i in 0..cache.gaps.n:
+            a.gaps[i] = cache.gaps.b[i]
+
+def suite_items(a: &mut Ast, cursor: &mut SuiteCursor, fl: &Flat, cache: &mut SuiteCache, prev: &Txt, start: int, limit: int) -> int:
+    let last = start
+    while a.pos < limit and not a.at(int(Tk.Eof)):
         let item = -1
-        if plain_suite(&a):
-            item = cursor.parse_fn(&mut a, fl, cache, prev)
-        elif a.at(int(Tk.KwClass)) and a.peek_at(1) == int(Tk.Ident) and a.peek_at(2) == int(Tk.Colon) and clean_cursor(&a):
+        if plain_suite(a):
+            item = cursor.parse_fn(a, fl, cache, prev)
+        elif a.at(int(Tk.KwClass)) and a.peek_at(1) == int(Tk.Ident) and a.peek_at(2) == int(Tk.Colon) and clean_cursor(a):
             item = a.add(int(Nk.Class), a.pos)
             let tail = a.parse_class_head(item, False)
             if a.eat(int(Tk.Indent)):
                 while not a.at(int(Tk.Dedent)) and not a.at(int(Tk.Eof)):
                     let m = -1
-                    if plain_suite(&a):
-                        m = cursor.parse_fn(&mut a, fl, cache, prev)
+                    if plain_suite(a):
+                        m = cursor.parse_fn(a, fl, cache, prev)
                     else:
                         m = a.parse_class_member(False)
                     tail = a.link_class_member(item, tail, m)
@@ -361,9 +379,4 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
             continue
         a.link_item(last, item)
         last = item
-    a.fin(a.root)
-    if cache.gaps.n > 0:
-        a.gaps = new_buf(int, cache.gaps.n)
-        for i in 0..cache.gaps.n:
-            a.gaps[i] = cache.gaps.b[i]
-    return a
+    return last

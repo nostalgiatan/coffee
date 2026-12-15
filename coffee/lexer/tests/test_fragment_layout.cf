@@ -1,0 +1,65 @@
+from dump import *
+
+def compare_parts(s: &str, step: int, flush: bool) -> int:
+    let b = bytes_of_str(s)
+    let n = len(s)
+    let all = new_tokens()
+    lex_into(&b, n, 0, n, &mut all, True, 37, 0)
+    let state = new_lex_layout()
+    let line = 37
+    let off = 0
+    let q = 0
+    lexed_len = 9999
+    while True:
+        let end = off
+        let rows = 0
+        while end < n and rows < step:
+            if b[end] == 10:
+                rows += 1
+            end += 1
+        let size = end - off
+        let part = new_buf(int, size + 8)
+        for i in 0..size:
+            part[i] = b[off + i]
+        part[size] = 'x'
+        let t = new_tokens_with_capacity(0)
+        let finish = end == n and (not flush or off == n)
+        lex_fragment(&part, size, &mut t, line, &mut state, finish)
+        if lexed_len != 9999 or t.last_kind() != int(Tk.Eof) or t.start[t.count - 1] != size or t.line[t.count - 1] != line + rows:
+            return 1
+        let upto = t.count - 1
+        if finish:
+            upto += 1
+        for j in 0..upto:
+            if t.kind[j] != all.kind_at(q) or off + t.start[j] != all.start[q] or off + t.end[j] != all.end[q] or t.line[j] != all.line[q] or t.col[j] != all.col[q]:
+                say(f"mismatch at {q} offset {off} step {step}\n")
+                dump(&t)
+                dump(&all)
+                return 1
+            q += 1
+        if finish:
+            return miss_count(&all, q)
+        line += rows
+        off = end
+    return 1
+
+def cases(s: &str) -> int:
+    let bad = 0
+    for k in 1..5:
+        bad += compare_parts(s, k, False)
+        bad += compare_parts(s, k, True)
+    return bad
+
+def main() -> int:
+    let bad = cases("def a():\n    if x:\n        x =\n\n   # hi\n        (1 +\n  [2,\n   3])\n    y = 12\n# end\nz\n")
+    bad += cases("a/* hi\nmore\n*/\n    /* foo\n */ b\nc\n")
+    bad += cases("def b():\n    t = (\n\n  # unresolved\n")
+    bad += cases("x +\n# note\n\n")
+    bad += cases("x: buf<\n    buf<\n    int>>\ny: int(\n  4\n)+\n  z\n")
+    bad += cases("  x\n    y\n   z\n\tq\n)\n")
+    bad += cases("x = 1.2e-3 +\r\n    /* hi */ 0x1f\r\nf\"{x}\"\n'c'\n")
+    bad += cases("\n\n# comment\n")
+    bad += cases("")
+    bad += compare_parts("    x =\n  123", 1, False)
+    say(f"73 cases, failures={bad}\n")
+    return bad

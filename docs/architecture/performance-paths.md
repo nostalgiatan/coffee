@@ -2,6 +2,42 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="module-trees"></a>
+
+## Module ASTs · 2026-12-15
+
+Changing the compiler entry took **75.4 ms** in a Linux session, 15.5%
+less than the prior compiler on the same input. A fresh process took
+**114.4 ms**, 1.1% longer. This workload edits the final return value of
+`usage()`. It does not measure an arbitrary provider or an ABI change.
+
+| Compiler | Request | Fresh p50 / p95 (ms) | Session p50 / p95 (ms) |
+| --- | --- | ---: | ---: |
+| `2a79f5a84375` | Unchanged | 26.146 / 29.968 | 18.793 / 19.217 |
+| `a163f133aae7` | Unchanged | 26.268 / 26.885 | 18.939 / 19.216 |
+| `2a79f5a84375` | Edit | 113.151 / 129.280 | 89.200 / 96.711 |
+| `a163f133aae7` | Edit | 114.391 / 116.591 | 75.417 / 82.725 |
+| `2a79f5a84375` | Restore | 112.870 / 129.751 | 89.126 / 93.223 |
+| `a163f133aae7` | Restore | 112.924 / 114.413 | 75.306 / 76.810 |
+
+Run the [harness](../../coffee/driver/tools/measure-session.sh) on Linux
+x86-64 from the source tree under test, with one scratch directory per
+compiler. The first binary came from `3fd41b9`. Both used the new inputs.
+
+```sh
+taskset -c 7 bash coffee/driver/tools/measure-session.sh "$OLD" target/previous 30
+taskset -c 7 bash coffee/driver/tools/measure-session.sh "$NEW" target/current 30
+```
+
+Each series alternates fresh and session order after warm-up and checks
+the executable against the corresponding fresh build. Timings include
+verification and publication. At the end of the edit stage RSS was
+19,332 → 24,572 KiB with retained syntax trees. Worker lifetime peak
+fell from 134,744 to 116,548 KiB. Five alternating pairs of full builds
+on CPU 7 with `-j 1 --verify` took 1.82 → 1.88 s median. Median peak RSS
+was 185,040 → 167,096 KiB. The extra work in a fresh process and higher
+retained memory remain open costs.
+
 <a id="warm-sessions"></a>
 
 ## Warm Linux builds · 2026-12-15

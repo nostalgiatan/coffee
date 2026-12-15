@@ -1,0 +1,40 @@
+from opt import *
+
+# Only the two occurrences in twice and the input to the trapping divide
+# can be woken. A call result and an entry argument must still block Add.
+def sparse(limit: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("sparse", r)
+    f.set_block(f.new_block())
+    let arg = f.param(0, r, -1)
+    let one = f.cint(r, 1)
+    let zero = f.cint(r, 0)
+    let seed = f.raw(int(Op.Add), r, -1, one, one, -1, 0)
+    let twice = f.raw(int(Op.Add), r, -1, seed, seed, -1, 0)
+    let trap = f.raw(int(Op.UDiv), r, -1, twice, zero, -1, 0)
+    for k in 0..64:
+        f.arg(seed)
+    f.arg(trap)
+    let call = f.ccall(r, -1, 0, 0)
+    let blocked = f.raw(int(Op.Add), r, -1, call, arg, -1, 0)
+    f.ret_v(blocked)
+    if verify(&f).n != 0:
+        return False
+    let s = integer_work(&mut f, limit)
+    if verify(&f).n != 0 or f.fwd[blocked] >= 0 or f.fwd[trap] >= 0:
+        return False
+    if limit == 0:
+        return s.limited and s.visits == 0 and f.fwd[seed] < 0
+    if s.indexed != 3 or s.arcs != 71 or s.operands != 74 or s.pops != limit:
+        return False
+    if s.limited != (limit < 3) or f.cval(f.follow(seed)) != 2:
+        return False
+    if limit == 1:
+        return s.queued == 2 and s.folds == 1 and f.fwd[twice] < 0
+    return s.queued == 3 and s.folds == 2 and f.cval(f.follow(twice)) == 4
+
+def main() -> int:
+    for limit in 0..4:
+        if not sparse(limit):
+            return limit + 1
+    return 0

@@ -1,0 +1,54 @@
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def add_fragment(fl: &mut Flat, src: str) -> void:
+    let t = txt_of(&src)
+    fl.enter(fl.begin_unit(&txt_of("source")))
+    fl.copy_lines(&t, 0, t.n)
+    fl.modules.sources.put_all(&cache_digest(&t))
+
+def main() -> int:
+    # A call can start in a later fragment. Do not finalize the lambda
+    # as the initializer before looking at the next nonempty fragment.
+    let fl = new_flat()
+    fl.parts = new_buf(ModuleSource, 1)
+    add_fragment(&mut fl, "let cb = def() -> int:\n    return 7\n")
+    add_fragment(&mut fl, "# gap\n")
+    add_fragment(&mut fl, "(1)\n")
+    let scope = new_module_scope()
+    resolve_modules(&mut fl, &mut scope)
+    let cache = new_suite_cache()
+    let a = parse_suites(&fl, new_tokens(), &mut cache, &new_txt(), False)
+    let x = a.child[a.root]
+    if fl.out.n != 0 or fl.errs + a.err_count != 0 or x < 0 or a.next[x] != -1 or a.pc[x] < 0 or a.kind[a.pc[x]] != int(Nk.Call):
+        return 1
+
+    # Receipts survive relocation across an empty fragment. A declaration
+    # change must be able to bypass them without changing text mode.
+    let g = new_flat()
+    g.parts = new_buf(ModuleSource, 1)
+    g.modules.context = cache_digest(&txt_of("compiler"))
+    let pad = "1"
+    for j in 1..32:
+        pad += "+1"
+    add_fragment(&mut g, "def one() -> int:\n    return " + pad + "\n")
+    add_fragment(&mut g, "# only comment\n")
+    add_fragment(&mut g, "def two() -> int:\n    return " + pad + "\n")
+    let scope2 = new_module_scope()
+    resolve_modules(&mut g, &mut scope2)
+    let cold = new_suite_cache()
+    let full = parse_suites(&g, new_tokens(), &mut cold, &new_txt(), True)
+    let hot = new_suite_cache()
+    let short = parse_suites(&g, new_tokens(), &mut hot, &cold.data, True)
+    if g.out.n != 0 or hot.omitted.n != 2 or not hot.data.same(&cold.data) or full.err_count + short.err_count > 0:
+        return 2
+    g.view.enabled = True
+    g.view.stale_declarations = True
+    let refreshed = new_suite_cache()
+    let fresh = parse_suites(&g, new_tokens(), &mut refreshed, &cold.data, True)
+    if fresh.err_count != 0 or refreshed.omitted.n != 0 or not refreshed.data.same(&cold.data):
+        return 3
+    return 0

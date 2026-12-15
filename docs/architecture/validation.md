@@ -8,6 +8,45 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Local module trees and IR worklists · 2026-12-15
+
+* [Continuous edits](../../coffee/driver/tools/check-module-edits.sh)
+  compared **36** session replies with fresh builds. The 32 accepted
+  programs matched in bytes, output and status. Four intentional source
+  errors produced matching diagnostics and preserved the last executable
+  and manifest. The missing named import stopped at binding. Every parsed
+  request reported zero joined source bytes, once. The alias diagnostic
+  identified `missing` at physical column 26. The [stress run](../../coffee/driver/tools/check-session.sh)
+  passed 1,000 edits with 999 local hits.
+* The final Linux suites passed 12 lexer files, 24 parser files and 107
+  driver files. The IR suite passed 174 files during integration.
+  [Fragment layout](../../coffee/lexer/tests/test_fragment_layout.cf)
+  matched 73 whole-stream scans. The lexer reference ran 10,000 cases
+  with seed 20261212 and zero mismatches. The native differential test
+  checked 32 cases, 64 executions and eight diagnostic expectations.
+  [Boundary tests](../../coffee/driver/tools/check-module-boundaries.sh)
+  passed a split signature, decorator, sync and async continuations,
+  and a three-module declaration change. [Suite tests](../../coffee/driver/tests/test_module_trees.cf)
+  and the [stale-row test](../../coffee/driver/tests/test_suite_receipts.cf)
+  distinguish invalid declarations from a single damaged row.
+  A separate 252-input integer test agreed at both optimization levels
+  from source and CFL2. See [IR scheduling](optimizer.md#stop-when-the-inputs-are-stable).
+* The final Linux x86-64 compiler reproduced twice at SHA-256
+  `a163f133aae7dcaf52f367b3e0cbad8c7b8f45b238beb374992bd25d2c7b7262`.
+  The modular build reproduced its own image, then the same whole-program
+  image. The [entry-only test](../../coffee/driver/tools/check-import-view.sh)
+  projected 1,812 bodies from 155 imports. It compiled one unit and reused
+  163. Live and offline provider edits reproduced clean results during
+  integration. [Full and incremental timings](performance-paths.md#module-trees)
+  show both wins and regressions.
+* Integration checks ran 191 cases in each of four static and two sandbox
+  configurations under QEMU, plus RV64 and AArch64 compiler sessions,
+  source-free links and scalar target checks. Cross-built PE and Mach-O
+  images passed host-side link checks. Guest source-free links
+  preceded the final lexer changes. The final QEMU
+  checks cover compiler sessions and all six 191-case configurations.
+  Native Windows and macOS were outside this local run.
+
 ## Warm compilation and IR scheduling · 2026-12-15
 
 * Linux x86-64 passed **433 tests** across lexer (11), parser (23),

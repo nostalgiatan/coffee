@@ -1,6 +1,6 @@
 # 热编译、独立模块与 IR 调度
 
-[English](compilation-sessions.md) · [架构路线](roadmap.zh-CN.md) · [已有实测](performance-paths.md#warm-sessions)
+[English](compilation-sessions.md) · [架构路线](roadmap.zh-CN.md) · [已有实测](performance-paths.md#module-trees)
 
 ## 已实现的范围
 
@@ -13,11 +13,14 @@ printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units
 交互使用时，等 `R` 就绪后发 `B`。持续读取标准错误，等标准输出返回 `0` 成功或 `1` 失败。在两次构建之间修改文件。发 `Q` 或关闭输入即可退出。失败会丢弃已绑定的前缀，保留上一次成功发布的程序。每套缓存和输出只允许一个写者，配置变化需重启。
 
 * 会话保留编译器身份和 576 个摘要槽，缓存字节上限为 36 MiB。文件仍会重读，逐字节相同才复用摘要。
-* [导入计划](../../coffee/driver/src/module_frontier.cf)复核已选文件及先前未命中的搜索路径。依赖投影与声明形状匹配时，只对最后一个入口片段分词和绑定。将[已绑定前缀](../../coffee/driver/src/session_front.cf)的紧凑字节、记号复制到新的语法树，避免再次展开和改写全部导入。每次构建独立持有可变语法树、类型工作区和 IR。
-* 冷启动、依赖变化、声明或别名不匹配、校验失败及部分特殊写法仍走完整路径。入口片段含 `print` 或 `__cfm` 时也保守回退。图工具的 `--build-plan --declarations` 可导出模块顶层声明身份。
-* [函数内队列](optimizer.zh-CN.md)沿反向使用关系传播整数常量。[30 组配对测量](performance-paths.md#warm-sessions)中，入口单改中位数 96.4 毫秒，p95 为 98.1 毫秒。[连续修改 1,000 次](validation.md)验证了产物与资源占用。
+* [导入计划](../../coffee/driver/src/module_frontier.cf)复核已选文件和先前未命中的路径。依赖投影与声明匹配时，只对入口尾段分词和绑定。[会话](../../coffee/driver/src/session_front.cf)保留已检查的只读语法树、记号、别名改写记录和省略的函数体位置。
+* 冷启动、依赖变化、缓存损坏或出错后修复，普通编译都按[源文件片段](../../coffee/driver/src/module_source.cf)解析。同一文件可被导入语句分成多段。[连接语法树](../../coffee/driver/src/module_trees.cf)时统一调整节点、记号和字节位置。跨段调用、异步工厂和携带任务帧信息的导入可使用共享游标。语义、所有权和 IR 仍共用紧凑字节、记号表与程序树。
+* 入口或依赖的声明、私有名前缀或隐式 `print` 调用改变时，使用导入计划中已核验的文件重新绑定。`printer` 和稳定的 `__cfm` 前缀允许局部复用。声明环境有效而某条函数体记录损坏时，只重查对应记录。
+* [36 步对照](../../coffee/driver/tools/check-module-edits.sh)核对冷编译、运行结果、诊断和出错前的产物。进入解析的请求都要求一次解析和零全局展开字节。缺失对象或所有权依据失效时仍可补查函数体，离线缺少依据时拒绝构建。`--emit-flat` 和图工具等文本客户端保留显式展开能力。
+* [跨片段测试](../../coffee/driver/tools/check-module-boundaries.sh)覆盖拆开的函数签名、装饰器、空导入分隔的普通与异步函数体，以及两个依赖中只有一个变化的情况。词法器在必要时传递括号深度、缩进、块注释和续行信息，不把依赖上文的记号当作独立缓存。
+* [函数内优化](optimizer.zh-CN.md)按变化传播常量、清理死代码并跳过稳定的范围分析前缀。参见[30 组配对测量](performance-paths.md#module-trees)和[连续修改 1,000 次](validation.md)。
 
-下文保留基于 `4dbdf4e` 的设计目标和历史对照。独立文件语法树、带版本的请求、取消及并发写入仍待实现。
+下文保留基于 `4dbdf4e` 的设计目标和历史对照。分模块语义分析、带版本的请求、取消及并发写入仍待实现。
 
 ## 用两次修改检验整个架构
 

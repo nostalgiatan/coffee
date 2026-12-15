@@ -1,0 +1,231 @@
+# Each physical source can contribute several fragments when imports are
+# interleaved with declarations. Their owner is always the original unit.
+from module_tokens_cache import *
+from module_binding import *
+from alias import *
+
+class ModuleSource:
+    text: Txt
+    tokens: Tokens
+    edits: Col
+    continues: bool
+
+def new_module_source() -> ModuleSource:
+    return ModuleSource(continues=False, text=Txt(b=new_buf(int, 0), n=0), tokens=new_tokens_with_capacity(0), edits=new_col())
+
+def append_source(dst: &mut Txt, src: &Txt, lo: int, hi: int) -> int:
+    let base = dst.n
+    let size = base + hi - lo
+    if size > len(dst.b):
+        dst.b = buf_resize(dst.b, size * 2)
+    let lines = 0
+    for k in lo..hi:
+        let b = src.b[k]
+        dst.b[base + k - lo] = b
+        if b == 10:
+            lines += 1
+    dst.n = size
+    return lines
+
+def append_source_tail(dst: &mut Txt, raw: &ModuleBytes, lo: int) -> int:
+    let base = dst.n - lo
+    let size = base + raw.n
+    if size > len(dst.b):
+        dst.b = buf_resize(dst.b, size * 2)
+    let lines = widen_tail(&mut dst.b, base, &raw.b, lo, raw.n)
+    dst.n = size
+    return lines
+
+# Token byte positions are local. Lines keep their original map coordinates.
+# A bad disk record costs a scan of this fragment only.
+def read_module_tokens(fl: &Flat, s: int, rows: &mut SpanRows) -> Tokens:
+    let src = fl.part(s)
+    let tk = module_token_table(src)
+    let line = fl.seg_line[s] + 1
+    let after = fl.lines + 1
+    if s + 1 < fl.nseg:
+        after = fl.seg_line[s + 1] + 1
+    let cache = src.n >= 1024 and src.n < 524288 and after - line < 8192 and fl.modules.context.n == 32 and fl.modules.compiler.n == 32 and fl.modules.dir.n > 0
+    let key = new_hash()
+    let path = new_txt()
+    if cache:
+        path = cache_path(&fl.modules.dir, &txt_of("tokens-"), "")
+        if fl.view.active and fl.view.live[fl.seg_unit[s]] == 0:
+            path.put("view-")
+        path.put_int(s)
+        key = span_key(fl, s, 0, src.n)
+        let needed = src.n // 3 + 3
+        if len(rows.b) < needed:
+            rows.b = new_buf(int, needed)
+        if load_span(&path, key, rows, &mut tk, 0, src.n, line, after):
+            tk.push(int(Tk.Eof), src.n, src.n, after, 1)
+            return tk
+        tk.count = 0
+    lex_into(&src.b, src.n, 0, src.n, &mut tk, True, line, 0)
+    if cache and tk.count > 1 and tk.line[tk.count - 1] == after and tk.col[tk.count - 1] == 1:
+        for q in 0..tk.count:
+            if tk.kind[q] == int(Tk.Error):
+                return tk
+        tk.count -= 1
+        if len(rows.b) < tk.count + 3 and tk.count + 3 <= src.n:
+            rows.b = new_buf(int, tk.count + 3)
+        save_span(&path, key, rows, &tk, 0, 0, line)
+        tk.count += 1
+    return tk
+
+# Only adjacent fragments with an open lexical boundary need shared
+# layout. Never publish their contextual token rows as independent hits.
+def open_boundary(part: &ModuleSource, next: &Tokens) -> bool:
+    let t = &part.tokens
+    let q = t.count - 2
+    if q < 0:
+        return False
+    if t.kind[q] == int(Tk.Dedent) and next.kind_at(0) == int(Tk.Indent):
+        return True
+    while q >= 0 and t.kind[q] == int(Tk.Dedent):
+        q -= 1
+    if q < 0:
+        return False
+    return (t.kind[q] == int(Tk.Newline) and t.start[q] == t.end[q]) or (t.kind[q] == int(Tk.Error) and t.end[q] == part.text.n)
+
+def next_nonempty(fl: &Flat, s: int) -> int:
+    while s < fl.nseg and fl.parts[s].tokens.count <= 1:
+        s += 1
+    return s
+
+def connect_layout(fl: &mut Flat) -> bool:
+    let s = next_nonempty(fl, 0)
+    let linked = False
+    while s < fl.nseg:
+        let other = next_nonempty(fl, s + 1)
+        if other >= fl.nseg:
+            break
+        if not fl.parts[s].continues and not open_boundary(&fl.parts[s], &fl.parts[other].tokens):
+            s = other
+            continue
+        linked = True
+        let state = new_lex_layout()
+        while s < fl.nseg:
+            let following = next_nonempty(fl, s + 1)
+            let indent = following < fl.nseg and fl.parts[following].tokens.kind_at(0) == int(Tk.Indent)
+            let part = &mut fl.parts[s]
+            let tk = &mut part.tokens
+            tk.count = 0
+            let n = part.text.n
+            let finish = s + 1 == fl.nseg
+            lex_fragment(&part.text.b, n, tk, fl.seg_line[s] + 1, &mut state, finish)
+            # After alias rewriting the following token stream already
+            # omits its initial Indent. Preserve the proven connection.
+            let joined = part.continues
+            part.continues = not finish
+            if not joined and not finish and state.at_bol and not state.in_comment:
+                if state.sp == 1 or not indent:
+                    # The following top-level item closes any remaining
+                    # suites. module_arena moves their positions past gaps.
+                    tk.count -= 1
+                    let line = fl.seg_line[s + 1] + 1
+                    while state.sp > 1:
+                        tk.push(int(Tk.Dedent), n, n, line, 1)
+                        state.sp -= 1
+                    tk.push(int(Tk.Eof), n, n, line, 1)
+                    part.continues = False
+                    s = following
+                    break
+            s += 1
+    return linked
+
+def collect_module(fl: &mut Flat, scope: &mut ModuleScope, s: int) -> void:
+    let word = new_txt()
+    for q in 0..fl.parts[s].tokens.count:
+        let tk = &fl.parts[s].tokens
+        if tk.col[q] != 1:
+            continue
+        let name = declaration_name(fl.part(s), tk, q)
+        if name >= 0:
+            word.clear()
+            binding_append(&mut word, fl.part(s), tk.start[name], tk.end[name])
+            let ln = fl.seg_src[s] + tk.line[q] - fl.seg_line[s] - 1
+            let abi = tk.kind[q] == int(Tk.KwC)
+            scope.declare_word(fl, &word, fl.seg_unit[s], ln, abi)
+
+def rewrite_module(fl: &mut Flat, scope: &ModuleScope, index: &mut BindingIndex, s: int) -> void:
+    let names = new_txt()
+    index.moves.n = 0
+    if index.valid:
+        put_offset(&mut index.data, index.padding[s])
+    if index.valid and index.replayable and index.changed[fl.seg_unit[s]] == 0:
+        index.replay(fl, s, &mut names)
+    else:
+        let start = index.data.n
+        put_offset(&mut index.data, 0)
+        let tk = &fl.parts[s].tokens
+        if tk.count > 1:
+            let locals = module_locals(scope.names.cnt + 1)
+            let parts = module_window(fl.part(s), tk, 0, tk.count - 1)
+            scope.rewrite_range(fl, &parts, &mut names, &mut locals, s, &mut index.data, &mut index.moves)
+        let length = index.data.n - start - 4
+        wr32(&mut index.data, start, length)
+    if index.moves.n > 0:
+        let part = &mut fl.parts[s]
+        let size = edit_source(&mut part.text, &names, &mut index.moves)
+        if size >= 0:
+            part.text = copy_bindings(&part.text, &names, &index.moves, size)
+        if not move_identifiers(&mut part.tokens, &part.text, &index.moves):
+            part.tokens.count = 0
+            lex_into(&part.text.b, part.text.n, 0, part.text.n, &mut part.tokens, True, fl.seg_line[s] + 1, 0)
+        part.edits = clone index.moves
+
+def resolve_modules(fl: &mut Flat, scope: &mut ModuleScope) -> void:
+    let rows = SpanRows(replace=False, b=new_buf(int, 0))
+    let prelude = False
+    for s in 0..fl.nseg:
+        if fl.parts[s].tokens.count == 0:
+            fl.parts[s].tokens = read_module_tokens(fl, s, &mut rows)
+        if may_call_print(fl.part(s)) and print_candidate(fl.part(s), &fl.parts[s].tokens):
+            prelude = True
+    let linked = connect_layout(fl)
+    let empty = new_tokens_with_capacity(0)
+    let index = empty_binding_index()
+    if not linked:
+        index = binding_index(fl, scope, &empty, prelude)
+    if index.valid:
+        index.collect_into(fl, scope, &empty)
+    else:
+        for s in 0..fl.nseg:
+            collect_module(fl, scope, s)
+    if prelude and fl.errs == 0:
+        let calls = new_buf(int, fl.nunit)
+        for s in 0..fl.nseg:
+            if find_in(fl.part(s), 0, fl.parts[s].text.n, "print") >= 0:
+                let parts = module_tokens(fl.part(s), &fl.parts[s].tokens)
+                note_print_calls(fl, fl.part(s), &parts, &mut calls)
+        let before = fl.nseg
+        scope.add_print(fl, &mut calls)
+        if fl.errs > 0:
+            return
+        for s in before..fl.nseg:
+            fl.parts[s].tokens = read_module_tokens(fl, s, &mut rows)
+            collect_module(fl, scope, s)
+    scope.imports(fl)
+    if fl.errs > 0:
+        return
+    let change = False
+    for i in 0..scope.bound.n:
+        let orig = scope.bound.remote[i]
+        if orig != scope.bound.local[i] or scope.private_name(scope.bound.target[i], orig):
+            change = True
+    if change:
+        index.choose_prefix(fl, &mut scope.prefix)
+    if session_active:
+        start_prefix(fl, scope, &mut index, change)
+    if change:
+        for s in 0..fl.nseg:
+            rewrite_module(fl, scope, &mut index, s)
+        if linked:
+            connect_layout(fl)
+        if index.replayable and index.valid:
+            fl.modules.rewrites_reused = index.reused
+    if fl.errs == 0:
+        index.publish(fl)
+    if t_on and fl.modules.context.n > 0:
+        say(f"bindings: {fl.nunit - fl.modules.declarations_reused} scanned, {fl.modules.declarations_reused} reused, {fl.modules.rewrites_reused} rewrites reused\n")

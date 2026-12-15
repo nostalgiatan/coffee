@@ -47,17 +47,18 @@ priority numbers below apply only to compiler work.
 
 ### Warm builds and independent modules
 
-[Linux build sessions](compilation-sessions.md) reuse a checked import
-prefix for eligible entry edits. [Paired measurements](performance-paths.md#warm-sessions)
-put that path at 96.4 ms median and 98.1 ms p95. A bounded integer
-worklist now runs inside eligible IR rounds. Next, keep bindings local
-when a provider body changes and separate the costs of process reuse
-and front-end reuse. Cold builds still assemble a global program.
+The compiler parses source fragments separately. [Linux build sessions](compilation-sessions.md)
+reuse checked import ASTs for eligible edits. [Measured entry edits](performance-paths.md#module-trees)
+take 75.4 ms median in a session and 114.4 ms in a fresh process.
+[IR scheduling](optimizer.md#stop-when-the-inputs-are-stable) skips stable
+range facts and tracks users that can change. Next, reduce retained tree
+capacity and the cost of relocation. Move semantic identities out of the
+shared program so provider changes can invalidate just their dependents.
 
 ### Integrated work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-155 libraries and a manifest on Linux. The normal seed path now
+158 libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.

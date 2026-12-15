@@ -1,6 +1,6 @@
 # Warm builds, independent modules and IR scheduling
 
-[简体中文](compilation-sessions.zh-CN.md) · [Roadmap](roadmap.md) · [Measurements](performance-paths.md#warm-sessions)
+[简体中文](compilation-sessions.zh-CN.md) · [Roadmap](roadmap.md) · [Measurements](performance-paths.md#module-trees)
 
 ## What runs today
 
@@ -24,22 +24,53 @@ to change the configuration. Keep one writer per cache and output.
 | Scope | What the implementation reuses |
 | --- | --- |
 | Process | The compiler identity and 576 digest slots with up to 36 MiB of cached byte payload. A hit requires fresh matching bytes, including the tail. |
-| Imports | [Discovery](../../coffee/driver/src/module_frontier.cf) rechecks both selected paths and earlier misses. A validated [prefix](../../coffee/driver/src/session_front.cf) retains the bound scope, packed bytes, tokens and source offsets for unchanged imports. |
-| Edit | For a matching final entry segment the driver lexes and binds that segment locally. It copies the retained tokens and bytes into a fresh syntax tree. Mutable tree, type and IR state stay private to the request. |
+| Imports | [Discovery](../../coffee/driver/src/module_frontier.cf) rechecks both selected paths and earlier misses. A validated [prefix](../../coffee/driver/src/session_front.cf) retains a bound scope and immutable [module trees](../../coffee/driver/src/module_trees.cf), including their tokens, byte spans, omitted suites and alias edits. |
+| Edit | For a matching final entry segment the driver lexes and binds that segment locally. It relocates the retained nodes into a new program. Mutable tree, type and IR state stay private to the request. |
 | Function | A [bounded worklist](optimizer.md#propagating-constants-to-earlier-users) propagates integer constants to users missed by the initial scan. |
 
-Cold builds, changed providers, incompatible declaration or alias changes,
-a failed check and unsupported forms still use the full path. The local
-path conservatively rejects entry text containing `print` or `__cfm`.
-It still reads the inputs and copies the packed prefix. The [source plan](../../coffee/driver/tools/module_graph.md#component-build-plan)
-can print top-level identities with `--declarations`.
+### When an edit invalidates the cache
 
-[Paired runs](performance-paths.md#warm-sessions) put the entry edit at
-96.4 ms median and 98.1 ms p95. A [1,000-edit test](validation.md)
-checks repeated publication. Independent per-file syntax trees, revisioned
+The compiler reads each source as one or more [fragments](../../coffee/driver/src/module_source.cf)
+delimited by imports. A file can resume after a dependency. Each fragment
+keeps its physical owner. Ordinary declarations parse locally, including
+on a cold build, after an error and when a cache record is unusable.
+The driver links the ASTs in source order and remaps node, token and byte
+indices. The type checker, ownership checker and IR still use one program
+with compact bytes and token columns. They do not yet run independently
+per provider. A continuation such as a call following a lambda, an async
+factory or an import with frame metadata may need the program cursor.
+These cases consume the same tokens, without restarting the parser.
+
+A changed entry or provider declaration or a possible implicit `print` call can
+invalidate the old set of imports. Before applying an old projection,
+the driver checks the live entry against its recorded fragment. It can
+keep the verified lookup order and read the required bodies directly.
+The check runs after the fast entry match. An ordinary name like `printer`
+and a stable private-name prefix can reuse the trees. A stale suite receipt
+only invalidates its own row when the declaration environment is still valid.
+
+The [edit gate](../../coffee/driver/tools/check-module-edits.sh) compares
+36 requests to clean builds. It checks the program, diagnostics, prior
+output and publication record. Requests that reach the parser require
+one `module AST` line and zero joined source bytes. A missing declaration
+in a named import can stop at binding. No test permits a speculative retry.
+A genuinely missing object or invalid borrow proof can still require
+checking more bodies. Frozen builds reject unavailable evidence.
+
+The [boundary gate](../../coffee/driver/tools/check-module-boundaries.sh)
+keeps an unchanged provider projected for a body edit and checks a
+subsequent change to another provider’s declarations. It also runs a
+split signature, a pending decorator and two suites interrupted by an
+empty import. [Lexer state](../../coffee/lexer/src/lexer.cf) carries open
+delimiters, indentation, comments and continuations across such boundaries.
+The driver avoids caching context-dependent token rows as local results.
+Explicit
+`--emit-flat` and text clients such as the graph tool retain their text path.
+
+See [paired measurements](performance-paths.md#module-trees) and the
+[1,000-edit check](validation.md). Independent semantic graphs, revisioned
 messages, cancellation and concurrent writers remain design work.
-The following design notes describe those longer-term goals and the
-original baseline from `4dbdf4e`.
+The following notes include the original baseline from `4dbdf4e`.
 
 ## One edit to explain the design
 
@@ -131,9 +162,9 @@ a separate JIT operation.
 
 ## B. Give each source its own declarations and bindings
 
-This is the highest-priority structural change. Both one-shot and resident
-compilation should benefit. Build it first on a two-module program and
-compare its decisions with [the existing resolver](../../coffee/driver/src/module_scope.cf).
+The syntax layer now implements local fragments. The next step is to keep
+semantic identities across requests and compare the decisions with
+[the existing resolver](../../coffee/driver/src/module_scope.cf).
 
 | Data | Producer | Consumers |
 | --- | --- | --- |

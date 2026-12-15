@@ -126,20 +126,20 @@ The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 25
 exports into **56,787 bytes**. Median decoding took **1.118 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,012,520 bytes**.
-The native-only build is **1,686,320 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **155 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,045,264 bytes**.
+The native-only build is **1,721,016 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **158 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. The [same source-free link](docs/architecture/modular-bootstrap.md)
 also ran on AArch64 and RV64 under QEMU.
 
 A [Linux build session](docs/architecture/compilation-sessions.md) keeps
-one compiler process alive across edits. In [30 paired runs](docs/architecture/performance-paths.md#warm-sessions)
-a one-line change to the compiler entry took **96.4 ms** median
-(**98.1 ms** p95), down from **120.5 ms** in a fresh process.
+verified import trees across edits. In [30 paired runs](docs/architecture/performance-paths.md#module-trees)
+a one-line change to the compiler entry took **75.4 ms** median
+(**82.7 ms** p95) in a session and **114.4 ms** in a fresh process.
 Both paths verified and published byte-identical executables.
 
 After the initial joint check we also rebuilt the [lexer and parser independently](coffee/driver/tools/check-component-edits.md).
-With seven other packages offline each edit compiled **one unit and reused 160**.
+With seven other packages offline each edit compiled **one unit and reused 163**.
 Both compilers matched clean builds byte for byte. Splitting limits inlining across units.
 Editing an imported file can take longer.
 The [optimizer study](docs/architecture/optimizer.md) explains when a

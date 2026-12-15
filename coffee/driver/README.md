@@ -173,12 +173,13 @@ when LLD or an emulator is missing. See the [acceptance notes](../../docs/archit
 ## Reusing the parsed program
 
 [Incremental builds](INCREMENTAL.md) validate the static build manifest before
-expansion. On a miss the driver can reuse import indexes, [tokens from
+reading module fragments. On a miss the driver can reuse import indexes, [tokens from
 complete spans](src/module_tokens_cache.cf), declaration positions, alias
 rewrites and validated return-borrow summaries. It may omit unchanged
 [function and method bodies](src/incr_parse.cf) during parsing. Methods
 must belong directly to a plain `class Name:` declaration. If any omitted body
-is needed, it retries with a full tree. Changes to a reference source
+is needed, the driver can reparse with bodies present. Both attempts
+use the same segmented source path. Changes to a reference source
 recheck transitive callers even if their machine code is current. See the
 [ownership tests](tests/test_incremental_origins.cf). Static builds can
 also [reuse a verified ELF layout](../ld/src/relink.cf) across code and
@@ -187,16 +188,26 @@ checks that omitting a later function never changes storage in an earlier method
 [Closed application modules](../../docs/architecture/modular-bootstrap.md)
 also support PE and Mach-O, with validated native slots and fresh layout on edits.
 
-The driver usually parses the resolved program once. The module resolver returns its
-tokens when their offsets still match the text. The driver renames colliding
-local classes and specializes [JSON calls](JSON_DECODE.md) on that tree.
-Only `--emit-flat` renders those edits back into text.
+A [source fragment](src/module_source.cf) owns the text and tokens between
+two import boundaries. The [parser](src/module_trees.cf) builds local ASTs
+and [relocates their indices](../parser/src/module_nodes.cf) into the
+request's compact program for semantic checks and IR. Async expansion,
+frame imports and cross-fragment continuations can need the surrounding
+cursor. The driver renames colliding local classes and specializes
+[JSON calls](JSON_DECODE.md) on that program. Only `--emit-flat` requests
+the joined text from the compiler CLI.
 
 Native and CFL2 builds append generated declarations before hoisting local
 classes. Incremental builds keep their separate runtime objects. With
 `--time`, source builds separate `cache probe`, `suite cache`, `imports`,
 `diagnostics`, `parse`, `rename`, `specialize` and `incr setup` when applicable.
-In a session look for `session: reused` to identify a bound prefix hit.
+A session reports `session: reused` when it reuses bindings. For example,
+`module AST: 1 parsed, 1 reused, 0 context, 0 flat bytes` means one newly
+parsed fragment, one retained tree and no shared-cursor work. The last
+field measures joined source text. [Boundary tests](tools/check-module-boundaries.sh)
+cover lexical state, decorators and selective provider invalidation. The packed program still takes space.
+[Check continuous edits](tools/check-module-edits.sh) against clean builds
+with `bash coffee/driver/tools/check-module-edits.sh "$PWD/coffee2" target/edits`.
 A manifest hit can finish before parsing. In ordinary
 native builds the indented rows `sema`, `types`, `own`, `lower`, `optimize`,
 `codegen` and `encode` break down the `object` total. The first includes

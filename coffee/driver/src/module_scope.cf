@@ -230,8 +230,11 @@ class ModuleScope:
         # Names.intern copies new spellings, so one scratch buffer serves the walk.
         word.clear()
         binding_append(word, &fl.out, tk.start[name], tk.end[name])
+        self.declare_word(fl, word, u, ln, tk.kind[q] == int(Tk.KwC))
+
+    def declare_word(mut self, fl: &mut Flat, word: &Txt, u: int, ln: int, abi: bool) -> void:
         let id = self.names.intern(word)
-        if tk.kind[q] == int(Tk.KwC):
+        if abi:
             if id >= len(self.abi):
                 self.abi = buf_resize(self.abi, (id + 1) * 2)
             if self.abi[id] != 0 and self.abi[id] != u + 1:
@@ -365,13 +368,16 @@ class ModuleScope:
     # are known. All files needing print share the same std source unit.
     def implicit_print(mut self, fl: &mut Flat, tk: &Tokens) -> void:
         let calls = print_calls(fl, tk)
+        self.add_print(fl, &mut calls)
+
+    def add_print(mut self, fl: &mut Flat, calls: &mut buf<int>) -> void:
         let id = self.names.intern(&txt_of("print"))
         for i in 0..self.uses.n:
             let dest = self.uses.target[i]
             if self.uses.local[i] == -1 and self.defs.lookup(dest, id) >= 0:
                 calls[self.uses.owner[i]] = 0
         let target = -1
-        for u in 0..len(calls):
+        for u in 0..len(*calls):
             let ln = calls[u]
             if ln <= 0 or self.defs.lookup(u, id) >= 0 or self.uses.lookup(u, id) >= 0:
                 continue
@@ -413,12 +419,7 @@ class ModuleScope:
             let orig = self.bound.remote[i]
             if orig != self.bound.local[i] or self.private_name(self.bound.target[i], orig):
                 change = True
-        let shape = new_txt()
-        if session_active:
-            shape = entry_signature(fl, &tk, &mut index)
         if not change:
-            if session_active:
-                retain_prefix(fl, &self, &tk, &index, &shape, False)
             index.publish(fl)
             return tk
         # The prefix cannot occur anywhere in the input, even as a local.
@@ -439,8 +440,6 @@ class ModuleScope:
             index.publish(fl)
         apply_bindings(fl, &out, &mut index.moves)
         if fl.errs == 0 and move_identifiers(&mut tk, &fl.out, &index.moves):
-            if session_active:
-                retain_prefix(fl, &self, &tk, &index, &shape, True)
             lexed_len = fl.out.n
             return tk
         return new_tokens()
@@ -477,7 +476,7 @@ class ModuleScope:
         let u = 0
         let s = -1
         if segment >= 0:
-            base = fl.seg_byte[segment]
+            base = fl.part_start(segment)
             u = fl.seg_unit[segment]
         let import_line = -1
         let q = -1
@@ -485,11 +484,11 @@ class ModuleScope:
             q = q + 1
             let k = tk.kind[q]
             locals.step(tk, q)
-            if k == int(Tk.Ident) and tk.col[q] == 1 and is_import_line(&fl.out, tk.start[q], fl.out.n):
+            if k == int(Tk.Ident) and tk.col[q] == 1 and is_import_line(fl.part(segment), tk.start[q], fl.part(segment).n):
                 import_line = tk.line[q]
             if tk.line[q] == import_line or not module_ident(k) or module_member(tk, q):
                 continue
-            let id = self.names.find_span(&fl.out, tk.start[q], tk.end[q])
+            let id = self.names.find_span(fl.part(segment), tk.start[q], tk.end[q])
             if id < 0:
                 continue
             if locals.skip(tk, q, id):
@@ -518,20 +517,21 @@ class ModuleScope:
                 if tk.kind_at(q + 1) != int(Tk.Dot) or not module_ident(tk.kind_at(q + 2)):
                     continue
                 q = q + 2
-                orig = self.names.find_span(&fl.out, tk.start[q], tk.end[q])
+                orig = self.names.find_span(fl.part(segment), tk.start[q], tk.end[q])
                 if dest >= 0 and self.defs.lookup(dest, orig) < 0:
-                    self.missing(fl, u, fl.src_of_line(tk.line[q]), dest, span_str(&fl.out, tk.start[q], tk.end[q]))
+                    let missing_name = span_str(fl.part(segment), tk.start[q], tk.end[q])
+                    self.missing(fl, u, fl.src_of_line(tk.line[q]), dest, missing_name)
                     continue
             elif orig == id and not self.private_name(dest, orig):
                 continue
             let before = out.n
             # Keep source line counts for a qualified name split inside brackets.
             for z in tk.start[first]..tk.start[q]:
-                if fl.out.b[z] == 10:
+                if fl.part(segment).b[z] == 10:
                     out.put_byte(10)
             if orig < 0:
                 for z in tk.start[q]..tk.end[q]:
-                    out.put_byte(fl.out.b[z])
+                    out.put_byte(fl.part(segment).b[z])
             else:
                 self.put_symbol(out, dest, orig)
             let pos = tk.end[q]

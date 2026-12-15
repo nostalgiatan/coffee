@@ -178,8 +178,13 @@ def compact_bindings(src: &mut Txt, values: &Txt, moves: &Col) -> void:
 # If no prefix shrinks, a backward pass can never overwrite unread input.
 # If no prefix grows, compact in place. Mixed shifts still need a copy.
 def apply_bindings(fl: &mut Flat, values: &Txt, moves: &mut Col) -> void:
-    if moves.n == 0:
-        return
+    if moves.n > 0:
+        let size = edit_source(&mut fl.out, values, moves)
+        if size >= 0:
+            fl.out = copy_bindings(&fl.out, values, moves, size)
+
+# A mixed shift needs fresh storage, returned to the owning caller.
+def edit_source(src: &mut Txt, values: &Txt, moves: &mut Col) -> int:
     let removed = 0
     let reverse = True
     let forward = True
@@ -194,15 +199,16 @@ def apply_bindings(fl: &mut Flat, values: &Txt, moves: &mut Col) -> void:
             forward = False
         moves.b[i + 2] = hi + delta
         i += 3
-    let size = fl.out.n - removed + values.n
-    if reverse and size <= len(fl.out.b):
-        shift_bindings(&mut fl.out, values, moves)
-        fl.out.n = size
+    let size = src.n - removed + values.n
+    if reverse and size <= len(src.b):
+        shift_bindings(src, values, moves)
+        src.n = size
     elif forward:
-        compact_bindings(&mut fl.out, values, moves)
-        fl.out.n = size
+        compact_bindings(src, values, moves)
+        src.n = size
     else:
-        fl.out = copy_bindings(&fl.out, values, moves, size)
+        return size
+    return -1
 
 # Find the first token reaching past an edit start. Probe short runs
 # locally, then bisect the interval for widely separated edits.
@@ -374,20 +380,25 @@ class BindingIndex:
     # A column-one token in a continuation is still visible to collect.
     # Err on the side of including it and every ambiguous header.
     def scan(mut self, fl: &Flat, tk: &Tokens, s: int, prelude: bool) -> Txt:
+        if len(fl.parts) > 0 and fl.nseg > 0:
+            return self.scan_tokens(fl.part(s), tk, 0, tk.count - 1, prelude)
+        return self.scan_tokens(&fl.out, tk, self.cuts[s], self.cuts[s + 1], prelude)
+
+    def scan_tokens(mut self, src: &Txt, tk: &Tokens, first: int, stop: int, prelude: bool) -> Txt:
         let shape = new_hash()
         let header = False
         let body = False
         let depth = 0
-        for q in self.cuts[s]..self.cuts[s + 1]:
+        for q in first..stop:
             let k = tk.kind[q]
-            if k == int(Tk.Error) or (prelude and possible_print(&fl.out, tk, q)):
+            if k == int(Tk.Error) or (prelude and possible_print(src, tk, q)):
                 return new_txt()
             if tk.col[q] == 1 and k != int(Tk.Dedent):
                 shape.add(257)
                 body = False
                 header = k == int(Tk.KwDef)
                 depth = 0
-                let name = declaration_name(&fl.out, tk, q)
+                let name = declaration_name(src, tk, q)
                 if name >= 0:
                     self.rows.push(q)
                     self.names.push(name)
@@ -395,7 +406,7 @@ class BindingIndex:
                 continue
             shape.add(k)
             for j in tk.start[q]..tk.end[q]:
-                shape.add(fl.out.b[j])
+                shape.add(src.b[j])
             shape.add(256)
             if header:
                 if k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace):
@@ -422,7 +433,7 @@ class BindingIndex:
                 projected.b[u * 32] = projected.b[u * 32] ^ 128
         return self.prepare_sources(fl, tk, prelude, old, graph, &projected)
 
-    def prepare_sources(mut self, fl: &Flat, tk: &Tokens, prelude: bool, old: &Txt, graph: &Txt, sources: &Txt) -> bool:
+    def prepare_sources(mut self, fl: &Flat, all: &Tokens, prelude: bool, old: &Txt, graph: &Txt, sources: &Txt) -> bool:
         let p = 32 + sources.n
         let hit = old.n >= p and binding_equal(old, 0, graph, 0)
         self.rows = new_col()
@@ -444,8 +455,12 @@ class BindingIndex:
             self.data.put_all(graph)
             self.data.put_all(sources)
         for s in 0..fl.nseg:
-            let first = self.cuts[s]
-            let size = self.cuts[s + 1] - first
+            let tk = fl.part_tokens(s, all)
+            let first = 0
+            let size = tk.count - 1
+            if len(fl.parts) == 0:
+                first = self.cuts[s]
+                size = self.cuts[s + 1] - first
             let begin = self.rows.n
             let n = 0
             if hit:
@@ -463,7 +478,7 @@ class BindingIndex:
                     let q = first + pos
                     if pos <= prev or pos >= size or tk.col[q] != 1:
                         return False
-                    let name = declaration_name(&fl.out, tk, q)
+                    let name = declaration_name(fl.part(s), tk, q)
                     if name < 0:
                         return False
                     self.rows.push(q)
@@ -509,7 +524,7 @@ class BindingIndex:
             self.offsets.push(p)
             p += 4
             let last = 0
-            let stop = fl.out.n
+            let stop = fl.input_size()
             if s + 1 < fl.nseg:
                 stop = fl.seg_byte[s + 1]
             let unchanged = self.changed[fl.seg_unit[s]] == 0
@@ -543,17 +558,24 @@ class BindingIndex:
         let stem = txt_str(prefix)
         let extra = 0
         if not self.valid:
-            extra = binding_padding(&fl.out, 0, fl.out.n, &stem)
+            if len(fl.parts) == 0:
+                extra = binding_padding(&fl.out, 0, fl.out.n, &stem)
+            else:
+                for s in 0..fl.nseg:
+                    let width = binding_padding(fl.part(s), 0, fl.parts[s].text.n, &stem)
+                    if width > extra:
+                        extra = width
         else:
             let previous = 0
             for s in 0..fl.nseg:
                 if self.padding[s] > previous:
                     previous = self.padding[s]
                 if self.offsets.n != fl.nseg or self.changed[fl.seg_unit[s]] != 0:
-                    let stop = fl.out.n
+                    let stop = fl.input_size()
                     if s + 1 < fl.nseg:
                         stop = fl.seg_byte[s + 1]
-                    self.padding[s] = binding_padding(&fl.out, fl.seg_byte[s], stop, &stem)
+                    let begin = fl.part_start(s)
+                    self.padding[s] = binding_padding(fl.part(s), begin, begin + stop - fl.seg_byte[s], &stem)
                 if self.padding[s] > extra:
                     extra = self.padding[s]
             self.replayable = self.offsets.n == fl.nseg and extra == previous
@@ -564,7 +586,7 @@ class BindingIndex:
     # Unmodified spans have identical input bytes and binding environment.
     # Offsets are relative to the span, never to a previous flat program.
     def replay(mut self, fl: &Flat, s: int, out: &mut Txt) -> void:
-        let base = fl.seg_byte[s]
+        let base = fl.part_start(s)
         let start = self.offsets.b[s]
         let p = start + 4
         let end = p + rd32(&self.patches, start)
@@ -579,7 +601,7 @@ class BindingIndex:
         if self.reused < fl.nunit:
             binding_append(&mut self.data, &self.patches, start, end)
 
-    def collect_into(self, fl: &mut Flat, scope: &mut ModuleScope, tk: &Tokens) -> void:
+    def collect_into(self, fl: &mut Flat, scope: &mut ModuleScope, all: &Tokens) -> void:
         fl.modules.declarations_reused = self.reused
         scope.defs.reserve(self.rows.n)
         scope.bound.reserve(self.rows.n + scope.uses.n)
@@ -589,8 +611,12 @@ class BindingIndex:
             while i < self.counts.b[s]:
                 let q = self.rows.b[i]
                 let name = self.names.b[i]
+                let tk = fl.part_tokens(s, all)
                 let line = fl.seg_src[s] + tk.line[q] - 1 - fl.seg_line[s]
-                scope.declare(fl, tk, q, name, &mut word, fl.seg_unit[s], line)
+                word.clear()
+                binding_append(&mut word, fl.part(s), tk.start[name], tk.end[name])
+                let abi = tk.kind[q] == int(Tk.KwC)
+                scope.declare_word(fl, &word, fl.seg_unit[s], line, abi)
                 i += 1
 
     def publish(mut self, fl: &Flat) -> void:
@@ -600,11 +626,12 @@ class BindingIndex:
 
 def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
     let idx = empty_binding_index()
-    if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
+    if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.input_size() >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
         return idx
-    idx.cuts = binding_cuts(fl, tk)
-    if len(idx.cuts) == 0:
-        return idx
+    if len(fl.parts) == 0:
+        idx.cuts = binding_cuts(fl, tk)
+        if len(idx.cuts) == 0:
+            return idx
     idx.changed = new_buf(int, fl.nunit)
     idx.path = cache_path(&fl.modules.dir, &txt_of("bindings"), "")
     if fl.view.active:

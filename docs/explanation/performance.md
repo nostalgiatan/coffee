@@ -4,30 +4,30 @@
 
 <a id="current-toolchain"></a>
 
-## Warm builds · 2026-12-15
+## Module trees · 2026-12-15
 
-The six static Linux x86-64 tools total **3,876,984 bytes**. The full
-compiler (`2a79f5a84375`) grew by 32,688 bytes. The native-only build
-is 1,686,320 bytes.
+Six static Linux x86-64 tools total **3,916,376 bytes**. The full compiler
+(`a163f133aae7`) grew by 32,744 bytes. The native-only build is 1,721,016 bytes.
 
 | Tool | Bytes |
 | --- | ---: |
-| coffee2 | 2,012,520 |
-| tea | 534,312 |
+| coffee2 | 2,045,264 |
+| tea | 537,000 |
 | cfld | 84,928 |
 | cfjit | 512,592 |
-| cflsp | 698,616 |
+| cflsp | 702,576 |
 | cfprof | 34,016 |
 
-The modular compiler (2,062,584 bytes), 155 libraries (11,794,399 bytes),
-8,267-byte manifest, headers, JIT embedding libraries and seeds are separate.
-Splitting the entry produces 162 libraries.
+The modular compiler (2,097,040 bytes), 158 libraries (11,991,756 bytes),
+8,439-byte manifest, headers, JIT embedding libraries and seeds are separate.
+Splitting the entry produces 165 libraries.
 
-[Thirty paired runs](../architecture/performance-paths.md#warm-sessions)
-on the new compiler sources put one entry edit at 120.5 ms in a new
-process and 96.4 ms in a session. The same compiler on the smaller
-`62406a2` inputs took 106.2 and 83.0 ms. Full build times on fixed
-inputs still overlap.
+[Thirty paired runs](../architecture/performance-paths.md#module-trees)
+on the same sources put the session edit at 75.4 ms, down from 89.2 ms.
+Fresh processes took 114.4 ms, up from 113.2 ms. Retaining the trees
+cost about 5.1 MiB in the warmed worker. The full build used less peak
+memory and took 1.88 s, up from 1.82 s. [Earlier measurements](../architecture/performance-paths.md#warm-sessions)
+used a different source tree.
 
 ## Independent provider edits · 2026-12-15
 

@@ -285,7 +285,6 @@ def removable(f: &Fun, i: int) -> bool:
         return False
     return True
 
-# Removes the instructions whose value nobody uses, from the end of each block backwards.
 # The use counts, from the instructions and edges that are there.
 def recount_uses(f: &mut Fun) -> void:
     for i in 0..f.ni:
@@ -305,17 +304,42 @@ def recount_uses(f: &mut Fun) -> void:
                 let x = f.follow(f.pool[f.eargs[e] + k])
                 f.uses[x] = f.uses[x] + 1
 
+# Only non-terminators accepted by removable reach here. When a last use
+# disappears in a block already scanned, unlink its producer now and use
+# its free next slot as a stack link. Each count reaches zero at most once.
+def dce_operands(f: &mut Fun, i: int, scanned: int, stack: int) -> int:
+    let top = stack
+    for k in 0..f.nval(i):
+        let v = f.val_at(i, k)
+        if v >= 0:
+            let x = f.follow(v)
+            f.uses[x] -= 1
+            if f.uses[x] == 0 and f.blk[x] >= 0 and f.blk[x] < scanned and f.fwd[x] < 0 and removable(f, x):
+                unlink_inst(f, x)
+                f.nx[x] = top
+                top = x
+    return top
+
 def dead_code(f: &mut Fun) -> bool:
     let changed = False
     recount_uses(f)
+    let top = -1
     for b in 0..f.nb:
         let i = f.blast[b]
         while i >= 0:
             let p = f.pv[i]
             if f.uses[i] == 0 and f.fwd[i] < 0 and removable(f, i):
-                delete_inst(f, i)
+                unlink_inst(f, i)
+                # Earlier definitions in this block are still ahead of us.
+                top = dce_operands(f, i, b, top)
                 changed = True
             i = p
+    # All blocks have now been scanned, regardless of dominance order.
+    while top >= 0:
+        let i = top
+        top = f.nx[i]
+        f.nx[i] = -1
+        top = dce_operands(f, i, f.nb, top)
     return changed
 
 # Removes the parameters of the blocks (not the entry's) that nobody uses, and the

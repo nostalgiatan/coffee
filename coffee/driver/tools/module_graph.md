@@ -120,7 +120,7 @@ Compare the first three fields after the tag for identity within a fixed
 source path convention. Unit numbers, lines and rewritten names may
 change across edits. The tool checks the original table against the
 rewritten tokens and rejects ambiguous or inconsistent records.
-The compiler's two source plans each reported 1,963 declarations.
+The compiler's two source plans each reported 2,004 declarations.
 See [the regression](test_module_graph_declarations.cf).
 
 Use the entry and include array from the compiler check. The first two

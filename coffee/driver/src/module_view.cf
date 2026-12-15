@@ -7,11 +7,11 @@ from module_binding import *
 class ImportView:
     enabled: bool
     replay: bool
+    stale_declarations: bool
     modular: bool
     frozen: bool
     active: bool
     local: bool
-    entry: Tokens
     # A component request reads only these files. A normal live edit
     # checks all inputs and expands just the ones that changed.
     edit: Txt
@@ -29,7 +29,7 @@ class ImportView:
     shape: Txt
 
 def new_import_view() -> ImportView:
-    return ImportView(local=False, entry=new_tokens_with_capacity(0), enabled=False, replay=False, modular=False, frozen=False, active=False, edit=new_txt(), live=new_buf(u8, 0), selected=0, pending=new_txt(), raw=new_buf(u8, 0), starts=new_col(), data=no_module_bytes(), offsets=new_col(), cuts=new_col(), bodies=new_txt(), shape=new_txt())
+    return ImportView(local=False, stale_declarations=False, enabled=False, replay=False, modular=False, frozen=False, active=False, edit=new_txt(), live=new_buf(u8, 0), selected=0, pending=new_txt(), raw=new_buf(u8, 0), starts=new_col(), data=no_module_bytes(), offsets=new_col(), cuts=new_col(), bodies=new_txt(), shape=new_txt())
 
 # Compare the resolved spelling, not just a prefix ("lex" vs "lexer").
 # Do not assume that an intervening ".." stays under a directory.
@@ -77,7 +77,7 @@ def view_path(fl: &Flat) -> Txt:
     return cache_path(&fl.modules.dir, &txt_of("imports"), ".view")
 
 def capture_inputs(fl: &mut Flat) -> void:
-    if not fl.view.enabled or (fl.view.active and fl.view.pending.n == 0) or fl.libs.n > 0 or fl.nunit < 2 or fl.out.n > 16777216:
+    if not fl.view.enabled or (fl.view.active and fl.view.pending.n == 0) or fl.libs.n > 0 or fl.nunit < 2 or fl.input_size() > 16777216:
         return
     # Starts stay in physical expansion coordinates for the sealed size
     # checks. Only live segments need storage before name rewriting.
@@ -90,11 +90,11 @@ def capture_inputs(fl: &mut Flat) -> void:
         fl.view.starts.push(lo)
         if fl.view.active and fl.view.live[fl.seg_unit[s]] == 0:
             continue
-        let hi = fl.out.n
+        let hi = fl.input_size()
         if s + 1 < fl.nseg:
             hi = fl.seg_byte[s + 1]
         size += hi - lo
-    fl.view.starts.push(fl.out.n)
+    fl.view.starts.push(fl.input_size())
     fl.view.raw = new_buf(u8, size)
     let pos = 0
     for s in 0..fl.nseg:
@@ -102,8 +102,12 @@ def capture_inputs(fl: &mut Flat) -> void:
             continue
         let lo = fl.view.starts.b[s]
         let hi = fl.view.starts.b[s + 1]
-        for i in lo..hi:
-            fl.view.raw[pos + i - lo] = u8(fl.out.b[i])
+        if len(fl.parts) > 0:
+            for i in 0..hi - lo:
+                fl.view.raw[pos + i] = u8(fl.parts[s].text.b[i])
+        else:
+            for i in lo..hi:
+                fl.view.raw[pos + i - lo] = u8(fl.out.b[i])
         pos += hi - lo
 
 # The colon and matching dedent must delimit complete physical lines in

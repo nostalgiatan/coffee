@@ -3,12 +3,22 @@
 # and every projected byte. The live entry never comes from this snapshot.
 from libc import memcpy of c
 
+class ParsedModule:
+    tree: Ast
+    eof: int
+    edits: Col
+
 class BoundPrefix:
     seal: Txt
     shape: Txt
     scope: ModuleScope
-    bytes: buf<u8>
-    tokens: Tokens
+    trees: buf<ParsedModule>
+    omitted: Col
+    gaps: Col
+    restored: int
+    size: int
+    ready: bool
+    padding: int
     lines: buf<int>
     sources: buf<int>
     owners: buf<int>
@@ -27,72 +37,34 @@ def prefix_eligible(fl: &Flat) -> bool:
             return False
     return True
 
-# A later entry edit must not change prelude selection or the reserved
-# name prefix. Leave either spelling to the complete binder.
-def plain_entry(src: &Txt, lo: int) -> bool:
-    return find_in(src, lo, src.n, "print") < 0 and find_in(src, lo, src.n, "__cfm") < 0
-
-def entry_signature(fl: &Flat, tk: &Tokens, idx: &mut BindingIndex) -> Txt:
-    if not prefix_eligible(fl) or not idx.valid or fl.nseg != fl.view.offsets.n or fl.out.n > 4194304 or tk.count > 524288:
-        return new_txt()
-    let s = fl.nseg - 1
-    if s < 1 or fl.seg_unit[s] != 0 or not plain_entry(&fl.out, fl.seg_byte[s]):
-        return new_txt()
-    if idx.cuts[s] == idx.cuts[s + 1] or tk.start[idx.cuts[s]] < fl.seg_byte[s]:
-        return new_txt()
-    # Collection is over. Do not let the extra scan extend the index.
-    let n = idx.rows.n
-    let key = idx.scan(fl, tk, s, True)
-    idx.rows.n = n
-    idx.names.n = n
-    return key
-
-def copy_prefix_tokens(dst: &mut Tokens, src: &Tokens, n: int) -> void:
-    if n > 0:
-        memcpy(buf_ptr(dst.kind), buf_ptr(src.kind), n)
-        memcpy(buf_ptr(dst.start), buf_ptr(src.start), 4 * n)
-        memcpy(buf_ptr(dst.end), buf_ptr(src.end), 4 * n)
-        memcpy(buf_ptr(dst.line), buf_ptr(src.line), 4 * n)
-        memcpy(buf_ptr(dst.col), buf_ptr(src.col), 4 * n)
-    dst.count = n
-
-# moves now holds post-binding end offsets. Save only the imported
-# prefix. The parser is free to mutate its own tokens and packed bytes.
-def retain_prefix(fl: &Flat, scope: &ModuleScope, tk: &Tokens, idx: &BindingIndex, shape: &Txt, rename: bool) -> void:
-    if shape.n != 32 or not idx.valid or fl.errs != 0 or scope.defs.n == 0 or fl.out.n > 4194304:
+# Keep only immutable per-fragment ASTs. The checked view excludes live
+# providers, so the cursor cannot consume ordinary receipt rows.
+def start_prefix(fl: &Flat, scope: &ModuleScope, idx: &mut BindingIndex, rename: bool) -> void:
+    session_prefix = new_buf(BoundPrefix, 0)
+    if not prefix_eligible(fl) or not idx.valid or fl.nseg != fl.view.offsets.n or scope.defs.n == 0 or fl.input_size() > 4194304:
         return
     let s = fl.nseg - 1
-    let start = fl.seg_byte[s]
-    let base = start
-    let j = 0
-    while j < idx.moves.n and idx.moves.b[j] < start:
-        if idx.moves.b[j + 1] > start:
-            return
-        base = start + idx.moves.b[j + 2] - idx.moves.b[j + 1]
-        j += 3
-    if base <= 0 or base >= fl.out.n or fl.out.b[base - 1] != 10:
+    if s < 1 or fl.seg_unit[s] != 0 or fl.parts[s].tokens.count <= 1:
         return
-    let first = binding_token(tk, 0, base)
-    while first < tk.count and tk.kind[first] == int(Tk.Dedent):
-        first += 1
-    if first <= 0 or first >= tk.count or tk.start[first] < base or tk.col[first] != 1:
+    let count = 0
+    for i in 0..fl.nseg:
+        count += fl.parts[i].tokens.count
+    if count > 524288:
         return
-    let t = new_tokens_with_capacity(first)
-    copy_prefix_tokens(&mut t, tk, first)
-    let data = new_buf(u8, base)
-    for i in 0..base:
-        data[i] = u8(fl.out.b[i])
+    let key = idx.scan(fl, &fl.parts[s].tokens, s, True)
+    if key.n != 32:
+        return
     let seal = new_txt()
     for i in 0..32:
         seal.put_byte(fl.view.data.b[fl.view.data.n + i])
-    let saved = BoundPrefix(seal=seal, shape=copy_txt(shape), scope=clone *scope, bytes=data, tokens=t, lines=snapshot_offsets(&fl.seg_line), sources=snapshot_offsets(&fl.seg_src), owners=snapshot_offsets(&fl.seg_unit), offsets=snapshot_offsets(&fl.seg_byte), rename=rename)
+    let saved = BoundPrefix(seal=seal, shape=key, scope=clone *scope, trees=new_buf(ParsedModule, s), omitted=new_col(), gaps=new_col(), restored=0, size=0, ready=False, padding=idx.padding[s], lines=snapshot_offsets(&fl.seg_line), sources=snapshot_offsets(&fl.seg_src), owners=snapshot_offsets(&fl.seg_unit), offsets=snapshot_offsets(&fl.seg_byte), rename=rename)
     session_prefix = new_buf(BoundPrefix, 1)
     session_prefix[0] = saved
 
 # Called only after read_sources has checked all positive and negative
 # probes. A mismatch must leave fl suitable for ordinary full replay.
 def try_entry(fl: &mut Flat, plan: &ImportPlan, pos: int) -> bool:
-    if len(session_prefix) == 0 or not prefix_eligible(fl):
+    if len(fl.parts) == 0 or len(session_prefix) == 0 or not session_prefix[0].ready or not prefix_eligible(fl):
         return False
     let saved = &session_prefix[0]
     if not view_matches(&fl.view.data, fl.view.data.n, &saved.seal):
@@ -100,7 +72,7 @@ def try_entry(fl: &mut Flat, plan: &ImportPlan, pos: int) -> bool:
     let s = fl.view.offsets.n - 1
     for i in 0..s:
         pos += 12 + rd32(&plan.data, pos + 8)
-    if s < 1 or rd32(&plan.data, pos) != fl.nunit:
+    if s < 1 or s != len(saved.trees) or rd32(&plan.data, pos) != fl.nunit:
         return False
     let line = saved.lines[s]
     let tail = rd32(&plan.data, 74)
@@ -115,7 +87,7 @@ def try_entry(fl: &mut Flat, plan: &ImportPlan, pos: int) -> bool:
     let idx = empty_binding_index()
     idx.cuts = new_buf(int, 2)
     idx.cuts[1] = tk.count - 1
-    if tk.count < 2 or tk.col[0] != 1 or tk.kind[0] == int(Tk.Indent) or not plain_entry(&fl.out, 0) or not idx.scan(fl, &tk, 0, True).same(&saved.shape):
+    if tk.count < 2 or tk.col[0] != 1 or tk.kind[0] == int(Tk.Indent) or (saved.rename and binding_padding(&fl.out, 0, fl.out.n, "__cfm") != saved.padding) or not idx.scan(fl, &tk, 0, True).same(&saved.shape):
         fl.out.n = 0
         fl.lines = 0
         fl.src_line = 1
@@ -137,29 +109,12 @@ def try_entry(fl: &mut Flat, plan: &ImportPlan, pos: int) -> bool:
         if not move_identifiers(&mut tk, &fl.out, &idx.moves):
             tk.count = 0
             lex_into(&fl.out.b, fl.out.n, 0, fl.out.n, &mut tk, True, line + 1, 0)
-    fl.view.entry = tk
+    fl.parts = new_buf(ModuleSource, s + 1)
+    fl.parts[s] = ModuleSource(continues=False, text=copy_txt(&fl.out), tokens=tk, edits=clone idx.moves)
+    fl.out = new_txt()
     if t_on:
-        say(f"session: reused {fl.nunit - 1} bound imports, {len(saved.bytes)} prefix bytes\n")
+        say(f"session: reused {fl.nunit - 1} bound imports, {saved.size} prefix bytes\n")
     return True
-
-def joined_tokens(tail: &Tokens) -> Tokens:
-    let prefix = &session_prefix[0]
-    let tk = new_tokens_with_capacity(prefix.tokens.count + tail.count + 8)
-    copy_prefix_tokens(&mut tk, &prefix.tokens, prefix.tokens.count)
-    let base = len(prefix.bytes)
-    move_dedents(&mut tk, prefix.tokens.count, base + tail.start[0], tail.line[0])
-    for q in 0..tail.count:
-        tk.push(tail.kind[q], base + tail.start[q], base + tail.end[q], tail.line[q], tail.col[q])
-    lexed_len = base + tail.end[tail.count - 1]
-    return tk
-
-def entry_ast(src: &Txt, take tk: Tokens) -> Ast:
-    let base = len(session_prefix[0].bytes)
-    let bytes = new_buf(u8, base + src.n + 1)
-    memcpy(buf_ptr(bytes), buf_ptr(session_prefix[0].bytes), base)
-    for i in 0..src.n:
-        bytes[base + i] = u8(src.b[i])
-    return ast_from_packed(bytes, base + src.n, tk)
 
 def snapshot_offsets(values: &buf<int>) -> buf<int>:
     let copy = new_buf(int, len(*values))

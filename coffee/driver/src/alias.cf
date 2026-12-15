@@ -202,18 +202,22 @@ def may_call_print(src: &Txt) -> bool:
 # First free call per file. Treat retained C imports as explicit bindings.
 def print_calls(fl: &Flat, tk: &Tokens) -> buf<int>:
     let calls = new_buf(int, fl.nunit)
+    note_print_calls(fl, &fl.out, tk, &mut calls)
+    return calls
+
+def note_print_calls(fl: &Flat, src: &Txt, tk: &Tokens, calls: &mut buf<int>) -> void:
     let locals = module_locals(1)
     let in_use = False
     for q in 0..tk.count:
         locals.step(tk, q)
-        if tk.kind[q] == int(Tk.Ident) and tk.col[q] == 1 and is_import_line(&fl.out, tk.start[q], fl.out.n):
+        if tk.kind[q] == int(Tk.Ident) and tk.col[q] == 1 and is_import_line(src, tk.start[q], src.n):
             in_use = True
             continue
         elif tk.kind[q] == int(Tk.Newline):
             in_use = False
         if tk.kind[q] != int(Tk.Ident) or tk.end[q] - tk.start[q] != 5 or module_member(tk, q):
             continue
-        if find_in(&fl.out, tk.start[q], tk.end[q], "print") < 0:
+        if find_in(src, tk.start[q], tk.end[q], "print") < 0:
             continue
         let u = fl.unit_of_line(tk.line[q])
         if in_use:
@@ -221,4 +225,3 @@ def print_calls(fl: &Flat, tk: &Tokens) -> buf<int>:
                 calls[u] = -1
         elif not locals.skip(tk, q, 0) and tk.kind_at(q + 1) == int(Tk.LParen) and calls[u] == 0:
             calls[u] = fl.src_of_line(tk.line[q])
-    return calls

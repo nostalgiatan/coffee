@@ -254,6 +254,7 @@ class RgPlan:
     slot: buf<int>
     n: int
     tick: int
+    resume: int
 
     def mark(mut self, c: &mut RgCtx, v: int) -> void:
         if c.need[v] == 0:
@@ -270,7 +271,7 @@ def rg_binary(op: int) -> bool:
         return True
     return op == int(Op.AShr) or op == int(Op.LShr) or op == int(Op.Shl)
 
-def rg_collect(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, plan: &mut RgPlan) -> void:
+def rg_collect(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, plan: &mut RgPlan, first_cycle: int) -> void:
     # Before the first round c.lo is zero-filled scratch for one-based
     # adjacency heads. Each fact links both operands, including constants.
     let link = new_buf(int, 2 * f.nb + 1)
@@ -320,6 +321,10 @@ def rg_collect(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &b
     if f.ni < rg_plan_min:
         return
     plan.n = 0
+    # Before the first non-forward edge target, SSA operands, dominating
+    # facts and every incoming argument are available in RPO on the first
+    # visit. Starting from empty ranges, these values cannot need widening
+    # or narrowing. Keep the entire suffix, including implicit fact users.
     for r in 0..dom.np:
         let b = dom.rpo[r]
         if b != 0:
@@ -335,6 +340,8 @@ def rg_collect(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &b
                 plan.values[plan.n] = i
                 plan.n += 1
             i = f.nx[i]
+        if r < first_cycle:
+            plan.resume = plan.n
 
 def rg_incoming(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, p: int, k: int, mode: int) -> bool:
     let nl = rg_inf
@@ -359,12 +366,15 @@ def rg_plan_round(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext:
         return rg_round(c, f, dom, inh, innext, mode)
     plan.tick += 1
     c.narrow = False
-    let changed = False
-    for j in 0..plan.n:
+    let last_change = -1
+    let start = 0
+    if plan.tick > 1:
+        start = plan.resume
+    for j in start..plan.n:
         let v = plan.values[j]
         if f.op[v] == int(Op.Param):
             if rg_incoming(c, f, dom, inh, innext, v, plan.slot[v], mode):
-                changed = True
+                last_change = j
                 c.need[v] = plan.tick + 1
             continue
         if c.need[v] < plan.tick and c.fact[f.blk[v]] < 0:
@@ -374,13 +384,14 @@ def rg_plan_round(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext:
                 continue
         rg_eval(c, f, dom, v)
         if rg_set(c, v, c.rl, c.rh, mode):
-            changed = True
+            last_change = j
             c.need[v] = plan.tick + 1
         elif c.rl <= c.rh and (c.rl != c.lo[v] or c.rh != c.hi[v]):
             # A stable join can hide a tighter proposal. It must still
             # request narrowing on the last unchanged round.
             c.need[v] = plan.tick + 1
-    return changed
+    # Prefix changes were already visible to all their users this round.
+    return last_change >= plan.resume
 
 # One round over the values in reverse post-order; `mode` 0 joins the new range into the old one, 1 widens
 # (a bound that moved goes to no bound), 2 takes the new range (narrowing, from a state that is already sound).
@@ -646,10 +657,15 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     # descendant, so forward edges need no ancestor walk.
     for r in 0..dom.np:
         upper[dom.rpo[r]] = r
+    let first_cycle = dom.np
     for e in 0..f.ne:
         let from = f.efrom[e]
         let to = f.eto[e]
         if from >= 0 and to >= 0 and from < nb and to < nb and dom.idom[from] >= 0:
+            # Include self edges and irreducible cycles, even when the
+            # target does not dominate the source.
+            if upper[from] >= upper[to] and upper[to] < first_cycle:
+                first_cycle = upper[to]
             innext[e] = inh[to]
             inh[to] = e
             # an edge from a block the target dominates (a back edge) does not count: the way in from
@@ -685,7 +701,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     # Reuse the incoming-edge scratch space. Forwarding links stay fixed
     # throughout range analysis, so all rounds can share the resolved pair.
     let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), fact=upper, narrow=False, rl=0, rh=0)
-    let plan = RgPlan(values=new_buf(int, f.ni), slot=new_buf(int, f.ni), n=0, tick=0)
+    let plan = RgPlan(values=new_buf(int, f.ni), slot=new_buf(int, f.ni), n=0, tick=0, resume=0)
     # only the values the checks depend on get a range: the operands of the checked pairs, what those are
     # computed from, and the other side of the branches that narrow them
     for b in 0..nb:
@@ -714,7 +730,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             c.fact[b] = -1
         else:
             c.fact[b] = c.fact[dom.idom[b]]
-    rg_collect(&mut c, f, dom, &inh, &innext, &mut plan)
+    rg_collect(&mut c, f, dom, &inh, &innext, &mut plan, first_cycle)
     for v in 0..f.ni:
         c.lo[v] = rg_inf
         c.hi[v] = 0 - rg_inf

@@ -10,13 +10,13 @@ from libc import access of c
 # LF. Native imports retained in that suffix still belong to the proof.
 def record_frontier(fl: &mut Flat, src: &Txt, tail: int, header: int, wide: bool) -> void:
     let p = fl.cur_unit * 32
-    if header > src.n or tail > header or fl.out.n >= 4294967295:
+    if header > src.n or tail > header or fl.input_size() >= 4294967295:
         return
     let h = new_hash()
     h.add_words(&src.b, 0, header)
     wr32(&mut fl.frontier, p, tail)
     wr32(&mut fl.frontier, p + 4, header)
-    wr32(&mut fl.frontier, p + 8, fl.out.n + 1)
+    wr32(&mut fl.frontier, p + 8, fl.input_size() + 1)
     if wide and p > 0:
         wr32(&mut fl.frontier, p + 12, 1)
     wr64(&mut fl.frontier, p + 16, h.a)
@@ -125,7 +125,7 @@ def save_frontier(fl: &Flat, scope: &ModuleScope) -> void:
         else:
             hi = fl.seg_byte[s + 1]
         # Large interleaved bodies are better served by ordinary discovery.
-        if hi < lo or hi > fl.out.n or data.n + hi - lo > 1048576:
+        if hi < lo or hi > fl.input_size() or data.n + hi - lo > 1048576:
             return
         let tag = u
         if done:
@@ -133,7 +133,8 @@ def save_frontier(fl: &Flat, scope: &ModuleScope) -> void:
         put_offset(&mut data, tag)
         put_offset(&mut data, fl.seg_src[s])
         put_offset(&mut data, hi - lo)
-        binding_append(&mut data, &fl.out, lo, hi)
+        let start = fl.part_start(s)
+        binding_append(&mut data, fl.part(s), start, start + hi - lo)
     for id in 0..scope.names.cnt:
         put_offset(&mut data, scope.names.off[id + 1] - scope.names.off[id])
         scope.names.put(&mut data, id)
@@ -319,7 +320,11 @@ class ImportPlan:
                 size += prefix
                 if tag >= n:
                     size += self.files[u].n - rd32(&self.data, 74 + 32 * u) + 1
-        if size > len(fl.out.b):
+        if len(fl.parts) > 0:
+            fl.parts = new_buf(ModuleSource, count)
+            for s in 0..count:
+                fl.parts[s] = new_module_source()
+        elif size > len(fl.out.b):
             if fl.out.n == 0:
                 fl.out.b = new_buf(int, size)
             else:
@@ -330,6 +335,39 @@ class ImportPlan:
             fl.seg_src = buf_resize(fl.seg_src, needed)
             fl.seg_byte = buf_resize(fl.seg_byte, needed)
             fl.seg_unit = buf_resize(fl.seg_unit, needed)
+
+    # Header verification leaves only each file's final fragment open
+    # to edits. Compare declarations before omitting any provider bodies.
+    # Retain live tokens for binding, regardless of the decision.
+    def changed_declarations(self, v: &ImportView, pos: int, parts: &mut buf<ModuleSource>) -> bool:
+        let n = len(self.files)
+        if v.offsets.n != len(*parts):
+            return True
+        for s in 0..v.offsets.n:
+            let tag = rd32(&self.data, pos)
+            let end = pos + 12 + rd32(&self.data, pos + 8)
+            if tag >= n and v.live[tag - n] != 0:
+                let u = tag - n
+                let off = v.offsets.b[s]
+                let prior = new_txt()
+                append_view_lines(&mut prior, &v.data, off + 4, off + 4 + import_offset(&v.data.b, off))
+                let src = slice(&self.data, pos + 12, end)
+                append_source_tail(&mut src, &self.files[u], rd32(&self.data, 74 + 32 * u))
+                src.put_byte(10)
+                if not src.same(&prior):
+                    if binding_padding(&src, 0, src.n, "__cfm") != binding_padding(&prior, 0, prior.n, "__cfm"):
+                        return True
+                    let idx = empty_binding_index()
+                    let tk = lex_bytes(&src.b, src.n)
+                    let shape = idx.scan_tokens(&src, &tk, 0, tk.count - 1, True)
+                    (*parts)[s].tokens = tk
+                    if shape.n == 0:
+                        return True
+                    let old = lex_bytes(&prior.b, prior.n)
+                    if not shape.same(&idx.scan_tokens(&prior, &old, 0, old.count - 1, True)):
+                        return True
+            pos = end
+        return False
 
     def apply(self, fl: &mut Flat, scope: &mut ModuleScope, lo: int, hi: int) -> void:
         let n = len(self.files)
@@ -351,17 +389,31 @@ class ImportPlan:
             return
         let count = rd32(d, 40)
         self.reserve_expansion(fl, pos, count)
+        if self.changed > 0 and fl.view.active and not fl.view.frozen and len(fl.parts) > 0 and self.changed_declarations(&fl.view, pos, &mut fl.parts):
+            fl.view.active = False
+            fl.view.stale_declarations = True
+            fl.view.cuts.n = 0
+            if t_on:
+                say("imports: refreshed declarations before parsing\n")
         fl.seg_tail = new_buf(int, count)
         for s in 0..count:
             let tag = rd32(d, pos)
             let u = tag % n
             fl.src_line = rd32(d, pos + 4)
-            fl.enter(u)
+            fl.enter_fragment(u, True)
+            if len(fl.parts) > 0 and fl.parts[s].tokens.count > 0:
+                let tk = &mut fl.parts[s].tokens
+                for q in 0..tk.count:
+                    tk.line[q] = u32(tk.line[q] + fl.seg_line[s])
             let stop = pos + 12 + rd32(d, pos + 8)
             if fl.view.active and fl.view.live[u] == 0:
                 let off = fl.view.offsets.b[s]
                 let end = off + 4 + import_offset(&fl.view.data.b, off)
-                let nl = append_view_lines(&mut fl.out, &fl.view.data, off + 4, end)
+                let nl = 0
+                if len(fl.parts) > 0:
+                    nl = append_view_lines(&mut fl.parts[s].text, &fl.view.data, off + 4, end)
+                else:
+                    nl = append_view_lines(&mut fl.out, &fl.view.data, off + 4, end)
                 fl.lines += nl
                 fl.src_line += nl
                 pos = stop
@@ -371,7 +423,7 @@ class ImportPlan:
             if tag >= n:
                 let p = 74 + u * 32
                 if u > 0 and rd32(d, p + 12) == 0:
-                    fl.seg_tail[s] = fl.out.n + 1
+                    fl.seg_tail[s] = fl.input_size() + 1
                 fl.copy_tail(&self.files[u], rd32(d, p))
                 fl.nl()
             pos = stop

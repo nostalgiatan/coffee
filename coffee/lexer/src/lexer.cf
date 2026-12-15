@@ -80,7 +80,10 @@ let lexed_len = 0
 
 # Byte `i` of the source being lexed; 0 outside it.
 def sbyte(src: &buf<int>, i: int) -> int:
-    if i < 0 or i >= lexed_len:
+    return sbyte_limit(src, lexed_len, i)
+
+def sbyte_limit(src: &buf<int>, size: int, i: int) -> int:
+    if i < 0 or i >= size:
         return 0
     return src[i]
 
@@ -300,45 +303,69 @@ def op1_kind(c: int) -> int:
 def continues_line(kind: int) -> bool:
     return (kind >= int(Tk.Plus) and kind <= int(Tk.Ge)) or kind == int(Tk.Assign) or (kind >= int(Tk.PlusEq) and kind <= int(Tk.SlashSlashEq))
 
+# One layout per stream. Only the last four kinds and a
+# line-local '<' test are needed to classify trailing type punctuation.
+class LexLayout:
+    stack: buf<int>
+    sp: int
+    depth: int
+    at_bol: bool
+    tail: buf<int>
+    has_lt: bool
+    in_comment: bool
+    comment_indent: int
+    continued: bool
+
+def new_lex_layout() -> LexLayout:
+    let tail = new_buf(int, 4)
+    for i in 0..4:
+        tail[i] = -1
+    return LexLayout(stack=new_buf(int, 128), sp=1, depth=0, at_bol=True, tail=tail, has_lt=False, in_comment=False, comment_indent=0, continued=False)
+
+def layout_kind(t: &Tokens, first: int, state: &LexLayout, i: int) -> int:
+    if i < first:
+        return state.tail[first - i - 1]
+    return t.kind[i]
+
 # True when the stream ends in the type suffix `int(4)+` / `float(8)-`,
 # whose trailing sign is part of the type and does not continue the line.
-def ends_in_size_suffix(t: &Tokens) -> bool:
+def ends_in_size_suffix(t: &Tokens, first: int, state: &LexLayout) -> bool:
     let n = t.count
-    if n < 5:
-        return False
     let k = t.kind[n - 1]
     if k != int(Tk.Plus) and k != int(Tk.Minus):
         return False
-    if t.kind[n - 2] != int(Tk.RParen) or t.kind[n - 3] != int(Tk.Int) or t.kind[n - 4] != int(Tk.LParen):
+    if layout_kind(t, first, state, n - 2) != int(Tk.RParen) or layout_kind(t, first, state, n - 3) != int(Tk.Int) or layout_kind(t, first, state, n - 4) != int(Tk.LParen):
         return False
-    return t.kind[n - 5] == int(Tk.KwInt) or t.kind[n - 5] == int(Tk.KwFloat)
+    let base = layout_kind(t, first, state, n - 5)
+    return base == int(Tk.KwInt) or base == int(Tk.KwFloat)
 
-# True when the stream ends in `>` or `>>` that closes a `<` earlier on the same
-# line (`buf<int>`), which is a type, not a trailing comparison.
-def ends_in_type_args(t: &Tokens) -> bool:
-    let n = t.count
-    if n < 2:
-        return False
-    let k = t.kind[n - 1]
-    if k != int(Tk.Gt) and k != int(Tk.Shr):
-        return False
-    let i = n - 2
-    while i >= 0:
+# A '<' earlier in the logical line makes a trailing '>' or '>>' a type closer.
+def layout_has_lt(t: &Tokens, first: int, prior: bool) -> bool:
+    let i = t.count - 1
+    while i >= first:
         let q = t.kind[i]
         if q == int(Tk.Newline) or q == int(Tk.Indent) or q == int(Tk.Dedent):
             return False
         if q == int(Tk.Lt):
             return True
         i = i - 1
-    return False
+    return prior
+
+def layout_continues(t: &Tokens, first: int, state: &LexLayout) -> bool:
+    if t.count == first:
+        return state.continued
+    let last = t.last_kind()
+    if last == int(Tk.Gt) or last == int(Tk.Shr):
+        return not layout_has_lt(t, first, state.has_lt)
+    return continues_line(last) and not ends_in_size_suffix(t, first, state)
 
 # ---- literals ----------------------------------------------------------
 
 # End (exclusive) of the digits/underscores run starting at i that satisfy
 # the radix: 2, 8, 10 or 16.
-def scan_digits(src: &buf<int>, i: int, radix: int) -> int:
+def scan_digits(src: &buf<int>, size: int, i: int, radix: int) -> int:
     let j = i
-    while j < lexed_len:
+    while j < size:
         let c = src[j]
         let ok = c == '_'
         if radix == 16:
@@ -354,8 +381,8 @@ def scan_digits(src: &buf<int>, i: int, radix: int) -> int:
         j = j + 1
     return j
 
-def skip_ident(src: &buf<int>, i: int) -> int:
-    let n = lexed_len
+def skip_ident(src: &buf<int>, size: int, i: int) -> int:
+    let n = size
     let j = i
     while j < n and is_ident(src[j]):
         j = j + 1
@@ -363,10 +390,10 @@ def skip_ident(src: &buf<int>, i: int) -> int:
 
 # Return the exclusive end and classify in the same pass. A malformed
 # exponent leaves its sign for the next token, just like other suffixes.
-def scan_number(src: &buf<int>, i: int, mut kind: int) -> int:
+def scan_number(src: &buf<int>, size: int, i: int, mut kind: int) -> int:
     kind = int(Tk.Int)
     let c0 = src[i]
-    let c1 = sbyte(src, i + 1)
+    let c1 = sbyte_limit(src, size, i + 1)
     let j = i
     if c0 == '0' and (c1 == 'x' or c1 == 'X' or c1 == 'b' or c1 == 'B' or c1 == 'o' or c1 == 'O'):
         let radix = 16
@@ -374,46 +401,46 @@ def scan_number(src: &buf<int>, i: int, mut kind: int) -> int:
             radix = 2
         elif c1 == 'o' or c1 == 'O':
             radix = 8
-        j = scan_digits(src, i + 2, radix)
-        if j == i + 2 or is_ident(sbyte(src, j)):
+        j = scan_digits(src, size, i + 2, radix)
+        if j == i + 2 or is_ident(sbyte_limit(src, size, j)):
             kind = int(Tk.Error)
-            return skip_ident(src, j)
+            return skip_ident(src, size, j)
         return j
-    j = scan_digits(src, i + 1, 10)
-    if sbyte(src, j) == '.' and is_digit(sbyte(src, j + 1)):
+    j = scan_digits(src, size, i + 1, 10)
+    if sbyte_limit(src, size, j) == '.' and is_digit(sbyte_limit(src, size, j + 1)):
         kind = int(Tk.Float)
-        j = scan_digits(src, j + 2, 10)
-    let e = sbyte(src, j)
+        j = scan_digits(src, size, j + 2, 10)
+    let e = sbyte_limit(src, size, j)
     if e == 'e' or e == 'E':
         let k = j + 1
-        let sg = sbyte(src, k)
+        let sg = sbyte_limit(src, size, k)
         if sg == '+' or sg == '-':
             k = k + 1
-        if is_digit(sbyte(src, k)):
+        if is_digit(sbyte_limit(src, size, k)):
             kind = int(Tk.Float)
-            j = scan_digits(src, k + 1, 10)
-    if is_ident(sbyte(src, j)):
+            j = scan_digits(src, size, k + 1, 10)
+    if is_ident(sbyte_limit(src, size, j)):
         kind = int(Tk.Error)
-        return skip_ident(src, j)
+        return skip_ident(src, size, j)
     return j
 
 # Validates the escape whose backslash is at i; returns its length or 0.
-def escape_len(src: &buf<int>, i: int) -> int:
-    let c = sbyte(src, i + 1)
+def escape_len(src: &buf<int>, size: int, i: int) -> int:
+    let c = sbyte_limit(src, size, i + 1)
     if c == 'n' or c == 't' or c == 'r' or c == '\\' or c == '"' or c == '\'' or c == '0':
         return 2
-    if c == 'x' and is_hex(sbyte(src, i + 2)) and is_hex(sbyte(src, i + 3)):
+    if c == 'x' and is_hex(sbyte_limit(src, size, i + 2)) and is_hex(sbyte_limit(src, size, i + 3)):
         return 4
     return 0
 
 # Scans a string whose opening quote is at i. Returns the end past the
 # closing quote, negated when the string is unterminated or has a bad escape.
-def scan_string(src: &buf<int>, i: int) -> int:
-    let n = lexed_len
+def scan_string(src: &buf<int>, size: int, i: int) -> int:
+    let n = size
     let j = i + 1
     let bad = False
     while j < n:
-        let c = sbyte(src, j)
+        let c = sbyte_limit(src, size, j)
         if c == '"':
             if bad:
                 return 0 - (j + 1)
@@ -421,7 +448,7 @@ def scan_string(src: &buf<int>, i: int) -> int:
         if c == '\n':
             return 0 - j
         if c == '\\':
-            let l = escape_len(src, j)
+            let l = escape_len(src, size, j)
             if l == 0:
                 bad = True
                 j = j + 1
@@ -438,18 +465,21 @@ def fpart_starts(b: int) -> bool:
 # Scans an f-string whose opening quote is at i: like `scan_string`, but a string inside `{...}`
 # is part of the expression, and `{{` is a brace of the text.
 def scan_fstring(src: &buf<int>, i: int) -> int:
-    let n = lexed_len
+    return scan_fstring_limit(src, lexed_len, i)
+
+def scan_fstring_limit(src: &buf<int>, size: int, i: int) -> int:
+    let n = size
     let j = i + 1
     let bad = False
     let depth = 0
     while j < n:
-        let c = sbyte(src, j)
+        let c = sbyte_limit(src, size, j)
         if c == '"' and depth == 0:
             if bad:
                 return 0 - (j + 1)
             return j + 1
         if c == '"':
-            let e = scan_string(src, j)
+            let e = scan_string(src, size, j)
             if e < 0:
                 return e
             j = e
@@ -457,17 +487,17 @@ def scan_fstring(src: &buf<int>, i: int) -> int:
         if c == '\n':
             return 0 - j
         if c == '\\':
-            let l = escape_len(src, j)
+            let l = escape_len(src, size, j)
             if l == 0:
                 bad = True
                 j = j + 1
             else:
                 j = j + l
         elif c == '{':
-            if depth == 0 and sbyte(src, j + 1) == '{':
+            if depth == 0 and sbyte_limit(src, size, j + 1) == '{':
                 j = j + 2
             else:
-                if depth > 0 or fpart_starts(sbyte(src, j + 1)):
+                if depth > 0 or fpart_starts(sbyte_limit(src, size, j + 1)):
                     depth = depth + 1
                 j = j + 1
         elif c == '}':
@@ -479,18 +509,18 @@ def scan_fstring(src: &buf<int>, i: int) -> int:
     return 0 - n
 
 # Scans a char literal whose opening quote is at i; negated when malformed.
-def scan_char(src: &buf<int>, i: int) -> int:
-    let c = sbyte(src, i + 1)
+def scan_char(src: &buf<int>, size: int, i: int) -> int:
+    let c = sbyte_limit(src, size, i + 1)
     if c == '\\':
-        let l = escape_len(src, i + 1)
-        if l != 0 and sbyte(src, i + 1 + l) == '\'':
+        let l = escape_len(src, size, i + 1)
+        if l != 0 and sbyte_limit(src, size, i + 1 + l) == '\'':
             return i + l + 2
-    elif c != 0 and c != '\'' and c != '\n' and sbyte(src, i + 2) == '\'':
+    elif c != 0 and c != '\'' and c != '\n' and sbyte_limit(src, size, i + 2) == '\'':
         return i + 3
     let j = i + 1
-    while j < lexed_len and sbyte(src, j) != '\'' and sbyte(src, j) != '\n':
+    while j < size and sbyte_limit(src, size, j) != '\'' and sbyte_limit(src, size, j) != '\n':
         j = j + 1
-    if sbyte(src, j) == '\'':
+    if sbyte_limit(src, size, j) == '\'':
         j = j + 1
     return 0 - j
 
@@ -498,8 +528,11 @@ def scan_char(src: &buf<int>, i: int) -> int:
 
 # End of the `# ...` line comment at i (the newline is not consumed).
 def skip_line_comment(src: &buf<int>, i: int) -> int:
+    return skip_line_comment_limit(src, lexed_len, i)
+
+def skip_line_comment_limit(src: &buf<int>, size: int, i: int) -> int:
     let j = i
-    while j < lexed_len and src[j] != '\n':
+    while j < size and src[j] != '\n':
         j = j + 1
     return j
 
@@ -511,11 +544,17 @@ def skip_block_comment(src: &buf<int>, i: int) -> int:
 
 # Track LF positions while searching for the terminator, including on error.
 def scan_block_comment(src: &buf<int>, i: int, mut line: int, mut start: int) -> int:
-    let n = lexed_len
-    let j = i + 2
+    return scan_block_comment_limit(src, lexed_len, i, &mut line, &mut start)
+
+def scan_block_comment_limit(src: &buf<int>, size: int, i: int, mut line: int, mut start: int) -> int:
+    return block_comment_body(src, size, i + 2, &mut line, &mut start)
+
+def block_comment_body(src: &buf<int>, n: int, offset: int, mut line: int, mut start: int) -> int:
+    let size = n
+    let j = offset
     while j < n:
-        let c = sbyte(src, j)
-        if c == '*' and sbyte(src, j + 1) == '/':
+        let c = sbyte_limit(src, size, j)
+        if c == '*' and sbyte_limit(src, size, j + 1) == '/':
             return j + 2
         if c == '\n':
             line += 1
@@ -593,20 +632,42 @@ def reserve_scan(t: &mut Tokens, estimate: int) -> void:
 # starts a line (indentation counts); `line` and `line_start` place it in the file. An
 # f-string's `{expression}` is lexed this way, after the main stream.
 def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bol0: bool, line0: int, line_start0: int) -> void:
+    if size < 4294967295:
+        lexed_len = size
+    let state = new_lex_layout()
+    state.at_bol = at_bol0
+    lex_range(src, size, from, n, t, line0, line_start0, &mut state, True, 0)
+
+# Split after LF. Each fragment has local byte offsets,
+# absolute lines and its own Eof. Only the final one closes the layout.
+def lex_fragment(src: &buf<int>, size: int, t: &mut Tokens, line: int, state: &mut LexLayout, finish: bool) -> void:
+    let first = t.count
+    lex_range(src, size, 0, size, t, line, 0, state, finish, first)
+
+def lex_range(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, line0: int, line_start0: int, state: &mut LexLayout, finish: bool, first: int) -> void:
     # Byte offsets are u32. Leave room for the one-based EOF column
     # and line even for a single long line or an all-newline file.
     if size >= 4294967295:
         t.push(int(Tk.Error), 0, 0, 1, 1)
         t.push(int(Tk.Eof), 0, 0, 1, 1)
         return
-    lexed_len = size
-    let stack = new_buf(int, 128)
-    let sp = 1
-    let depth = 0
+    let sp = state.sp
+    let depth = state.depth
     let line = line0
     let line_start = line_start0
-    let at_bol = at_bol0
+    let at_bol = state.at_bol
     let i = from
+    let resumed = state.in_comment
+    if resumed:
+        let stop = block_comment_body(src, size, 0, &mut line, &mut line_start)
+        if stop <= 0:
+            i = n
+            if finish:
+                t.push(int(Tk.Error), 0, n, line0, 1)
+        else:
+            i = stop
+            state.in_comment = False
+            resumed = at_bol
     # Sample only large fresh scans with a small or default capacity hint.
     # An import prefix can end well before the end of its backing file.
     let sample = 16384
@@ -624,7 +685,13 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
             while j >= 0 and j + 4 <= size and src[j] == 32 and src[j + 1] == 32 and src[j + 2] == 32 and src[j + 3] == 32:
                 j += 4
             let ind = j - i
-            let c = sbyte(src, j)
+            let c = sbyte_limit(src, size, j)
+            if resumed:
+                ind = state.comment_indent
+                resumed = False
+                while c == ' ' or c == '\t':
+                    j += 1
+                    c = sbyte_limit(src, size, j)
             while c == ' ' or c == '\t':
                 if c == '\t':
                     t.push(int(Tk.Error), j, j + 1, line, j - line_start + 1)
@@ -632,59 +699,66 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                 else:
                     ind = ind + 1
                 j = j + 1
-                c = sbyte(src, j)
-            while c == '/' and sbyte(src, j + 1) == '*':
+                c = sbyte_limit(src, size, j)
+            while c == '/' and sbyte_limit(src, size, j + 1) == '*':
                 # Leave unterminated comments for the normal error path.
                 let next_line = line
                 let next_start = line_start
-                let end = scan_block_comment(src, j, &mut next_line, &mut next_start)
+                let end = scan_block_comment_limit(src, size, j, &mut next_line, &mut next_start)
                 if end < 0:
+                    if not finish:
+                        state.in_comment = True
+                        state.comment_indent = ind
+                        j = n
+                        line = next_line
+                        line_start = next_start
                     break
                 line = next_line
                 line_start = next_start
                 j = end
-                c = sbyte(src, j)
+                c = sbyte_limit(src, size, j)
                 while c == ' ' or c == '\t':
                     j = j + 1
-                    c = sbyte(src, j)
+                    c = sbyte_limit(src, size, j)
             if j >= n:
                 i = j
             elif c == '\n' or c == '\r':
                 if c == '\r':
                     j = j + 1
                 i = j
-                if sbyte(src, i) == '\n':
+                if sbyte_limit(src, size, i) == '\n':
                     i = i + 1
                     line = line + 1
                     line_start = i
             elif c == '#':
-                i = skip_line_comment(src, j)
+                i = skip_line_comment_limit(src, size, j)
             else:
                 i = j
                 at_bol = False
-                let top = stack[sp - 1]
+                let top = state.stack[sp - 1]
                 if ind > top:
-                    if sp >= len(stack):
+                    if sp >= len(state.stack):
                         t.push(int(Tk.Error), j, j, line, j - line_start + 1)
                     else:
-                        stack[sp] = ind
+                        state.stack[sp] = ind
                         sp = sp + 1
                         t.push(int(Tk.Indent), j, j, line, j - line_start + 1)
                 elif ind < top:
-                    while sp > 1 and ind < stack[sp - 1]:
+                    while sp > 1 and ind < state.stack[sp - 1]:
                         sp = sp - 1
                         t.push(int(Tk.Dedent), j, j, line, j - line_start + 1)
-                    if ind != stack[sp - 1]:
+                    if ind != state.stack[sp - 1]:
                         t.push(int(Tk.Error), j, j, line, j - line_start + 1)
         else:
-            let c = sbyte(src, i)
+            let c = sbyte_limit(src, size, i)
             let col = i - line_start + 1
             if c == ' ' or c == '\t' or c == '\r':
                 i = i + 1
             elif c == '\n':
-                let last = t.last_kind()
+                let last = layout_kind(t, first, state, t.count - 1)
                 let needs_newline = last != int(Tk.Newline) and last != int(Tk.Indent) and last != int(Tk.Dedent) and last >= 0
-                let cont = continues_line(last) and not ends_in_size_suffix(t) and not ends_in_type_args(t)
+                # A blank or comment-only fragment cannot break a continuation.
+                let cont = layout_continues(t, first, state)
                 if depth == 0 and needs_newline and not cont:
                     t.push(int(Tk.Newline), i, i + 1, line, col)
                 i = i + 1
@@ -693,7 +767,7 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                 at_bol = depth == 0 and not cont
             # Handle frequent punctuation before literal and operator
             # classification. Keep '..' on the longest-match path.
-            elif c == ',' or c == ':' or (c == '.' and sbyte(src, i + 1) != '.'):
+            elif c == ',' or c == ':' or (c == '.' and sbyte_limit(src, size, i + 1) != '.'):
                 let k = int(Tk.Dot)
                 if c == ',':
                     k = int(Tk.Comma)
@@ -723,21 +797,24 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                 t.push(k, i, i + 1, line, col)
                 i += 1
             elif c == '#':
-                i = skip_line_comment(src, i)
-            elif c == '/' and sbyte(src, i + 1) == '*':
+                i = skip_line_comment_limit(src, size, i)
+            elif c == '/' and sbyte_limit(src, size, i + 1) == '*':
                 let first_line = line
-                let e = scan_block_comment(src, i, &mut line, &mut line_start)
+                let e = scan_block_comment_limit(src, size, i, &mut line, &mut line_start)
                 if e < 0:
                     e = 0 - e
-                    t.push(int(Tk.Error), i, e, first_line, col)
+                    if finish:
+                        t.push(int(Tk.Error), i, e, first_line, col)
+                    else:
+                        state.in_comment = True
                 i = e
             elif is_digit(c):
                 let kind = int(Tk.Int)
-                let e = scan_number(src, i, &mut kind)
+                let e = scan_number(src, size, i, &mut kind)
                 t.push(kind, i, e, line, col)
                 i = e
-            elif c == 'f' and sbyte(src, i + 1) == '"':
-                let e = scan_fstring(src, i + 1)
+            elif c == 'f' and sbyte_limit(src, size, i + 1) == '"':
+                let e = scan_fstring_limit(src, size, i + 1)
                 if e < 0:
                     e = 0 - e
                     t.push(int(Tk.Error), i, e, line, col)
@@ -745,11 +822,11 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     t.push(int(Tk.FStr), i, e, line, col)
                 i = e
             elif is_alpha(c):
-                let e = skip_ident(src, i + 1)
+                let e = skip_ident(src, size, i + 1)
                 t.push(word_kind(src, i, e), i, e, line, col)
                 i = e
             elif c == '"':
-                let e = scan_string(src, i)
+                let e = scan_string(src, size, i)
                 if e < 0:
                     e = 0 - e
                     t.push(int(Tk.Error), i, e, line, col)
@@ -757,7 +834,7 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     t.push(int(Tk.Str), i, e, line, col)
                 i = e
             elif c == '\'':
-                let e = scan_char(src, i)
+                let e = scan_char(src, size, i)
                 if e < 0:
                     e = 0 - e
                     t.push(int(Tk.Error), i, e, line, col)
@@ -765,8 +842,8 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     t.push(int(Tk.Char), i, e, line, col)
                 i = e
             else:
-                let k2 = op2_kind(c, sbyte(src, i + 1))
-                if k2 == int(Tk.SlashSlash) and sbyte(src, i + 2) == '=':
+                let k2 = op2_kind(c, sbyte_limit(src, size, i + 1))
+                if k2 == int(Tk.SlashSlash) and sbyte_limit(src, size, i + 2) == '=':
                     t.push(int(Tk.SlashSlashEq), i, i + 3, line, col)
                     i = i + 3
                 elif k2 >= 0:
@@ -777,7 +854,7 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     if k1 < 0:
                         # one Error per stray character, not per UTF-8 byte
                         let e = i + 1
-                        while sbyte(src, e) >= 128 and sbyte(src, e) < 192:
+                        while sbyte_limit(src, size, e) >= 128 and sbyte_limit(src, size, e) < 192:
                             e = e + 1
                         t.push(int(Tk.Error), i, e, line, col)
                         i = e - 1
@@ -785,9 +862,26 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                         t.push(k1, i, i + 1, line, col)
                     i = i + 1
     let col = i - line_start + 1
+    if not finish:
+        state.sp = sp
+        state.depth = depth
+        state.at_bol = at_bol
+        if not at_bol and t.count > first:
+            state.continued = layout_continues(t, first, state)
+            state.has_lt = layout_has_lt(t, first, state.has_lt)
+            # Copy oldest first when the new fragment supplies fewer than four.
+            for q in 0..4:
+                state.tail[3 - q] = layout_kind(t, first, state, t.count - 4 + q)
+        elif at_bol:
+            state.continued = False
+            state.has_lt = False
+            for q in 0..4:
+                state.tail[q] = -1
+        t.push(int(Tk.Eof), n, n, line, col)
+        return
     if depth > 0:
         t.push(int(Tk.Error), n, n, line, col)
-    let last = t.last_kind()
+    let last = layout_kind(t, first, state, t.count - 1)
     if last >= 0 and last != int(Tk.Newline) and last != int(Tk.Indent) and last != int(Tk.Dedent):
         t.push(int(Tk.Newline), n, n, line, col)
     while sp > 1:

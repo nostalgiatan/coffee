@@ -1,6 +1,7 @@
 # Include a resolved file once, retaining its import edges for module-local name resolution.
 from module_scope import *
 from session_front import *
+from module_source import *
 from module_frontier import *
 from module_view import *
 from module_import import *
@@ -37,6 +38,9 @@ class Flat:
     platform: int
     # Editors can supply unsaved sources without changing import precedence.
     source_reader: def(&Txt) -> Txt
+    # Compilation owns one text and token table per import-delimited
+    # source fragment. Only explicit text clients use a shared output.
+    parts: buf<ModuleSource>
     out: Txt
     # Resolved file paths, indexed by source unit (including the entry file).
     paths: Names
@@ -75,6 +79,27 @@ class Flat:
     lines: int
     cur_unit: int
 
+    def input_size(self) -> int:
+        if len(self.parts) == 0 or self.nseg == 0 or self.view.local:
+            return self.out.n
+        let s = self.nseg - 1
+        return self.seg_byte[s] + self.parts[s].text.n
+
+    def part(self, s: int) -> &Txt:
+        if len(self.parts) == 0 or s < 0 or self.nseg == 0:
+            return &self.out
+        return &self.parts[s].text
+
+    def part_start(self, s: int) -> int:
+        if len(self.parts) > 0:
+            return 0
+        return self.seg_byte[s]
+
+    def part_tokens(self, s: int, all: &Tokens) -> &Tokens:
+        if len(self.parts) > 0:
+            return &self.parts[s].tokens
+        return all
+
     # Starts a new source file called `name`; its number.
     def begin_unit(mut self, name: &Txt) -> int:
         self.units.put_all(name)
@@ -84,20 +109,32 @@ class Flat:
 
     # From the next line of `out` on, the text is from file `u`.
     def enter(mut self, u: int) -> void:
+        self.enter_fragment(u, False)
+
+    def enter_fragment(mut self, u: int, ready: bool) -> void:
         if self.nseg >= len(self.seg_line):
             self.seg_line = buf_resize(self.seg_line, (self.nseg + 1) * 2)
             self.seg_byte = buf_resize(self.seg_byte, (self.nseg + 1) * 2)
             self.seg_unit = buf_resize(self.seg_unit, (self.nseg + 1) * 2)
             self.seg_src = buf_resize(self.seg_src, (self.nseg + 1) * 2)
         self.seg_line[self.nseg] = self.lines
-        self.seg_byte[self.nseg] = self.out.n
+        if len(self.parts) > 0:
+            if self.nseg >= len(self.parts):
+                self.parts = buf_resize(self.parts, (self.nseg + 1) * 2)
+            # A live declaration check may have already lexed this fragment.
+            if not ready:
+                self.parts[self.nseg] = new_module_source()
+        self.seg_byte[self.nseg] = self.input_size()
         self.seg_unit[self.nseg] = u
         self.seg_src[self.nseg] = self.src_line
         self.nseg = self.nseg + 1
         self.cur_unit = u
 
     def nl(mut self) -> void:
-        self.out.put_byte(10)
+        if len(self.parts) > 0 and self.nseg > 0:
+            self.parts[self.nseg - 1].text.put_byte(10)
+        else:
+            self.out.put_byte(10)
         self.lines = self.lines + 1
 
     # The line of its file that the 1-based line `line` of `out` came from (0 when past the text).
@@ -176,8 +213,6 @@ class Flat:
                 pos += 1
 
     def resolved_ast(self, take tk: Tokens) -> Ast:
-        if self.view.local:
-            return entry_ast(&self.out, tk)
         if tk.count == 0:
             tk = lex_bytes(&self.out.b, self.out.n)
         let a = packed_ast(&self.out.b, self.out.n, tk)
@@ -435,7 +470,7 @@ class Flat:
         if eligible:
             saved = replay_frontier(&mut self, src, name, scope)
             if saved and self.view.local:
-                return joined_tokens(&self.view.entry)
+                return new_tokens_with_capacity(0)
         if not saved and self.view.frozen and self.errs == 0:
             self.count_error()
             say("error: no matching checked import view. Rebuild with sources and without --frozen-imports\n")
@@ -447,6 +482,10 @@ class Flat:
         if self.errs == 0:
             if eligible:
                 capture_inputs(&mut self)
+            if len(self.parts) > 0:
+                resolve_modules(&mut self, scope)
+                self.seg_tail = new_buf(int, 0)
+                return new_tokens_with_capacity(0)
             let prelude = may_call_print(&self.out)
             if scope.uses.n > 0 or prelude:
                 let tk = scope.resolve(&mut self, prelude)
@@ -530,28 +569,21 @@ class Flat:
     # Copy one uninterrupted span, counting physical lines as before. A
     # line with no import needs neither a temporary Txt nor a second scan.
     def copy_lines(mut self, src: &Txt, lo: int, hi: int) -> void:
-        let base = self.out.n
-        let size = base + hi - lo
-        if size > len(self.out.b):
-            self.out.b = buf_resize(self.out.b, size * 2)
         let lines = 0
-        for k in lo..hi:
-            let b = src.b[k]
-            self.out.b[base + k - lo] = b
-            if b == 10:
-                lines += 1
-        self.out.n = size
+        if len(self.parts) > 0 and self.nseg > 0:
+            lines = append_source(&mut self.parts[self.nseg - 1].text, src, lo, hi)
+        else:
+            lines = append_source(&mut self.out, src, lo, hi)
         self.lines += lines
         self.src_line += lines
 
     # The prefix ended on a physical newline (or was empty).
     def copy_tail(mut self, raw: &ModuleBytes, lo: int) -> void:
-        let base = self.out.n - lo
-        let size = base + raw.n
-        if size > len(self.out.b):
-            self.out.b = buf_resize(self.out.b, size * 2)
-        let lines = widen_tail(&mut self.out.b, base, &raw.b, lo, raw.n)
-        self.out.n = size
+        let lines = 0
+        if len(self.parts) > 0 and self.nseg > 0:
+            lines = append_source_tail(&mut self.parts[self.nseg - 1].text, raw, lo)
+        else:
+            lines = append_source_tail(&mut self.out, raw, lo)
         self.lines += lines
         self.src_line += lines
 
@@ -615,7 +647,7 @@ class Flat:
             if raw.n >= 0 and len(self.seg_tail) > 0:
                 if self.nseg > len(self.seg_tail):
                     self.seg_tail = buf_resize(self.seg_tail, self.nseg * 2)
-                self.seg_tail[self.nseg - 1] = self.out.n + 1
+                self.seg_tail[self.nseg - 1] = self.input_size() + 1
             # The wide prefix was only needed for import resolution.
             # Copy the entire untouched suffix from the same disk read,
             # including any retained native imports before the prefix cut.
@@ -645,7 +677,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(view=new_import_view(), frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(view=new_import_view(), frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), parts=new_buf(ModuleSource, 0), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

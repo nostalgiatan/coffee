@@ -15,6 +15,7 @@ class SpanRows:
     b: buf<int>
 
 def span_key(fl: &Flat, s: int, lo: int, hi: int) -> Hash:
+    let src = fl.part(s)
     let h = new_hash()
     h.add_txt(&fl.modules.compiler)
     h.add(hi - lo)
@@ -23,14 +24,16 @@ def span_key(fl: &Flat, s: int, lo: int, hi: int) -> Hash:
     # prefix separately, since it depends on this traversal's imports.
     if s < len(fl.seg_tail) and fl.seg_tail[s] > 0:
         let at = fl.seg_tail[s] - 1
+        if len(fl.parts) > 0:
+            at -= fl.seg_byte[s]
         let p = fl.seg_unit[s] * 32
         if at >= lo and at < hi and p + 32 <= fl.modules.sources.n:
             h.add(257)
             h.add(hi - at - 1)
             h.add_words(&fl.modules.sources.b, p, p + 32)
-            h.add_words(&fl.out.b, lo, at)
+            h.add_words(&src.b, lo, at)
             return h
-    h.add_words(&fl.out.b, lo, hi)
+    h.add_words(&src.b, lo, hi)
     return h
 
 # Low to high: kind (7), column (11), width (13), line relative to the

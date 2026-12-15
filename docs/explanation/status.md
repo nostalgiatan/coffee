@@ -6,7 +6,7 @@
 
 ## 当前主分支
 
-- [单组件离线修改](../architecture/modular-bootstrap.md#checked-imports)已验证入口、词法和语法模块。首次仍需联合检查。[Linux 常驻编译](../architecture/compilation-sessions.zh-CN.md)已支持入口局部绑定，30 组对照中入口单改中位数从 120.5 降至 [96.4 毫秒](../architecture/performance-paths.md#warm-sessions)。完整编译器已能从源码或可移植库生成 Windows x64、ARM64 [单对象 DLL](../../coffee/ld/tests/pe-shared.md)。
+- [单组件离线修改](../architecture/modular-bootstrap.md#checked-imports)已验证入口、词法和语法模块。首次仍需联合检查。[Linux 常驻编译](../architecture/compilation-sessions.zh-CN.md)已支持入口局部绑定和导入语法树复用，30 组对照中入口单改中位数为[常驻 75.4 毫秒、新进程 114.4 毫秒](../architecture/performance-paths.md#module-trees)。完整编译器已能从源码或可移植库生成 Windows x64、ARM64 [单对象 DLL](../../coffee/ld/tests/pe-shared.md)。
 - [CFL2 资源绑定](../architecture/cflib.zh-CN.md)允许静态应用清理库中声明的整数句柄。[任务帧](../reference/async.zh-CN.md#挂起时保留库资源)可以保留直接或嵌套的库资源。尚不支持任意析构函数体和带资源绑定的 JIT 或共享库。工作区符号检索可以复用未打开文件的声明索引，也可从这些文件发起引用查找和重命名。[LSP 参数提示](../../coffee/lsp/README.zh-CN.md#参数提示)支持源码顶层函数与库函数。
 
 - [模块化自举](../architecture/modular-bootstrap.md)已进入常规种子构建，`--modules-only` 可单独更新开发编译器。Linux x86-64、AArch64 和 RV64 都可仅凭同目标的库集合与清单重链接编译器。后两者在 QEMU 中验证。Linux ELF 已支持活跃字符串的等长增量回放。Windows 和 macOS 封闭程序支持模块生产、无源码链接和缓存镜像恢复，修改后仍需重新布局。

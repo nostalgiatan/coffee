@@ -1,0 +1,115 @@
+from drive import *
+from cstr import *
+from files import *
+from flat import *
+
+def expect_edit(ok: bool, label: &str, got: &Txt) -> int:
+    if ok:
+        return 0
+    say(f"MISS {label}\n{txt_str(got)}\n")
+    return 1
+
+# Exercise the actual post-apply triples, with independent bases for two
+# fragments. The declaration grows, then a call grows and another shrinks.
+def edited_report() -> int:
+    let header = new_flat()
+    header.out.put("def f() -> int:\r\n")
+    let body = new_flat()
+    body.out.put("    return p.value() + missing + q.other()\r\n")
+    let source = new_txt()
+    source.put_all(&header.out)
+    source.put_all(&body.out)
+    set_diag_files(source, empty_diag_reader())
+    let moves = new_col()
+    binding_move(&mut moves, 4, 5, 8)
+    apply_bindings(&mut header, &txt_of("__cfm1_f"), &mut moves)
+    record_diag_moves(0, &moves.b, moves.n)
+    moves.n = 0
+    binding_move(&mut moves, 11, 18, 12)
+    binding_move(&mut moves, 33, 40, 13)
+    apply_bindings(&mut body, &txt_of("__cfm1_valuex"), &mut moves)
+    record_diag_moves(header.out.n, &moves.b, moves.n)
+    moves.b[0] = -1
+    header.out.put_all(&body.out)
+    let a = parse_flattened(&header.out, new_tokens())
+    let zeros = new_buf(int, 1)
+    let first = new_buf(int, 1)
+    first[0] = 1
+    set_line_map(&zeros, &first, &zeros, 1, &txt_of("entry.cf\n"), 2, &new_txt())
+    let middle = -1
+    let last = -1
+    for i in 0..a.toks.count:
+        if tok_is(&a, i, "missing"):
+            middle = i
+        if tok_is(&a, i, "x"):
+            last = i
+    if a.err_count != 0 or middle < 0 or last < 0:
+        say("MISS rewritten fixture\n")
+        return 1
+    let got = diagnostic_report(&a, middle, "", "scope error E200", "\n")
+    let m = expect_edit(find_in(&got, 0, got.n, "entry.cf:2: scope error E200\n  |     return p.value() + missing + q.other()\n  |                        ^ column 24\n") == 0, "between aliases", &got)
+    name_token(&mut a, last, &txt_of("__later_synthetic_spelling"))
+    got = diagnostic_report(&a, last, "", "type finding E113", "\n")
+    m += expect_edit(find_in(&got, 0, got.n, "  |     return p.value() + missing + q.other()\n  |                                  ^ column 34\n") >= 0, "synthetic token at alias start", &got)
+    # A new source and no records must not inherit the previous mapping.
+    let read_import = def(path: &Txt) -> Txt:
+        return txt_of("def f() -> int:\r\n    return p.value() + missing + q.other()\r\n")
+    set_diag_files(new_txt(), read_import)
+    set_line_map(&zeros, &first, &first, 1, &txt_of("entry.cf\nlib.cf\n"), 2, &new_txt())
+    got = diagnostic_report(&a, middle, "", "scope error E200", "\n")
+    m += expect_edit(find_in(&got, 0, got.n, "^ flattened column 29") >= 0, "new source", &got)
+    moves.b[0] = 11
+    record_diag_moves(header.out.n - body.out.n, &moves.b, moves.n)
+    got = diagnostic_report(&a, middle, "", "scope error E200", "\n")
+    m += expect_edit(find_in(&got, 0, got.n, "lib.cf:2: scope error E200\n  |     return p.value() + missing + q.other()\n  |                        ^ column 24\n") == 0, "imported source", &got)
+    set_diag_source(False)
+    return m
+
+def edited_line(src: &str, a: &Ast, lo: int, hi: int, at: int, want: &str) -> int:
+    let got = new_txt()
+    let ok = put_original_line(&mut got, &txt_of(src), 1, a, lo, hi, at)
+    return expect_edit(ok == (len(want) > 0) and got.is(want), src, &got)
+
+def main() -> int:
+    let m = edited_report()
+    let a = parse("x() + missing + y()")
+    let src = "p.x() + missing + p.y()"
+    let moves = new_col()
+    binding_move(&mut moves, 0, 3, 1)
+    binding_move(&mut moves, 18, 21, 17)
+    record_diag_moves(0, &moves.b, moves.n)
+    set_diag_source(True)
+    m += edited_line(&src, &a, 0, a.size, 6, "")
+    record_diag_moves(0, &moves.b, moves.n)
+    m += edited_line(&src, &a, 0, a.size, 6, "  | p.x() + missing + p.y()\n  |         ^ column 9\n")
+    m += edited_line(&src, &a, 0, a.size, 17, "  | p.x() + missing + p.y()\n  |                      ^ column 22\n")
+    m += edited_line("p.x() + missing - p.y()", &a, 0, a.size, 6, "")
+    m += edited_line("p.x() + missing + p+y()", &a, 0, a.size, 6, "")
+    set_diag_source(False)
+    set_diag_source(True)
+    m += edited_line(&src, &a, 0, a.size, 6, "")
+    record_diag_moves(0, &moves.b, moves.n)
+    record_diag_moves(0, &moves.b, moves.n)
+    m += edited_line(&src, &a, 0, a.size, 6, "")
+    set_diag_source(False)
+    set_diag_source(True)
+    moves.b[3] = 2
+    record_diag_moves(0, &moves.b, moves.n)
+    m += edited_line(&src, &a, 0, a.size, 6, "")
+    set_diag_source(False)
+    set_diag_source(True)
+    moves.n = 0
+    binding_move(&mut moves, 0, 3, 5)
+    record_diag_moves(0, &moves.b, moves.n)
+    let generated = parse("synth()")
+    m += edited_line("p.x()", &generated, 0, generated.size, 2, "")
+    let split = parse("\nname()")
+    m += edited_line("p.", &split, 0, 0, 0, "")
+    m += edited_line("  name()", &split, 1, split.size, 1, "")
+    set_diag_source(False)
+    set_diag_source(True)
+    record_diag_moves(0, &moves.b, len(moves.b) + 1)
+    m += edited_line("p.x()", &generated, 0, generated.size, 0, "")
+    m += edited_line("synth()", &generated, 0, generated.size, 0, "  | synth()\n  | ^ column 1\n")
+    set_diag_source(False)
+    return m

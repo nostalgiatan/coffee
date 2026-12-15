@@ -19,7 +19,9 @@ def integer_work_fits(f: &Fun) -> bool:
 class FoldStats:
     visits: int
     operands: int
+    # All nonconstant integer uses, including sinks, for scan accounting.
     arcs: int
+    indexed: int
     queued: int
     pops: int
     folds: int
@@ -52,8 +54,19 @@ class FoldQueue:
             self.left[i] = self.left[i] + 1
         if not rp_is_int(f.rep[x]):
             return
-        let a = self.stats.arcs + 1
-        self.stats.arcs = a
+        self.stats.arcs = self.stats.arcs + 1
+        if not candidate:
+            return
+        # Other producers (including entry arguments) never fire. Keep
+        # their occurrence in left so a blocked user cannot become ready.
+        let o = f.op[x]
+        if o == int(Op.Param):
+            if f.blk[x] == 0:
+                return
+        elif o < int(Op.Add) or o > int(Op.LShr):
+            return
+        let a = self.stats.indexed + 1
+        self.stats.indexed = a
         self.user[a] = i
         if self.tail[x] == 0:
             self.head[x] = a
@@ -75,20 +88,33 @@ class FoldQueue:
 # after draining the queue. Keep all parallel edges and skip killed edges.
 def index_integer_uses(f: &Fun, q: &mut FoldQueue, inf: &mut buf<int>, inl: &mut buf<int>) -> bool:
     let cap = len(q.user) - 1
+    let params = False
     for b in 0..f.nb:
+        if b > 0 and f.pfirst[b] >= 0:
+            params = True
         let i = f.bfirst[b]
         while i >= 0:
             q.stats.visits = q.stats.visits + 1
             let o = f.op[i]
-            let binary = o >= int(Op.Add) and o <= int(Op.LShr) and f.fwd[i] < 0 and rp_is_int(f.rep[i])
-            let n = f.nval(i)
-            q.stats.operands = q.stats.operands + n
-            if q.stats.operands > cap:
-                return False
-            for k in 0..n:
-                q.use_of(f, f.follow(f.val_at(i, k)), i, binary)
-            if binary and q.left[i] == 0:
-                q.push(i)
+            if o >= int(Op.Add) and o <= int(Op.LShr) and f.fwd[i] < 0 and rp_is_int(f.rep[i]):
+                q.stats.operands = q.stats.operands + 2
+                if q.stats.operands > cap:
+                    return False
+                q.use_of(f, f.follow(f.a[i]), i, True)
+                q.use_of(f, f.follow(f.b[i]), i, True)
+                if q.left[i] == 0:
+                    q.push(i)
+            else:
+                # Retain the full operand budget and arc count without
+                # allocating links for calls, control flow or other sinks.
+                let n = f.nval(i)
+                q.stats.operands = q.stats.operands + n
+                if q.stats.operands > cap:
+                    return False
+                for k in 0..n:
+                    let x = f.follow(f.val_at(i, k))
+                    if x >= 0 and rp_is_int(f.rep[x]) and f.op[x] != int(Op.Const):
+                        q.stats.arcs = q.stats.arcs + 1
             i = f.nx[i]
     for e in 0..f.ne:
         let b = f.eto[e]
@@ -98,7 +124,10 @@ def index_integer_uses(f: &Fun, q: &mut FoldQueue, inf: &mut buf<int>, inl: &mut
             q.stats.operands = q.stats.operands + f.eargn[e]
             if q.stats.operands > cap:
                 return False
-            inf[b + 1] = inf[b + 1] + 1
+            if params:
+                inf[b + 1] = inf[b + 1] + 1
+    if not params:
+        return True
     for b in 0..f.nb:
         inf[b + 1] = inf[b + 1] + inf[b]
     let fill = new_buf(int, f.nb)
@@ -147,7 +176,7 @@ def constant_input(f: &Fun, p: int, inf: &buf<int>, inl: &buf<int>) -> int:
     return same
 
 def integer_work(f: &mut Fun, limit: int) -> FoldStats:
-    let stats = FoldStats(visits=0, operands=0, arcs=0, queued=0, pops=0, folds=0, params=0, limited=True)
+    let stats = FoldStats(visits=0, operands=0, arcs=0, indexed=0, queued=0, pops=0, folds=0, params=0, limited=True)
     if limit <= 0 or not integer_work_fits(f):
         return stats
     let n = f.ni

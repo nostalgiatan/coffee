@@ -1,0 +1,212 @@
+# Link local trees into the compact representation consumed by sema and IR.
+# Discovery, binding, cache misses and retries never need a joined wide Txt.
+from module_nodes import *
+from diag_source import *
+from libc import memcpy of c
+
+# Freeze only retained fragments. The token count includes EOF and virtual
+# tokens after it, and the node count includes detached rows used by links.
+def compact_module_tree(a: &mut Ast) -> void:
+    let t = a.toks.count
+    if t < len(a.toks.kind):
+        a.toks.kind = buf_resize(a.toks.kind, t)
+        a.toks.start = buf_resize(a.toks.start, t)
+        a.toks.end = buf_resize(a.toks.end, t)
+        a.toks.line = buf_resize(a.toks.line, t)
+        a.toks.col = buf_resize(a.toks.col, t)
+    let n = a.count
+    if n < len(a.kind):
+        a.kind = buf_resize(a.kind, n)
+        a.tok = buf_resize(a.tok, n)
+        a.end = buf_resize(a.end, n)
+        a.pa = buf_resize(a.pa, n)
+        a.pb = buf_resize(a.pb, n)
+        a.pc = buf_resize(a.pc, n)
+        a.pd = buf_resize(a.pd, n)
+        a.child = buf_resize(a.child, n)
+        a.next = buf_resize(a.next, n)
+    if a.err_count < len(a.err_tok):
+        a.err_tok = buf_resize(a.err_tok, a.err_count)
+        a.err_code = buf_resize(a.err_code, a.err_count)
+
+def module_snapshot_col(src: &Col) -> Col:
+    return Col(b=buf_resize(src.b, src.n), n=src.n)
+
+def append_module_tokens(dst: &mut Tokens, src: &Tokens, lo: int, hi: int, base: int) -> void:
+    if hi <= lo:
+        return
+    let n = hi - lo
+    let p = dst.count
+    while len(dst.kind) < p + n:
+        dst.grow()
+    memcpy((int(buf_ptr(dst.kind)) + p) as object, (int(buf_ptr(src.kind)) + lo) as object, n)
+    memcpy((int(buf_ptr(dst.col)) + 4 * p) as object, (int(buf_ptr(src.col)) + 4 * lo) as object, 4 * n)
+    memcpy((int(buf_ptr(dst.line)) + 4 * p) as object, (int(buf_ptr(src.line)) + 4 * lo) as object, 4 * n)
+    for i in 0..n:
+        dst.start[p + i] = u32(src.start[lo + i] + base)
+        dst.end[p + i] = u32(src.end[lo + i] + base)
+    dst.count += n
+
+def add_module_tree(dst: &mut Ast, tree: &Ast, last: int, first: int, eof: int, base: int) -> int:
+    let extra = dst.toks.count
+    append_module_tokens(&mut dst.toks, &tree.toks, eof + 1, tree.toks.count, base)
+    return link_module_nodes(dst, tree, last, first, eof, extra, base)
+
+# The parser expands async bodies using earlier factories and source ids.
+# Only such fragments, C imports with frame metadata and continuations
+# need the destination cursor. Do not restart a previously parsed module.
+def context_fragment(a: &Ast, first: int, stop: int) -> bool:
+    let pending_handler = False
+    for q in first..stop:
+        if a.toks.kind[q] == int(Tk.At):
+            pending_handler = True
+        elif a.toks.kind[q] == int(Tk.KwDef):
+            pending_handler = False
+        if a.toks.kind[q] == int(Tk.Ident):
+            if a.toks.kind_at(q + 1) == int(Tk.KwDef) and a.is_word(q, "async"):
+                return True
+            if len(a.frame_symbols) > 0 and (a.is_word(q, "from") or a.is_word(q, "import")):
+                return True
+    return pending_handler
+
+def begins_declaration(a: &Ast, q: int) -> bool:
+    let k = a.toks.kind[q]
+    if k == int(Tk.Eof) or module_decl(k) or k == int(Tk.At) or k == int(Tk.KwC) or k == int(Tk.KwPacked):
+        return True
+    return k == int(Tk.Ident) and (a.is_word(q, "from") or a.is_word(q, "import") or a.is_word(q, "async") or a.is_word(q, "interface"))
+
+# Keep primary tokens contiguous for adjacency and incremental fingerprints.
+# Interpolation tokens follow the one program EOF in source order.
+def module_arena(fl: &Flat, offsets: &mut buf<int>, starts: &mut buf<int>, warm: int) -> Ast:
+    let size = 0
+    let count = 0
+    for s in 0..fl.nseg:
+        offsets[s] = size
+        starts[s] = count
+        if s < warm:
+            size += session_prefix[0].trees[s].tree.size
+            count += session_prefix[0].trees[s].eof
+        else:
+            size += fl.parts[s].text.n
+            count += fl.parts[s].tokens.count - 1
+    offsets[fl.nseg] = size
+    starts[fl.nseg] = count
+    let data = new_buf(u8, size + 1)
+    let tk = new_tokens_with_capacity(count + count // 16 + 16)
+    for s in 0..fl.nseg:
+        let base = offsets[s]
+        if s < warm:
+            let part = &session_prefix[0].trees[s]
+            if part.tree.size > 0:
+                memcpy((int(buf_ptr(data)) + base) as object, buf_ptr(part.tree.bytes), part.tree.size)
+            append_module_tokens(&mut tk, &part.tree.toks, 0, part.eof, base)
+            record_diag_moves(base, &part.edits.b, part.edits.n)
+        else:
+            let input = &fl.parts[s]
+            for i in 0..input.text.n:
+                data[base + i] = u8(input.text.b[i])
+            append_module_tokens(&mut tk, &input.tokens, 0, input.tokens.count - 1, base)
+            record_diag_moves(base, &input.edits.b, input.edits.n)
+        let q = starts[s]
+        if q < tk.count:
+            let pos = int(tk.start[q])
+            let line = int(tk.line[q])
+            move_dedents(&mut tk, q, pos, line)
+    move_dedents(&mut tk, count, size, fl.lines + 1)
+    tk.push(int(Tk.Eof), size, size, fl.lines + 1, 1)
+    let a = ast_from_packed(data, size, tk)
+    if len(fl.frame_symbols) > 0:
+        a.frame_symbols = new_buf(FrameSymbol, len(fl.frame_symbols))
+        for i in 0..len(fl.frame_symbols):
+            a.frame_symbols[i] = clone fl.frame_symbols[i]
+    suite_demote_c(&mut a)
+    return a
+
+def parse_module_trees(fl: &Flat, cursor: &mut SuiteCursor, cache: &mut SuiteCache, prev: &Txt, receipts: bool, saved: int) -> Ast:
+    let offsets = new_buf(int, fl.nseg + 1)
+    let starts = new_buf(int, fl.nseg + 1)
+    let warm = 0
+    if fl.view.local:
+        warm = fl.nseg - 1
+        cache.omitted = clone session_prefix[0].omitted
+        cache.gaps = clone session_prefix[0].gaps
+        cache.restored = session_prefix[0].restored
+    let capture = session_active and warm == 0 and len(session_prefix) > 0 and not session_prefix[0].ready and prefix_eligible(fl)
+    let a = module_arena(fl, &mut offsets, &mut starts, warm)
+    a.reserve_nodes(saved)
+    a.root = a.add(int(Nk.Program), 0)
+    let end = starts[fl.nseg]
+    let last = -1
+    let local = 0
+    let linked = 0
+    let shared = 0
+    for s in 0..fl.nseg:
+        let first = starts[s]
+        let stop = starts[s + 1]
+        let base = offsets[s]
+        if s < warm:
+            let part = &session_prefix[0].trees[s]
+            if part.eof > 0:
+                last = add_module_tree(&mut a, &part.tree, last, first, part.eof, base)
+                linked += 1
+            a.pos = stop
+            continue
+        if capture and s + 1 == fl.nseg and a.err_count == 0:
+            session_prefix[0].omitted = module_snapshot_col(&cache.omitted)
+            session_prefix[0].gaps = module_snapshot_col(&cache.gaps)
+            session_prefix[0].restored = cache.restored
+            session_prefix[0].size = base
+            session_prefix[0].ready = True
+        if first == stop or a.pos >= stop:
+            if capture and s + 1 < fl.nseg:
+                let blank = packed_ast(&fl.parts[s].text.b, fl.parts[s].text.n, new_tokens_with_capacity(0))
+                compact_module_tree(&mut blank)
+                session_prefix[0].trees[s] = ParsedModule(tree=blank, eof=0, edits=Col(b=new_buf(int, 0), n=0))
+            continue
+        let contextual = a.pos != first or fl.parts[s].continues or not begins_declaration(&a, stop) or context_fragment(&a, first, stop)
+        if contextual or fl.nseg == 1:
+            if s + 1 < fl.nseg:
+                capture = False
+            cursor.eof = end
+            if receipts:
+                last = suite_items(&mut a, cursor, fl, cache, prev, last, stop)
+            else:
+                last = a.parse_items(last, stop)
+            if contextual:
+                shared += 1
+            else:
+                local += 1
+            continue
+        let input = &fl.parts[s]
+        let part = packed_ast(&input.text.b, input.text.n, clone input.tokens)
+        let eof = stop - first
+        let skipped = cache.omitted.n
+        let gaps = cache.gaps.n
+        if receipts:
+            part.reserve_nodes(0)
+            suite_demote_c(&mut part)
+            part.root = part.add(int(Nk.Program), 0)
+            cursor.eof = eof
+            suite_items(&mut part, cursor, fl, cache, prev, -1, eof)
+            part.fin(part.root)
+        else:
+            part.parse_program()
+        let delta = a.count - 1
+        for i in skipped..cache.omitted.n:
+            cache.omitted.b[i] += delta
+        let g = gaps
+        while g < cache.gaps.n:
+            cache.gaps.b[g] += delta
+            g += 2
+        last = add_module_tree(&mut a, &part, last, first, eof, base)
+        a.pos = stop
+        local += 1
+        if capture and s + 1 < fl.nseg:
+            compact_module_tree(&mut part)
+            session_prefix[0].trees[s] = ParsedModule(tree=part, eof=eof, edits=module_snapshot_col(&input.edits))
+    a.fin(a.root)
+    install_gaps(&mut a, cache)
+    lexed_len = a.size
+    if t_on:
+        say(f"module AST: {local} parsed, {linked} reused, {shared} context, {fl.out.n} flat bytes\n")
+    return a

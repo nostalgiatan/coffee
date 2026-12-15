@@ -1,0 +1,103 @@
+from opt import *
+
+# Thread two parallel edges into a loop with a self edge.
+def loop_edges() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("loop_edges", r)
+    let entry = f.new_block()
+    let via = f.new_block()
+    let loop = f.new_block()
+    f.set_block(entry)
+    let flag = f.param(entry, int(Rp.I8), -1)
+    let x = f.param(entry, r, -1)
+    let left = f.mk_edge(via)
+    let right = f.mk_edge(via)
+    f.condbr(flag, left, right)
+    f.set_block(via)
+    let y = f.bin(int(Op.Add), x, x)
+    f.arg(y)
+    f.br(loop)
+    f.set_block(loop)
+    let p = f.param(loop, r, -1)
+    f.arg(p)
+    f.br(loop)
+    if verify(&f).n != 0 or thread_jumps(&mut f):
+        return 201
+    if not dead_params(&mut f) or not dead_code(&mut f):
+        return 202
+    if not thread_jumps(&mut f) or thread_jumps(&mut f):
+        return 203
+    if f.eto[left] != loop or f.eto[right] != loop or pred_count(&f, loop) != 4:
+        return 204
+    if not drop_unreachable(&mut f) or pred_count(&f, 1) != 3 or verify(&f).n != 0:
+        return 205
+    if cfg_cleanup(&mut f) or dead_code(&mut f):
+        return 206
+    return 0
+
+# A producer in block 2 dominates two definitions in block 1. Both
+# become dead together, after their blocks have already been visited.
+def mixed_order() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("mixed_order", r)
+    let entry = f.new_block()
+    let pair = f.new_block()
+    let source = f.new_block()
+    let sink = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    f.br(source)
+    f.set_block(source)
+    let v = f.bin(int(Op.Add), x, x)
+    f.br(pair)
+    f.set_block(pair)
+    let a = f.bin(int(Op.Add), v, x)
+    let b = f.bin(int(Op.Sub), v, x)
+    f.br(sink)
+    f.set_block(sink)
+    f.bin(int(Op.Add), a, b)
+    f.ret_v(x)
+    if verify(&f).n != 0 or not dead_code(&mut f):
+        return 220
+    if f.nx[a] != -1 or f.nx[b] != -1 or f.uses[x] != 1 or dead_code(&mut f):
+        return 221
+    if verify(&f).n != 0 or not cfg_cleanup(&mut f) or f.nb != 1 or verify(&f).n != 0:
+        return 222
+    return 0
+
+def main() -> int:
+    let status = loop_edges()
+    if status != 0:
+        return status
+    let r = int(Rp.I64)
+    let f = new_fun("cascade", r)
+    for b in 0..128:
+        f.new_block()
+    f.set_block(0)
+    let x = f.param(0, r, -1)
+    let effect = f.call(r, -1, 0)
+    let v = effect
+    let c = f.cint(r, 17)
+    f.bin(int(Op.Add), effect, c)
+    for b in 0..128:
+        f.set_block(b)
+        v = f.bin(int(Op.Add), v, v)
+        if b < 127:
+            f.br(b + 1)
+        else:
+            f.ret_v(x)
+    if verify(&f).n != 0:
+        return 210
+    let rounds = 0
+    while dead_code(&mut f):
+        rounds += 1
+    if verify(&f).n != 0 or f.bfirst[0] != effect or f.uses[effect] != 0 or f.uses[x] != 1:
+        return 211
+    if f.nx[effect] != f.blast[0]:
+        return 212
+    for b in 1..128:
+        if f.bfirst[b] != f.blast[b]:
+            return 213
+    if rounds != 1:
+        return rounds - 1
+    return mixed_order()

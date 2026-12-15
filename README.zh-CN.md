@@ -105,11 +105,11 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.118 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,012,520 字节**，仅保留宿主目标为 **1,686,320 字节**。两者连续两代自举均逐字节一致。常规自举先从 **155 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,045,264 字节**，仅保留宿主目标为 **1,721,016 字节**。两者连续两代自举均逐字节一致。常规自举先从 **158 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
 
-Linux 的[常驻编译会话](docs/architecture/compilation-sessions.zh-CN.md)可以连续处理多次修改。[30 组配对测量](docs/architecture/performance-paths.md#warm-sessions)中，修改编译器入口的一行代码，从新进程的 **120.5 毫秒**降至常驻的 **96.4 毫秒**，常驻 p95 为 **98.1 毫秒**。两条路径均完成校验和发布，产物逐字节一致。
+Linux 的[常驻编译会话](docs/architecture/compilation-sessions.zh-CN.md)可以复用经过校验的导入语法树。[30 组配对测量](docs/architecture/performance-paths.md#module-trees)中，修改编译器入口的一行代码，常驻中位数为 **75.4 毫秒**，p95 为 **82.7 毫秒**，新进程中位数为 **114.4 毫秒**。两条路径均完成校验和发布，产物逐字节一致。
 
-首次联合检查后，可移走其余七个包，分别[修改词法和语法模块](coffee/driver/tools/check-component-edits.md)。每次只编译 **1 个单元，复用 160 个**，产物与干净构建逐字节一致。拆分会限制跨单元内联，修改依赖可能更慢。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
+首次联合检查后，可移走其余七个包，分别[修改词法和语法模块](coffee/driver/tools/check-component-edits.md)。每次只编译 **1 个单元，复用 163 个**，产物与干净构建逐字节一致。拆分会限制跨单元内联，修改依赖可能更慢。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

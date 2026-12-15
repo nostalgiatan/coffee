@@ -366,6 +366,17 @@ def json_receiver(a: &Ast, n: int) -> int:
         return -1
     return a.tok[obj]
 
+def json_prefix_in_use(a: &Ast, word: &str) -> bool:
+    let n = len(word)
+    for i in 0..a.size - n + 1:
+        if a.bytes[i] == word[0]:
+            let j = 1
+            while j < n and a.bytes[i + j] == word[j]:
+                j += 1
+            if j == n:
+                return True
+    return False
+
 def expand_json_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, edits: &mut FlatEdits) -> bool:
     if a.err_count > 0:
         return False
@@ -374,18 +385,12 @@ def expand_json_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, edits
         first += 1
     if first == a.count:
         return False
-    if fl.view.local:
-        let full = new_txt()
-        for i in 0..len(session_prefix[0].bytes):
-            full.put_byte(session_prefix[0].bytes[i])
-        full.put_all(&fl.out)
-        fl.out = full
-    # Import-free files skip module resolution.
-    if scope.defs.n == 0:
+    # Independent module compilation has already collected declarations.
+    if scope.defs.n == 0 and fl.out.n > 0:
         scope.collect(fl, &a.toks, 0)
     let prefix = txt_of("__cf_json_")
     let pattern = txt_str(&prefix)
-    while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
+    while json_prefix_in_use(a, &pattern):
         prefix.put_byte('_')
         pattern = txt_str(&prefix)
     let gen = JsonDecoders(prefix=take prefix, helpers=new_names(), rd=json_reader(a), t=new_tys(), active=new_buf(int, 128), pending=new_buf(int, 12), queued=0, code=new_txt())
