@@ -14,7 +14,7 @@
 
 ### 稳定开发工具链
 
-0.12.0 优先验收[脱离源码树的安装包](../../coffee/driver/tools/check-installed.sh)，覆盖版本、项目初始化、诊断、格式化、构建产物和编辑器命令。各宿主共用[可移植库验收](../../coffee/tea/tests/check-host-cflib.sh)，分别记录 Windows 和 macOS 的交叉编译与原生运行。三端共用[目录格式化验收](../../coffee/tea/tests/check-host-fmt.sh)，再各自验证 `tea doctor` 对 SDK 布局的识别。
+[0.12.1 候选版](../releases/v0.12.1.zh-CN.md)优先验收[脱离源码树的安装包](../../coffee/driver/tools/check-installed.sh)，覆盖版本、项目初始化、诊断、格式化、构建产物和编辑器命令。各宿主共用[可移植库验收](../../coffee/tea/tests/check-host-cflib.sh)，分别记录 Windows 和 macOS 的交叉编译与原生运行。三端共用[目录格式化验收](../../coffee/tea/tests/check-host-fmt.sh)，再各自验证 `tea doctor` 对 SDK 布局的识别。
 
 ### 常驻编译与独立模块
 

@@ -1,5 +1,5 @@
 from std import eprintln
-from std.dns import dns_server_ip, dns_source, dns_build_query, resolve_a, resolve_aaaa
+from std.dns import DnsChain, dns_exchange, dns_a, dns_server_ip, dns_source, dns_build_query, resolve_a, resolve_aaaa
 from std.udp import UdpSocket, Datagram
 from std.strings import bytes_equal
 from std.time import monotonic_ns
@@ -18,6 +18,28 @@ def silent_peer() -> bool raises Error:
         let elapsed = monotonic_ns()? - start
         let request = peer.recv_from(512)?
         return err.code == 25 and request.host == "127.0.0.1" and len(request.data) == 26 and elapsed >= 40000000 and elapsed < 5000000000
+
+# Force an early would-block independent of the host's timer granularity.
+# A transient UDP result must not escape as a completed DNS operation.
+def early_wake() -> bool raises Error:
+    let peer = UdpSocket.bind("127.0.0.1", 0)?
+    peer.set_timeout(2000)?
+    let port = peer.port()?
+    let socket = UdpSocket.bind("127.0.0.1", 0)?
+    socket.set_nonblocking(True)?
+    let chain = DnsChain.new("www.test")?
+    let ip = dns_server_ip("127.0.0.1")?
+    let start = monotonic_ns()?
+    try:
+        let unexpected = dns_exchange(socket, "127.0.0.1", &ip, port, 40, &mut chain, dns_a)
+        return False
+    except Error as err:
+        let elapsed = monotonic_ns()? - start
+        if err.code != 25 or elapsed < 40000000 or elapsed >= 5000000000:
+            eprintln(f"DNS error {err.code} after {elapsed} ns: {err.note}")
+            return False
+        let request = peer.recv_from(512)?
+        return request.port == socket.port()? and len(request.data) == 26
 
 when target.os == "linux":
     from libc import fork, waitpid, _exit of c
@@ -102,6 +124,8 @@ def failure(err: Error) -> int:
 
 @catch(failure)
 def main() -> int:
+    if not early_wake():
+        return 6
     if not silent_peer():
         return 1
     when target.os == "linux":

@@ -75,9 +75,9 @@ queued draft
 running index
 ```
 
-### Try the development SDK
+### Try the 0.12.1 release candidate
 
-The commands above work with v0.10.1. In a packaged **0.12.0** Linux
+The commands above work with v0.10.1. In a packaged **0.12.1** Linux
 build, put the extracted `bin` on `PATH` and keep `library` beside `bin`.
 You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`.
 To start a project, run these commands in an empty directory.
@@ -100,7 +100,7 @@ run project tasks in a trusted workspace. For live diagnostics, point your
 The [sensor preview](library/std/examples/sensor_preview.cf) reads a JSON batch,
 rejects out-of-range `u16` samples and caps a `clone` of the buffer. The original
 remains available. Its generic byte counter uses `sizeof(T)`. In a checkout with
-the 0.12.0 tools on `PATH`, run the following commands.
+the 0.12.1 tools on `PATH`, run the following commands.
 
 ```bash
 coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
@@ -152,6 +152,15 @@ It reads the guest executable before compiling.
 
 **Current limits.** Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT sandbox require Linux. The Windows preview supports selected
 system imports. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly. The macOS linker handles writable globals and [49 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
+
+### Limits in the 0.12.1 release candidate
+
+| Area | What to expect |
+|---|---|
+| [Module compilation](docs/architecture/compilation-sessions.md) | Each IR unit owns its symbols and types. Units still share read-only syntax and address facts. Global initializers run in source order. |
+| [Borrow checking](docs/reference/cli.md) | Linux incremental builds can use `-j` for concurrent ownership checks. Resident sessions and native Windows and macOS builds check these ranges serially. |
+| [References across `await`](docs/reference/async.md) | Dynamic indices are evaluated once. A call may return a live reference across a wait only when the compiler can reconstruct one path to a saved owner. If it cannot, end the borrow before waiting. |
+| [DNS](library/std/README.md#tcp-and-http) | A and AAAA lookups use UDP and share a deadline across aliases. Truncated replies fail. There is no TCP retry or built-in DNS cache. |
 
 ## Evidence you can reproduce
 

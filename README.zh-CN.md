@@ -66,9 +66,9 @@ queued draft
 running index
 ```
 
-### 试用开发版 SDK
+### 试用 0.12.1 候选版 SDK
 
-上面的命令适用于 v0.10.1。使用 Linux **0.12.0** 开发版压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`。此后从任意目录执行 `coffee2 job.cf -o job` 即可。也可以在空目录里新建项目。
+上面的命令适用于 v0.10.1。使用 Linux **0.12.1** 候选版压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`。此后从任意目录执行 `coffee2 job.cf -o job` 即可。也可以在空目录里新建项目。
 
 ```bash
 tea doctor
@@ -83,7 +83,7 @@ tea run
 
 ### 在主分支试用新功能
 
-[传感器示例](library/std/examples/sensor_preview.cf)从 JSON 读取数据，拒绝超出 `u16` 范围的读数。程序在 `clone` 生成的独立缓冲区中限制峰值，保留原始数据，用泛型函数里的 `sizeof(T)` 计算字节数。在源码目录中使用已加入 `PATH` 的 0.12.0 工具链运行。
+[传感器示例](library/std/examples/sensor_preview.cf)从 JSON 读取数据，拒绝超出 `u16` 范围的读数。程序在 `clone` 生成的独立缓冲区中限制峰值，保留原始数据，用泛型函数里的 `sizeof(T)` 计算字节数。在源码目录中使用已加入 `PATH` 的 0.12.1 工具链运行。
 
 ```bash
 coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
@@ -124,6 +124,15 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
 
 **当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows x64 和 ARM64 已可直接生成 EXE 和[单对象 DLL](coffee/ld/tests/pe-shared.md)，macOS 可直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+
+### 0.12.1 候选版的使用边界
+
+| 范围 | 当前行为 |
+|---|---|
+| [模块编译](docs/architecture/compilation-sessions.zh-CN.md) | 各 IR 单元拥有独立的符号表和类型表，仍共享只读语法树与取址信息。全局变量按源码顺序初始化。 |
+| [借用检查](docs/reference/cli.zh-CN.md) | Linux 增量构建可用 `-j` 并行检查所有权。常驻会话、Windows 和 macOS 原生构建仍串行检查这些区段。 |
+| [跨 `await` 的引用](docs/reference/async.zh-CN.md) | 动态下标仅求值一次。调用返回的引用需要能沿唯一路径从已保存的所有者重建。编译器无法证明来源时，须在挂起前结束借用。 |
+| [DNS](library/std/README.zh-CN.md) | A 和 AAAA 查询使用 UDP，别名链共用同一截止时间。截断应答会报错，暂不通过 TCP 重试，也没有内置 DNS 缓存。 |
 
 ## 可复现的验证结果
 

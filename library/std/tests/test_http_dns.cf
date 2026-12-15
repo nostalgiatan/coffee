@@ -11,7 +11,10 @@ def rejects_get(name: str, port: int, target: str, qtype: int, server: str, serv
         let response = http_dns_get(name, port, target, qtype, server, server_port, ms)
         return False
     except Error as err:
-        return err.code == code
+        if err.code != code:
+            eprintln(f"expected HTTP error {code}, got {err.code}: {err.note}")
+            return False
+        return True
 
 def check_arguments(port: int) -> int raises Error:
     let name = "MiXeD.test."
@@ -79,8 +82,11 @@ def main() -> int:
         return 15
     let start = monotonic_ns()?
     if not rejects_get("silent.test", 80, "/", dns_a, "127.0.0.1", port, 40, 408):
+        let elapsed = monotonic_ns()? - start
+        eprintln(f"silent HTTP DNS check failed after {elapsed} ns")
         return 16
     let elapsed = monotonic_ns()? - start
     if elapsed < 40000000 or elapsed > 5000000000 or reactor.wait(0) != 1:
+        eprintln(f"expected a DNS query and HTTP timeout at 40 ms, elapsed {elapsed} ns")
         return 17
     return 0

@@ -47,7 +47,7 @@ priority numbers below apply only to compiler work.
 
 ### Stabilize the development SDK
 
-For 0.12.0, test the [unpacked SDK](../../coffee/driver/tools/check-installed.sh)
+For the [0.12.1 candidate](../releases/v0.12.1.md), test the [unpacked SDK](../../coffee/driver/tools/check-installed.sh)
 outside the checkout. Keep version reporting, project setup, diagnostics,
 formatting, build publication and editor commands consistent. Match the
 [portable library checks](../../coffee/tea/tests/check-host-cflib.sh)

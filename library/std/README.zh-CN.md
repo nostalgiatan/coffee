@@ -12,7 +12,7 @@ Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`
 
 [std.udp](src/udp.cf) 的 `UdpSocket.bind(host, 0)?` 选择临时端口，调用 `socket.port()?` 可查询。绑定 `::` 可用[双栈](tests/test_udp_ipv6.cf)，`::1` 仅用于 IPv6 回环。`send_to(host, port, &data)?` 每次发送一个数据报，允许空包，返回发送字节数。IPv4（含映射地址）和 IPv6 的载荷上限分别为 65,507 和 65,527 字节。`recv_from(limit)?` 要求上限为正数，返回含 `host`、`port` 和 `data` 的 `Datagram`。映射地址以点分十进制 IPv4 返回，IPv6 地址保留非零数字作用域。超限数据报会被丢弃并抛出错误 14。`set_timeout(ms)?` 对每次阻塞收发生效，零表示无限等待。错误 11 表示超时或操作会阻塞。调用 `set_nonblocking(True)?` 后，可用 [`std.net.poll` 等待 `socket.fd` 就绪](tests/test_udp.cf)再重试。
 
-接收 DNS 应答时，`%0` 表示默认作用域，映射地址与对应的 IPv4 地址等价。非零作用域编号必须一致。
+解析器按单调时钟的截止时间等待 UDP 就绪。提前唤醒或套接字暂不可读写时，继续使用原截止时间。HTTP 将 DNS 超时转换为错误 408。接收 DNS 应答时，`%0` 表示默认作用域，映射地址与对应的 IPv4 地址等价。非零作用域编号必须一致。
 
 [std.dns](src/dns.cf) 提供 `dns_resolve(name, qtype, server, port, timeout_ms)?`。`qtype` 选 `dns_a` 或 `dns_aaaa`，也可调用 `resolve_a` 或 `resolve_aaaa` 省略该参数。传入 ASCII 主机名并显式指定 DNS 服务器的 IPv4 或 IPv6 地址。`DnsAnswer` 包含规范名 `canonical`、按应答顺序去重的 `addresses`，以及别名链和匹配记录中的最小 `ttl`（秒）。[UDP 解析器](tests/test_dns_loopback.cf)核对来源、事务 ID 和查询内容，最多跟随 8 跳 CNAME，所有查询共用一个 `timeout_ms`（1 至 2,147,483,647 毫秒，超时抛出错误 25）。拒绝截断或超过 4,096 字节的应答，不支持 TCP 回退、EDNS、缓存或搜索域列表。
 

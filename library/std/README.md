@@ -72,7 +72,9 @@ checks the source, transaction ID and question. Source matching treats
 `%0` as the default scope and accepts mapped peers in dotted IPv4 form.
 Nonzero scope IDs must match. It follows up to eight CNAME
 links within one `timeout_ms` (1–2,147,483,647 ms, error 25 on expiry).
-It rejects truncated replies
+The resolver waits for UDP readiness with a monotonic deadline. An early
+wake or a would-block result leaves the deadline unchanged. HTTP maps an
+expired DNS lookup to error 408. The resolver rejects truncated replies
 and packets over 4,096 bytes. There is no TCP fallback, EDNS, cache or search list.
 
 For [offline packets](tests/test_dns.cf), use `dns_build_query(name, qtype, id)?`

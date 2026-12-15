@@ -3,6 +3,7 @@ from std.net import tcp_ipv4, tcp_ipv6_candidate, scoped_ipv6
 from std.mem import StrBuf
 from std.strings import StringBuilder, ascii_lower_byte, ascii_space, bytes_equal, str_slice
 from std.time import monotonic_ns
+from std.reactor import Reactor
 when target.os == "windows":
     from std.platform.dns_host import windows_nameserver, windows_dns_id
 else:
@@ -339,37 +340,58 @@ def dns_transaction() -> int raises Error:
                 return int(bytes[0]) * 256 + int(bytes[1])
         raise Error(27, "cannot read secure DNS transaction ID from /dev/urandom")
 
-def dns_remaining(start: int, timeout_ms: int) -> int raises Error:
-    let elapsed = monotonic_ns()? - start
-    let left = timeout_ms - elapsed // 1000000
-    if elapsed < 0 or left <= 0:
+def dns_check_deadline(deadline: int) -> void raises Error:
+    if monotonic_ns()? >= deadline:
         raise Error(25, "DNS query timed out")
-    return left
 
-# Normalize an expired socket wait to the DNS deadline error. Preserve
-# other transport errors, including failures before the budget expired.
-def dns_receive(socket: UdpSocket, start: int, timeout_ms: int) -> Datagram raises Error:
-    socket.set_timeout(dns_remaining(start, timeout_ms)?)?
-    try:
-        let packet = socket.recv_from(dns_packet_limit + 1)
-        dns_remaining(start, timeout_ms)?
-        return packet
-    except Error as err:
-        dns_remaining(start, timeout_ms)?
-        raise err
+# A socket may wake before the monotonic deadline. Let the reactor
+# recheck the clock and retry only the operation that would have blocked.
+def dns_wait(mut reactor: Reactor, fd: int, interest: int, deadline: int) -> void raises Error:
+    reactor.arm(0, fd, interest, deadline)?
+    reactor.wait(2147483647)?
+    let events = reactor.events(0)?
+    if (events & 8) != 0 or events == 0:
+        raise Error(25, "DNS query timed out")
+    if (events & interest) == 0:
+        raise Error(13, "DNS socket poll failed")
+
+def dns_send(mut reactor: Reactor, socket: UdpSocket, server: str, port: int, query: &str, deadline: int) -> void raises Error:
+    while True:
+        dns_check_deadline(deadline)?
+        try:
+            let sent = socket.send_to(server, port, query)
+            if sent != len(query):
+                raise Error(20, "short DNS datagram write")
+            return
+        except Error as err:
+            if err.code != 11:
+                raise err
+            dns_wait(reactor, socket.fd, 2, deadline)?
+
+def dns_receive(mut reactor: Reactor, socket: UdpSocket, deadline: int) -> Datagram raises Error:
+    while True:
+        dns_check_deadline(deadline)?
+        try:
+            let packet = socket.recv_from(dns_packet_limit + 1)
+            dns_check_deadline(deadline)?
+            return packet
+        except Error as err:
+            if err.code != 11:
+                raise err
+            dns_wait(reactor, socket.fd, 1, deadline)?
 
 def dns_exchange(socket: UdpSocket, server: str, ip: &buf<u8>, port: int, timeout_ms: int, mut chain: DnsChain, qtype: int) -> DnsAnswer raises Error:
-    let start = monotonic_ns()?
+    let deadline = monotonic_ns()? + timeout_ms * 1000000
+    let reactor = Reactor.new(1)?
+    socket.set_nonblocking(True)?
     let id = dns_transaction()?
     while True:
         let count = chain.names.len
         let query = dns_build_query(chain.current(), qtype, id)?
-        socket.set_timeout(dns_remaining(start, timeout_ms)?)?
-        if socket.send_to(server, port, &query)? != len(query):
-            raise Error(20, "short DNS datagram write")
+        dns_send(&mut reactor, socket, server, port, &query, deadline)?
         while True:
             # Discard unrelated packets without restarting the budget.
-            let packet = dns_receive(socket, start, timeout_ms)?
+            let packet = dns_receive(&mut reactor, socket, deadline)?
             if not dns_source(ip, port, packet)?:
                 continue
             if len(packet.data) < 2 or dns_word(&packet.data, 0) != id:
@@ -383,7 +405,7 @@ def dns_exchange(socket: UdpSocket, server: str, ip: &buf<u8>, port: int, timeou
             # different ID, still under the original deadline.
             let previous = id
             while id == previous:
-                dns_remaining(start, timeout_ms)?
+                dns_check_deadline(deadline)?
                 id = dns_transaction()?
             break
 

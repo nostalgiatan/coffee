@@ -8,6 +8,33 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## 0.12.1 release candidate · 2026-12-15
+
+The [previous Windows ARM64 run](https://github.com/nostalgiatan/coffee/actions/runs/49569352831/job/152630802629)
+exited with code 16 in `test_http_dns`. The assertion expected HTTP 408.
+The old log did not include the underlying error. A [nonblocking UDP
+test](../../library/std/tests/test_dns_loopback.cf) reproduced one way
+this could fail on Linux. An early receive returned error 11 after
+43 microseconds on a 40 ms budget. [DNS](../../library/std/src/dns.cf)
+now waits for readiness against one monotonic deadline. It retries only
+a send or receive that would block. The HTTP test logs unexpected error
+codes and elapsed time. Its original 40 ms lower bound is unchanged.
+
+- On Linux x86-64, 20 consecutive DNS and HTTP timeout pairs, five
+  HTTP-over-DNS scenarios and all 93 standard library test files passed.
+  Four DNS tests ran under QEMU on both AArch64 and RV64 Linux and
+  cross-linked for x86-64 and ARM64 on both Windows and macOS. A native
+  Windows ARM64 run is needed to confirm the original failure is gone.
+- The regenerated x86-64 seed and two generations matched SHA-256
+  `d38f026c3b45922a7e89bc8f79a350613714a9f78bd32ad08b5eb034617ed835`.
+  The AArch64 seed matched the cross-built compiler.
+- The [five candidate archives](../releases/v0.12.1.md#choose-an-sdk)
+  passed local checksum checks. Each extracted Linux SDK reported
+  `0.12.1` for all six tools and compiled a program that returned 42.
+  AArch64, RV64 and RVA23 used QEMU. The x86-64 SDK also passed
+  [installation checks](../../coffee/driver/tools/check-installed.sh).
+  The local Windows x64 check covered packaging and ZIP integrity.
+
 ## Parallel loan checks, suspended references and datagrams · 2026-12-15
 
 The Linux x86-64 compiler is 2,278,896 bytes. Both generations and the
