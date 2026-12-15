@@ -559,26 +559,40 @@ def portable_release(f: &mut Fun, x: &CflIndex, id: int, names: &mut Names) -> v
 def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> int:
     if x.count == 0 or len(roots) != x.count:
         return cfl_bad_section()
-    # new_lower preloads runtime names. CFL2 uses a dense, module-local
-    # namespace. Only the target materializer inserts owner cleanup.
-    lw.names = new_names()
     let pending = new_buf(int, x.count)
     let seen = new_buf(bool, x.count)
     let end = 0
-    let sum = cfl_word(t, 4)
+    # Size the dense name table while collecting roots. The last ordinal
+    # bounds the decimal suffix of every anonymous function.
+    let private = txt_word(".cfl.")
+    private.put_int(cfl_word(t, 4))
+    private.put_byte('.')
+    let prefix = private.n
+    private.put_int(x.count - 1)
+    let capacity = 0
     for id in 0..x.count:
-        let name = new_txt()
         if x.names[id].n > 0:
-            name.put_all(&x.names[id])
+            capacity += x.names[id].n
             if roots[id] != 0:
                 pending[end] = id
                 end += 1
                 seen[id] = True
         else:
-            name.put(&f".cfl.{sum}.{id}")
-        lw.names.add_bytes(&name)
+            capacity += private.n
     if end == 0:
         return cfl_bad_range()
+    # Replace any preloaded runtime names. Keep even unselected ordinals
+    # available to find(), and leave later release bindings to intern().
+    lw.names = new_names()
+    if capacity > len(lw.names.b):
+        lw.names.b = new_buf(int, capacity)
+    for id in 0..x.count:
+        if x.names[id].n > 0:
+            lw.names.add_bytes(&x.names[id])
+        else:
+            private.n = prefix
+            private.put_int(id)
+            lw.names.add_bytes(&private)
     let pos = 0
     while pos < end:
         let id = pending[pos]
@@ -591,16 +605,17 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
             return cfl_bad_range()
         if portable_bools(&lw.lib, n, x.arity[id]) != x.bools[id]:
             return cfl_bad_range()
-        let name = new_txt()
-        lw.names.put(&mut name, id)
         if x.names[id].n > 0:
-            let slot = lw.mc.o.sym(&name)
+            let slot = lw.mc.o.sym(&x.names[id])
             lw.mc.o.s_pub[slot - 2] = 1
-        lw.lib.grow_cols(0, 0, 0, 0, name.n)
-        lw.lib.f_nn[n] = name.n
-        for k in 0..name.n:
-            lw.lib.nm[lw.lib.nmn] = name.b[k]
-            lw.lib.nmn += 1
+        # Both offsets came from add_bytes, never from a record. Copy the
+        # selected span only after reserving the destination in Lib.
+        let start = lw.names.off[id]
+        let width = lw.names.off[id + 1] - start
+        lw.lib.grow_cols(0, 0, 0, 0, width)
+        lw.lib.f_nn[n] = width
+        cp_ints(int(buf_ptr(lw.lib.nm)), lw.lib.nmn, int(buf_ptr(lw.names.b)), start, width)
+        lw.lib.nmn += width
         let first = lw.lib.f_i0[n]
         for q in first..first + lw.lib.f_ni[n]:
             let op = lw.lib.op[q]

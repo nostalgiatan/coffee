@@ -1,0 +1,111 @@
+# Compare replay against a fresh link at the large-pool boundary.
+from elf import *
+from kit import *
+
+def literal_object(size: int, value: int, extra: bool) -> Txt:
+    let o = new_obj()
+    if extra:
+        w64(&mut o.ro, 1)
+        o.rodata(&txt_of("z"))
+    w64(&mut o.ro, size)
+    let payload = new_txt()
+    for i in 0..size:
+        payload.put_byte(i & 255)
+    let start = o.rodata(&payload)
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    a.begin_fun()
+    a.lea_rip(1, 1, start + 17)
+    a.lea_rip(2, 1, 0)
+    a.mov_ri(0, value)
+    a.ret()
+    a.end_fun()
+    o.define(entry, 0, a.pos())
+    return write_elf_sections(&o, &a, True)
+
+def packed_image(data: &Txt) -> ReplayImage:
+    let image = ReplayImage(b=new_buf(u8, data.n), n=data.n)
+    for i in 0..data.n:
+        image.b[i] = u8(data.b[i])
+    return image
+
+def check_pool(size: int, extra: bool) -> int:
+    let old = literal_object(size, 2, extra)
+    let l = new_linker()
+    l.track_literals = True
+    add_obj(&mut l, &old, "old.o")
+    let before = link_exe(&mut l)
+    let ends = new_col()
+    ends.push(old.n)
+    let plan = new_txt()
+    if before.n == 0 or not record_layout(&l, &ends, &mut plan) or plan.n != 36:
+        return 1
+    let pool = l.sc_off.b[2]
+    let record = pool + rd32(&plan, 28)
+    let next = literal_object(size, 3, extra)
+    next.b[record + 8] = 255
+    next.b[record + 7 + size] = 42
+    let full = new_linker()
+    add_obj(&mut full, &next, "next.o")
+    let expected = link_exe(&mut full)
+    let image = packed_image(&before)
+    if not replay_layout(&plan, 0, 1, 0, &mut next, &mut image) or not next.same(&old):
+        return 2
+    if expected.n != image.n or expected.same(&before):
+        return 3
+    for i in 0..image.n:
+        if int(image.b[i]) != expected.b[i]:
+            return 4
+    if extra or size + 265 < 65536:
+        return 0
+    let rela = l.sc_off.b[10]
+    # Require rejection before the driver's whole-object digest check.
+    for i in 0..13:
+        let bad = copy_txt(&old)
+        let receipt = copy_txt(&plan)
+        if i == 0:
+            wr64(&mut bad, rela + 16, 251)  # both references in undef
+        elif i == 1:
+            wr64(&mut bad, rela + 16, size + 265 - 4)
+        elif i == 2:
+            wr64(&mut bad, rela + 24 + 16, -5)
+        elif i == 3:
+            wr32(&mut bad, rela + 8, 1)
+        elif i == 4:
+            bad.b[record + size + 8] = 1
+        elif i == 5:
+            wr64(&mut bad, record, size + 1)
+        elif i == 6:
+            wr32(&mut receipt, 28, 257)
+        elif i == 7:
+            wr32(&mut receipt, 32, size + 8)
+        elif i == 8:
+            wr32(&mut receipt, 24, 2)
+        elif i == 9:
+            wr64(&mut bad, record, -1)
+        elif i == 10:
+            wr32(&mut receipt, 16, 0xffffffff)
+        elif i == 11:
+            receipt.n -= 1
+        else:
+            wr32(&mut bad, rd64(&old, 40) + 3 * 64 + 24, pool)
+        image = packed_image(&before)
+        if replay_layout(&receipt, 0, 1, 0, &mut bad, &mut image):
+            return 10 + i
+    # An unreferenced byte in undef still fails old-object equality.
+    let damaged = copy_txt(&old)
+    damaged.b[pool + 7] = 1
+    image = packed_image(&before)
+    if replay_layout(&plan, 0, 1, 0, &mut damaged, &mut image) and damaged.same(&old):
+        return 23
+    return 0
+
+def main() -> int:
+    let n = 65536 - 265
+    let rc = check_pool(n - 1, False)
+    if rc != 0:
+        return rc
+    rc = check_pool(n, False)
+    if rc != 0:
+        return rc + 30
+    return check_pool(n + 37, True)

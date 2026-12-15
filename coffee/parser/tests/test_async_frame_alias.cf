@@ -1,0 +1,44 @@
+from parser import *
+from say import *
+
+# Match the driver's resolved text: native imports keep "as", while bound
+# uses have their export spellings. A hidden local keeps its own spelling.
+def frame_alias_case(header: str, decl: str, allowed: bool) -> int:
+    let src = header + "async def job(mut task: Task) -> int:\n" + decl + "    await wait()\n    return read(g)\n"
+    let bytes = bytes_of_str(&src)
+    let a = packed_ast(&bytes, len(src), lex_bytes(&bytes, len(src)))
+    a.frame_symbols = new_buf(FrameSymbol, 3)
+    a.frame_symbols[0] = FrameSymbol(library="guards", name="Guard", storage=int(CoroutineClass.Owner), result=-1, token=-1)
+    a.frame_symbols[1] = FrameSymbol(library="guards", name="pass_guard", storage=0, result=0, token=-1)
+    a.frame_symbols[2] = FrameSymbol(library="guards", name="Label", storage=int(CoroutineClass.Plain), result=-1, token=-1)
+    a.parse_program()
+    if allowed and a.err_count == 0:
+        return 0
+    if not allowed and a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal):
+        return 0
+    say(f"unexpected frame import diagnostics ({a.err_count}) for\n{src}")
+    return 1
+
+def main() -> int:
+    let cls = "from guards import Guard as Handle of c\n"
+    let fn = "from guards import pass_guard as relay of c\n"
+    let ctor = "    let g = Guard(id=1)\n"
+    let call = "    let g = pass_guard(make())\n"
+    let m = frame_alias_case(cls, ctor, True)
+    m += frame_alias_case(cls + fn, call, True)
+    m += frame_alias_case(fn + cls, "    let g: Guard = pass_guard(make())\n", True)
+    m += frame_alias_case("from guards import Guard, pass_guard as relay of c\n", call, True)
+    m += frame_alias_case("from guards import Guard as Handle, pass_guard of c\n", call, True)
+
+    # A matching alias alone proves neither the library nor the export.
+    m += frame_alias_case(fn, call, False)
+    m += frame_alias_case(cls, call, False)
+    m += frame_alias_case("from other import Guard as Handle of c\n" + fn, call, False)
+    m += frame_alias_case("from guards import Label as Guard of c\n" + fn, call, False)
+    m += frame_alias_case(cls + "from guards import other as pass_guard of c\n", call, False)
+    m += frame_alias_case("from guards import Label as Handle of c\n", "    let g = Label(id=1)\n", False)
+    m += frame_alias_case(cls + fn + "from guards import Label of c\n", "    let g: Label = pass_guard(make())\n", False)
+    m += frame_alias_case(cls + fn, "    let relay = task.f\n    let g = relay(make())\n", False)
+    m += frame_alias_case(cls + fn, "    let pass_guard = task.f\n" + call, False)
+    m += frame_alias_case(cls + fn, "    let g = &task.guard\n", False)
+    return m

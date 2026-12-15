@@ -1,0 +1,72 @@
+# Run in a private directory with the candidate coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import chdir, mkdir, rename, system, _exit of c
+
+def require(ok: bool, why: str) -> void:
+    if not ok:
+        say(f"FAIL {why}\n")
+        _exit(1)
+
+def put(path: &str, body: str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(&body)), f"writing {path}")
+
+def build(want: int, error: &str, hot: bool) -> Txt:
+    let rc = system("coffee2 entry.cf --incremental out/cache -O1 --static --verify -j 1 -o out/app >out/log 2>&1")
+    let log = read_file(&txt_of("out/log"))
+    if len(error) > 0:
+        require(rc == 256 and find_in(&log, 0, log.n, error) >= 0, f"expected {error}: {txt_str(&log)}")
+        return log
+    require(rc == 0, txt_str(&log))
+    if hot:
+        require(find_in(&log, 0, log.n, "incremental: 0 compiled, 3 reused") >= 0, txt_str(&log))
+    let exe = read_file(&txt_of("out/app"))
+    require(exe.n > 0 and system("./out/app") == want * 256, f"expected exit {want}")
+    return exe
+
+# Both builds see identical argv and paths. Keep only the first cache live.
+def edit(label: str, want: int, error: str) -> void:
+    say(f"{label}\n")
+    let inc = build(want, &error, label == "warm")
+    require(rename("out", "saved") == 0 and mkdir("out", 448) == 0, "isolating cache")
+    let clean = build(want, &error, False)
+    require(inc.same(&clean), f"{label} differs from clean build")
+    require(rename("out", label) == 0 and rename("saved", "out") == 0, "restoring cache")
+
+def main() -> int:
+    let dir = "api-frontier"
+    for i in 0..1000:
+        dir = f"api-frontier-{i}"
+        if mkdir(dir, 448) == 0:
+            break
+        require(i < 999, "creating private test directory")
+    require(chdir(dir) == 0, "entering private test directory")
+    require(mkdir("out", 448) == 0, "creating output")
+    # Keep origin inference independent of small-function body hashing.
+    let pad = "    let z = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
+    let pick = "def pick(a: &int, b: &int) -> &int:\n" + pad + "    return "
+    let base = pick + "a\n"
+    let tiny = "def bump(x: int) -> int:\n    return x + "
+    put("leaf.cf", base + tiny + "1\n")
+    put("middle.cf", "from leaf import pick, bump\ndef relay(a: &int, b: &int) -> &int:\n" + pad + "    return pick(b, a)\ndef score(x: int) -> int:\n    return bump(x)\n")
+    put("entry.cf", "from middle import relay, score\ndef borrow(x: &int) -> &int:\n" + pad + "    return relay(&z, x)\ndef main() -> int:\n    let x = 40\n    return score(*borrow(&x))\n")
+    edit("cold", 41, "")
+    edit("warm", 41, "")
+    put("leaf.cf", pick + "b\n" + tiny + "1\n")
+    edit("escape", 0, "ownership finding E400")
+    put("leaf.cf", base + tiny + "2\n")
+    edit("recover", 42, "")
+    put("leaf.cf", base + tiny + "3\n")
+    edit("body", 43, "")
+    # Cross the inline threshold, then edit only the parameter type.
+    let wide = ") -> int:\n" + pad + "    return 45\n"
+    put("leaf.cf", base + "def bump(x: int" + wide)
+    edit("wide", 45, "")
+    put("leaf.cf", base + "def bump(x: bool" + wide)
+    edit("signature", 0, "type finding E100")
+    put("leaf.cf", base + "def bump(x: int" + wide)
+    edit("restored", 45, "")
+    put("leaf.cf", base + tiny + "4\n")
+    edit("repair", 44, "")
+    return 0

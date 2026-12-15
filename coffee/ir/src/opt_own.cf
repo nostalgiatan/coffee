@@ -2,13 +2,82 @@ from opt_analysis import *
 
 # ---- ownership -----------------------------------------------------------
 
-# A release can witness transfer only in the clone's own block. Calls,
-# unknown stores and user destructors always block this search.
+# An inlined setter can split a private clone from its sized free.
+# Accept only a closed diamond with two straight-line arms and no edge
+# arguments. No conditional release, hook, loop or partial path proof.
+def clone_diamond(f: &Fun, copy: int, x: int, branch: int) -> int:
+    if f.op[x] != int(Op.Alloc):
+        return -1
+    # Permit a direct branch or one scalar comparison, never pointer
+    # observation or other work between the clone and the split.
+    let test = f.nx[copy]
+    if test != branch:
+        if f.nx[test] != branch or f.op[test] != int(Op.Cmp) or not rp_is_int(f.rep[f.follow(f.a[test])]):
+            return -1
+    let a = f.b[branch]
+    let b = f.c[branch]
+    let left = f.eto[a]
+    let right = f.eto[b]
+    if left <= 0 or right <= 0 or left == right or f.eargn[a] != 0 or f.eargn[b] != 0:
+        return -1
+    let join = -1
+    for side in 0..2:
+        let arm = left
+        if side == 1:
+            arm = right
+        let t = f.blast[arm]
+        if t < 0 or f.op[t] != int(Op.Br):
+            return -1
+        let edge = f.aux[t]
+        let dest = f.eto[edge]
+        if f.eargn[edge] != 0 or dest <= 0 or dest == left or dest == right or dest == f.blk[branch]:
+            return -1
+        if side == 0:
+            join = dest
+        elif join != dest:
+            return -1
+        let j = f.bfirst[arm]
+        while j != t:
+            let o = f.op[j]
+            if o == int(Op.Field):
+                if f.follow(f.a[j]) != copy:
+                    return -1
+            elif o == int(Op.Store) or o == int(Op.Load):
+                if not scalar_copy_access(f, j, copy):
+                    return -1
+            elif o < int(Op.Add) or o > int(Op.FNeg) or not pure_op(o):
+                return -1
+            j = f.nx[j]
+    let release = f.bfirst[join]
+    if release < 0 or f.op[release] != int(Op.Free) or f.follow(f.a[release]) != x or f.aux[release] != f.ty[x] + 1:
+        return -1
+    # Four live incoming edges are already accounted for above.
+    let incoming = 0
+    for e in 0..f.ne:
+        let dest = f.eto[e]
+        if dest == left or dest == right or dest == join:
+            incoming += 1
+    if incoming != 4:
+        return -1
+    return release
+
+def scalar_copy_access(f: &Fun, j: int, copy: int) -> bool:
+    let addr = f.follow(f.a[j])
+    if f.op[addr] != int(Op.Field) or f.follow(f.a[addr]) != copy:
+        return False
+    let rep = f.rep[j]
+    if f.op[j] == int(Op.Store):
+        rep = f.rep[f.follow(f.b[j])]
+    return rp_is_int(rep) or rp_is_float(rep)
+
+# In either shape the module pass must still check the clone glue.
 def clone_release(f: &Fun, i: int, x: int) -> int:
     let j = f.nx[i]
     let updated = False
     while j >= 0:
         let o = f.op[j]
+        if o == int(Op.CondBr):
+            return clone_diamond(f, i, x, j)
         if o == int(Op.Drop) or o == int(Op.Free):
             # Field updates can only move through plain storage cleanup.
             # movable_glue still checks the sized free and clone body.
@@ -27,15 +96,10 @@ def clone_release(f: &Fun, i: int, x: int) -> int:
         # The original must be a private allocation. After the first
         # write, accept memory accesses only to direct scalar copy fields.
         if o == int(Op.Store) or (updated and o == int(Op.Load)):
-            let addr = f.follow(f.a[j])
-            if f.op[x] != int(Op.Alloc) or f.op[addr] != int(Op.Field) or f.follow(f.a[addr]) != i:
+            if f.op[x] != int(Op.Alloc) or not scalar_copy_access(f, j, i):
                 return -1
-            let rep = f.rep[j]
             if o == int(Op.Store):
-                rep = f.rep[f.follow(f.b[j])]
                 updated = True
-            if not rp_is_int(rep) and not rp_is_float(rep):
-                return -1
         elif not pure_op(o) and o != int(Op.Load):
             return -1
         j = f.nx[j]

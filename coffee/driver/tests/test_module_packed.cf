@@ -71,6 +71,7 @@ def main() -> int:
     for i in 0..4500:
         leaf.put("# long packed input\r\n")
     leaf.put("def value() -> int:\n    return 7")
+    remove_file(&txt_of("packed/imports.plan"))
     forget_imports("entry.cf")
     forget_imports("late/bridge.cf")
     forget_imports("late/leaf.cf")
@@ -83,17 +84,21 @@ def main() -> int:
     let m = reject_partial_span()
     m += compare_expansions(&entry, 4)
     m += compare_expansions(&entry, 0)
-    entry.put("# edited entry\n")
-    m += compare_expansions(&entry, 1)
     let path = cache_path(&txt_of("packed"), &cache_digest(&txt_of("late/bridge.cf")), ".imports")
     write_file(&path, &txt_of("torn"))
+    m += compare_expansions(&entry, 0)
+    # The independent prefix index is only needed on a plan miss.
+    write_file(&txt_of("packed/imports.plan"), &txt_of("torn"))
+    m += compare_expansions(&entry, 1)
+    entry.put("# edited entry\n")
     m += compare_expansions(&entry, 1)
     leaf.b[leaf.n - 1] = '8'
     write_file(&txt_of("late/leaf.cf"), &leaf)
     m += compare_expansions(&entry, 1)
     m += compare_expansions(&entry, 0)
+    # Both edited source digests predate the last prefix scan.
     write_file(&txt_of("early/bridge.cf"), &txt_of("def result() -> int: return 9 # __cfm__\nfrom libc import write of c"))
-    m += compare_expansions(&entry, 1)
+    m += compare_expansions(&entry, 2)
     m += compare_expansions(&entry, 0)
     say(f"packed expansion failures: {m}\n")
     return m

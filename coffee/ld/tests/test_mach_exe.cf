@@ -140,6 +140,11 @@ def import_calls(b: &Txt, obj: &Txt, arm: bool, first: int, n: int, stubs: int, 
         if n == 2:
             if counts[i] != 2 or not (name.is("_puts") or name.is("_strlen")):
                 return False
+        elif n == 6:
+            if counts[i] != 1:
+                return False
+            if not (name.is("_getpid") or name.is("_mkdir") or name.is("_chmod") or name.is("_rmdir") or name.is("_fflush") or name.is("__exit")):
+                return False
         elif n == 9:
             if name.is("_access"):
                 if counts[i] != 2:
@@ -275,6 +280,17 @@ def arm_tail_import() -> bool:
     let word = rd32(&b, pc)
     return (word >> 26) == 5 and pc + ((word << 38) >> 36) == rd32(&b, 256 + 48)
 
+# A near miss among otherwise valid imports must fail the entire link.
+def reject_misspelling(obj: &mut Txt, arm: bool, name: &str) -> bool:
+    let tab = command_pos(obj, 2)
+    let first = rd32(obj, command_pos(obj, 11) + 24)
+    for i in first..rd32(obj, tab + 12):
+        let pos = rd32(obj, tab + 16) + rd32(obj, rd32(obj, tab + 8) + 16 * i)
+        if cstr_at(obj, pos).is(name):
+            obj.b[pos + len(name) - 1] = 'X'
+            return link_mach_executable(obj, arm).n == 0
+    return False
+
 def check_target(target: str, arm: bool) -> int:
     let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
     if system(f"{cc} mach_entry.cf -o mach_entry.o") != 0:
@@ -315,14 +331,18 @@ def check_target(target: str, arm: bool) -> int:
     if not inspect_imports(&image, &tools, arm, 9) or not write_complete(&txt_of(&f"{target}-tools.exe"), &image):
         say(f"bad tool imports for {target}\n")
         return 1
-    # A near miss among otherwise valid imports must fail the whole link.
-    let tab = command_pos(&tools, 2)
-    let last = rd32(&tools, tab + 12)
-    for i in last - 9..last:
-        let pos = rd32(&tools, tab + 16) + rd32(&tools, rd32(&tools, tab + 8) + 16 * i)
-        if cstr_at(&tools, pos).is("_access"):
-            tools.b[pos + 6] = 'X'
-    if link_mach_executable(&tools, arm).n != 0:
+    if not reject_misspelling(&mut tools, arm, &"_access"):
+        return 1
+    if system(f"{cc} mach_worker.cf -o mach_worker.o") != 0:
+        return 1
+    let worker = read_file(&txt_of("mach_worker.o"))
+    let app_worker = link_mach_executable(&worker, arm)
+    if not inspect_imports(&app_worker, &worker, arm, 6) or not write_complete(&txt_of(&f"{target}-worker.exe"), &app_worker):
+        say(f"bad worker imports for {target}\n")
+        return 1
+    # C _exit is __exit in Mach-O. Do not strip an extra underscore or
+    # accept arbitrary names starting with the same prefix.
+    if not reject_misspelling(&mut worker, arm, &"__exit"):
         return 1
     if arm and not arm_tail_import():
         return 1
@@ -367,4 +387,15 @@ def main() -> int:
     tools.put("    if remove(\"mach-ready\") != 0: return 5\n")
     tools.put("    return 42\n")
     write_file(&txt_of("mach_tools.cf"), &tools)
+    # Model a worker publishing permissions, flushing and exiting without
+    # running parent cleanup. Only change a directory this process created.
+    let worker = txt_of("from libc import getpid, mkdir, chmod, rmdir, fflush, _exit of c\n")
+    worker.put("def main() -> int:\n")
+    worker.put("    if getpid() <= 0 or mkdir(\"mach-worker\", 448) != 0: return 1\n")
+    worker.put("    let mode = chmod(\"mach-worker\", 493)\n")
+    worker.put("    if rmdir(\"mach-worker\") != 0 or mode != 0: return 2\n")
+    worker.put("    if fflush(0) != 0: return 3\n")
+    worker.put("    _exit(42)\n")
+    worker.put("    return 4\n")
+    write_file(&txt_of("mach_worker.cf"), &worker)
     return check_target("x86_64-macos", False) + check_target("aarch64-macos", True)

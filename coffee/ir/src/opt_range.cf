@@ -314,11 +314,36 @@ def rg_set(c: &mut RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
     c.hi[v] = h
     return True
 
-# A signed unit counter can stay nonnegative even when widening loses
-# its upper bound. Prove this only for a single guarded body and latch.
-def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, x: int, limit: int) -> bool:
-    if b == 0 or f.op[x] != int(Op.Param) or dom.pc[b + 1] - dom.pc[b] != 1:
+# Return the positive decrement, or zero for an unsupported expression.
+def rg_decrement(f: &Fun, index: int) -> int:
+    let op = f.op[index]
+    if op != int(Op.Sub) and op != int(Op.Add):
+        return 0
+    let d = f.follow(f.b[index])
+    if not f.is_const(d):
+        return 0
+    let n = f.cval(d)
+    if op == int(Op.Sub) and n > 0:
+        return n
+    # Never negate INT64_MIN.
+    if op == int(Op.Add) and n < 0 and n >= 0 - 9223372036854775807:
+        return 0 - n
+    return 0
+
+# A forward counter checks x. A reverse counter checks x - stride,
+# starts at limit and feeds the checked index back on every iteration.
+def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> bool:
+    if b == 0 or dom.pc[b + 1] - dom.pc[b] != 1:
         return False
+    let x = index
+    let stride = 0
+    if f.op[index] != int(Op.Param):
+        stride = rg_decrement(f, index)
+        if stride == 0 or (not f.is_const(limit) and f.blk[limit] != 0):
+            return False
+        x = f.follow(f.a[index])
+        if f.op[x] != int(Op.Param):
+            return False
     let h = dom.pl[dom.pc[b]]
     if h == 0 or f.blk[x] != h or dom.pc[h + 1] - dom.pc[h] != 2:
         return False
@@ -333,12 +358,22 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, x: int, limit: int) -> bool
         pr = rg_negate(pr)
     let a = f.follow(f.a[g])
     let z = f.follow(f.b[g])
-    if a == limit and z == x:
-        pr = rg_mirror(pr)
-    elif a != x or z != limit:
-        return False
-    if pr != int(Pr.SLt):
-        return False
+    if stride > 0:
+        # With x <= limit by induction, x >= stride proves the
+        # subtraction exact and 0 <= index < limit. Compare against
+        # stride - 1 instead of incrementing a possibly maximal bound.
+        if a != x or not f.is_const(z):
+            return False
+        let lower = f.cval(z)
+        if not ((pr == int(Pr.SGe) and lower >= stride) or (pr == int(Pr.SGt) and lower >= stride - 1)):
+            return False
+    else:
+        if a == limit and z == x:
+            pr = rg_mirror(pr)
+        elif a != x or z != limit:
+            return False
+        if pr != int(Pr.SLt):
+            return False
     let k = 0
     let p = f.pfirst[h]
     while p >= 0 and p != x:
@@ -357,19 +392,26 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, x: int, limit: int) -> bool
         if k >= f.eargn[e]:
             return False
         let v = f.follow(f.pool[f.eargs[e] + k])
-        if f.is_const(v) and f.cval(v) >= 0:
-            initial = True
-        elif f.op[v] == int(Op.Add) and f.follow(f.a[v]) == x:
-            # Every update must pass through the guarded edge this
-            # iteration. x < limit <= INT64_MAX makes x + 1 exact.
-            if dom.pc[src + 1] - dom.pc[src] != 1 or dom.pl[dom.pc[src]] != b:
+        if stride > 0:
+            if v == limit:
+                initial = True
+                continue
+            if v != index:
                 return False
+        else:
+            if f.is_const(v) and f.cval(v) >= 0:
+                initial = True
+                continue
+            if f.op[v] != int(Op.Add) or f.follow(f.a[v]) != x:
+                return False
+            # x < limit <= INT64_MAX makes x + 1 exact.
             let delta = f.follow(f.b[v])
             if not f.is_const(delta) or f.cval(delta) != 1:
                 return False
-            step = True
-        else:
+        # Every update must pass through the guarded edge this iteration.
+        if dom.pc[src + 1] - dom.pc[src] != 1 or dom.pl[dom.pc[src]] != b:
             return False
+        step = True
     return initial and step
 
 def rg_accept(f: &mut Fun, t: int, cm: int) -> void:

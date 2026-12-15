@@ -52,6 +52,18 @@ cmp "$1" "$work/whole"
 # catch a lower layer that refers back to storage in the entry object.
 "$1" coffee/driver/tools/module_graph.cf "${inc[@]}" -j 1 --static --verify -o "$work/module-graph"
 "$work/module-graph" "$entry" "${inc[@]}" --modules "$work/units1" > "$work/graph.tsv"
+# Conservative name dependencies can close a cycle even when all imports
+# point downwards. Keep the concrete evidence for any new back edge.
+"$work/module-graph" "$entry" "${inc[@]}" --modules "$work/units1" --owners \
+    --build-plan --explain-cycles > "$work/owners.plan"
+awk -F '\t' '
+    $1 == "plan" && $2 == "owner" && $3 == "import+key+object" {
+        print
+        if ($5 == 8 && $6 == 0) ok=1
+    }
+    $1 == "cycle-edge" { print > "/dev/stderr" }
+    END { if (!ok) exit 1 }
+' "$work/owners.plan"
 # The distribution includes runtime units. Compare the source-to-source
 # symbol edges in the same order, excluding both ends of a runtime edge.
 (cd "$work/dist" && PATH=/nonexistent "$work/module-graph" --link-modules . > "$work/dist.tsv")

@@ -73,3 +73,14 @@ def platform_file_size(path: &str) -> int:
     if (data[0] & 0x450) != 0:
         return -1
     return (int(data[7]) << 32) | int(data[8])
+
+def platform_modified_parts(path: &str) -> [int; 2]:
+    let wide = wide_text(path)
+    if len(wide) == 0:
+        return [0, -1]
+    let data = new_buf(u32, 9)
+    if GetFileAttributesExW(buf_ptr(wide), 0, buf_ptr(data)) == 0 or (data[0] & 0x450) != 0:
+        return [0, -1]
+    # ftLastWriteTime is an unsigned count of 100 ns intervals since 1601.
+    let ticks = u64((int(data[6]) << 32) | int(data[5]))
+    return [int(ticks // u64(10000000)) - 11644473600, int(ticks % u64(10000000)) * 100]

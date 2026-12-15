@@ -47,7 +47,7 @@ def cse_arms() -> bool:
         return False
     if f.follow(sum) != f.cint(r, 4) or f.follow(other) != other or f.a[t] != f.cint(int(Rp.I8), 1):
         return False
-    if f.follow(reused) != v or f.follow(fresh) != fresh or f.follow(merged) != merged:
+    if f.follow(reused) != v or f.follow(fresh) != other or f.follow(merged) != merged:
         return False
     return f.follow(a) == a and f.follow(b) == b and f.follow(again) == addr
 
@@ -329,7 +329,76 @@ def cse_owner_rows() -> bool:
         return False
     return f.follow(z) == z and f.follow(zz) == z and run_cse(&mut f, False)
 
+# A store on a unique path reaches an equivalent address in the child.
+# All other paths below either clobber it or fail an exact match.
+def cse_store_case(mode: int) -> bool:
+    let r = int(Rp.I64)
+    let ptr = int(Rp.Ptr)
+    let f = new_fun("store_case", r)
+    let entry = f.new_block()
+    let via = f.new_block()
+    let body = f.new_block()
+    f.set_block(entry)
+    let p = f.param(entry, ptr, -1)
+    let q = f.param(entry, ptr, -1)
+    let x = f.param(entry, r, -1)
+    let cond = f.param(entry, int(Rp.I8), -1)
+    let addr = f.field(p, 8)
+    let v = x
+    if mode == 1:
+        v = f.cint(int(Rp.I8), 1)
+    elif mode == 2:
+        v = f.undef(r)
+    elif mode == 3:
+        addr = f.undef(ptr)
+    let st = f.store(addr, v)
+    if mode == 4:
+        f.condbr(cond, f.mk_edge(via), f.mk_edge(via))
+    else:
+        f.br(via)
+    f.set_block(via)
+    if mode == 5:
+        f.store(q, f.cint(r, 99))
+    elif mode == 6:
+        f.arg(p)
+        f.call(int(Rp.Void), -1, 0)
+    elif mode == 7:
+        f.drop_of(q, 0)
+    elif mode == 8:
+        f.free(q)
+    elif mode == 9:
+        f.clone_of(q, 0)
+    elif mode == 10:
+        f.store(addr, f.cint(r, 17))
+    f.br(body)
+    f.set_block(body)
+    let target = addr
+    if mode == 0:
+        target = f.raw(int(Op.Field), ptr, -1, p, -1, -1, 8)
+    let ty = -1
+    if mode == 11:
+        ty = 3
+    let read = f.load(r, ty, target)
+    let ret = f.ret_v(read)
+    let hit = mode == 0 or mode == 10
+    if not run_cse(&mut f, hit):
+        return False
+    if f.fwd[st] >= 0 or f.op[st] != int(Op.Store):
+        return False
+    let expected = read
+    if mode == 0:
+        expected = x
+        if f.uses[x] != 2:
+            return False
+    elif mode == 10:
+        expected = f.cint(r, 17)
+    return f.follow(f.a[ret]) == expected and run_cse(&mut f, False)
+
 def main() -> int:
+    for mode in 0..12:
+        if not cse_store_case(mode):
+            say("CSE store forwarding failed\n")
+            return 1
     if not cse_owner_rows():
         say("CSE owner barriers or address collision failed\n")
         return 1

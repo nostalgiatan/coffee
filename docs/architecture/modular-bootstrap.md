@@ -21,6 +21,32 @@ recreates object, live and code edges with only the ordered library set.
 The bootstrap compares every non-runtime symbol edge with a source build.
 Source imports and type references still require compiler inputs.
 
+## Reusing import discovery after an edit
+
+After a full manifest miss, the [driver](../../coffee/driver/src/module_frontier.cf)
+can try an independent `imports.plan` in the local cache. The plan includes
+the invocation digest, failed lookups, source order, fixed text between
+imports, names, use sites and the selected import boundary. A checksum
+detects torn writes. Like the other build records, it assumes a trusted
+local cache.
+
+* Reopen each positive source and check every earlier miss. Reject a new
+  shadowing file. Only apply saved conditional edits to matching bytes in
+  the same build context. A changed conditional source runs selection again.
+* Compare the selected prefix through the last import and scan the suffix
+  for any new import line. A comment that looks like an import can cost a
+  miss. Never reuse an old body. Reconstruct the physical source map and
+  supply the current bytes to binding and invalidation.
+* Install segments and uses only after checking the entire record. A miss
+  falls back to normal discovery and its separate per-file indexes. Live
+  editor buffers, external library sidecars and single-source programs
+  stay on the existing path. The plan is optional and never shipped.
+
+[Source-map tests](../../coffee/driver/tests/test_import_plan.cf) cover
+alternating conditional bodies, shadowing, alias bindings, appended imports
+and a checksummed run with a bad length. [API edits](../../coffee/driver/tests/test_api_frontier.md)
+exercise inline and return-origin invalidation after discovery.
+
 ## Compare function boundaries after distribution
 
 Use [the graph tool](../../coffee/driver/tools/module_graph.md) in the
@@ -31,10 +57,10 @@ split flag. The manifest already identifies the units. Count source
 `unit` rows before comparing symbol edges. File counts exclude the
 synthetic functions and the distribution includes two runtimes.
 
-The current driver has 147 source units and five separate entry functions
-in the split build. With both runtimes the distribution holds 154
-libraries. All 2,693 source-to-source symbol rows matched the filtered
-distribution. In the default build 149 libraries yielded 2,664 such rows.
+The current driver has 148 source units and five separate entry functions
+in the split build. With both runtimes the distribution holds 155
+libraries. All 2,731 source-to-source symbol rows matched the filtered
+distribution. In the default build 150 libraries yielded 2,702 such rows.
 Both builds restored their own executable with an empty tool search path
 and the split compiler rebuilt the whole-program fixed point.
 
@@ -42,14 +68,22 @@ and the split compiler rebuilt the whole-program fixed point.
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
 can print a deterministic schedule with `--build-plan`. On the current
-compiler the 147 source files form 131 import components in 24 batches.
+compiler the 148 source files form 132 import components in 24 batches.
 The split distribution, including both runtimes, yields 132 object
 components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
 
-Adding cache keys and native edges merges all eight packages into one
-strongly connected component. Splitting by directory alone would let
-inlined code or an inferred return borrow go stale. An isolated experiment
+The combined import, cache-key and object graph now has eight package
+components, 26 edges and eight sequential batches. Both layouts pass
+this check. [Cycle witnesses](../../coffee/driver/tools/module_graph.md)
+exposed three spelling matches between local names or methods and
+unrelated declarations. Renaming them removed the reverse edges while
+retaining conservative invalidation. The split plan still has eight cyclic
+components at **unit** granularity. The package schedule alone cannot
+replace joint type checking or prove that cached inline bodies and return
+borrows are current.
+
+An isolated experiment
 on `a3a633c` removed ten frozen files for a lexer edit and twelve for a
 driver edit after an initial joint check. Both binaries matched clean
 builds. Extra staging and linking outweighed the savings on this sample.

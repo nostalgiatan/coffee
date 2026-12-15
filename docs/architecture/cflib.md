@@ -94,7 +94,7 @@ on x86-64 and ARM64. Both paths recheck each library digest and decode the
 functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
 combines a writable global with a call into the same portable library on
 all four targets. PE can import cleanup from the CRT. The built-in Mac linker resolves
-[29 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
+[33 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
 With `--emit-obj`, both targets read the binary declarations and leave
 client references unresolved for the final link.
 
@@ -115,6 +115,14 @@ consumer check the [length field layout](../../coffee/ir/tests/portable_views.md
 constant, in-range positions. Length travels with the signature.
 [Private generic functions](../../coffee/ir/tests/portable_generic.md)
 specialize to `int` or `bool` on the producer. Consumers see only the concrete exports.
+
+An [owner selector](../../coffee/ir/tests/test_portable_owner_selector.cf)
+can also choose between two distinct named `take` arguments of the same
+string or class type. The private helper must return one input on each
+branch of a boolean test. After checking the program, the producer rewrites
+a direct tail call in the export to those two returns. The resulting bytes
+match an explicitly branched export. No generic body or type parameter
+crosses the boundary.
 
 ```coffee
 c def update(x: &mut int, y: &int) -> int:
@@ -244,7 +252,8 @@ A checked [async client](../reference/async.md#keeping-an-imported-owner-alive)
 can move a resource into a task. The directory computes ownership through
 nested fields without adding a wire flag. The driver passes the module,
 class and function result identities to each fresh parse. The ordinary
-type and ownership checks still run. This also lets completion describe a
+type and ownership checks still run. [Local aliases](../../coffee/ir/tests/portable/client/frame_alias_client.cf)
+for a class or factory preserve the checked export identity. This also lets completion describe a
 parent as a resource even if only its child has a release hook.
 
 When multiple returns drop the same parameter, the reader can emit one

@@ -1,0 +1,48 @@
+# Materialized and fused narrow predicates, including both signs of bit 31.
+def byte_eq(x: int) -> bool:
+    return u8(x) == u8(255)
+
+def signed_byte(x: int) -> int:
+    if i8(x) < i8(-5):
+        return 1
+    return 0
+
+def half_lt(x: int) -> bool:
+    return u16(x) < u16(65535)
+
+def word_lt(x: int) -> bool:
+    return i32(x) < i32(-2049)
+
+def high(x: int) -> bool:
+    return u32(x) >= u32(2147483648)
+
+def flag(p: &bool) -> int:
+    if *p:
+        return 5
+    return 3
+
+def floating(a: float, b: float) -> int:
+    let t = a < b
+    if t:
+        if t:
+            return 1
+    return 0
+
+def main() -> int:
+    if not byte_eq(-1) or byte_eq(256):
+        return 1
+    if signed_byte(250) != 1 or signed_byte(251) != 0:
+        return 2
+    if half_lt(-1) or not half_lt(65536):
+        return 3
+    if word_lt(-2049) or not word_lt(4294965246):
+        return 4
+    if not high(-1) or high(2147483647) or not high(2147483648):
+        return 5
+    let yes = True
+    let no = False
+    if flag(&yes) != 5 or flag(&no) != 3:
+        return 6
+    if floating(-2.0, 1.0) != 1 or floating(1.0, 1.0) != 0 or floating(3.0, -1.0) != 0:
+        return 7
+    return 0

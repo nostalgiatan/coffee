@@ -153,12 +153,12 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
     let nb = f.nb
     let changed = False
     # The entry is never a child, so zero ends each list of children.
-    let head: buf<int> = new_buf(int, nb + 1)
+    let child_or_store: buf<int> = new_buf(int, nb + 1)
     let sib: buf<int> = new_buf(int, nb + 1)
     for k in 1..dom.np:
         let b = dom.rpo[k]
-        sib[b] = head[dom.idom[b]]
-        head[dom.idom[b]] = b
+        sib[b] = child_or_store[dom.idom[b]]
+        child_or_store[dom.idom[b]] = b
     # Store instruction ids plus one so the zero-filled table starts empty.
     let cap = 64
     while cap < f.ni * 2:
@@ -209,10 +209,12 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
             let base = own_row
             let count = 0
             let bits = 0
+            let store = -1
             if pred >= 0 and pred != b and row[pred] != 0:
                 base = row[pred]
                 count = avn[pred] & 15
                 bits = avn[pred] & (0 - 16)
+                store = child_or_store[pred]
             let di = -1
             let i = f.bfirst[b]
             while i >= 0:
@@ -230,8 +232,14 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                         let next_addr = f.fwd[addr]
                         if next_addr >= 0:
                             addr = f.follow(next_addr)
+                        # Only forward a full-width integer at the same SSA
+                        # address. Preserve the store and all its effects.
+                        if store >= 0 and f.rep[i] == int(Rp.I64) and f.follow(f.a[store]) == addr and f.op[addr] != int(Op.Undef):
+                            let value = f.follow(f.b[store])
+                            if f.rep[value] == int(Rp.I64) and f.ty[value] == f.ty[i] and f.op[value] != int(Op.Undef):
+                                same = value
                         let bit = 1 << ((addr & 31) + 4)
-                        if (bits & bit) != 0:
+                        if same < 0 and (bits & bit) != 0:
                             for q in 0..count:
                                 let e = avl[base + q]
                                 if f.rep[e] != f.rep[i] or f.ty[e] != f.ty[i]:
@@ -256,6 +264,9 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                             bits = bits | bit
                     elif f.op[i] != int(Op.Load) and f.op[i] != int(Op.Br) and f.op[i] != int(Op.CondBr) and f.op[i] != int(Op.Switch) and f.op[i] != int(Op.Slot):
                         count = 0
+                        store = -1
+                        if f.op[i] == int(Op.Store):
+                            store = i
                         bits = 0
                         base = own_row
                 elif active > 0 and fold_on_edge(f, i, &facts):
@@ -342,9 +353,12 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                         f.uses[kc] = f.uses[kc] + 1
                         f.a[t] = kc
                         changed = True
-            let ch = head[b]
+            let ch = child_or_store[b]
             while ch != 0:
                 stack[sp] = ch
                 sp = sp + 1
                 ch = sib[ch]
+            # No later walk reads this child list. Publish the last store
+            # (-1 if unknown) before any successor can inherit the row.
+            child_or_store[b] = store
     return changed

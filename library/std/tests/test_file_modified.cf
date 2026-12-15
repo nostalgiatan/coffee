@@ -1,0 +1,51 @@
+from std.fs import file_modified_ms, create_dir, remove_dir, write_file, remove_file
+from std.io import IoCode
+from std.time import unix_ms
+
+def unavailable(path: &str) -> bool:
+    try:
+        let value = file_modified_ms(path)
+    except Error as err:
+        return err.code == int(IoCode.Open)
+    return False
+
+def modified_error(err: Error) -> int:
+    return 20 + err.code
+
+@catch(modified_error)
+def main() -> int:
+    let root = "modified test-咖啡"
+    let path = root + "/file"
+    if not create_dir(&root):
+        return 1
+    if not unavailable("") or not unavailable(&root) or not unavailable(&path):
+        return 2
+    let before = unix_ms()
+    write_file(&path, "contents")
+    let invalid = path + "\0suffix"
+    if not unavailable(&invalid):
+        return 3
+    # Allow coarse filesystem timestamp granularity.
+    let stamp = file_modified_ms(&path)
+    if stamp < before - 3000 or stamp > unix_ms() + 3000:
+        return 4
+    when target.os == "linux":
+        if not unavailable("/dev/null"):
+            return 5
+        # Set different access and modification times without sleeping.
+        when target.arch == "x86_64":
+            let set_times = 280
+        else:
+            let set_times = 88
+        let times = new_buf(int, 4)
+        times[0] = 123456789
+        times[1] = 0
+        times[2] = 1600000000
+        times[3] = 123987654
+        if syscall(set_times, -100, int(path as object), int(buf_ptr(times)), 0) != 0:
+            return 6
+        if file_modified_ms(&path) != 1600000000123:
+            return 7
+    if not remove_file(&path) or not unavailable(&path) or not remove_dir(&root):
+        return 8
+    return 0

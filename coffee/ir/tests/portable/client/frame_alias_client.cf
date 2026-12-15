@@ -1,0 +1,51 @@
+# Compile with -I frame_fields.cflib -I library --static. Success exits 42.
+# The forwarding function is imported before its result class.
+from frame_fields import forward as relay, complete as finish of c
+from frame_fields import Ticket as Receipt, Bundle as Pair of c
+from std.tasks import Task, Scheduler, yield_now
+
+let drops = 0
+let made = 0
+
+c def cf_release_Ticket(value: int) -> void:
+    drops = drops * 10 + value
+
+def acquire(n: int) -> Pair:
+    made += 1
+    let first = Receipt(tag=u32(1), code=n, name="first")
+    let second = Receipt(tag=u32(2), code=n + 1, name="second")
+    return Pair(first=first, second=second)
+
+async def worker(mut task: Task) -> int:
+    let pair = relay(acquire(task.value))
+    await yield_now()
+    pair.second.code += 1
+    with Receipt(tag=u32(3), code=7, name="scoped") as guard:
+        await yield_now()
+        return finish(pair) + guard.code
+
+def fallback(err: Error) -> int:
+    return 90
+
+@catch(fallback)
+def main() -> int:
+    let s = Scheduler.new(2)?
+    let live = s.spawn(worker, 1)?
+    let stopped = s.spawn(worker, 3)?
+    if s.tick(0)? != 2 or made != 2 or drops != 0:
+        return 1
+    if s.tick(0)? != 2 or made != 2 or drops != 0:
+        return 2
+    # Cancellation releases the inner owner before the forwarded pair.
+    s.cancel(stopped)?
+    s.cancel(stopped)?
+    if drops != 735:
+        return 3
+    # Completion consumes the pair in the library before leaving the scope.
+    s.run()?
+    if s.result(live)? != 20 or drops != 735137 or made != 2:
+        return 4
+    s.reset()?
+    if drops != 735137:
+        return 5
+    return 42

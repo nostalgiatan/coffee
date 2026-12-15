@@ -1,0 +1,92 @@
+# Run beside module-graph. No pre-existing compiler cache is needed.
+from files import *
+from flat import *
+from cstr import *
+from libc import system, chdir, getpid, mkdir of c
+
+def expect(out: &Txt, row: &str) -> bool:
+    if has_line(out, &txt_of(row)):
+        return True
+    say(f"missing {row}\n{txt_str(out)}")
+    return False
+
+def check_source() -> bool:
+    let cmd = "../module-graph root.cf --build-plan"
+    if system("../module-graph root.cf --explain-cycles > bad") != 512:
+        return False
+    if system(f"{cmd} > plain && {cmd} --explain-cycles > proof && cmp plain proof") != 0:
+        return False
+    # Folding the two ends of an acyclic chain creates a real owner cycle.
+    if system(f"{cmd} --owners --owner A=. --owner B=mid.cf --explain-cycles > proof") != 0:
+        return False
+    let grouped = read_file(&txt_of("proof"))
+    if not expect(&grouped, "cycle-edge\t1\t1\timport\tA\tB\t0\t1\t1\t*\t*") or not expect(&grouped, "cycle-edge\t1\t2\timport\tB\tA\t1\t2\t1\t*\t*"):
+        return False
+    if not expect(&grouped, "cycle\t1\tstructural\t1\t2") or not expect(&grouped, "cycle\t1\tstructural\t2\t1"):
+        return False
+    write_file(&txt_of("selfref.cf"), &txt_of("from selfref import *\ndef main() -> int: return 0\n"))
+    let single = "../module-graph selfref.cf --build-plan --explain-cycles"
+    if system(f"{single} > proof && {single} --owners > folded") != 0:
+        return False
+    let folded = read_file(&txt_of("folded"))
+    return expect(&read_file(&txt_of("proof")), "cycle\t1\tstructural\t1") and find_in(&folded, 0, folded.n, "\ncycle") < 0
+
+def check_cache() -> bool:
+    if system("coffee2 root.cf -O0 --static --verify -j 1 --modules units -o app > build.log 2>&1") != 0:
+        return False
+    let plan = "../module-graph root.cf --modules units --owners --owner A=root.cf --owner B=mid.cf --owner C=leaf.cf --build-plan"
+    if system(f"{plan} > plain && {plan} --explain-cycles > proof && grep -v '^cycle' proof > stripped && cmp plain stripped") != 0:
+        return False
+    let out = read_file(&txt_of("proof"))
+    if not expect(&out, "plan\towner\timport+key+object\t3\t1\t1\t0\t1\t1"):
+        return False
+    # One edge with three independent kinds of evidence. The initializer
+    # is a separate key cause even though a small body also reaches leaf.
+    if not expect(&out, "cycle-edge\t1\t1\timport\tA\tB\t0\t1\t1\t*\t*") or not expect(&out, "cycle-edge\t1\t1\tkey\tA\tB\t0\t1\tdirect\t3\t1:2:wrap") or not expect(&out, "cycle-edge\t1\t1\tobject\tA\tB\t0\t1\tlive\twrap"):
+        return False
+    if not expect(&out, "cycle-edge\t1\t2\tkey\tA\tC\t0\t2\tglobal\t0\t2:1:deposit"):
+        return False
+    # A local and a function have the same spelling. Only the key graph
+    # goes backwards, directly from C and through get's interface from B.
+    if not expect(&out, "cycle-edge\t1\t4\tkey\tB\tA\t1\t0\tinterface\tdirect\t2\t2:2:get\t0:2:clash") or not expect(&out, "cycle-edge\t1\t5\tkey\tC\tA\t2\t0\tdirect\t3\t0:2:clash"):
+        return False
+    if not expect(&out, "cycle\t1\treverse\t4\t1") or not expect(&out, "cycle\t1\treverse\t5\t2") or not expect(&out, "cycle\t1\tmixed\t3\t5\t1"):
+        return False
+    if system(f"{plan} --changed-owner C --explain-cycles --changed-owner A > first && {plan} --explain-cycles --changed-owner A --changed-owner C > second && cmp first second") != 0:
+        return False
+    write_file(&txt_of("leaf.cf"), &txt_of("let deposit = 0\ndef get() -> int: return 2\n"))
+    if system(f"{plan} --explain-cycles > stale") != 256:
+        return False
+    let stale = read_file(&txt_of("stale"))
+    return find_in(&stale, 0, stale.n, "mismatch") >= 0 and find_in(&stale, 0, stale.n, "\ncycle") < 0
+
+def check_objects() -> bool:
+    write_file(&txt_of("a.cf"), &txt_of("from b import *\ndef ping(n: int) -> int:\n    if n == 0: return 1\n    return pong(n - 1)\ndef main() -> int: return 0\n"))
+    write_file(&txt_of("b.cf"), &txt_of("from a import *\ndef pong(n: int) -> int: return ping(n)\n"))
+    if system("coffee2 a.cf -O0 --static --verify -j 1 --modules dist -o program > build-dist.log 2>&1") != 0:
+        return False
+    let cmd = "../module-graph --link-modules dist --owners --owner L=dist --owner R=$(echo dist/b_*.cflib) --explain-cycles"
+    if system(f"{cmd} > bad") != 512 or system(f"{cmd} --build-plan > proof") != 0:
+        return False
+    let out = read_file(&txt_of("proof"))
+    return expect(&out, "cycle-edge\t1\t1\tobject\tL\tR\t0\t1\tdiscarded\tpong") and expect(&out, "cycle-edge\t1\t2\tobject\tR\tL\t1\t0\tdiscarded\tping") and expect(&out, "cycle\t1\tstructural\t1\t2")
+
+def main() -> int:
+    let dir = f"graph-cycles-{getpid()}"
+    let suffix = 0
+    while access(dir, 0) == 0:
+        suffix += 1
+        dir = f"graph-cycles-{getpid()}-{suffix}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    write_file(&txt_of("root.cf"), &txt_of("from mid import *\ndef clash() -> int: return 7\ndef main() -> int: return wrap()\n"))
+    write_file(&txt_of("mid.cf"), &txt_of("from leaf import *\ndef wrap() -> int: return get()\n"))
+    write_file(&txt_of("leaf.cf"), &txt_of("let deposit = 2\ndef get() -> int:\n    let clash = 1\n    return clash\n"))
+    if not check_source():
+        return 2
+    if not check_cache():
+        return 3
+    if not check_objects():
+        return 4
+    say("PASS module graph cycles: projection, self-loop, three layers, key chains, replay, discarded sites\n")
+    return 0

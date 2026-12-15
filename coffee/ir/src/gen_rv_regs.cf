@@ -52,8 +52,20 @@ def gr_ld(g: &mut Gen, reg: int, f: &Fun, v: int) -> void:
 def gr_srcx(g: &mut Gen, f: &Fun, v: int, scratch: int, signed: bool) -> int:
     let x = g_res(g, f, v)
     let r = f.rep[x]
-    if f.op[x] == int(Op.Cmp) or not (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
+    if f.op[x] == int(Op.Cmp) or f.op[x] == int(Op.FCmp) or not (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
         return gr_src(g, f, v, scratch)
+    # Normalize the literal before loading it. A positive unsigned word with
+    # bit 31 set can cost more than LI plus Zba zext.w, so keep that path.
+    if f.op[x] == int(Op.Const) and g.home[x] < 0 and g.xhome[x] < 0:
+        let modulus = 1 << (8 * rsize_scalar(r))
+        let k = f.aux[x] & (modulus - 1)
+        if signed and k >= (modulus >> 1):
+            k = k - modulus
+        if k == 0:
+            return 0
+        if k < 2147483648:
+            rv_li(&mut g.a, scratch, k)
+            return scratch
     let s = gr_src(g, f, v, scratch)
     # rv_ldst emits LBU/LHU/LWU for narrow integer loads. Integer homes
     # and full-width scalar spills preserve the zero-filled upper bits.

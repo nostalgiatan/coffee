@@ -1,0 +1,141 @@
+# Keep provenance outside the scheduling graph. A projected edge can have
+# different unit witnesses in each layer. Ranks 0 and 1 represent imports
+# and objects. Key samples prefer direct (2), global (3), then interface (4).
+from graph_core import *
+from names import *
+from cstr import *
+
+class CycleFacts:
+    enabled: bool
+    consumer: Col
+    provider: Col
+    rank: Col
+    reasons: Names
+
+    def add(mut self, u: int, v: int, rank: int, reason: &str) -> void:
+        self.consumer.push(u)
+        self.provider.push(v)
+        self.rank.push(rank)
+        self.reasons.add(reason)
+
+def cycle_facts(enabled: bool) -> CycleFacts:
+    return CycleFacts(enabled=enabled, consumer=new_col(), provider=new_col(), rank=new_col(), reasons=new_names())
+
+# IDs follow the combined plan adjacency. External prerequisites keep
+# their slots but cannot occur in a closed walk.
+class CycleIndex:
+    offset: buf<int>
+    imports: buf<int>
+    objects: buf<int>
+    keys: buf<int>
+
+    def edge(self, g: &DependencyGraph, u: int, v: int) -> int:
+        for k in 0..g.out[u].n:
+            if g.out[u].b[k] == v:
+                return self.offset[u] + k
+        return 0
+
+    def structural(self, id: int) -> bool:
+        return self.imports[id] != 0 or self.objects[id] != 0
+
+    def show(self, facts: &CycleFacts, cid: int, id: int, a: &Txt, b: &Txt, layer: &str, slot: int) -> void:
+        if slot == 0:
+            return
+        let i = slot - 1
+        let reason = new_txt()
+        facts.reasons.put(&mut reason, i)
+        say(f"cycle-edge\t{cid}\t{id}\t{layer}\t{txt_str(a)}\t{txt_str(b)}\t{facts.consumer.b[i]}\t{facts.provider.b[i]}\t{txt_str(&reason)}\n")
+
+def cycle_index(g: &DependencyGraph, facts: &CycleFacts, owner: &buf<int>, detail: bool) -> CycleIndex:
+    let n = g.edges + 1
+    let index = CycleIndex(offset=new_buf(int, len(g.out)), imports=new_buf(int, n), objects=new_buf(int, n), keys=new_buf(int, n))
+    let pos = 1
+    for u in 0..len(g.out):
+        index.offset[u] = pos
+        pos += g.out[u].n
+    for i in 0..facts.rank.n:
+        let u = facts.consumer.b[i]
+        let v = facts.provider.b[i]
+        if not detail:
+            u = owner[u]
+            v = owner[v]
+            if u == v:
+                continue
+        let id = index.edge(g, u, v)
+        let rank = facts.rank.b[i]
+        if rank == 0:
+            if index.imports[id] == 0:
+                index.imports[id] = i + 1
+        elif rank == 1:
+            if index.objects[id] == 0:
+                index.objects[id] = i + 1
+        elif index.keys[id] == 0 or rank < facts.rank.b[index.keys[id] - 1]:
+            index.keys[id] = i + 1
+    return index
+
+# Reverse BFS from the consumer gives a shortest return for every provider
+# at once. Stay in this SCC. A path leaving it could never return.
+def cycle_returns(g: &DependencyGraph, groups: &Components, root: int) -> buf<int>:
+    let next = new_buf(int, len(g.out))
+    let queue = new_col()
+    queue.push(root)
+    next[root] = root + 1
+    let pos = 0
+    while pos < queue.n:
+        let v = queue.b[pos]
+        pos += 1
+        for k in 0..g.users[v].n:
+            let u = g.users[v].b[k]
+            if next[u] == 0 and groups.group[u] == groups.group[root]:
+                next[u] = v + 1
+                queue.push(u)
+    return next
+
+def explain_cycles(g: &DependencyGraph, groups: &Components, labels: &buf<Txt>, facts: &CycleFacts, owner: &buf<int>, detail: bool) -> void:
+    if not facts.enabled or groups.cycles == 0:
+        return
+    let index = cycle_index(g, facts, owner, detail)
+    let base = dependency_graph(len(g.out))
+    for u in 0..len(g.out):
+        let cid = groups.group[u]
+        for k in 0..g.out[u].n:
+            let v = g.out[u].b[k]
+            if groups.group[v] != cid:
+                continue
+            let id = index.offset[u] + k
+            if index.structural(id):
+                base.add(u, v)
+            index.show(facts, cid, id, &labels[u], &labels[v], "import", index.imports[id])
+            index.show(facts, cid, id, &labels[u], &labels[v], "key", index.keys[id])
+            index.show(facts, cid, id, &labels[u], &labels[v], "object", index.objects[id])
+    let structural = components(&base)
+    for u in 0..len(g.out):
+        let cid = groups.group[u]
+        if groups.cyclic[cid] == 0:
+            continue
+        let plain = cycle_returns(&base, groups, u)
+        let combined = cycle_returns(g, groups, u)
+        for k in 0..g.out[u].n:
+            let v = g.out[u].b[k]
+            if groups.group[v] != cid:
+                continue
+            let id = index.offset[u] + k
+            let kind = "mixed"
+            if plain[v] != 0:
+                if index.structural(id):
+                    kind = "structural"
+                elif structural.group[u] != structural.group[v]:
+                    kind = "reverse"
+                else:
+                    kind = "internal"
+            let path = new_txt()
+            path.put_int(id)
+            let plain_path = plain[v] != 0
+            while v != u:
+                let w = combined[v] - 1
+                if plain_path:
+                    w = plain[v] - 1
+                path.put_byte(9)
+                path.put_int(index.edge(g, v, w))
+                v = w
+            say(f"cycle\t{cid}\t{kind}\t{txt_str(&path)}\n")

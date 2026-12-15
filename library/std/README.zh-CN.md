@@ -238,6 +238,7 @@ def main() -> int:
 | `File.open(path: str) -> File raises Error`、`file.read() -> str raises Error` | 文件对象独占描述符。`read(self)` 从当前位置读到 EOF，偏移随读取推进，文件未变化时再次读取返回空串。析构只尝试关闭一次，忽略关闭错误，保留原读取错误。不要手动关闭 `file.fd`。 |
 | `std.fs` 的 `read_file(&path) -> str raises Error` | 一次打开、读取并关闭。读取失败时将路径补入原错误的 `note` 并重新抛出。读取成功但关闭失败时报告 `IoCode.Close`。 |
 | [`std.fs.file_size(&path)`](file-size.md) | 通过元数据查询普通文件的逻辑字节数。类型不支持或查询失败时返回 -1。限制读取量仍需在读取时检查。 |
+| [`std.fs.file_modified_ms(&path)`](file-modified.md) | 读取普通文件的最后修改时间，返回 Unix 毫秒时间戳。 |
 | [`std.fs.copy_file(&source, &destination)`](copy-file.md) | 用 64 KiB 缓冲区复制普通文件。已存在的目标不会被截断。写入失败可能留下不完整的新文件。 |
 | `std.fs` 的 `read_file_limited(&path, limit)` 和 `std.io` 的 `read_all_fd_limited(fd, limit)` | 最多接受 `limit` 字节。超限只多读一个字节并抛出 `IoCode.TooLarge`。负上限在读取前报告 `IoCode.Read`。文件接口关闭文件，描述符接口保留调用方的描述符。流恰好达到上限时仍需等待 EOF 或下一个字节。参见[边界测试](tests/test_read_limit.cf)。 |
 | `std.io` 的 `read_all_fd(fd)`、`read_stdin()` | 均为 `-> str raises Error`。从给定描述符或标准输入读到 EOF，无论成功失败都由调用方保留描述符。 |

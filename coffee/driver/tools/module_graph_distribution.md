@@ -7,7 +7,7 @@ revision, CPU, RISC-V profile and function alignment.
 ```text
 module-graph --link-modules DIR [--target=NAME] [--align]
              [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]...
-             [--owners] [--build-plan]
+             [--owners] [--build-plan [--explain-cycles]]
 ```
 
 The tool checks the sealed `modules.manifest`, its target header and each
@@ -39,6 +39,9 @@ from a quiescent directory. The seal detects accidental changes.
   A changed library seeds its own component. Other libraries can be reused
   unless they depend on it directly or transitively. The graph tool still
   validates and links the complete input before printing any plan rows.
+  Add [`--explain-cycles`](module_graph.md#replaying-cycles) to replay
+  closed walks through the manifest members. Each edge has only object
+  evidence, including the sampled site's GC state and linker symbol.
 * A successful report exits 0 even when cycles exist. Input or link errors
   exit 1. Invalid combinations, including an entry file, source flags or a
   second build directory, exit 2. Consume stdout as TSV only on success.

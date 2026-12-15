@@ -562,6 +562,30 @@ def g_int_bin(g: &mut Gen, f: &Fun, i: int, d: int) -> void:
     else:
         g.a.xor_rr(d, rb)
 
+# Produce the condition code for CondBr, before either edge moves.
+def g_branch_flags(g: &mut Gen, f: &Fun, i: int) -> int:
+    let c = g_res(g, f, f.a[i])
+    if f.op[c] == int(Op.Cmp):
+        if g_fused(g, f, c):
+            g_cmp_flags(g, f, c)
+            return g_cc_of(g, f.aux[c])
+        # A shared comparison still materializes its value. With a GPR
+        # home only SETcc and MOVZX follow the flags producer, and both
+        # preserve the original flags. Never carry flags across another IR op.
+        if not g.a.acc.sbx and f.nx[c] == i and f.fwd[c] < 0 and g.home[c] >= 0:
+            return g_cc_of(g, f.aux[c])
+    elif f.op[c] == int(Op.FCmp) and g_fflag_ok(g, f, c) and g_fused(g, f, c):
+        return g_fcmp_flags(g, f, c)
+    if not g.a.acc.sbx and f.rep[c] == int(Rp.I8):
+        # Only the low byte is meaningful. Force REX for sil/dil etc.
+        let reg = g_src(g, f, c, 0)
+        g.a.rr(0, 132, -1, reg, reg, reg >= 4)
+    else:
+        g_ld_ext(g, 0, f, f.a[i], False)
+        g.a.extend(0, 0, 1, False)
+        g.a.test_rr(0, 0)
+    return cc_ne()
+
 def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
@@ -955,17 +979,7 @@ def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -
     if op == int(Op.CondBr):
         let e1 = f.b[i]
         let e2 = f.c[i]
-        let c = g_res(g, f, f.a[i])
-        let cc = cc_ne()
-        if f.op[c] == int(Op.Cmp) and g_fused(g, f, c):
-            g_cmp_flags(g, f, c)
-            cc = g_cc_of(g, f.aux[c])
-        elif f.op[c] == int(Op.FCmp) and g_fflag_ok(g, f, c) and g_fused(g, f, c):
-            cc = g_fcmp_flags(g, f, c)
-        else:
-            g_ld_ext(g, 0, f, f.a[i], False)
-            g.a.extend(0, 0, 1, False)
-            g.a.test_rr(0, 0)
+        let cc = g_branch_flags(g, f, i)
         if f.eargn[e1] == 0 and f.eargn[e2] == 0:
             # no moves on either edge: one conditional jump, the other way falls through
             if f.eto[e2] == next:

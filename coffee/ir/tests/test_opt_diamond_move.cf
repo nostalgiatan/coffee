@@ -1,0 +1,143 @@
+from drive import *
+
+def count_live(f: &Fun, op: int) -> int:
+    let count = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == op:
+                count += 1
+            i = f.nx[i]
+    return count
+
+def source_case() -> int:
+    let src = "class Pair:\n    a: int\n    b: int\n"
+    src += "def edit(q: &mut Pair, k: int):\n    if k > 0:\n        q.a = k + 3\n    else:\n        q.b = k + 7\n"
+    src += "def update(k: int) -> Pair:\n    p = Pair(a=k, b=k)\n    q = clone p\n    edit(&mut q, k)\n    return q\n"
+    src += "def main() -> int:\n    a = update(5)\n    b = update(0)\n    return a.a + a.b + b.a + b.b\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    if lw.bad != 0:
+        return 1
+    let name = new_txt()
+    name.put("update")
+    let n = lw.lib.find(lw.names.find(&name))
+    if n < 0:
+        return 2
+    module_opt(&mut lw.lib, &mut lw.f, &lw.rs, False)
+    lw.lib.restore(n, &mut lw.f)
+    let calls = count_live(&lw.f, int(Op.Call))
+    let copies = count_live(&lw.f, int(Op.Clone))
+    let frees = count_live(&lw.f, int(Op.Free))
+    let allocs = count_live(&lw.f, int(Op.Alloc))
+    let splits = count_live(&lw.f, int(Op.CondBr))
+    say(f"calls={calls} clones={copies} frees={frees} allocs={allocs} branches={splits}\n")
+    let failures = 0
+    if verify(&lw.f).n != 0 or calls != 0 or copies != 0 or frees != 0 or allocs != 1 or splits != 1:
+        failures += 1
+    for level in 0..2:
+        let obj = build_src(clone src, level)
+        if obj.n == 0:
+            return 1
+        let result = run_object(&obj, True)
+        say(f"branches O{level} = {result}\n")
+        if result != 20:
+            failures += 1
+    return failures
+
+enum Shape:
+    Safe
+    Alias
+    Hook
+    Call
+    OtherStore
+    PointerWrite
+    Edge
+    SeparateExit
+    WrongSize
+    Cleanup
+    ReadOriginal
+    ExtraEntry
+
+# A single bad arm invalidates the whole transfer. Exercise the module
+# gate too: a clone body containing a hook must survive candidate lookup.
+def check_shape(kind: int, hook: bool) -> int:
+    let ptr = int(Rp.Ptr)
+    let r = int(Rp.I64)
+    let lib = new_lib()
+    let glue = new_fun("clone.7", ptr)
+    glue.set_block(glue.new_block())
+    let src = glue.param(0, ptr, -1)
+    let dst = glue.alloc(8)
+    if hook:
+        glue.arg(src)
+        glue.call(int(Rp.Void), -1, 99)
+    glue.store(dst, glue.load(r, -1, src))
+    glue.ret_v(dst)
+    lib.save(&glue, 0, 10)
+    let f = new_fun("branch", ptr)
+    f.set_block(f.new_block())
+    let cond = f.param(0, int(Rp.I8), -1)
+    let out = f.param(0, ptr, -1)
+    let x = f.alloc(8)
+    let v = f.cint(r, 5)
+    f.store(x, v)
+    if kind == int(Shape.Alias):
+        f.store(out, f.field(x, 0))
+    let y = f.clone_of(x, 10)
+    let a = f.new_block()
+    let b = f.new_block()
+    let end = f.new_block()
+    if kind == int(Shape.ExtraEntry):
+        let split = f.new_block()
+        f.condbr(cond, f.mk_edge(split), f.mk_edge(end))
+        f.set_block(split)
+    f.condbr(cond, f.mk_edge(a), f.mk_edge(b))
+    f.set_block(a)
+    f.store(f.field(y, 0), v)
+    if kind == int(Shape.Edge):
+        f.arg(y)
+    f.br(end)
+    f.set_block(b)
+    if kind == int(Shape.Hook):
+        f.drop_of(out, 11)
+    elif kind == int(Shape.Call):
+        f.arg(y)
+        f.call(int(Rp.Void), -1, 99)
+    elif kind == int(Shape.OtherStore):
+        f.store(out, v)
+    elif kind == int(Shape.PointerWrite):
+        f.store(f.field(y, 0), out)
+    elif kind == int(Shape.ReadOriginal):
+        f.load(r, -1, x)
+    if kind == int(Shape.Edge):
+        f.arg(out)
+    if kind == int(Shape.SeparateExit):
+        f.ret_v(y)
+    else:
+        f.br(end)
+    f.set_block(end)
+    if kind == int(Shape.Edge):
+        f.param(end, ptr, -1)
+    if kind == int(Shape.WrongSize):
+        f.free_n(x, 16)
+    elif kind == int(Shape.Cleanup):
+        f.drop_of(x, 11)
+    else:
+        f.free_n(x, 8)
+    f.ret_v(y)
+    let want = kind == int(Shape.Safe) and not hook
+    if verify(&f).n != 0 or optimize_clones(&mut f, &mut lib, True) != want or verify(&f).n != 0:
+        say(f"unexpected result for shape {kind}\n")
+        return 1
+    if (count_live(&f, int(Op.Clone)) == 0) != want:
+        return 1
+    return 0
+
+def main() -> int:
+    let failures = source_case() + check_shape(0, True)
+    for k in 0..12:
+        failures += check_shape(k, False)
+    say(f"diamond failures {failures}\n")
+    return failures

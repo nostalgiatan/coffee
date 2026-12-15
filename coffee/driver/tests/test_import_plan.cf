@@ -1,0 +1,88 @@
+# A warm expansion must preserve the full source map, not just machine code.
+from flat import *
+from files import *
+from cstr import *
+from libc import system, chdir of c
+
+def expansion(entry: &Txt, replay: bool, step: int) -> int:
+    let disk = new_flat()
+    disk.add_dir(&txt_of("other"))
+    disk.modules.disk = True
+    disk.modules.compiler = cache_digest(&txt_of("plan-test"))
+    disk.modules.context = cache_digest(&txt_of("fixed arguments"))
+    disk.modules.dir = txt_of("cache")
+    let names = new_module_scope()
+    disk.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut names)
+    let full = new_flat()
+    full.add_dir(&txt_of("other"))
+    let fresh = new_module_scope()
+    full.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut fresh)
+    if (disk.frontier.n == 0) != replay or disk.errs != 0 or full.errs != 0:
+        say(f"unexpected discovery at {step}\n")
+        return 1
+    if not disk.out.same(&full.out) or not disk.units.same(&full.units) or disk.nseg != full.nseg or disk.lines != full.lines:
+        say(f"wrong expansion at {step}\n")
+        return 1
+    if names.target_for(0, "run") != 1 or fresh.target_for(0, "run") != 1 or disk.conditional != full.conditional or disk.needs_host != full.needs_host:
+        say(f"wrong binding at {step}\n")
+        return 1
+    for i in 0..disk.nseg:
+        if disk.seg_line[i] != full.seg_line[i] or disk.seg_byte[i] != full.seg_byte[i] or disk.seg_src[i] != full.seg_src[i] or disk.seg_unit[i] != full.seg_unit[i]:
+            say(f"wrong segment {i} at {step}\n")
+            return 1
+    return 0
+
+def main() -> int:
+    if system("mkdir -p plan/cache plan/other") != 0 or chdir("plan") != 0:
+        return 1
+    let plan = txt_of("cache/imports.plan")
+    let local = txt_of("leaf.cf")
+    remove_file(&plan)
+    remove_file(&local)
+    let leaf = txt_of("other/leaf.cf")
+    let mid = txt_of("mid.cf")
+    write_file(&leaf, &txt_of("def value() -> int: return 4\n"))
+    let body = txt_of("when target.os == \"linux\":\n    from leaf import value\nelse:\n    from missing import broken\ndef read() -> int: return value()\n")
+    write_file(&mid, &body)
+    let entry = txt_of("from mid import read as run\r\nfrom mid import read\r\ndef main() -> int: return run()\r\n")
+    let m = expansion(&entry, False, 1)
+    m += expansion(&entry, True, 2)
+    entry.put("# body edit\n")
+    write_file(&leaf, &txt_of("def value() -> int: return 12\n"))
+    m += expansion(&entry, True, 3)
+    body.put("def extra() -> int: return 42\n")
+    write_file(&mid, &body)
+    m += expansion(&entry, True, 4)
+    write_file(&local, &txt_of("def value() -> int: return 7\n"))
+    m += expansion(&entry, False, 5)
+    remove_file(&local)
+    m += expansion(&entry, False, 6)
+    entry.put("from libc import write of c\n")
+    m += expansion(&entry, False, 7)
+    m += expansion(&entry, True, 8)
+    let bad = read_record(&plan)
+    if bad.n < 170 or rd32(&bad, 32) != 3 or rd32(&bad, 70) < 4:
+        return 1
+    # Even a checksummed run must stop before the search records.
+    let size = bad.n
+    wr32(&mut bad, 170, size)
+    seal_record(&mut bad)
+    write_file(&plan, &bad)
+    m += expansion(&entry, False, 9)
+    write_file(&plan, &txt_of("torn"))
+    m += expansion(&entry, False, 10)
+    m += expansion(&entry, True, 11)
+    # Alternating raw inputs may never reuse a prior selection patch.
+    let alternate = txt_of("when target.os == \"linux\":\n    from leaf import value\n    def read() -> int: return value() + 1\nelse:\n    from missing import broken\n")
+    write_file(&mid, &alternate)
+    m += expansion(&entry, True, 12)
+    write_file(&mid, &body)
+    m += expansion(&entry, True, 13)
+    # Switching the entry to a selected suite must invalidate discovery.
+    let selected = txt_of("when target.os == \"linux\":\n    from mid import read as run\ndef main() -> int: return run()\n")
+    m += expansion(&selected, False, 14)
+    m += expansion(&selected, True, 15)
+    write_file(&txt_of("extra.cf"), &txt_of("def second() -> int: return 2\n"))
+    selected.put("from extra import second\n")
+    m += expansion(&selected, False, 16)
+    return m + expansion(&selected, True, 17)

@@ -167,6 +167,94 @@ def portable_instance_refs(a: &Ast, t: &mut Tys, lw: &mut Lower, pending: &mut b
             return new_buf(int, 0)
     return masks
 
+# CFL2 can return an original owner from an export, but an internal call
+# cannot carry it. Recognize the exact pure selector after ownership checking.
+# The same template can still have ordinary scalar instances.
+def portable_selector(a: &Ast, fn: int, sig: int, t: &Tys) -> bool:
+    if fn < 0 or a.pc[fn] < 0 or a.pd[fn] == 1 or type_param_count(a, fn) != 1 or sig < 0 or t.kind[sig] != int(Ty.Fn) or t.count_of(sig) != 3:
+        return False
+    let result = t.c[sig]
+    if t.kind[result] != int(Ty.Param) or t.kind[t.arg(sig, 0)] != int(Ty.Bool) or t.marked(sig, 0):
+        return False
+    if t.arg(sig, 1) != result or t.arg(sig, 2) != result or not t.marked(sig, 1) or not t.marked(sig, 2):
+        return False
+    let flag = a.next[a.child[fn]]
+    let x = a.next[flag]
+    let y = a.next[x]
+    let branch = a.child[a.pc[fn]]
+    if branch < 0 or a.kind[branch] != int(Nk.If) or a.pc[branch] >= 0:
+        return False
+    let cond = a.pa[branch]
+    if a.kind[cond] != int(Nk.Name) or not same_tok(a, a.tok[cond], a.tok[flag]):
+        return False
+    let first = a.child[a.pb[branch]]
+    let last = a.next[branch]
+    if first < 0 or last < 0 or a.next[first] >= 0 or a.next[last] >= 0 or a.kind[first] != int(Nk.Return) or a.kind[last] != int(Nk.Return):
+        return False
+    let yes = a.pa[first]
+    let no = a.pa[last]
+    return yes >= 0 and no >= 0 and a.kind[yes] == int(Nk.Name) and a.kind[no] == int(Nk.Name) and same_tok(a, a.tok[yes], a.tok[x]) and same_tok(a, a.tok[no], a.tok[y])
+
+def portable_taken_name(a: &Ast, fn: int, arg: int) -> bool:
+    if arg < 0 or a.kind[arg] != int(Nk.Name):
+        return False
+    let p = a.child[fn]
+    while p >= 0:
+        if a.kind[p] == int(Nk.Param) and a.pd[p] == 2 and same_tok(a, a.tok[p], a.tok[arg]):
+            return True
+        p = a.next[p]
+    return False
+
+# Only a single tail call with named inputs can be expanded. No argument
+# evaluation or intermediate cleanup can move across the branch.
+def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys) -> void:
+    let it = a.child[a.root]
+    while it >= 0:
+        let fn = it
+        it = a.next[it]
+        if a.kind[fn] != int(Nk.Fn) or a.pd[fn] != 1 or a.pc[fn] < 0:
+            continue
+        let ret = a.child[a.pc[fn]]
+        if ret < 0 or a.kind[ret] != int(Nk.Return) or a.next[ret] >= 0 or a.pa[ret] < 0:
+            continue
+        let call = a.pa[ret]
+        let result = ty.node[call]
+        if a.kind[call] != int(Nk.Call) or result < 0 or (t.kind[result] != int(Ty.Str) and t.kind[result] != int(Ty.Named)):
+            continue
+        let callee = a.pa[call]
+        if callee < 0 or a.kind[callee] != int(Nk.Name) or not portable_selector(a, ty.fn_decl(g, a, a.tok[callee]), ty.node[callee], t):
+            continue
+        let flag = a.child[call]
+        if flag < 0 or a.kind[flag] != int(Nk.Name) or a.next[flag] < 0:
+            continue
+        let x = a.next[flag]
+        let y = a.next[x]
+        if not portable_taken_name(a, fn, x) or not portable_taken_name(a, fn, y) or a.next[y] >= 0:
+            continue
+        if same_tok(a, a.tok[x], a.tok[y]) or ty.node[x] != result or ty.node[y] != result:
+            continue
+        let block = a.add(int(Nk.Block), a.tok[ret])
+        let first = a.add(int(Nk.Return), a.tok[ret])
+        if a.count > len(ty.node):
+            ty.node = buf_resize(ty.node, a.count * 2)
+        ty.node[first] = ty.node[ret]
+        ty.node[block] = ty.node[a.pc[fn]]
+        ty.node[call] = ty.node[ret]
+        a.child[a.pc[fn]] = call
+        a.kind[call] = int(Nk.If)
+        a.child[call] = -1
+        a.pa[call] = flag
+        a.pb[call] = block
+        a.pc[call] = -1
+        a.next[call] = ret
+        a.child[block] = first
+        a.end[block] = a.end[ret]
+        a.end[first] = a.end[ret]
+        a.pa[first] = x
+        a.pa[ret] = y
+        a.next[flag] = -1
+        a.next[x] = -1
+
 # Inspect typed arguments before queuing instances. A parameter can only
 # forward another scalar parameter or bind to int or bool. This also rules
 # out growing recursive instances such as f<T> calling f(&x), and prevents
@@ -464,7 +552,11 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     let t = new_tys()
     let g = new_globals()
     let prep = prepare_ast(a, "", &mut t, &mut g)
-    if not prep.ok or not portable_generic_calls(&prep.a, &prep.ty, &g, &mut t):
+    if not prep.ok:
+        return new_txt()
+    if owners and prep.ty.has_generic_fns:
+        specialize_owner_selectors(&mut prep.a, &mut prep.ty, &g, &t)
+    if not portable_generic_calls(&prep.a, &prep.ty, &g, &mut t):
         return new_txt()
     if owners and not defer_portable_drops(&mut prep.a, &prep.ty, &t):
         return new_txt()

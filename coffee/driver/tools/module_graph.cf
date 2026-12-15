@@ -3,8 +3,8 @@ from graph_inputs import *
 from module_graph_plan import *
 
 def graph_usage() -> int:
-    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan]\n")
-    say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners] [--build-plan]\n")
+    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles]]\n")
+    say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles]]\n")
     return 2
 
 # Machine-readable output uses the driver's printable path vocabulary.
@@ -29,6 +29,7 @@ class GraphOptions:
     packages: Col
     detail: bool
     build_plan: bool
+    explain: bool
 
     def read(mut self, fl: &mut Flat, args: &Args) -> bool:
         let machine = host_machine()
@@ -83,6 +84,8 @@ class GraphOptions:
                 self.detail = False
             elif w.is("--build-plan"):
                 self.build_plan = True
+            elif w.is("--explain-cycles"):
+                self.explain = True
             elif w.is("--test"):
                 fl.cfg.test = True
             elif w.is("-g"):
@@ -98,6 +101,8 @@ class GraphOptions:
                 return False
             else:
                 self.entry = w
+        if self.explain and not self.build_plan:
+            return False
         if self.function_units and (self.cache.n == 0 or self.distribution or fl.cfg.debug):
             return False
         fl.platform = fl.cfg.system
@@ -206,16 +211,17 @@ class Inventory:
         let grouped = g.project(&self.owner, self.index.cnt)
         report_graph(&grouped, &self.owners, &self.dirty, "owner", layer, True)
 
-    def components_for(self, g: &DependencyGraph, detail: bool) -> ComponentPlan:
+    def plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool, facts: &CycleFacts) -> void:
         if detail:
-            return component_plan(g, &self.changed)
+            self.emit_plan(g, layers, units, detail, facts, &self.paths, &self.changed)
+            return
         # Project before finding cycles. Two unrelated unit edges can
         # force owners to ship together even when the unit graph is a DAG.
         let grouped = g.project(&self.owner, self.index.cnt)
-        return component_plan(&grouped, &self.dirty)
+        self.emit_plan(&grouped, layers, units, detail, facts, &self.owners, &self.dirty)
 
-    def plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool) -> void:
-        let jobs = self.components_for(g, detail)
+    def emit_plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool, facts: &CycleFacts, labels: &buf<Txt>, changed: &buf<int>) -> void:
+        let jobs = component_plan(g, changed)
         let level = "unit"
         if not detail:
             level = "owner"
@@ -225,6 +231,7 @@ class Inventory:
             if not detail:
                 v = self.owner[u]
             say(f"member\t{jobs.groups.group[v]}\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&units[u].obj)}\n")
+        explain_cycles(g, &jobs.groups, labels, facts, &self.owner, detail)
         jobs.schedule()
 
 def new_inventory(n: int) -> Inventory:
@@ -235,7 +242,8 @@ def report_native(ld: &Linker, fl: &Flat, tree: &Ast, inv: &Inventory, detail: b
     let objects = dependency_graph(n)
     let live = dependency_graph(n)
     let code = dependency_graph(n)
-    symbol_graph(ld, fl, tree, &mut objects, &mut live, &mut code, detail)
+    let facts = cycle_facts(False)
+    symbol_graph(ld, fl, tree, &mut objects, &mut live, &mut code, detail, &mut facts)
     inv.report(&objects, "object", detail)
     inv.report(&live, "live", detail)
     inv.report(&code, "code", detail)
@@ -269,8 +277,9 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
         return 1
     if opts.build_plan:
         let objects = dependency_graph(fl.nunit)
-        add_object_dependencies(&ld, fl, &parse_flat(""), &mut objects)
-        inv.plan(&objects, "object", &report, opts.detail)
+        let facts = cycle_facts(opts.explain)
+        add_object_dependencies(&ld, fl, &parse_flat(""), &mut objects, &mut facts)
+        inv.plan(&objects, "object", &report, opts.detail, &facts)
         return 0
     inv.show(opts, &report)
     # An empty program has no source declarations for storage evidence.
@@ -280,7 +289,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
 def main() -> int:
     let args = read_args()
     let fl = new_flat()
-    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False)
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False, explain=False)
     if not opts.read(&mut fl, &args):
         return graph_usage()
     if opts.distribution:
@@ -300,7 +309,7 @@ def main() -> int:
     specialize_calls(&mut tree, &mut fl, &mut scope, False)
     if fl.errs != 0:
         return 1
-    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt(), detail=opts.detail and not opts.build_plan)
+    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt(), detail=opts.detail and not opts.build_plan, facts=cycle_facts(opts.explain))
     if opts.cache.n > 0:
         hoist_classes(&mut tree)
         if not cache_graph(&fl, &tree, &opts.cache, opts.modular, opts.function_units, &mut cache):
@@ -311,16 +320,16 @@ def main() -> int:
     if opts.build_plan:
         # Import endpoints are physical files. Keep slots for every split
         # function so key and native edges can join the same graph.
-        let graph = import_graph(&scope, len(cache.units), False)
+        let graph = import_graph(&scope, len(cache.units), False, &mut cache.facts)
         if opts.cache.n > 0:
             add_dependencies(&mut graph, &cache.keys)
-            add_object_dependencies(&cache.ld, &fl, &tree, &mut graph)
-            inv.plan(&graph, "import+key+object", &cache.units, opts.detail)
+            add_object_dependencies(&cache.ld, &fl, &tree, &mut graph, &mut cache.facts)
+            inv.plan(&graph, "import+key+object", &cache.units, opts.detail, &cache.facts)
         else:
-            inv.plan(&graph, "import", &cache.units, opts.detail)
+            inv.plan(&graph, "import", &cache.units, opts.detail, &cache.facts)
         return 0
     inv.show(&opts, &cache.units)
-    let imports = import_graph(&scope, fl.nunit, opts.detail)
+    let imports = import_graph(&scope, fl.nunit, opts.detail, &mut cache.facts)
     inv.report(&imports, "import", opts.detail)
     if opts.cache.n > 0:
         if opts.detail:

@@ -2,6 +2,37 @@
 
 [Architecture](README.md) · [简体中文](optimizer.zh-CN.md) · [Validation](validation.md) · [Edit latency](performance-paths.md)
 
+## Sharing work without widening the proof
+
+Follow a value through the pipeline before scheduling another full pass.
+Each row gives a handoff and one reason to abandon it. These checks
+apply to the IR actually reaching the consumer.
+
+| Producer and consumer | Reuse | Stop condition |
+| --- | --- | --- |
+| [Store and load](../../coffee/ir/tests/test_opt_cse.cf) | Forward the last defined I64 value at the same resolved address, including through an empty block with a single incoming edge. Keep the store. | A different store, an effect, a join or a representation change ends the proof. |
+| [CSE and reverse traversal](../../coffee/ir/tests/test_opt_range_reverse.cf) | Start with the length. The guard proves `i >= k` for a positive constant stride. Use the same SSA value `i - k` for the index and the next counter, so `0 <= i - k < i <= length`. | Retain the zero-trip guard. Extra entries, unsigned tests or a different update keep the bounds check. |
+| [Range and vector entry](../../coffee/driver/tests/test_vector_fixed_window.cf) | Fold a fixed start and offset into the endpoint guard after the single-stream check. | Keep the dynamic guard for an unknown start. The alias and recurrence checks still apply. |
+| [Inlining and ownership](../../coffee/ir/tests/test_opt_diamond_move.cf) | A private last clone can become a move if both straight-line branches rejoin at the matching plain free. | A hook, escaping reference, size change, additional predecessor or effect on either path keeps the copy. |
+| [Borrow and cleanup](../../coffee/ir/tests/test_borrow_pipeline.cf) | A failed read must destroy its local probe and preserve the caller's owner. | Check observable drop order on success and failure after combining the passes. |
+
+The [x86-64 selector](../../coffee/ir/tests/test_x86_branch_flags.cf)
+retains a shared comparison's boolean and reuses its flags only at an
+adjacent branch with a register home outside the sandbox.
+[AArch64](../../coffee/ir/tests/test_a64_divrem_run.cf) feeds resident
+64-bit inputs directly to DIV and MSUB. The intermediate quotient stays
+in X11 to keep both operands available. [RV64](../../coffee/ir/tests/test_rv_const_width.cf)
+materializes narrow constants at the required width and preserves sign
+extension where required.
+
+For the next iteration, measure which functions gain a matching value
+after inlining, CSE or branch simplification. Revisit a function once
+when a changed operand or edge exposes a candidate. Rebuild predecessor
+facts after edge changes. Compare operation counts, wall time and output
+against the existing fixed-point driver before enabling that schedule.
+[Check the interactions](../../coffee/driver/tools/check-optimizer.sh)
+on all three architectures.
+
 ## Optimizing across passes and library boundaries
 
 The combined [execution gate](../../coffee/driver/tools/check-optimizer.sh)

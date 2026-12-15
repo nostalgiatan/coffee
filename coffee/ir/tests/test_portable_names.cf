@@ -1,0 +1,66 @@
+from cflib_emit import *
+
+# The private ordinal crosses both decimal boundaries. The long export
+# forces Lib to grow its spelling column during a sparse read.
+def name_module() -> Txt:
+    let src = ""
+    for i in 0..101:
+        src += f"def hidden{i}() -> int: return {i}\n"
+    src += "c def other() -> int: return hidden0()\n"
+    src += "c def "
+    for i in 0..255:
+        src += "z"
+    src += "() -> int: return hidden100() + hidden9() + hidden10() + hidden99()\n"
+    return build_portable_ast(parse_flat(src), 0)
+
+def check_names(lw: &mut Lower, data: &Txt, x: &CflIndex) -> bool:
+    if lw.names.cnt != x.count:
+        return False
+    let sum = cfl_word(data, 4)
+    for id in 0..x.count:
+        let want = new_txt()
+        if x.names[id].n > 0:
+            want.put_all(&x.names[id])
+        else:
+            want.put(&f".cfl.{sum}.{id}")
+        if lw.names.find(&want) != id:
+            return False
+        let n = lw.lib.find(id)
+        if n >= 0:
+            if lw.lib.f_nn[n] != want.n:
+                return False
+            for k in 0..want.n:
+                if lw.lib.nm[lw.lib.f_n0[n] + k] != want.b[k]:
+                    return False
+    return True
+
+def main() -> int:
+    let data = name_module()
+    let x = cfl_index(&data)
+    if x.count != 103 or not x.names[101].is("other") or x.names[102].n != 255:
+        return 1
+    let roots = new_buf(int, x.count)
+    roots[0] = 1
+    let none = reader_lower()
+    if portable_read(&data, &mut none, &x, &roots) != cfl_bad_range():
+        return 2
+    roots[102] = 1
+    let one = reader_lower()
+    if portable_read(&data, &mut one, &x, &roots) != 0 or one.lib.nf != 5 or one.lib.find(0) >= 0:
+        return 3
+    if one.lib.f_id[0] != 102 or not check_names(&mut one, &data, &x):
+        return 4
+    let all = new_lower()
+    if read_cflib(&data, &mut all) != 0 or all.lib.nf != 7 or not check_names(&mut all, &data, &x):
+        return 5
+    # A resealed record with the wrong ordinal stays unreachable from
+    # the long export. Selecting its caller must reject it.
+    data.b[x.start[0]] = 4
+    cfl_finish(&mut data)
+    let sparse = reader_lower()
+    if load_portable(&data, &mut sparse, &x.names[102]) != 0 or sparse.lib.nf != 5:
+        return 6
+    let bad = reader_lower()
+    if load_portable(&data, &mut bad, &x.names[101]) != cfl_bad_range():
+        return 7
+    return 0

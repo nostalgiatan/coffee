@@ -1,0 +1,70 @@
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+from names import new_names
+
+def pool_unit(arm: bool, client: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let fn = o.sym(&txt_of("provider"))
+    let cell = o.sym(&txt_of("owned"))
+    let tag = 73
+    if client:
+        cell = o.sym(&txt_of("client_data"))
+        tag = 42
+        if arm:
+            a64_bl_sym(&mut a, fn)
+        else:
+            a.call_sym(fn)
+        fn = o.sym(&txt_of("main"))
+    o.define_data(cell, 5)
+    o.data.b[4] = tag
+    o.ro.put_byte(tag)
+    if arm:
+        a64_adr_sym(&mut a, 0, cell, 4)
+        a64_adr_sym(&mut a, 1, 1, 256)
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(0, cell, 4)
+        a.lea_rip(1, 1, 256)
+        a.ret()
+    o.define(fn, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def check_pools(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let objects = new_buf(Txt, 2)
+    objects[0] = pool_unit(arm, True)
+    objects[1] = pool_unit(arm, False)
+    let e = pe_link_objects(&objects, 1, machine)
+    if e.n < 1024 or e.n != len(e.b):
+        return 1
+    let ro = rd32(&e, 392 + 60)
+    let data = rd32(&e, 392 + 100)
+    if ro + 528 >= e.n or data + 12 >= e.n:
+        return 2
+    if e.b[ro + 256] != 42 or e.b[ro + 257] != 0 or e.b[ro + 528] != 73:
+        return 3
+    if e.b[data + 4] != 42 or e.b[data + 5] != 0 or e.b[data + 12] != 73:
+        return 4
+    # Portable selection can leave empty slots around a loaded provider.
+    let exports = new_names()
+    exports.add("provider")
+    let hooks = new_names()
+    let prog = pe_program(machine, 1, 3, 1)
+    if not pe_start(&objects[0], &mut prog, &exports, &hooks):
+        return 5
+    prog.objects[0] = new_txt()
+    prog.objects[2] = new_txt()
+    prog.objects[1] = pool_unit(arm, False)
+    if not e.same(&pe_finish(&objects[0], &mut prog, &exports, &hooks)):
+        return 6
+    return 0
+
+def main() -> int:
+    let x = check_pools(0x8664)
+    let a = check_pools(0xaa64)
+    say(f"PE pools AMD64={x} ARM64={a}\n")
+    return x + a

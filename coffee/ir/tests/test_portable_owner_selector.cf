@@ -1,0 +1,70 @@
+from cflib_emit import *
+
+def selector_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def selector_cases(opt: int) -> int:
+    let head = "class Box:\n    text: str\n"
+    head += "def pick<T>(left: bool, take x: T, take y: T) -> T:\n    if left:\n        return x\n    return y\n"
+    let word = "c def word(flag: bool, take a: str, take b: str) -> str:\n"
+    let box = "c def box(flag: bool, take a: Box, take b: Box) -> Box:\n"
+    let scalar = "c def number(flag: bool, a: int, b: int) -> int:\n    return pick(flag, a, b)\n"
+    let src = head + word + "    return pick(flag, a, b)\n" + box + "    return pick(flag, b, a)\n" + scalar
+    let data = selector_lib(src, opt)
+    let x = cfl_index(&data)
+    # Only the scalar specialization has an anonymous call target.
+    if x.count != 4 or x.names[3].n != 0 or x.bools[3] != 1 or x.refs[3] != 0:
+        return 1
+    if cfl_takes(x.refs[0]) != 6 or cfl_result(x.refs[0]) != 1 or cfl_takes(x.refs[1]) != 6 or cfl_result(x.refs[1]) != 2:
+        return 2
+    # The class caller reverses the arguments. The wire bytes, including
+    # the return operand on each edge, must match explicit branches.
+    let direct = head + word + "    if flag:\n        return a\n    return b\n"
+    direct += box + "    if flag:\n        return b\n    return a\n" + scalar
+    if not data.same(&selector_lib(direct, opt)):
+        return 3
+    for i in 0..2:
+        let lw = reader_lower()
+        if load_portable(&data, &mut lw, &x.names[i]) != 0 or lw.lib.nf != 1:
+            return 4
+        let frees = 0
+        for j in lw.lib.f_i0[0]..lw.lib.f_i0[0] + lw.lib.f_ni[0]:
+            if lw.lib.op[j] == int(Op.Free):
+                frees += 1
+        # One unselected string or one Box and its string per exit.
+        if frees != 2 + 2 * i:
+            return 5
+    return 0
+
+def selector_limits(opt: int) -> int:
+    let decl = "def pick<T>(left: bool, take x: T, take y: T) -> T:\n"
+    let body = "    if left:\n        return x\n    return y\n"
+    let api = "c def word(flag: bool, take a: str, take b: str) -> str:\n"
+    let call = "    return pick(flag, a, b)\n"
+    if selector_lib(decl + body + api + call, opt).n == 0:
+        return 6
+    if selector_lib(decl + body + api + "    return pick(flag, a, a)\n", opt).n != 0:
+        return 7
+    if selector_lib(decl + body + api + "    return pick(not flag, a, b)\n", opt).n != 0:
+        return 8
+    if selector_lib(decl + "    let z = not left\n" + body + api + call, opt).n != 0:
+        return 9
+    if selector_lib(decl + "    if not left:\n        return x\n    return y\n" + api + call, opt).n != 0:
+        return 10
+    if selector_lib(decl + body + api + "    return pick(flag, a, clone b)\n", opt).n != 0:
+        return 11
+    if selector_lib("c " + decl + body + api + call, opt).n != 0:
+        return 12
+    if selector_lib(decl + body + api + "    let s = pick(flag, a, b)\n    return s\n", opt).n != 0:
+        return 13
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = selector_cases(opt)
+        if rc == 0:
+            rc = selector_limits(opt)
+        if rc != 0:
+            say(f"portable owner selector check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

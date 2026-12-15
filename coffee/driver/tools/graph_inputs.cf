@@ -2,6 +2,7 @@
 # remain separate. Reuse its parser, object naming, item table and linker.
 from main import *
 from graph_core import *
+from module_graph_cycles import *
 
 # Labels are for the report only. Object paths come from the driver's
 # ordered plan, including the hashed paths of separate entry functions.
@@ -23,6 +24,7 @@ class GraphCache:
     keys: DependencyGraph
     evidence: Txt
     detail: bool
+    facts: CycleFacts
 
 # The first 68 bytes hold context, output digest and unit/runtime count.
 # Match source rows in discovery order and compare every negative probe
@@ -146,16 +148,52 @@ def read_objects(paths: &Txt, dir: &Txt, data: &Txt, start: int, modular: bool, 
     ld.gc(entry)
     return True
 
+# Find a spelling in the same token spans as unit_keys, including split
+# functions and appended interpolations. It need not be a semantic use.
+def key_line(fl: &Flat, tree: &Ast, spans: &Col, tok: int) -> int:
+    let i = 0
+    while i < spans.n:
+        for q in spans.b[i]..spans.b[i + 1]:
+            if tree.toks.kind[q] == int(Tk.Ident) and same_tok(tree, q, tok):
+                return fl.src_of_line(tree.toks.line[q])
+        i += 2
+    return 0
+
+# Trace the actual item walk. A direct root has parent -1, an implicit
+# initializer -2. Intermediate declarations can belong to other units.
+def key_reason(fl: &Flat, tree: &Ast, spans: &Col, it: &Items, parent: &buf<int>, x: int) -> str:
+    let chain = new_col()
+    let root = x
+    while parent[root] >= 0:
+        chain.push(root)
+        root = parent[root]
+    chain.push(root)
+    let reason = new_txt()
+    if x != root:
+        reason.put("interface\t")
+    if parent[root] == -2:
+        reason.put("global\t0")
+    else:
+        reason.put("direct\t")
+        reason.put_int(key_line(fl, tree, spans, item_name(tree, it.node[root])))
+    while chain.n > 0:
+        chain.n -= 1
+        let y = chain.b[chain.n]
+        let tok = item_name(tree, it.node[y])
+        reason.put(&f"\t{it.unit[y]}:{fl.src_of_line(tree.toks.line[tok])}:{json_word(tree, tok)}")
+    return txt_str(&reason)
+
 # Decode the sealed ownership suffix against the current hoisted AST.
 # Item ordinals by themselves have no stable meaning across edits.
-def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPlan, bodies: &Txt, cache: &mut GraphCache) -> bool:
+def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPlan, spans: &buf<Col>, cache: &mut GraphCache) -> bool:
+    let bodies = unit_bodies(tree, spans)
     let n = len(cache.units)
     let it = build_items(fl, tree, n, plan)
     let saved = read_record(&cache_path(dir, &txt_of("ownership"), ""))
-    let base = plan.prefix_size(bodies)
+    let base = plan.prefix_size(&bodies)
     let table = reference_table(&it, tree, ch, &plan.paths)
     let rows = reference_rows(&saved, base, &table, &it, n)
-    if len(rows) == 0 or not binding_equal(&saved, 0, &plan.shape.hex(), 0) or not slice(&saved, 32, 32 + bodies.n).same(bodies):
+    if len(rows) == 0 or not binding_equal(&saved, 0, &plan.shape.hex(), 0) or not slice(&saved, 32, 32 + bodies.n).same(&bodies):
         return False
     # Mirror unit_keys: follow item interfaces, never all declarations
     # of a referenced file. main additionally initializes every global.
@@ -171,6 +209,8 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPl
             globals.push(x)
     let seen = new_buf(int, it.count)
     let pending = new_col()
+    let parent = new_buf(int, it.count)
+    let best = new_buf(int, n)
     for u in 0..n:
         pending.n = 0
         let p = rows[u] + 4
@@ -180,6 +220,7 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPl
             cache.refs.add(u, v)
             pending.push(x)
             seen[x] = u + 1
+            parent[x] = -1
             if cache.detail:
                 let tok = item_name(tree, it.node[x])
                 cache.evidence.put(&f"item\t{u}\t{v}\t{fl.src_of_line(tree.toks.line[tok])}\t{json_word(tree, tok)}\n")
@@ -190,15 +231,30 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPl
                 if it.unit[x] != u and seen[x] != u + 1:
                     pending.push(x)
                     seen[x] = u + 1
+                    parent[x] = -2
         while pending.n > 0:
             pending.n -= 1
             let x = pending.b[pending.n]
             cache.keys.add(u, it.unit[x])
+            if cache.facts.enabled:
+                let v = it.unit[x]
+                let rank = 4
+                if parent[x] == -1:
+                    rank = 2
+                elif parent[x] == -2:
+                    rank = 3
+                if best[v] == 0 or rank < best[v]:
+                    cache.facts.add(u, v, rank, &key_reason(fl, tree, &spans[u], &it, &parent, x))
+                    best[v] = rank
             for k in it.m_at[x]..it.m_at[x + 1]:
                 let y = it.m_list[k]
                 if it.unit[y] != u and seen[y] != u + 1:
                     pending.push(y)
                     seen[y] = u + 1
+                    parent[y] = x
+        if cache.facts.enabled:
+            for k in 0..cache.keys.out[u].n:
+                best[cache.keys.out[u].b[k]] = 0
     return True
 
 def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, function_units: bool, cache: &mut GraphCache) -> bool:
@@ -234,14 +290,14 @@ def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, function_units:
     if not read_objects(&plan.paths, dir, &manifest, end, modular, &mut cache.ld, &mut cache.units):
         say("error: incompatible incremental objects, manifest or state\n")
         return False
-    if not load_references(fl, tree, dir, &ch, &mut plan, &unit_bodies(tree, &spans), cache):
+    if not load_references(fl, tree, dir, &ch, &mut plan, &spans, cache):
         say("error: ownership table does not match this source graph and configuration\n")
         return False
     return True
 
 # The linker's input tables are contiguous. Retain both the edges in
 # emitted objects and those reached by section GC from the actual entry.
-def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGraph, live: &mut DependencyGraph, code: &mut DependencyGraph, detail: bool) -> void:
+def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGraph, live: &mut DependencyGraph, code: &mut DependencyGraph, detail: bool, facts: &mut CycleFacts) -> void:
     let n = len(objects.out)
     let owner = new_buf(int, ld.y_sec.n)
     let counts = new_buf(int, ld.y_sec.n)
@@ -261,6 +317,11 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
         if u == v or u >= n or v >= n:
             continue
         objects.add(u, v)
+        if facts.enabled and counts[s] == 0:
+            let state = "discarded"
+            if ld.live[ld.r_sec.b[r]] != 0:
+                state = "live"
+            facts.add(u, v, 1, &f"{state}\t{txt_str(&ld.name_of(ld.y_nm.b[s]))}")
         counts[s] += 1
         if ld.live[ld.r_sec.b[r]] != 0:
             live.add(u, v)
@@ -292,12 +353,12 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
 
 # An independent build must resolve even references from discarded code.
 # Add the unfiltered object pairs to the same graph as source dependencies.
-def add_object_dependencies(ld: &Linker, fl: &Flat, tree: &Ast, edges: &mut DependencyGraph) -> void:
+def add_object_dependencies(ld: &Linker, fl: &Flat, tree: &Ast, edges: &mut DependencyGraph, facts: &mut CycleFacts) -> void:
     let live = dependency_graph(len(edges.out))
     let code = dependency_graph(len(edges.out))
-    symbol_graph(ld, fl, tree, edges, &mut live, &mut code, False)
+    symbol_graph(ld, fl, tree, edges, &mut live, &mut code, False, facts)
 
-def import_graph(scope: &ModuleScope, n: int, detail: bool) -> DependencyGraph:
+def import_graph(scope: &ModuleScope, n: int, detail: bool, facts: &mut CycleFacts) -> DependencyGraph:
     let edges = dependency_graph(n)
     let rows = &scope.uses
     for i in 0..rows.n:
@@ -306,7 +367,7 @@ def import_graph(scope: &ModuleScope, n: int, detail: bool) -> DependencyGraph:
         if v < 0:
             continue
         edges.add(u, v)
-        if detail:
+        if detail or facts.enabled:
             let original = "*"
             let local = "*"
             if rows.local[i] >= 0:
@@ -314,5 +375,8 @@ def import_graph(scope: &ModuleScope, n: int, detail: bool) -> DependencyGraph:
                 original = "@module"
             if rows.remote[i] >= 0:
                 original = scope.spelling(rows.remote[i])
-            say(f"binding\t{u}\t{v}\t{rows.line[i]}\t{original}\t{local}\n")
+            if facts.enabled:
+                facts.add(u, v, 0, &f"{rows.line[i]}\t{original}\t{local}")
+            if detail:
+                say(f"binding\t{u}\t{v}\t{rows.line[i]}\t{original}\t{local}\n")
     return edges

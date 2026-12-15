@@ -1,0 +1,64 @@
+# Link non-aligned, initialized pools and check both ends of each span.
+from files import write_complete
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+def pool_object(arm: bool, i: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let fn = o.sym(&txt_of(&f"unit_{i}"))
+    if i == 0:
+        fn = o.sym(&txt_of("main"))
+    let next = o.sym(&txt_of(&f"unit_{i + 1}"))
+    let cell = o.sym(&txt_of(&f"pool_{i}"))
+    o.define_data(cell, 16379)
+    o.data.b[0] = i + 1
+    o.data.b[16378] = 200 - i
+    o.ro.b[0] = i + 2
+    let padding = 16377 - o.ro.n
+    put_zeros(&mut o.ro, padding)
+    o.ro.b[16376] = 201 - i
+    if arm:
+        a64_adr_sym(&mut a, 0, cell, 3)
+        a64_adr_sym(&mut a, 1, 1, 5)
+        if i < 63:
+            a64_bl_sym(&mut a, next)
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(0, cell, 3)
+        a.lea_rip(1, 1, 5)
+        if i < 63:
+            a.call_sym(next)
+        a.ret()
+    o.define(fn, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def pools(machine: int) -> int:
+    let objects = new_buf(Txt, 64)
+    for i in 0..64:
+        objects[i] = pool_object(machine == 0xaa64, i)
+    let e = pe_link_objects(&objects, 1, machine)
+    if e.n < 1024 or rd16(&e, 132) != machine:
+        return 1
+    for i in 0..64:
+        let ro = rd32(&e, 392 + 60) + i * 16384
+        let data = rd32(&e, 392 + 100) + i * 16384
+        if ro + 16384 > e.n or data + 16384 > e.n:
+            return 2
+        if e.b[ro] != i + 2 or e.b[ro + 16376] != 201 - i or e.b[ro + 16383] != 0:
+            return 3
+        if e.b[data] != i + 1 or e.b[data + 16378] != 200 - i or e.b[data + 16383] != 0:
+            return 4
+    for j in 1..6:
+        if not e.same(&pe_link_objects(&objects, 1, machine)):
+            return 5
+    say(f"machine={machine} bytes={e.n}\n")
+    if not write_complete(&txt_of(&f"pools-{machine}.exe"), &e):
+        return 6
+    return 0
+
+def main() -> int:
+    return pools(0x8664) + pools(0xaa64)

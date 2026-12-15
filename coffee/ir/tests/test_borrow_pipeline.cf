@@ -1,0 +1,67 @@
+# A failed read releases its probe but leaves the caller's frame and owner live.
+let trace = 0
+let caught = 0
+
+class Token:
+    digit: int
+
+    def __drop__(self):
+        trace = trace * 10 + self.digit
+
+class Source:
+    base: Token
+
+class Missing of Error:
+
+def offset(p: &int, delta: int) -> int:
+    return *p + delta
+
+def lookup(base: &Token, index: int, missing: int) -> int raises Missing:
+    let probe = Token(digit=7)
+    if index == missing:
+        raise Missing("gap")
+    return offset(&base.digit, index)
+
+def read(src: &Source, index: int, missing: int) -> int raises Missing:
+    return lookup(&src.base, index, missing)?
+
+def scan(n: int, missing: int, stop: int) -> int:
+    let src = Source(base=Token(digit=5))
+    let score = 0
+    for i in 0..n:
+        let frame = Token(digit=i + 1)
+        try:
+            let value = read(&src, i, missing)?
+            score = score * 10 + value
+            if i == stop:
+                return score
+        except Missing as e:
+            if e.message != "gap":
+                return -1
+            caught = trace
+            # Reborrow the same field after unwinding, then take the backedge.
+            score = score * 10 + offset(&src.base.digit, -1)
+            continue
+    return score
+
+def check(n: int, missing: int, stop: int, score: int, at_catch: int, final_trace: int) -> bool:
+    trace = 0
+    caught = 0
+    let result = scan(n, missing, stop)
+    return result == score and caught == at_catch and trace == final_trace
+
+def main() -> int:
+    # Probe 7 precedes each frame digit. The nested base 5 is released last.
+    if not check(0, -1, -1, 0, 0, 5):
+        return 1
+    if not check(3, -1, -1, 567, 0, 7172735):
+        return 2
+    if not check(3, -1, 1, 56, 0, 71725):
+        return 3
+    if not check(3, 0, 1, 46, 7, 71725):
+        return 4
+    if not check(3, 1, 1, 547, 717, 7172735):
+        return 5
+    if not check(3, 2, -1, 564, 71727, 7172735):
+        return 6
+    return 0

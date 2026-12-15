@@ -809,10 +809,19 @@ def vectorize(f: &mut Fun) -> bool:
             t = f.blast[pb]
         let okv = -1
         let guard = False
+        let zero_start = f.is_const(i0) and f.cval(i0) == 0
+        # Reuse the single-stream offset proof above, including its exact check.
+        let window = zero_start and not plain and nstore == 1 and c.nload > 0 and c.ptb[0] < 0
         for q in 0..nchk:
             let cm = -1
             if cks[q] == 1 and cka[q] < 0 and cksv[q] < 0:
                 cm = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), n, checks[q], int(Pr.SLe))
+            elif window and cka[q] >= 0 and f.is_const(cka[q]) and f.cval(cka[q]) >= 0 and f.cval(cka[q]) < 2147483648:
+                # A fixed window [offset, offset + n) needs only its exclusive end.
+                # The unsigned n guard below bounds the sum to less than 2^32.
+                let end = v_op(f, pre, t, int(Op.Add), int(Rp.I64), n, cka[q], 0)
+                cm = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), end, checks[q], int(Pr.ULe))
+                guard = True
             else:
                 # i * s + terms, at the first and at the last round
                 let nm1 = v_op(f, pre, t, int(Op.Sub), int(Rp.I64), n, f.cint(int(Rp.I64), 1), 0)
@@ -836,9 +845,10 @@ def vectorize(f: &mut Fun) -> bool:
         if guard:
             # the counter and the end are small, so no index computed above wraps
             let lim = f.cint(int(Rp.I64), 2147483648)
-            let g1 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), i0, lim, int(Pr.ULt))
-            let g2 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), n, lim, int(Pr.ULt))
-            let g3 = v_op(f, pre, t, int(Op.And), int(Rp.I8), g1, g2, 0)
+            let g3 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), n, lim, int(Pr.ULt))
+            if not zero_start:
+                let g1 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), i0, lim, int(Pr.ULt))
+                g3 = v_op(f, pre, t, int(Op.And), int(Rp.I8), g1, g3, 0)
             if okv < 0:
                 okv = g3
             else:

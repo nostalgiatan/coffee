@@ -1,0 +1,36 @@
+from own_probe import *
+
+def main() -> int:
+    let types = "class Pair:\n    p: &mut str\n    q: &mut str\nclass Box:\n    inner: Pair\nclass Outer:\n    box: Box\n"
+    let edit = "def edit(x: &mut str) -> void:\n    *x = \"new\"\n"
+    let run = types + edit + "def run(r: &mut str, s: &mut str) -> int:\n    let a = Outer(box=Box(inner=Pair(p=r, q=s)))\n"
+    let local = run + "    let b = clone a.box\n    edit(&mut *b.inner.p)\n"
+    let m = origins(local + "    return len(r)\n", 401)
+    m += origins(local + "    return len(s)\n", 0)
+    let pair = run + "    let b = clone a.box.inner\n    edit(&mut *b.p)\n"
+    m += origins(pair + "    return len(r)\n", 401)
+    m += origins(pair + "    return len(s)\n", 0)
+    let wrap = run + "    let b = Box(inner=Pair(p=a.box.inner.p, q=a.box.inner.q))\n    edit(&mut *b.inner.p)\n"
+    m += origins(wrap + "    return len(r)\n", 401)
+    m += origins(wrap + "    return len(s)\n", 0)
+    let clone_box = "    let b = clone a.box\n"
+    let call = "    edit(&mut *b.inner.p)\n"
+    let held = run + "    let view: &str = r\n" + clone_box
+    m += origins(held + call + "    return len(view)\n", 401)
+    m += origins(held + "    let old = len(view)\n" + call + "    return old + len(b.inner.p)\n", 0)
+    m += origins(run + "    let view = &*s\n" + clone_box + call + "    return len(view)\n", 0)
+    let changed = run + "    a.box.inner.p = s\n" + clone_box + call
+    m += origins(changed + "    return len(s)\n", 401)
+    m += origins(changed + "    return len(r)\n", 0)
+    let after = run + clone_box + "    a.box.inner.p = s\n" + call
+    m += origins(after + "    return len(r)\n", 401)
+    m += origins(after + "    return len(s)\n", 0)
+    let branch = run + "    if len(s) > 0:\n        a.box.inner.p = s\n" + clone_box + call
+    m += origins(branch + "    return len(s)\n", 401)
+    m += origins(branch + "    return len(r)\n", 401)
+    let moved = run + "    let mid = clone a.box\n    let b = take mid\n" + call
+    m += origins(moved + "    return len(r)\n", 401)
+    m += origins(moved + "    return len(s)\n", 0)
+    # A projection cannot implicitly move a resource out of its owner.
+    m += origins(run + "    let b = a.box\n    return 0\n", 302)
+    return m

@@ -1,0 +1,98 @@
+from opt_range import *
+from verify import *
+
+# Start at length, test before subtracting, then use the checked index
+# as the next counter. Each negative case breaks one premise.
+def reverse_case(mode: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("reverse", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let body = f.new_block()
+    let step = f.new_block()
+    let done = f.new_block()
+    let fail = f.new_block()
+    f.set_block(entry)
+    let length = f.param(entry, r, -1)
+    let other = f.param(entry, r, -1)
+    let max = 9223372036854775807
+    let stride = 1
+    if mode == 1 or mode == 6:
+        stride = 4
+    if mode == 2 or mode == 14:
+        stride = max
+    if mode == 3:
+        length = f.cint(r, max)
+    if mode == 4:
+        f.cmp(int(Pr.SLt), other, length)
+    if mode == 7:
+        f.arg(other)
+    else:
+        f.arg(length)
+    f.br(head)
+    f.set_block(head)
+    let i = f.param(head, r, -1)
+    let test = f.cmp(int(Pr.SGt), i, f.cint(r, 0))
+    if mode == 1 or mode == 2:
+        test = f.cmp(int(Pr.SGe), i, f.cint(r, stride))
+    if mode == 5:
+        test = f.cmp(int(Pr.SLe), i, f.cint(r, 0))
+    # At i = MAX - 1 the guard holds but subtracting MAX gives -1.
+    if mode == 14:
+        test = f.cmp(int(Pr.SGt), i, f.cint(r, max - 2))
+    if mode == 15:
+        test = f.cmp(int(Pr.SGt), i, f.cint(r, 0 - max - 1))
+    if mode == 8:
+        test = f.cmp(int(Pr.SGe), i, f.cint(r, 0))
+    if mode == 9:
+        test = f.cmp(int(Pr.UGt), i, f.cint(r, 0))
+    if mode == 5:
+        f.condbr(test, f.mk_edge(done), f.mk_edge(body))
+    elif mode == 10:
+        f.condbr(test, f.mk_edge(body), f.mk_edge(body))
+    else:
+        f.condbr(test, f.mk_edge(body), f.mk_edge(done))
+    f.set_block(body)
+    let x = f.bin(int(Op.Sub), i, f.cint(r, stride))
+    if mode == 4:
+        x = f.bin(int(Op.Add), i, f.cint(r, -1))
+    if mode == 11:
+        x = f.bin(int(Op.Add), i, f.cint(r, 0 - max - 1))
+    if mode == 12:
+        x = f.bin(int(Op.Sub), i, other)
+    let check = f.cmp(int(Pr.ULt), x, length)
+    let t = f.condbr(check, f.mk_edge(step), f.mk_edge(fail))
+    f.set_block(step)
+    if mode == 13:
+        f.arg(f.bin(int(Op.Add), i, f.cint(r, 1)))
+    else:
+        f.arg(x)
+    f.br(head)
+    f.set_block(done)
+    f.ret_v(i)
+    f.set_block(fail)
+    f.ret_v(f.cint(r, -1))
+    let before = verify(&f)
+    if before.n != 0:
+        return False
+    let dom = dominators(&f)
+    let changed = range_checks(&mut f, &dom)
+    let after = verify(&f)
+    if after.n != 0:
+        return False
+    if mode >= 6:
+        return not changed and f.a[t] == check
+    if not changed or not f.is_const(f.a[t]) or f.cval(f.a[t]) != 1 or f.uses[check] != 0:
+        return False
+    if not fold_branches(&mut f) or f.op[t] != int(Op.Br) or f.eto[f.aux[t]] != step:
+        return False
+    let folded = verify(&f)
+    return folded.n == 0
+
+def main() -> int:
+    let errors = 0
+    for mode in 0..16:
+        if not reverse_case(mode):
+            say(f"reverse case {mode} failed\n")
+            errors = errors + 1
+    return errors

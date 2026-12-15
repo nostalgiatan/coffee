@@ -59,7 +59,8 @@ library, owner and file seeds, and a rebuild with no eligible functions.
 module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
              [--incremental DIR | --modules DIR] [--function-units]
              [--owner NAME=PATH]...
-             [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan]
+             [--changed FILE | --changed-owner NAME]... [--owners]
+             [--build-plan [--explain-cycles]]
 ```
 
 * `--modules DIR` checks a full modular build directory, including the native
@@ -96,7 +97,8 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
   `--owners` suppresses unit detail and evidence while retaining both summaries.
 * `--build-plan` selects the [component schedule](#component-build-plan)
   in place of the diagnostic report. With this flag, `--owners` makes
-  each package an indivisible input to scheduling.
+  each package an indivisible input to scheduling. Add
+  [`--explain-cycles`](#replaying-cycles) to trace the dependencies inside jobs.
 * Exit 0 means a report was produced, including when cycles exist. Exit 1
   indicates an input or analysis error. Exit 2 indicates invalid arguments.
   Diagnostics also go to stdout. Consume TSV only on success.
@@ -153,6 +155,91 @@ This is a read-only schedule. The driver still checks the program jointly.
 An import-only schedule cannot establish interface independence. A cached
 schedule can overestimate coupling because name lookup includes homonyms.
 The actions model possible rebuilds, without predicting receipt hits.
+
+### Replaying cycles
+
+`--explain-cycles` requires `--build-plan`. It inserts two kinds of TSV
+records between the members and the batches, including for reused cycles.
+An acyclic plan stays byte-identical. Scheduling and validation are unchanged.
+
+| Record | Remaining fields |
+| --- | --- |
+| `cycle-edge` | component ID, edge ID, layer, consumer label, provider label, consumer unit ID, provider unit ID, evidence fields |
+| `cycle` | component ID, kind, first edge ID, zero or more return edge IDs |
+
+Each distinct directed pair inside a cyclic component has one positive ID
+and one sample per contributing layer. IDs follow the plan's adjacency
+order and can have gaps. Join unit IDs to `member` for file or library paths.
+At owner level the samples for one pair may use different files. Follow
+**owner labels** between steps in that case. Internal owner edges disappear.
+
+* `import` gives the binding line, original spelling and local spelling.
+* `object` gives the first relocation site's GC state (`live` or `discarded`)
+  and resolved symbol name. Discarded sites still constrain separate builds.
+* `key` gives an optional `interface` field for a transitive edge, then
+  `direct` or `global`, the first matching consumer token line (zero when
+  unavailable or implicit), and a sequence of `unit:declaration-line:name`
+  fields. The sequence starts at an ownership reference or a global
+  initialized by main. Each next item is named by the preceding interface.
+  The last item belongs to the provider. A matching token can be a homonym.
+  Direct samples take priority over globals and then transitive samples.
+  Within each rank the first encounter in the driver walk wins.
+
+Each pair starts one closed walk. Read edge IDs left to right, matching
+each provider to the next consumer and ending at the first consumer.
+A self-import needs only its own ID. The [explainer](module_graph_cycles.cf)
+uses reverse BFS once per consumer on each graph. It prefers a shortest
+return via imports and objects alone, then a shortest combined return.
+Ties follow adjacency order for the same inputs, independent of change seeds.
+
+* `structural` uses only imports or objects throughout.
+* `reverse` starts with a key-only pair across different import+object
+  components and returns using imports or objects alone.
+* `internal` starts with a key-only pair inside one import+object component.
+* `mixed` means every return path needs at least one key-only pair.
+
+These walks explain the current graph. Parallel causes can survive removal
+of one witness. The output does not claim a minimum set of changes.
+
+### Why the eight compiler packages merge
+
+After the [function-unit build](#function-units), reproduce the owner plan
+and print only key samples closing a structural path.
+
+```bash
+"${graph[@]}" --modules work/units --function-units --owners \
+    --build-plan --explain-cycles > work/owners.plan
+awk -F '\t' '$1=="cycle-edge" && $4=="key" {key[$3]=$0}
+            $1=="cycle" && $3=="reverse" {print key[$4]}' work/owners.plan
+coffee2 coffee/driver/tools/test_module_graph_cycles.cf "${inc[@]}" -j 1 --verify \
+    -o work/test-module-graph-cycles
+(cd work && ./test-module-graph-cycles)
+```
+
+On Linux x86-64 at `a0160e8`, the 152 source and split units gave 33
+intra-component owner pairs with 68 layer samples. Seven key-only pairs
+closed structural paths. Three arose from direct spelling matches.
+
+| Consumer token | Provider declaration | Owner pair |
+| --- | --- | --- |
+| local `ends` in `lexer.cf:638` | `sema.cf:193` | lexer → sema |
+| `self.item_name` in `sema.cf:1001` | `incr.cf:415` | sema → driver |
+| local `shift` in `typer.cf:617` | `modopt.cf:358` | types → ir |
+
+Follow imports **driver → ld → ir → own → types → sema → parser → lexer**.
+The first two matches close the walk via **lexer → sema → driver**.
+The edge IDs in this snapshot were `2 30 10 25 17 23 24 14 21`. This
+walk covers all eight owners. The four other reverse pairs came from
+interface traversal. Lexer reached parser via `ends` and `Ast`. The ir,
+types and own samples reached driver through `Checker` and `item_name`.
+These are conservative cache-key dependencies. Neither imports nor ELF
+relocations by themselves showed any owner cycle.
+
+The integrated bootstrap now checks `--owners --build-plan --explain-cycles`
+on every regular build. The three local spelling collisions above were
+removed without pruning cache keys. The [current graph](../../../docs/architecture/modular-bootstrap.md#planning-an-independent-build)
+has eight owner components in eight batches. Keep the older measurements
+below as comparisons for the same tool.
 
 ### Compiler example
 

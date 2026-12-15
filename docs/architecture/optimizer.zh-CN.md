@@ -1,5 +1,7 @@
 # Coffee 如何安排优化顺序
 
+[跨阶段优化](optimizer.md#sharing-work-without-widening-the-proof)让同地址的整型加载复用前一次写入，倒序遍历复用同一个减法结果，定长窗口简化向量循环入口。内联后，两个分支在同一处释放私有对象时可消除部分复制。每项优化都保留独立的退出条件。
+
 [English](optimizer.md) · [架构目录](README.zh-CN.md) · [验收记录](validation.md)
 
 [本轮联合优化](optimizer.md#optimizing-across-passes-and-library-boundaries)在单次选择期间缓存内联预算，用地址位图跳过不可能命中的加载查询，并识别严格上界保护的有符号单位步进计数器。内联后可继续消除部分标量字段修改前的复制。单流浮点循环可复用相同的偏移边界检查。CFL2 只在验证返回来源后合并重复清理路径。

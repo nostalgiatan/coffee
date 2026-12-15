@@ -302,21 +302,21 @@ def pe_relocs(sites: &Col) -> Txt:
         wr32(&mut out, pos + 4, size)
     return out
 
-def pe_section(out: &mut Txt, name: &str, bytes: &Txt, rva: int, flags: int, file: int) -> int:
+def pe_section(out: &mut Txt, name: &str, size: int, rva: int, flags: int, file: int) -> int:
     out.put(name)
     put_zeros(out, 8 - len(name))
-    put32(out, bytes.n)
+    put32(out, size)
     put32(out, rva)
-    put32(out, align_to(bytes.n, 512))
+    put32(out, align_to(size, 512))
     put32(out, file)
     put_zeros(out, 12)
     put32(out, flags)
-    return file + align_to(bytes.n, 512)
+    return file + align_to(size, 512)
 
-def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &PeImports) -> Txt:
+def pe_image_start(code: &Txt, ro_size: int, data_size: int, imports: &Txt, fix: &Txt, imp: &PeImports) -> Txt:
     let ro_at = align_to(4096 + code.n, 4096)
-    let data_at = align_to(ro_at + ro.n, 4096)
-    let imp_at = align_to(data_at + data.n, 4096)
+    let data_at = align_to(ro_at + ro_size, 4096)
+    let imp_at = align_to(data_at + data_size, 4096)
     let fix_at = align_to(imp_at + imports.n, 4096)
     let headers = 1024  # header + five sections, rounded to FileAlignment
     let out = Txt(b=new_buf(int, headers), n=0)
@@ -367,11 +367,11 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
         else:
             put64(&mut out, 0)
     let file = headers
-    file = pe_section(&mut out, ".text", code, 4096, 0x60000020, file)
-    file = pe_section(&mut out, ".rdata", ro, ro_at, 0x40000040, file)
-    file = pe_section(&mut out, ".data", data, data_at, 0xc0000040, file)
-    file = pe_section(&mut out, ".idata", imports, imp_at, 0xc0000040, file)
-    file = pe_section(&mut out, ".reloc", fix, fix_at, 0x42000040, file)
+    file = pe_section(&mut out, ".text", code.n, 4096, 0x60000020, file)
+    file = pe_section(&mut out, ".rdata", ro_size, ro_at, 0x40000040, file)
+    file = pe_section(&mut out, ".data", data_size, data_at, 0xc0000040, file)
+    file = pe_section(&mut out, ".idata", imports.n, imp_at, 0xc0000040, file)
+    file = pe_section(&mut out, ".reloc", fix.n, fix_at, 0x42000040, file)
     # The section table now gives the exact padded file length. Avoid
     # growing the retained image geometrically while appending sections.
     out.b = buf_resize(out.b, file)
@@ -379,14 +379,6 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
     wr32(&mut out, 160, file - headers - align_to(code.n, 512))
     pe_align(&mut out, 512)
     out.put_all(code)
-    pe_align(&mut out, 512)
-    out.put_all(ro)
-    pe_align(&mut out, 512)
-    out.put_all(data)
-    pe_align(&mut out, 512)
-    out.put_all(imports)
-    pe_align(&mut out, 512)
-    out.put_all(fix)
     pe_align(&mut out, 512)
     return out
 
@@ -544,9 +536,13 @@ def pe_start(obj: &Txt, prog: &mut PeProgram, exports: &Names, hooks: &Names) ->
             prog.sections[0].used[id] = 0
     return True
 
+class PePools:
+    ro: int
+    data: int
+
 # Text RVAs are final immediately. Constant and writable offsets are relative
 # to their combined sections until all text and constant pools are placed.
-def pe_place(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, ro: &mut Txt, data: &mut Txt) -> bool:
+def pe_place(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, pools: &mut PePools) -> bool:
     let rs = sec.rs
     for s in 1..rs:
         if sec.live[s] != 0:
@@ -559,13 +555,11 @@ def pe_place(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, ro: &
             put_zeros(code, padding)
             sec.rva[s] = 4096 + start
             pe_copy(code, obj, sec.raw[s], sec.size[s])
-    pe_align(ro, 16)
-    sec.rva[rs] = ro.n
-    pe_copy(ro, obj, sec.raw[rs], sec.size[rs])
+    sec.rva[rs] = align_to(pools.ro, 16)
+    pools.ro = sec.rva[rs] + sec.size[rs]
     if sec.ds != 0:
-        pe_align(data, 8)
-        sec.rva[sec.ds] = data.n
-        pe_copy(data, obj, sec.raw[sec.ds], sec.size[sec.ds])
+        sec.rva[sec.ds] = align_to(pools.data, 8)
+        pools.data = sec.rva[sec.ds] + sec.size[sec.ds]
     return True
 
 # Only the selected exports bind across objects. Helpers (including recursive
@@ -679,9 +673,8 @@ def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names, hooks: &Names) -
         if name.is("free"):
             release = 4096 + code.n
         imp.add(library, &spelling, &mut code)
-    let ro = new_txt()
-    let data = new_txt()
-    if not pe_place(obj, &mut prog.sections[0], arm64, &mut code, &mut ro, &mut data):
+    let pools = PePools(ro=0, data=0)
+    if not pe_place(obj, &mut prog.sections[0], arm64, &mut code, &mut pools):
         return new_txt()
     for i in 0..len(prog.hooks):
         if prog.hooks[i] != 0:
@@ -701,7 +694,7 @@ def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names, hooks: &Names) -
                 release = 4096 + code.n
                 imp.add(0, &txt_of("free"), &mut code)
             prog.sections[i + 1].used[cleanup] = release
-        if not pe_place(&prog.objects[i], &mut prog.sections[i + 1], arm64, &mut code, &mut ro, &mut data):
+        if not pe_place(&prog.objects[i], &mut prog.sections[i + 1], arm64, &mut code, &mut pools):
             return new_txt()
         for j in 0..refs.n:
             let id = refs.b[j]
@@ -713,28 +706,36 @@ def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names, hooks: &Names) -
         if id != 0 and prog.sections[0].used[id] == 0:
             return pe_error("missing portable definition")
     let entry = prog.sections[0].rva[prog.root]
-    return pe_complete(obj, &prog.objects, 0, &mut prog.sections, entry, main_fixup, &mut imp, &mut code, &mut ro, &mut data)
+    return pe_complete(obj, &prog.objects, 0, &mut prog.sections, entry, main_fixup, &mut imp, &mut code, &pools)
 
 # The main pointer follows the combined constant pool at 8-byte alignment.
 def pe_data_rva(code_size: int, ro_size: int) -> int:
     return align_to(align_to(4096 + code_size, 4096) + align_to(ro_size, 8) + 8, 4096)
 
+# The original objects remain borrowed through final emission. Use the
+# patched RVAs to reproduce the exact gaps without staging merged pools.
+def pe_emit_pool(out: &mut Txt, obj: &Txt, sec: &PeSections, s: int, base: int, file: int) -> void:
+    if s != 0:
+        let gap = file + sec.rva[s] - base - out.n
+        put_zeros(out, gap)
+        pe_copy(out, obj, sec.raw[s], sec.size[s])
+
 # Portable clients are borrowed separately. Native lists include the first
 # object at index zero, so skip it when patching the remaining inputs.
-def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSections>, entry: int, main_fixup: int, imp: &mut PeImports, code: &mut Txt, ro: &mut Txt, data: &mut Txt) -> Txt:
+def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSections>, entry: int, main_fixup: int, imp: &mut PeImports, code: &mut Txt, pools: &PePools) -> Txt:
     let arm64 = imp.machine == 0xaa64
     let ro_at = align_to(4096 + code.n, 4096)
-    let data_at = pe_data_rva(code.n, ro.n)
-    pe_align(ro, 8)
-    let main_ptr = ro_at + ro.n
-    put64(ro, pe_base() + entry)
+    let data_at = pe_data_rva(code.n, pools.ro)
+    let ro_size = align_to(pools.ro, 8) + 8
+    let main_ptr = ro_at + ro_size - 8
     if arm64:
         pe_arm64_load(code, main_fixup, main_ptr)
     else:
         wr32(code, main_fixup, main_ptr - (4096 + main_fixup + 4))
-    if data.n == 0:
-        data.put_byte(0)
-    let imports = imp.build(align_to(data_at + data.n, 4096), code)
+    let data_size = pools.data
+    if data_size == 0:
+        data_size = 1
+    let imports = imp.build(align_to(data_at + data_size, 4096), code)
     let sites = new_col()
     if not pe_patch(obj, &mut units[0], arm64, code, &mut sites, ro_at, data_at):
         return new_txt()
@@ -743,7 +744,35 @@ def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSecti
             return new_txt()
     sites.push(main_ptr)
     let fix = pe_relocs(&sites)
-    return pe_image(code, ro, data, &imports, &fix, imp)
+    let out = pe_image_start(code, ro_size, data_size, &imports, &fix, imp)
+    for pool in 0..2:
+        let file = out.n
+        for i in 0..len(units):
+            # Native inputs can be pruned. Portable lists may have holes.
+            if skip == 1 and not units[i].bound:
+                continue
+            if i > 0 and others[i + skip - 1].n == 0:
+                continue
+            let s = units[i].rs
+            let base = ro_at
+            if pool == 1:
+                s = units[i].ds
+                base = data_at
+            if i == 0:
+                pe_emit_pool(&mut out, obj, &units[i], s, base, file)
+            else:
+                pe_emit_pool(&mut out, &others[i + skip - 1], &units[i], s, base, file)
+        if pool == 0:
+            pe_align(&mut out, 8)
+            put64(&mut out, pe_base() + entry)
+        elif pools.data == 0:
+            out.put_byte(0)
+        pe_align(&mut out, 512)
+    out.put_all(&imports)
+    pe_align(&mut out, 512)
+    out.put_all(&fix)
+    pe_align(&mut out, 512)
+    return out
 
 def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
     let prog = pe_program(machine, libraries, 0, 0)

@@ -1,5 +1,6 @@
 # Include a resolved file once, retaining its import edges for module-local name resolution.
 from module_scope import *
+from module_frontier import *
 from module_import import *
 from module_parse import *
 from static_cfc import *
@@ -26,6 +27,9 @@ class Flat:
     cfg: BuildConfig
     conditional: bool
     modules: ModuleCache
+    # Cold discovery captures one import boundary per source unit.
+    frontier: Txt
+    selections: Txt
     # Target OS of std.platform.*, independent of the build host.
     platform: int
     # Editors can supply unsaved sources without changing import precedence.
@@ -421,7 +425,14 @@ class Flat:
         self.root.put_all(dir)
         if self.modules.disk and self.modules.context.n == 32 and self.nunit == 0 and self.modules.sources.n == 0:
             self.seg_tail = new_buf(int, 16)
-        self.include_unit(src, dir, name, scope)
+        let saved = False
+        let eligible = len(self.seg_tail) > 0 and self.libs.n == 0 and scope.uses.n == 0 and scope.names.cnt == 0
+        if eligible:
+            saved = replay_frontier(&mut self, src, name, scope)
+        if not saved and self.errs == 0:
+            self.include_unit(src, dir, name, scope)
+            if self.errs == 0 and eligible:
+                save_frontier(&self, scope)
         if self.errs == 0:
             let prelude = may_call_print(&self.out)
             if scope.uses.n > 0 or prelude:
@@ -455,12 +466,18 @@ class Flat:
             self.count_error()
             return
         let tk = import_prefix(&selected)
+        let u = self.nunit
         self.include_parsed(&selected, dir, name, scope, &tk, &no_module_bytes())
+        if self.frontier.n >= (u + 1) * 32:
+            save_selection(&mut self, u, src, &selected)
 
     def include_parsed(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope, tk: &Tokens, raw: &ModuleBytes) -> void:
         let parent = self.cur_unit
         let back = self.src_line
         let u = self.begin_unit(name)
+        if len(self.seg_tail) > 0 and self.frontier.n == u * 32:
+            for j in 0..32:
+                self.frontier.put_byte(0)
         self.paths.add_bytes(&module_path(name, &self.cwd))
         self.src_line = 1
         self.enter(u)
@@ -527,6 +544,7 @@ class Flat:
 
     def flatten_text(mut self, src: &Txt, dir: &Txt, scope: &mut ModuleScope, tk: &Tokens, raw: &ModuleBytes) -> void:
         let start = 0
+        let header = 0
         for q in 0..tk.count:
             if not import_start(src, tk, q) or tk.start[q] < start:
                 continue
@@ -545,6 +563,7 @@ class Flat:
                     self.modules.edges.add(src.b[at])
                     at += 1
                 self.modules.edges.add(256)
+                header = at + 1
             let first = import_members(src, tk, q, &mut module, &mut end)
             if first < 0:
                 self.count_error()
@@ -574,6 +593,8 @@ class Flat:
             start += 1
             if start <= src.n:
                 self.src_line = line + 1
+        if self.frontier.n >= (self.cur_unit + 1) * 32:
+            record_frontier(&mut self, src, start, header, raw.n < 0)
         # The original loop also emits an empty last line after a final LF.
         if start <= src.n:
             # The remainder is identical on a cold read and a prefix hit.
@@ -611,7 +632,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

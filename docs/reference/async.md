@@ -9,8 +9,9 @@ Keep each step short. A blocking call delays every other task on that scheduler.
 ## Keeping an imported owner alive
 
 A static client can hold an imported owner across `await`. Import the
-class and any forwarding function explicitly, with their original names,
-before the task. The checked CFL2 directory identifies a resource even
+class and any forwarding function explicitly before the task. Either
+can use an [`as` alias](../../coffee/ir/tests/portable/client/frame_alias_client.cf).
+The binding still names the original export. The checked CFL2 directory identifies a resource even
 when only a nested field has a release hook. A plain C declaration,
 a borrowed argument or a missing class import cannot establish ownership.
 

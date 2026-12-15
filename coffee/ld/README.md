@@ -60,7 +60,7 @@ It preserves unresolved calls and supported zero-offset function addresses
 for a later link. A sibling object can supply the definition before the
 system import check. The [final writer](src/mach_exe.cf)
 accepts one main, read-only literals, writable globals and calls to
-[29 libSystem functions](src/mach_imports.cf). dyld binds the pointer
+[33 libSystem functions](src/mach_imports.cf). dyld binds the pointer
 slots at startup.
 
 The macOS standard library uses `getenv` and `clock_gettime` for environment

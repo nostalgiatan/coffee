@@ -1,0 +1,333 @@
+# An import plan stops before name resolution. Keep the immutable fragments
+# between imports, never an unverified body, AST identity or ownership result.
+from module_parse import *
+from module_binding import *
+from module_import import *
+from libc import access of c
+
+# One row per source, in discovery order. Rows finish in postorder.
+# The last segment ends with the suffix starting at 'tail' and a synthetic
+# LF. Native imports retained in that suffix still belong to the proof.
+def record_frontier(fl: &mut Flat, src: &Txt, tail: int, header: int, wide: bool) -> void:
+    let p = fl.cur_unit * 32
+    if header > src.n or tail > header or fl.out.n >= 4294967295:
+        return
+    let h = new_hash()
+    h.add_words(&src.b, 0, header)
+    wr32(&mut fl.frontier, p, tail)
+    wr32(&mut fl.frontier, p + 4, header)
+    wr32(&mut fl.frontier, p + 8, fl.out.n + 1)
+    if wide and p > 0:
+        wr32(&mut fl.frontier, p + 12, 1)
+    wr64(&mut fl.frontier, p + 16, h.a)
+    wr64(&mut fl.frontier, p + 24, h.b)
+
+# Conditional selection shifts or blanks lines without changing file size.
+# Encode differing runs only. Never apply them to a changed source digest.
+def save_selection(fl: &mut Flat, u: int, src: &Txt, selected: &Txt) -> void:
+    wr32(&mut fl.frontier, u * 32 + 12, 1)
+    if u == 0:
+        return
+    let base = fl.selections.n
+    if src.n != selected.n or base > 262144:
+        return
+    put_offset(&mut fl.selections, 0)
+    let i = 0
+    while i < src.n:
+        if src.b[i] == selected.b[i]:
+            i += 1
+            continue
+        let begin = i
+        let end = i + 1
+        while i < src.n and i < end + 8:
+            if src.b[i] != selected.b[i]:
+                end = i + 1
+            i += 1
+        if fl.selections.n + end - begin > 262144:
+            fl.selections.n = base
+            return
+        put_offset(&mut fl.selections, begin)
+        put_offset(&mut fl.selections, end - begin)
+        binding_append(&mut fl.selections, selected, begin, end)
+    let size = fl.selections.n - base - 4
+    wr32(&mut fl.selections, base, size)
+    wr32(&mut fl.frontier, u * 32 + 12, base + 2)
+
+def restore_selection(data: &Txt, pos: int, raw: &mut ModuleBytes) -> bool:
+    let limit = 74 + 32 * rd32(data, 32) + rd32(data, 70)
+    if pos + 4 > limit:
+        return False
+    let stop = pos + 4 + rd32(data, pos)
+    if stop > limit:
+        return False
+    pos += 4
+    let floor = 0
+    while pos + 8 <= stop:
+        let at = rd32(data, pos)
+        let size = rd32(data, pos + 4)
+        pos += 8
+        if size == 0 or at < floor or at + size > raw.n or pos + size > stop:
+            return False
+        for i in 0..size:
+            raw.b[at + i] = u8(data.b[pos + i])
+        floor = at + size
+        pos += size
+    return pos == stop
+
+def frontier_path(fl: &Flat) -> Txt:
+    return cache_path(&fl.modules.dir, &txt_of("imports"), ".plan")
+
+def save_frontier(fl: &Flat, scope: &ModuleScope) -> void:
+    let n = fl.nunit
+    if n < 2 or fl.libs.n != 0 or fl.frontier.n != 32 * n or fl.modules.sources.n != 32 * n:
+        return
+    let data = copy_txt(&fl.modules.context)
+    put_offset(&mut data, n)
+    put_offset(&mut data, fl.modules.probes.n)
+    put_offset(&mut data, fl.nseg)
+    put_offset(&mut data, scope.names.cnt)
+    put_offset(&mut data, scope.uses.n)
+    data.put_byte(0)
+    data.put_byte(0)
+    if fl.needs_host:
+        data.b[52] = 1
+    if fl.conditional:
+        data.b[53] = 1
+    for i in 0..16:
+        data.put_byte(0)
+    wr64(&mut data, 54, fl.modules.edges.a)
+    wr64(&mut data, 62, fl.modules.edges.b)
+    put_offset(&mut data, fl.selections.n)
+    data.put_all(&fl.frontier)
+    data.put_all(&fl.selections)
+    data.put_all(&fl.modules.probes)
+    let last = new_buf(int, n)
+    for s in 0..fl.nseg:
+        last[fl.seg_unit[s]] = s
+    for s in 0..fl.nseg:
+        let u = fl.seg_unit[s]
+        let lo = fl.seg_byte[s]
+        let hi = 0
+        let done = last[u] == s
+        if done:
+            hi = rd32(&fl.frontier, u * 32 + 8) - 1
+        else:
+            hi = fl.seg_byte[s + 1]
+        # Large interleaved bodies are better served by ordinary discovery.
+        if hi < lo or hi > fl.out.n or data.n + hi - lo > 1048576:
+            return
+        let tag = u
+        if done:
+            tag += n
+        put_offset(&mut data, tag)
+        put_offset(&mut data, fl.seg_src[s])
+        put_offset(&mut data, hi - lo)
+        binding_append(&mut data, &fl.out, lo, hi)
+    for id in 0..scope.names.cnt:
+        put_offset(&mut data, scope.names.off[id + 1] - scope.names.off[id])
+        scope.names.put(&mut data, id)
+    for j in 0..scope.uses.n:
+        put_offset(&mut data, scope.uses.owner[j])
+        put_offset(&mut data, scope.uses.line[j])
+        put_offset(&mut data, scope.uses.local[j] + 1)
+        put_offset(&mut data, scope.uses.target[j] + 1)
+        put_offset(&mut data, scope.uses.remote[j] + 1)
+    seal_record(&mut data)
+    write_file(&frontier_path(fl), &data)
+
+# A changed input may reuse the search trace only if the selected prefix
+# through the last import is identical and no new import can follow it.
+# A lookalike in a block comment can cause a harmless miss.
+def same_import_header(data: &Txt, p: int, src: &Txt) -> bool:
+    let end = rd32(data, p + 4)
+    if end > src.n or (end > 0 and src.b[end - 1] != 10):
+        return False
+    let h = new_hash()
+    h.add_words(&src.b, 0, end)
+    if h.a != rd64(data, p + 16) or h.b != rd64(data, p + 24):
+        return False
+    let i = end
+    while i < src.n:
+        if is_import_line(src, i, src.n):
+            return False
+        while i < src.n and src.b[i] != 10:
+            i += 1
+        i += 1
+    return True
+
+# Validate every offset and all search probes before installing the first
+# name or output segment. Files used to verify digests supply the body bytes.
+class ImportPlan:
+    data: Txt
+    files: buf<ModuleBytes>
+    paths: Col
+    changed: int
+    refresh: bool
+
+    def source(mut self, fl: &mut Flat, entry: &Txt, name: &Txt, u: int, at: int, end: int) -> bool:
+        let file = slice(&self.data, at + 33, end)
+        let digest = new_txt()
+        let raw = no_module_bytes()
+        if u == 0:
+            if not file.same(name):
+                return False
+            digest = cache_digest(entry)
+        else:
+            if not raw.load(&file):
+                return False
+            let h = new_hash()
+            h.add_packed(&raw.b, 0, raw.n)
+            digest = h.prefix_digest()
+        let p = 74 + 32 * u
+        let changed = not binding_equal(&self.data, at + 1, &digest, 0)
+        let runs = rd32(&self.data, p + 12)
+        if u > 0 and not changed and runs >= 2:
+            if not restore_selection(&self.data, 74 + 32 * len(self.files) + runs - 2, &mut raw):
+                return False
+        elif u == 0 or runs > 0 or changed:
+            let src = new_txt()
+            if u == 0:
+                src = copy_txt(entry)
+            else:
+                raw.widen(raw.n, &mut src)
+            let selected = may_have_when(&src)
+            if selected != (runs > 0):
+                return False
+            if selected:
+                src = select_suites(&fl.cfg, &src, &file)
+                if src.n < 0:
+                    # select_suites already issued the diagnostic. A second
+                    # discovery would report the same bad branch twice.
+                    fl.count_error()
+                    return False
+            if changed:
+                if not same_import_header(&self.data, p, &src):
+                    return False
+                self.changed += 1
+                # Never publish stale selection patches under a new digest.
+                if runs >= 2:
+                    self.refresh = False
+                for k in 0..32:
+                    self.data.b[at + 1 + k] = digest.b[k]
+            if selected or u == 0:
+                raw.b = new_buf(u8, src.n)
+                raw.n = src.n
+                for i in 0..src.n:
+                    raw.b[i] = u8(src.b[i])
+        if rd32(&self.data, p) > rd32(&self.data, p + 4) or rd32(&self.data, p + 4) > raw.n:
+            return False
+        self.files[u] = raw
+        self.paths.push(at)
+        self.paths.push(end)
+        return True
+
+    def read_sources(mut self, fl: &mut Flat, entry: &Txt, name: &Txt, lo: int, hi: int) -> bool:
+        let u = 0
+        let pos = lo
+        for i in lo..hi:
+            if self.data.b[i] != 10:
+                continue
+            if i > pos + 1 and self.data.b[pos] == '-':
+                if access(span_str(&self.data, pos + 1, i), 4) == 0:
+                    return False
+            elif i > pos + 33 and self.data.b[pos] == '+':
+                if u >= len(self.files) or not self.source(fl, entry, name, u, pos, i):
+                    return False
+                u += 1
+            else:
+                return False
+            pos = i + 1
+        return pos == hi and u == len(self.files)
+
+    def valid(self, pos: int) -> bool:
+        let n = len(self.files)
+        let done = new_buf(u8, n)
+        let count = 0
+        let d = &self.data
+        for s in 0..rd32(d, 40):
+            if pos + 12 > d.n:
+                return False
+            let tag = rd32(d, pos)
+            let u = tag % n
+            if tag >= n * 2 or done[u] != 0 or rd32(d, pos + 4) == 0:
+                return False
+            if tag >= n:
+                done[u] = 1
+                count += 1
+            pos += 12 + rd32(d, pos + 8)
+        if count != n:
+            return False
+        let names = rd32(d, 44)
+        for i in 0..names:
+            if pos + 4 > d.n:
+                return False
+            pos += 4 + rd32(d, pos)
+        let uses = rd32(d, 48)
+        if pos + 20 * uses != d.n:
+            return False
+        for j in 0..uses:
+            if rd32(d, pos) >= n or rd32(d, pos + 8) > names or rd32(d, pos + 12) > n or rd32(d, pos + 16) > names:
+                return False
+            pos += 20
+        return True
+
+    def apply(self, fl: &mut Flat, scope: &mut ModuleScope, lo: int, hi: int) -> void:
+        let n = len(self.files)
+        let d = &self.data
+        fl.needs_host = d.b[52] != 0
+        fl.conditional = d.b[53] != 0
+        fl.modules.edges = Hash(a=rd64(d, 54), b=rd64(d, 62))
+        fl.modules.probes = slice(d, lo, hi)
+        fl.modules.reused = n - self.changed
+        fl.modules.parsed = self.changed
+        for u in 0..n:
+            let at = self.paths.b[2 * u]
+            let path = slice(d, at + 33, self.paths.b[2 * u + 1])
+            binding_append(&mut fl.modules.sources, d, at + 1, at + 33)
+            fl.begin_unit(&path)
+            fl.paths.add_bytes(&module_path(&path, &fl.cwd))
+        let pos = hi
+        fl.seg_tail = new_buf(int, rd32(d, 40))
+        for s in 0..rd32(d, 40):
+            let tag = rd32(d, pos)
+            let u = tag % n
+            fl.src_line = rd32(d, pos + 4)
+            fl.enter(u)
+            let stop = pos + 12 + rd32(d, pos + 8)
+            fl.copy_lines(d, pos + 12, stop)
+            if tag >= n:
+                let p = 74 + u * 32
+                if u > 0 and rd32(d, p + 12) == 0:
+                    fl.seg_tail[s] = fl.out.n + 1
+                fl.copy_tail(&self.files[u], rd32(d, p))
+                fl.nl()
+            pos = stop
+        for id in 0..rd32(d, 44):
+            let end = pos + 4 + rd32(d, pos)
+            scope.names.add_bytes(&slice(d, pos + 4, end))
+            pos = end
+        for j in 0..rd32(d, 48):
+            scope.uses.add(rd32(d, pos), rd32(d, pos + 4), rd32(d, pos + 8) - 1, rd32(d, pos + 12) - 1, rd32(d, pos + 16) - 1)
+            pos += 20
+
+def replay_frontier(fl: &mut Flat, entry: &Txt, name: &Txt, scope: &mut ModuleScope) -> bool:
+    # Body edits replay the lookup order only. BindingIndex still checks
+    # every changed declaration and the regular body and origin keys apply.
+    let d = read_record(&frontier_path(fl))
+    if d.n < 74 or not binding_equal(&d, 0, &fl.modules.context, 0):
+        return False
+    let n = rd32(&d, 32)
+    let lo = 74 + 32 * n + rd32(&d, 70)
+    let hi = lo + rd32(&d, 36)
+    if n < 2 or hi > d.n or d.b[52] > 1 or d.b[53] > 1:
+        return False
+    let plan = ImportPlan(data=d, files=new_buf(ModuleBytes, n), paths=new_col(), changed=0, refresh=True)
+    if not plan.valid(hi) or not plan.read_sources(fl, entry, name, lo, hi):
+        return False
+    plan.apply(fl, scope, lo, hi)
+    if plan.changed > 0 and plan.refresh:
+        seal_record(&mut plan.data)
+        write_file(&frontier_path(fl), &plan.data)
+    if t_on:
+        say(f"imports: replayed {n} units, {plan.changed} changed\n")
+    return True
