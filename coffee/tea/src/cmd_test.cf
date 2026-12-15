@@ -10,7 +10,8 @@
 # Include directories also come from `coffee.toml`: `[build] include` and `[test] include`.
 from std_files import *
 from std.process import Command
-from std.strings import StringBuilder
+from test_json import *
+from host_io import tool_open
 from std.io import write_all_fd
 from test_runner import test_execute
 from shared_link import compile_shared
@@ -287,86 +288,6 @@ def run_all(p: &mut Plan, me: &Txt, fs: &StdFs) -> bool:
             active -= 1
     return ok
 
-# Validate one non-ASCII scalar, including overlong and surrogate checks.
-def test_utf8_width(s: &str, pos: int) -> int:
-    let b = int(s[pos])
-    if b < 0xc2 or b > 0xf4:
-        return 0
-    let width = 2
-    if b >= 0xf0:
-        width = 4
-    elif b >= 0xe0:
-        width = 3
-    if pos + width > len(s):
-        return 0
-    for i in 1..width:
-        if s[pos + i] < 0x80 or s[pos + i] > 0xbf:
-            return 0
-    let next = int(s[pos + 1])
-    if (b == 0xe0 and next < 0xa0) or (b == 0xed and next >= 0xa0):
-        return 0
-    if (b == 0xf0 and next < 0x90) or (b == 0xf4 and next >= 0x90):
-        return 0
-    return width
-
-# Encode raw bytes without replacing control characters before escaping.
-# A bounded log can start in the middle of a UTF-8 sequence.
-def test_quote(value: &str) -> str:
-    let out = StringBuilder.new()
-    let pos = 0
-    out.append_byte('"')
-    while pos < len(value):
-        let b = int(value[pos])
-        pos += 1
-        if b == '"' or b == '\\':
-            out.append_byte('\\')
-            out.append_byte(b)
-        elif b == '\n':
-            out.append("\\n")
-        elif b == '\r':
-            out.append("\\r")
-        elif b == '\t':
-            out.append("\\t")
-        elif b < 32:
-            let digits = "0123456789abcdef"
-            out.append("\\u00")
-            out.append_byte(int(digits[b >> 4]))
-            out.append_byte(int(digits[b & 15]))
-        elif b < 128:
-            out.append_byte(b)
-        else:
-            let width = test_utf8_width(value, pos - 1)
-            if width == 0:
-                out.append("\\ufffd")
-            else:
-                for j in 0..width:
-                    out.append_byte(int(value[pos - 1 + j]))
-                pos += width - 1
-    out.append_byte('"')
-    return out.build()
-
-# One record per selected file. Compile failures have no process exit code.
-def write_test_json(fd: int, file: &Txt, dir: &Txt, st: &Txt, cached: bool) -> bool:
-    let kind = "exit"
-    let code = parse_int(st)
-    let number = f"{code}"
-    let log = "run.log"
-    if st.is("0"):
-        kind = "success"
-    elif st.is("compile"):
-        kind = "compile"
-        number = "null"
-        log = "compile.log"
-    elif st.n <= 0 or code < 1 or code > 255:
-        kind = "missing"
-        number = "null"
-    let hit = "false"
-    if cached:
-        hit = "true"
-    let tail = log_tail(&dep_join(dir, &txt_of(&log)))
-    let line = "{\"file\":" + test_quote(&argument_bytes(file)) + ",\"status\":\"" + kind + "\",\"exit_code\":" + number + ",\"cached\":" + hit + ",\"output\":" + test_quote(&tail) + "}\n"
-    return write_all_fd(fd, &line)
-
 # Show at most 30 lines from the final 16 KiB, even for a runaway test.
 def log_tail(log: &Txt) -> str:
     let file = StdFd(fd=open_readable(log))
@@ -383,20 +304,7 @@ def log_tail(log: &Txt) -> str:
         return ""
     let data = new_buf(u8, 16384)
     let n = read(file.fd, buf_ptr(data), len(data))
-    let start = n
-    let lines = 0
-    while start > 0:
-        if start != n and data[start - 1] == 10:
-            lines += 1
-            if lines == 30:
-                break
-        start -= 1
-    if n <= start:
-        return ""
-    let tail = str_alloc(n - start)
-    for i in start..n:
-        str_put(tail, i - start, int(data[i]))
-    return tail
+    return test_tail(&data, n)
 
 # Prints the line of each test and, for a failure, the end of its log. Returns the failures.
 def report(p: &Plan, json_fd: int) -> int:
@@ -415,7 +323,11 @@ def report(p: &Plan, json_fd: int) -> int:
         let st = read_file(&sp)
         let cached = st.is("0") and p.cache and matches_record(&dep_join(&d, &txt_of("result.cache.hit")), &txt_of("1"))
         if json_fd >= 0:
-            if not write_test_json(json_fd, &f, &d, &st, cached):
+            let log = "run.log"
+            if st.is("compile"):
+                log = "compile.log"
+            let tail = log_tail(&dep_join(&d, &txt_of(&log)))
+            if not write_test_json(json_fd, &argument_bytes(&f), &tail, &st, cached):
                 return 1
             if not st.is("0"):
                 failed += 1
@@ -471,19 +383,6 @@ def test_project(p: &mut Plan, me: &Txt, fs: &StdFs, json_fd: int) -> int raises
         return 1
     return 0
 
-# Reserve stdout before parsing so option, project and worker diagnostics
-# stay on stderr. Skip option values which may literally be "--json".
-def test_json_requested(a: &Args) -> bool:
-    let i = 2
-    while i < a.n:
-        let w = a.get(i)
-        if w.is("--json"):
-            return True
-        if w.is("-I") or w.is("-j") or w.is("--compiler") or w.is("--features") or w.is("--target"):
-            i += 1
-        i += 1
-    return False
-
 def run_test(a: &Args) -> int:
     let output = StdFd(fd=-1)
     if test_json_requested(a):
@@ -493,6 +392,14 @@ def run_test(a: &Args) -> int:
             fcntl_nr = 72
             dup3 = 292
         output = StdFd(fd=syscall(fcntl_nr, 1, 1030, 3))
+        # An embedding process may close stderr. Fill that descriptor
+        # before redirecting normal messages away from the JSON stream.
+        if syscall(fcntl_nr, 2, 1, 0) < 0:
+            let null_fd = StdFd(fd=tool_open("/dev/null", 1, 0 as object))
+            if null_fd.fd < 0 or (null_fd.fd != 2 and syscall(dup3, null_fd.fd, 2, 0) != 2):
+                return 1
+            if null_fd.fd == 2:
+                null_fd.fd = -1
         if output.fd < 0 or syscall(dup3, 2, 1, 0) != 1:
             write_all_fd(2, "tea: cannot reserve stdout for test results\n")
             return 1

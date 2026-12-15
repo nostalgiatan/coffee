@@ -1,9 +1,32 @@
 # Serial test runner. Keep the compiler in the project and give only
 # the test process a private working directory.
+from test_json import *
 from tea_platform import *
 from host_io import tool_open
-from libc import write, close of c
+from libc import write, close, read, lseek of c
 from std.mem import StrBuf
+
+# Recheck parents after the child exits. Read only the checked regular
+# descriptor, never reopen a path selected by the test.
+def serial_tail(dir: &str, st: &Txt) -> str:
+    if st.n == 0 or tea_lock_kind("target") != 2 or tea_lock_kind("target/test") != 2 or tea_lock_kind(*dir) != 2:
+        return ""
+    let path = f"{dir}/run.log"
+    if st.is("compile"):
+        path = f"{dir}/compile.log"
+    let fd = tea_lock_open(path)
+    if fd < 0:
+        return ""
+    let size = lseek(fd, 0, 2)
+    let offset = 0
+    if size > 16384:
+        offset = size - 16384
+    let data = new_buf(u8, 16384)
+    let n = 0
+    if size > 0 and lseek(fd, offset, 0) == offset:
+        n = read(fd, buf_ptr(data), len(data))
+    close(fd)
+    return test_tail(&data, n)
 
 def test_dirs(files: &StrBuf, dirs: &mut StrBuf) -> bool:
     for i in 0..files.len:
@@ -41,7 +64,7 @@ def test_record(path: &str, data: &str) -> bool:
 def test_root() -> bool:
     return tea_dir("target", 1) != 0 and tea_dir("target/test", 1) != 0
 
-def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: &Selection) -> bool:
+def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: &Selection, st: &mut Txt, json: bool) -> bool:
     let bin = test_binary(dir)
     let compile_log = f"{dir}/compile.log"
     let run_log = f"{dir}/run.log"
@@ -79,6 +102,9 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: 
     if not test_root() or tea_dir(*dir, 1) == 0 or not test_record(&status, &result):
         say(f"    {file} ... FAILED (cannot record status)\n")
         return False
+    st.put(&result)
+    if json:
+        return result == "0"
     if result == "compile":
         say(f"    {file} ... FAILED (compile) see {compile_log}\n")
         return False
@@ -89,6 +115,9 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: 
     return True
 
 def run_test(a: &Args) -> int:
+    let json = test_json_requested(a)
+    if json:
+        tea_output = 2
     let compiler = tool_name("coffee2")
     let mode = LockMode.Ignore
     let s = host_selection()
@@ -100,7 +129,9 @@ def run_test(a: &Args) -> int:
         let w = a.get(i)
         if w.is("--cache"):
             return test_cache_error()
-        if w.is("--compiler") and i + 1 < a.n and a.get(i + 1).n > 0:
+        if w.is("--json"):
+            json = True
+        elif w.is("--compiler") and i + 1 < a.n and a.get(i + 1).n > 0:
             i += 1
             compiler = txt_str(&a.get(i))
             sibling = False
@@ -146,10 +177,18 @@ def run_test(a: &Args) -> int:
         return 1
     let passed = 0
     for k in 0..files.len:
-        if run_one(&files.items[k], &dirs.items[k], &compiler, sibling, &inc, &s):
+        let st = new_txt()
+        if run_one(&files.items[k], &dirs.items[k], &compiler, sibling, &inc, &s, &mut st, json):
             passed += 1
+        if json:
+            let tail = serial_tail(&dirs.items[k], &st)
+            if not write_test_json(1, &files.items[k], &tail, &st, False):
+                say("tea: cannot write test results\n")
+                return 1
     if passed != files.len:
-        say(f"\ntest result: FAILED. {passed} passed; {files.len - passed} failed\n")
+        if not json:
+            say(f"\ntest result: FAILED. {passed} passed; {files.len - passed} failed\n")
         return 1
-    say(f"\ntest result: ok. {passed} passed; 0 failed\n")
+    if not json:
+        say(f"\ntest result: ok. {passed} passed; 0 failed\n")
     return 0

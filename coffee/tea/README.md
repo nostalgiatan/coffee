@@ -147,9 +147,10 @@ Run `tea jit --help` for the Linux runner options. With an AArch64 build of
 reads the executable header before looking up the cached library, including
 under `--no-run`. For a wrapper, supply `--target aarch64-linux` explicitly.
 
-## Linux test results
+## Machine-readable test results
 
-`tea test --json -j 2` prints one JSON object per selected test file. The
+`tea test --json -j 1` prints one JSON object per selected test file on
+Linux, macOS and Windows. Linux also supports `-j 2` and `--cache`. The
 [reference](../../docs/reference/tea.md#machine-readable-tests) describes
 the status values and log limits. The command keeps its exit status so
 CI can fail on compile errors as well as failed test programs.

@@ -1,0 +1,126 @@
+from std.strings import StringBuilder
+from std.io import write_all_fd
+
+# Validate one non-ASCII scalar, including overlong and surrogate checks.
+def test_utf8_width(s: &str, pos: int) -> int:
+    let b = int(s[pos])
+    if b < 0xc2 or b > 0xf4:
+        return 0
+    let width = 2
+    if b >= 0xf0:
+        width = 4
+    elif b >= 0xe0:
+        width = 3
+    if pos + width > len(s):
+        return 0
+    for i in 1..width:
+        if s[pos + i] < 0x80 or s[pos + i] > 0xbf:
+            return 0
+    let next = int(s[pos + 1])
+    if (b == 0xe0 and next < 0xa0) or (b == 0xed and next >= 0xa0):
+        return 0
+    if (b == 0xf0 and next < 0x90) or (b == 0xf4 and next >= 0x90):
+        return 0
+    return width
+
+# Encode raw bytes without replacing control characters before escaping.
+# A bounded log can start in the middle of a UTF-8 sequence.
+def test_quote(value: &str) -> str:
+    let out = StringBuilder.new()
+    let pos = 0
+    out.append_byte('"')
+    while pos < len(value):
+        let b = int(value[pos])
+        pos += 1
+        if b == '"' or b == '\\':
+            out.append_byte('\\')
+            out.append_byte(b)
+        elif b == '\n':
+            out.append("\\n")
+        elif b == '\r':
+            out.append("\\r")
+        elif b == '\t':
+            out.append("\\t")
+        elif b < 32:
+            let digits = "0123456789abcdef"
+            out.append("\\u00")
+            out.append_byte(int(digits[b >> 4]))
+            out.append_byte(int(digits[b & 15]))
+        elif b < 128:
+            out.append_byte(b)
+        else:
+            let width = test_utf8_width(value, pos - 1)
+            if width == 0:
+                out.append("\\ufffd")
+            else:
+                for j in 0..width:
+                    out.append_byte(int(value[pos - 1 + j]))
+                pos += width - 1
+    out.append_byte('"')
+    return out.build()
+
+# Windows reports a DWORD. Parse it without using the signed job-count
+# parser or truncating it to the POSIX wait status.
+def result_code(st: &Txt, limit: int) -> int:
+    if st.n < 1 or st.n > 10:
+        return -1
+    let v = 0
+    for i in 0..st.n:
+        if st.b[i] < '0' or st.b[i] > '9':
+            return -1
+        v = v * 10 + st.b[i] - '0'
+    if v > limit:
+        return -1
+    return v
+
+# One record per selected file. Compile failures have no process exit code.
+def write_test_json(fd: int, file: &str, tail: &str, st: &Txt, cached: bool) -> bool:
+    let kind = "exit"
+    let limit = 255
+    when target.os == "windows":
+        limit = 4294967295
+    let code = result_code(st, limit)
+    let number = f"{code}"
+    if st.is("0"):
+        kind = "success"
+    elif st.is("compile"):
+        kind = "compile"
+        number = "null"
+    elif code < 1:
+        kind = "missing"
+        number = "null"
+    let hit = "false"
+    if cached:
+        hit = "true"
+    let line = "{\"file\":" + test_quote(file) + ",\"status\":\"" + kind + "\",\"exit_code\":" + number + ",\"cached\":" + hit + ",\"output\":" + test_quote(tail) + "}\n"
+    return write_all_fd(fd, &line)
+
+def test_tail(data: &buf<u8>, n: int) -> str:
+    if n <= 0 or n > len(data):
+        return ""
+    let start = n
+    let lines = 0
+    while start > 0:
+        if start != n and data[start - 1] == 10:
+            lines += 1
+            if lines == 30:
+                break
+        start -= 1
+    if n <= start:
+        return ""
+    let tail = str_alloc(n - start)
+    for i in start..n:
+        str_put(tail, i - start, int(data[i]))
+    return tail
+
+# Skip option values which may literally be "--json".
+def test_json_requested(a: &Args) -> bool:
+    let i = 2
+    while i < a.n:
+        let w = a.get(i)
+        if w.is("--json"):
+            return True
+        if w.is("-I") or w.is("-j") or w.is("--compiler") or w.is("--features") or w.is("--target"):
+            i += 1
+        i += 1
+    return False

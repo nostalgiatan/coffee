@@ -144,9 +144,10 @@ Both compilers matched clean builds byte for byte. Splitting limits inlining acr
 Editing an imported file can take longer.
 
 The [diagnostic guide](docs/reference/cli.md#source-diagnostics) shows the
-expected type, the actual type and the first move when known. For editor
-and CI integration, use `coffee2 --diagnostics=json` and `tea test --json`
-on Linux. [Development linking](docs/architecture/compilation-sessions.md#development-linking)
+expected type, the actual type and the first move when known. Linux editors
+can use `coffee2 --diagnostics=json`. [`tea test --json`](docs/reference/tea.md#machine-readable-tests)
+reports one result per file on Linux, macOS and Windows.
+[Development linking](docs/architecture/compilation-sessions.md#development-linking)
 keeps compatible code addresses stable across edits.
 The [optimizer study](docs/architecture/optimizer.md) explains when a
 control-flow analysis can survive a rewrite. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).

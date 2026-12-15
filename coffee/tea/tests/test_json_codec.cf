@@ -1,0 +1,33 @@
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from test_json import *
+
+def main() -> int:
+    let raw = new_txt()
+    raw.put("tea\0test\0--compiler\0--json\0-I\0--json\0--features\0--json\0--target\0--json\0-j\0--json\0")
+    if test_json_requested(&parse_args(&raw)):
+        return 1
+    raw.put("--json\0")
+    if not test_json_requested(&parse_args(&raw)):
+        return 2
+    if test_quote("\x80中\x00\n\xF0\x90") != "\"\\ufffd中\\u0000\\n\\ufffd\\ufffd\"":
+        return 3
+    let data = new_buf(u8, 62)
+    for i in 0..31:
+        data[2 * i] = u8(65 + i)
+        data[2 * i + 1] = u8(10)
+    let full = test_tail(&data, 62)
+    let partial = test_tail(&data, 61)
+    if len(full) != 60 or full[0] != 'B' or len(partial) != 59 or partial[0] != 'B':
+        return 4
+    if test_tail(&data, -1) != "" or test_tail(&data, 63) != "":
+        return 5
+    if write_test_json(-1, "x.cf", "", &new_txt(), False):
+        return 6
+    if result_code(&txt_of("4294967295"), 4294967295) != 4294967295 or result_code(&txt_of("4294967296"), 4294967295) != -1:
+        return 7
+    if result_code(&txt_of("256"), 255) != -1 or result_code(&txt_of("-1"), 4294967295) != -1:
+        return 8
+    return 0

@@ -10,7 +10,10 @@ the selected graph, even when the exports differ. See [Tea's example](../../coff
 
 ## Machine-readable tests
 
-On Linux, run `tea test --json -j 2` or select files explicitly.
+Run `tea test --json -j 1` on Linux, macOS or Windows. Select files
+explicitly to control the report order. Linux also supports multiple
+workers and the test cache. The serial Windows and macOS runners always
+report `cached: false`.
 Each selected file produces a single JSON line in report order. Example
 from `coffee/sema` with `tea test --json tests/test_module_identity.cf`.
 
@@ -22,7 +25,10 @@ from `coffee/sema` with `tea test --json tests/test_module_identity.cf`.
 null for a failed compilation or a missing result. `output` holds the
 escaped tail of the run or compiler log, at most 30 lines from the last
 16 KiB. `cached` reports test reuse. The process still exits nonzero if
-a test fails. Project setup errors can occur before any result is available.
+a test fails. Windows preserves the full unsigned process exit code.
+Each record ends in LF. CR bytes from a test log are escaped and malformed
+UTF-8 bytes are replaced with U+FFFD. Project setup errors can occur
+before any result is available.
 
 ## Portable libraries
 

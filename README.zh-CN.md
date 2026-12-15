@@ -113,6 +113,6 @@ Linux 的[常驻编译会话](docs/architecture/compilation-sessions.zh-CN.md)�
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 
-类型错误会注明预期和实际类型，所有权错误会在来源明确时标出首次移动位置。Linux 工具可用 [`coffee2 --diagnostics=json`](docs/reference/cli.zh-CN.md) 与 [`tea test --json`](docs/reference/tea.zh-CN.md) 逐行读取结果。[`--dev-link`](docs/architecture/compilation-sessions.zh-CN.md) 可在开发时复用兼容的代码布局。
+类型错误会注明预期和实际类型，所有权错误会在来源明确时标出首次移动位置。Linux 编辑器可用 [`coffee2 --diagnostics=json`](docs/reference/cli.zh-CN.md)。Linux、macOS 和 Windows 上的 [`tea test --json`](docs/reference/tea.zh-CN.md) 都会逐行报告测试结果。[`--dev-link`](docs/architecture/compilation-sessions.zh-CN.md) 可在开发时复用兼容的代码布局。
 
 [语法](SYNTAX.zh-CN.md) · [标准库](library/std/README.zh-CN.md) · [编辑器接入](coffee/lsp/README.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) · [使用反馈](https://github.com/nostalgiatan/coffee/issues/new/choose) · [署名](NOTICE)

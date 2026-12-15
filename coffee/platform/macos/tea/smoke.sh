@@ -124,4 +124,5 @@ expect_code 2 tea build --incremental
 expect_code 2 tea test --cache
 expect_code 2 tea build --debug
 expect_code 2 tea jit
+sh "$fixtures/../../../tea/windows/tests/json-smoke.sh" tea
 echo 'tea smoke passed'

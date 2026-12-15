@@ -73,4 +73,5 @@ expect 1 tests/test_main.cf tests/TEST_MAIN.cf
 cp tests/test_main.cf tests/LIST.cf
 expect 1 tests/LIST.cf
 test ! -e target/test/list
+sh "$here/json-smoke.sh" wine "$tea"
 echo 'Windows tea test smoke passed'

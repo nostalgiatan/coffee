@@ -6,7 +6,9 @@
 
 ## 结构化测试结果
 
-Linux 上执行 `tea test --json -j 2`，每个测试文件输出一行 [JSON](tea.md#machine-readable-tests)。`status` 的四个值为 `success`、`exit`、`compile` 和 `missing`。编译失败或没有结果时 `exit_code` 为 `null`。`cached` 指示是否命中测试缓存，`output` 最多保留日志末尾 16 KiB 中的 30 行。任一测试失败，命令仍会以非零状态退出。
+Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文件输出一行 [JSON](tea.md#machine-readable-tests)。Linux 还支持并行测试和缓存。macOS 和 Windows 串行执行，`cached` 始终为 `false`。
+
+`status` 的四个值为 `success`、`exit`、`compile` 和 `missing`。编译失败或没有结果时 `exit_code` 为 `null`。Windows 保留完整的无符号进程退出码。`output` 最多保留日志末尾 16 KiB 中的 30 行，转义回车并将非法 UTF-8 字节替换为 U+FFFD。任一测试失败，命令仍会以非零状态退出。
 
 ## 可移植库
 
