@@ -9,7 +9,7 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 | 平台 | 编译和运行 | 项目与编辑器 |
 | --- | --- | --- |
 | Linux x86-64、AArch64、RV64 | ELF、原生链接、JIT、独立 worker 和沙盒 | [Tea](docs/reference/tea.zh-CN.md)、[cflsp](coffee/lsp/README.zh-CN.md)、分析工具 |
-| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | 主分支支持 Tea 的十三个命令（含更新恢复）和 cflsp |
+| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | 支持 Tea 的十三个命令（含更新恢复）和 cflsp |
 
 另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
@@ -20,13 +20,13 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。以 Linux x86-64 为例。
 
 ```bash
-sha256sum -c coffee-v0.10.0-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.10.0-linux-x86_64.tar.gz
-cd coffee-v0.10.0-linux-x86_64
+sha256sum -c coffee-v0.10.1-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.10.1-linux-x86_64.tar.gz
+cd coffee-v0.10.1-linux-x86_64
 export PATH="$PWD/bin:$PATH"
 ```
 
-在 Windows 上用 `Get-FileHash .\coffee-v0.10.0-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
+在 Windows 上用 `Get-FileHash .\coffee-v0.10.1-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
 
 ## 第一个程序
 
@@ -138,7 +138,7 @@ Windows 工具包内含 `cfquery.exe`。Linux 和 Windows 上均可执行 [`tea 
 (cd apps/cfserver && tea build -j 1 && target/build/cfserver --port 8080)
 ```
 
-Windows 工具包中运行 `.\cfserver.exe --port 8080`。在浏览器打开 `http://127.0.0.1:8080/health` 会看到 `ok`。向 `/echo` 发送带 Content-Length 的 POST 请求可取回原始字节。服务只监听回环地址，通过非阻塞 TCP 同时处理至多 32 个连接。主分支每连接按序处理至多 100 个请求，可发送 `Connection: close` 提前结束。此示例使用明文 HTTP。端口被占用时用 `--port 0`，从启动行读取地址。
+Windows 工具包中运行 `.\cfserver.exe --port 8080`。在浏览器打开 `http://127.0.0.1:8080/health` 会看到 `ok`。向 `/echo` 发送带 Content-Length 的 POST 请求可取回原始字节。服务只监听回环地址，通过非阻塞 TCP 同时处理至多 32 个连接。每连接按序处理至多 100 个请求，可发送 `Connection: close` 提前结束。此示例使用明文 HTTP。端口被占用时用 `--port 0`，从启动行读取地址。
 
 ### 调度任务和访问网络服务
 
@@ -267,6 +267,21 @@ cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cflib two i64 answer.t
 嵌入库支持最多 16 个共存实例，同名模块分别绑定。请保存库返回的句柄，跨实例模块号和已释放的句柄会被拒绝。替换后，宿主确认旧代码没有直接调用时再卸载。关闭实例会清理所有剩余模块。详见[实例生命周期与压力测试](coffee/jit/ISOLATION.md)。
 
 [JIT 基准](coffee/jit/tools/bench-native.md)可分别测量冷启动、缓存命中、计算耗时和峰值内存。[产品路线](docs/architecture/jit-ecosystem.md)列出统一调用接口、多实例并发、各语言绑定与开发工具的交付顺序。
+
+## 裸机开发
+
+把以下代码保存为 `answer.cf`。`c def` 会导出名为 `answer` 的符号，供启动代码调用。
+
+```coffee
+c def answer() -> int:
+    return 42
+```
+
+```bash
+coffee2 answer.cf --target=aarch64-none --emit-obj --verify -o answer.o
+```
+
+`aarch64-none`、`riscv64-none` 和 `x86_64-none` 均可生成 ELF64 目标文件。需要自行提供板级启动代码、链接脚本、外设驱动和用到的运行时函数。[x86-64 示例](https://github.com/nostalgiatan/coffee/tree/v0.10.1/coffee/driver/tests/bare)已在 QEMU 中启动并通过串口输出 `CF42`。ARM64 和 RV64 目前只验证了目标文件生成和链接。尚不支持 32 位 Arm Cortex-M。
 
 ## 当前限制
 

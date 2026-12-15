@@ -4,7 +4,7 @@
 
 **A statically typed language for native tools and embeddable plugins.**
 
-[Download v0.10.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.0) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.10.1](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.1) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee pairs indentation-based syntax with compile-time ownership checks.
 A function signature tells you whether a call reads, modifies or takes a
@@ -89,8 +89,7 @@ directly. The Linux bootstrap needs neither Rust nor LLVM.
 
 ## Choose a starting point
 
-Use `master` for these examples. The v0.10.0 binaries predate `async def`,
-the new network clients, editor refactoring and Windows update recovery.
+Use the [v0.10.1 source tree](https://github.com/nostalgiatan/coffee/tree/v0.10.1) for examples and tests that are outside the download archives.
 
 | Goal | Example and tools |
 |---|---|

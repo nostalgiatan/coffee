@@ -15,7 +15,7 @@ or use `c def` to export Coffee functions to C.
 | Platform | Compilation and execution | Project and editor tools |
 | --- | --- | --- |
 | Linux x86-64, AArch64 and RV64 | ELF, native linking, JIT, standalone worker and sandbox | [Tea](docs/reference/tea.md), [cflsp](coffee/lsp/README.md) and x86-64 profiling tools |
-| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Thirteen Tea commands on master, including update recovery, plus cflsp |
+| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Thirteen Tea commands, including update recovery, plus cflsp |
 
 ## Download and verify
 
@@ -24,13 +24,13 @@ Choose a Linux archive for your CPU or the Windows x86-64 SDK from
 matching `.sha256` file alongside it. For example, on Linux x86-64 use
 
 ```bash
-sha256sum -c coffee-v0.10.0-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.10.0-linux-x86_64.tar.gz
-cd coffee-v0.10.0-linux-x86_64
+sha256sum -c coffee-v0.10.1-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.10.1-linux-x86_64.tar.gz
+cd coffee-v0.10.1-linux-x86_64
 export PATH="$PWD/bin:$PATH"
 ```
 
-On Windows, compare `Get-FileHash .\coffee-v0.10.0-windows-x86_64.zip`
+On Windows, compare `Get-FileHash .\coffee-v0.10.1-windows-x86_64.zip`
 with the digest, extract the entire ZIP and run `.\smoke.cmd` in the SDK
 directory. See [how to reproduce the bootstrap and timings](docs/explanation/performance.md#reproduce-the-bootstrap)
 or [report a result](https://github.com/nostalgiatan/coffee/issues/new/choose).
@@ -208,7 +208,7 @@ Open `http://127.0.0.1:8080/health` in a browser to see `ok`. A `POST` to
 `/echo` with a `Content-Length` header returns the original bytes. The server
 listens only on the loopback address, handles up to 32 concurrent connections
 using nonblocking TCP and serves up to 100 ordered requests per connection
-on master. Use `Connection: close` to stop after a reply. The example serves plain HTTP. If the port is busy, use `--port 0` and read the
+with HTTP keep-alive. Use `Connection: close` to stop after a reply. The example serves plain HTTP. If the port is busy, use `--port 0` and read the
 address printed at startup.
 
 ### Schedule tasks and connect to services
@@ -428,6 +428,27 @@ The [JIT benchmarks](coffee/jit/tools/bench-native.md) measure cold starts,
 cache hits, computation time and peak memory separately. The [product roadmap](docs/architecture/jit-ecosystem.md)
 covers the unified call API, concurrency across instances, language bindings
 and developer tools.
+
+## Bare-metal development
+
+Save this function as `answer.cf`. The `c def` declaration gives your
+startup code a callable symbol named `answer`.
+
+```coffee
+c def answer() -> int:
+    return 42
+```
+
+```bash
+coffee2 answer.cf --target=aarch64-none --emit-obj --verify -o answer.o
+```
+
+The compiler emits an ELF64 object for `aarch64-none`, `riscv64-none` or
+`x86_64-none`. Supply the board startup code, linker script, peripheral
+drivers and any runtime functions you use. The
+[x86-64 QEMU example](https://github.com/nostalgiatan/coffee/tree/v0.10.1/coffee/driver/tests/bare)
+boots and prints `CF42` over a serial port. ARM64 and RV64 have object and
+link checks only. 32-bit Arm Cortex-M targets are unsupported.
 
 <a id="当前限制"></a>
 

@@ -107,7 +107,7 @@ build and nonblocking sockets. Run them from a checkout with an unused
 extracted SDK in PowerShell. The tests write new projects under the SDK.
 
 ```powershell
-./coffee/platform/windows/tests/native.ps1 -Kit ./coffee-v0.10.0-windows-x86_64 -Waves 128
+./coffee/platform/windows/tests/native.ps1 -Kit ./coffee-v0.10.1-windows-x86_64 -Waves 128
 ```
 
 ## Compiler map

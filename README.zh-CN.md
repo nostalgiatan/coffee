@@ -4,7 +4,7 @@
 
 **一门面向原生工具和嵌入式插件的静态类型语言。**
 
-[下载 v0.10.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.0) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[下载 v0.10.1](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.1) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee 用缩进组织代码，在编译时检查所有权。看函数签名就能知道调用会读取、修改还是接管资源。正常返回、提前返回和传播可恢复错误时，编译器都会插入相应的清理代码。你可以发布原生可执行文件，也可以在宿主程序里即时编译并运行模块。
 
@@ -78,7 +78,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 ## 从实际项目开始
 
-下表以 `master` 为准。`async def`、网络客户端、编辑器重构和 Windows 更新恢复都在 v0.10.0 后加入，请用源码构建。
+安装包未包含的示例和测试可从 [v0.10.1 源码](https://github.com/nostalgiatan/coffee/tree/v0.10.1)获取。
 
 | 目标 | 示例和工具 |
 |---|---|
