@@ -1,11 +1,12 @@
 # Exercise the Linux request worker, including the private error protocol.
 # Tea runs each test in its own directory. No compiler subprocess or watcher.
 from frontend import *
+from reference_index import ReferenceIndex, reference_index
 from workspace_index import index_roots, index_change, workspace_folder_limit, WorkspaceIndex
 from args import Args, parse_args, command_text
 from std.maps import StrMap
 from std.json import json_field_object, json_field_array, json_array
-from std.strings import contains, find
+from std.strings import contains, find, StringBuilder
 from std.sys import sys_open, sys_close
 from std.io import write_all_fd
 from wire import path_uri, json_quote
@@ -40,6 +41,77 @@ def locations(args: &Args, query: LspQuery, n: int) -> str raises Error:
     let result = reference_query(args, &doc.path, query, find(&doc.text, "value"), "")?
     require(json_array(&result, -1)?.count == n, &("unexpected locations: " + result))?
     return result
+
+def reuse_counts(hits: int, scans: int) -> void raises Error:
+    require(reference_index.hits == hits and reference_index.scans == scans, &f"expected {hits}/{scans} hits/scans, got {reference_index.hits}/{reference_index.scans}")?
+
+def compare_cold(args: &Args, warm: &str, count: int) -> void raises Error:
+    reference_index = ReferenceIndex.new()
+    let cold = locations(args, LspQuery.References, count)?
+    require(*warm == cold, &("cold and incremental references differ: " + cold))?
+    reuse_counts(0, 3)?
+
+def check_reuse(args: &Args, root: &str, aliased: &str) -> void raises Error:
+    # reader, sub/使用 and other/use are unopened candidates. The third
+    # binds a different leaf and contributes an empty result.
+    let prefix = "from support import flag\n"
+    let base = "def seed() -> int: return 1\n"
+    let changed = "def next() -> int: return 1\n"
+    save("project one/base.cf", &base)?
+    save("project one/support.cf", "from base import seed\ndef flag() -> int: return seed()\n")?
+    save("project one/reader.cf", &(prefix + *aliased))?
+    let first = locations(args, LspQuery.References, 6)?
+    reuse_counts(2, 1)?
+    compare_cold(args, &first, 6)?
+    # Change the use with the same byte length and keep the import.
+    save("project one/reader.cf", &(prefix + "from leaf import value as pick\ndef run() -> int: return 0     \n"))?
+    let edited = locations(args, LspQuery.References, 5)?
+    reuse_counts(2, 1)?
+    compare_cold(args, &edited, 5)?
+    save("project one/base.cf", &changed)?
+    let stale = locations(args, LspQuery.References, 3)?
+    reuse_counts(2, 1)?
+    compare_cold(args, &stale, 3)?
+    # An unsaved transitive dependency overrides disk. Reusing a version
+    # number cannot preserve a hit after the actual bytes change.
+    workspace.documents[1] = buffer(&(*root + "/base.cf"), &base)
+    workspace.count = 2
+    locations(args, LspQuery.References, 5)?
+    reuse_counts(2, 1)?
+    locations(args, LspQuery.References, 5)?
+    reuse_counts(3, 0)?
+    workspace.documents[1].text = clone changed
+    locations(args, LspQuery.References, 3)?
+    reuse_counts(2, 1)?
+    workspace.count = 1
+    save("project one/reader.cf", aliased)?
+    locations(args, LspQuery.References, 6)?
+    reuse_counts(2, 1)?
+    require(remove("project one/base.cf") == 0 and remove("project one/support.cf") == 0, "remove dependencies")?
+    # A previously missing, higher-priority path changes just one binding.
+    save("project one/sub/leaf.cf", "def value() -> int: return 1\n")?
+    let shadow = locations(args, LspQuery.References, 5)?
+    reuse_counts(2, 1)?
+    compare_cold(args, &shadow, 5)?
+    require(remove("project one/sub/leaf.cf") == 0, "remove local leaf")?
+    locations(args, LspQuery.References, 6)?
+    reuse_counts(2, 1)?
+    # Oversize rows still contribute all locations. Their absence from
+    # the next index must not evict the three smaller rows after them.
+    let many = StringBuilder.new()
+    many.append("from leaf import value\n")
+    for i in 0..2000:
+        many.append("value()\n")
+    save("project one/aaa.cf", &many.build())?
+    let large = locations(args, LspQuery.References, 2007)?
+    require(len(large) > 262144 and reference_index.files.size == 3, "oversize row budget")?
+    reuse_counts(3, 1)?
+    require(large == locations(args, LspQuery.References, 2007)?, "truncated repeated large result")?
+    reuse_counts(3, 1)?
+    require(remove("project one/aaa.cf") == 0, "remove large result")?
+    locations(args, LspQuery.References, 6)?
+    reuse_counts(3, 0)?
+    say("reference importers: cold 0/3, unchanged 3/0, single change 2/1 hits/scans\n")
 
 def reject(args: &Args, name: &str) -> void raises Error:
     let doc = &workspace.documents[0]
@@ -102,6 +174,7 @@ def main() -> int:
     ensure_child(&fs, -100, "project one/target")
     ensure_child(&fs, -100, "project one/.hidden")
     remove("project one/sub/leaf.cf")
+    remove("project one/aaa.cf")
     remove("project one/large.cf")
     remove("project one/wild.cf")
     let lib = "def value() -> int: return 1\n"
@@ -127,13 +200,23 @@ def main() -> int:
     workspace.documents[0] = buffer(&path, &client)
     workspace.count = 1
     let all = locations(&args, LspQuery.ReferencesWithDeclaration, 7)
+    reuse_counts(0, 3)
     require(contains(&all, &member) and contains(&all, "\"line\":2,\"character\":18") and not contains(&all, "/other/"), &all)
     let uses = locations(&args, LspQuery.References, 6)
+    reuse_counts(3, 0)
     require(not contains(&uses, &path_uri(&owner)), &uses)
+    check_reuse(&args, &root, &aliased)
+    # A different owner with the same declaration name and line must
+    # not reuse the first owner's rows, even under the same -I flags.
+    workspace.documents[0] = buffer(&(root + "/other/use.cf"), &client)
+    locations(&args, LspQuery.References, 2)
+    reuse_counts(0, 3)
+    workspace.documents[0] = buffer(&path, &client)
     # A literal ".." in a search root can cross a link. The OS resolves
     # via/.. to other, even though lexical normalization points to our root.
     let via = parse_args(&txt_of("cflsp\0-I\0project one/via/..\0"))
     locations(&via, LspQuery.References, 5)
+    reuse_counts(0, 3)
     let parent = parse_args(&txt_of("cflsp\0-I\0project one/sub/..\0"))
     locations(&parent, LspQuery.References, 6)
     workspace.documents[0] = buffer(&(root + "/sub/check.cf"), &client)

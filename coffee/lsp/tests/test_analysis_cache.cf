@@ -2,6 +2,7 @@
 from frontend import *
 from analysis_cache import *
 from references import disk_index
+from reference_index import reference_index
 from args import Args, parse_args, command_text
 from files import write_file
 from std.maps import StrMap
@@ -32,6 +33,7 @@ def check_folder_cache(args: &Args, path: &str, text: &str) -> void raises Error
     let replayed = analysis_cache.reused_units
     workspace.roots.put("/one", "")
     disk_index.sources.put("/one/old.cf", "# previous snapshot")
+    reference_index.files.put("/one/old.cf", "previous")
     let drop = "\"removed\":[{\"uri\":\"file:///one\"}]"
     change_workspace_folders(&("{\"event\":{" + drop + ",\"added\":[{\"uri\":\"file://localhost/one/.\"}]}}"))?
     let rejected = False
@@ -40,11 +42,13 @@ def check_folder_cache(args: &Args, path: &str, text: &str) -> void raises Error
     except Error as err:
         rejected = True
     expect_cache(rejected, "invalid event accepted")?
+    expect_cache(reference_index.files.size == 1, "invalid or redundant folder change cleared references")?
     check_doc(args, path, text, "")?
     expect_cache(analysis_cache.hits == hits + 1 and disk_index.sources.size == 1 and workspace.roots.contains("/one"), "no-op or invalid event evicted state")?
     change_workspace_folders(&("{\"event\":{" + drop + ",\"added\":[{\"uri\":\"file:///two\"}]}}"))?
     expect_cache(workspace.roots.size == 1 and workspace.roots.contains("/two"), "same-size replacement")?
     expect_cache(analysis_cache.count == 0 and graph_slot == -1 and disk_index.sources.size == 0, "stale snapshot")?
+    expect_cache(reference_index.files.size == 0, "stale reference index")?
     check_doc(args, path, text, "")?
     expect_cache(analysis_cache.runs == runs + 1 and analysis_cache.reused_units == replayed, "expected cold analysis after replacement")?
 

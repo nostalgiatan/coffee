@@ -54,23 +54,27 @@ def main() -> int:
         if syms.find(&w) != want:
             say(f"wrong binding after reload for entry_{i}\n")
             return 4
-    return repeat_exports() + churn_exports() + long_exports() + peak_exports()
+    return repeat_exports(1024) + repeat_exports(17) + churn_exports() + long_exports() + peak_exports()
 
-# Alternating two large modules with disjoint exports should reuse
+# Alternating disjoint modules of equal or different sizes should reuse
 # even the last name ID. A policy based only on the live count after a
 # drop would discard this whole table on every iteration.
-def repeat_exports() -> int:
+def repeat_exports(second: int) -> int:
     let syms = new_exports()
     let w = new_txt()
     for r in 0..8:
         let base = (r % 2) * 1024
-        for i in 0..1024:
+        let count = 1024
+        if base != 0:
+            count = second
+        for i in 0..count:
             w.clear()
             w.put("same_")
             w.put_int(base + i)
             syms.add(&w, 1000 + i)
         syms.drop_range(1000, 2024)
-        if syms.n != 0 or syms.names.find(&w) != base + 1023 or syms.find(&w) != 0:
+        syms.drop_range(1000, 2024)  # retired image, already unpublished
+        if syms.n != 0 or syms.names.find(&w) != base + count - 1 or syms.find(&w) != 0:
             return 5
     return 0
 

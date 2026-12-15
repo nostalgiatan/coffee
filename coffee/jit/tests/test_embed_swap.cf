@@ -13,6 +13,10 @@ def main() -> int:
     let src = txt_of("from api import compute, host_scale of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
     # A shared entry can keep this importer mapped without calling compute.
     src.put("\nc def hold(x: int) -> int:\n    return host_scale(x)\n")
+    # After the importer unloads, the pthread owner test replaces the
+    # smaller provider while old calls stay parked across index compaction.
+    for i in 0..96:
+        src.put(&f"\nc def transient_{i}(x: int) -> int:\n    return x + {i}\n")
     if not write_complete(&txt_of("api.cfc"), &api) or not write_complete(&txt_of("caller.cf"), &src):
         return 1
     # Two calls across the same slots, with a back edge in the second bridge.

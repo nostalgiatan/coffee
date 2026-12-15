@@ -1,0 +1,128 @@
+# One completed search, keyed by declaration and build. Only unopened
+# importers participate. The entry and declaration are always resolved live.
+from args import Args
+from std.maps import StrMap
+from std.strings import StringBuilder, find, split, split_lines, starts_with, str_slice
+from workspace_index import index_path_ok
+from cancel import check_cancelled
+
+class ReferenceIndex:
+    target: str
+    files: StrMap
+    hits: int
+    scans: int
+
+    def new() -> ReferenceIndex:
+        return ReferenceIndex(target="", files=StrMap.new(), hits=0, scans=0)
+
+let reference_index = ReferenceIndex.new()
+
+# The private worker probe section carries tab-separated rows. Paths
+# exclude control bytes and locations are single-line JSON. Build a new
+# map before publication so cancellation cannot leave a partial index.
+def publish_references(report: &str) -> void raises Error:
+    if not starts_with(report, "refs ") or len(report) > slot_limit:
+        return
+    let lines = split_lines(report)
+    let header = split(&lines.items[0], " ")
+    if header.len != 4:
+        return
+    let next = ReferenceIndex.new()
+    next.target = header.get(1)
+    next.hits = decimal_at(&header.items[2], 0)
+    next.scans = decimal_at(&header.items[3], 0)
+    for i in 1..lines.len:
+        let row = &lines.items[i]
+        let at = find(row, "\t")
+        if at <= 0:
+            return
+        next.files.put(&str_slice(row, 0, at), &str_slice(row, at + 1, len(*row)))
+    check_cancelled()?
+    reference_index = take next
+
+# The driver calls a plain function for each dependency, including failed
+# probes. Capture precisely the bytes it consumed, never a later disk read.
+let collecting_references = False
+
+def observe_reference(path: &str, data: &Txt) -> void:
+    # A physical alias through .. may resolve differently with identical
+    # contents. Keep that expansion on the full resolver.
+    if not index_path_ok(path) or lsp_path(path) != *path or import_probes.size + len(path) + 33 > slot_limit:
+        collecting_references = False
+        return
+    import_probes.append_byte(9)
+    import_probes.append(&source_stamp(data))
+    import_probes.append(path)
+
+class ReferenceBatch:
+    target: str
+    budget: int
+    rows: StringBuilder
+    stamps: StrMap
+    hits: int
+    scans: int
+
+    def new(args: &Args, owner: &str, name: &str, line: int, enabled: bool) -> ReferenceBatch:
+        let key = ""
+        if enabled:
+            key = analysis_context(args, owner)
+            if len(key) > 0:
+                key = key + f"/{line}/" + source_digest(name)
+        # Reserve space for the header even if the last row just fits.
+        # Each counter is bounded by the 1,024-file workspace limit.
+        let budget = slot_limit - len(key) - 16
+        return ReferenceBatch(target=key, budget=budget, rows=StringBuilder.new(), stamps=StrMap.new(), hits=0, scans=0)
+
+    # Hash shared dependencies once per fresh disk snapshot. Overlay and
+    # external paths use the same reader as the document analysis cache.
+    def valid(mut self, row: &str) -> bool:
+        let path = probe_path(row)
+        if not disk_index.sources.contains(&path):
+            return probe_matches(row)
+        if row[0] == '-':
+            return False
+        if not self.stamps.contains(&path):
+            self.stamps.put(&path, &source_digest(&disk_index.sources.get(&path)))
+        return self.stamps.get(&path) == str_slice(row, 0, 32)
+
+    def reuse(mut self, path: &str, stamp: &str, out: &mut StringBuilder) -> bool:
+        let row = reference_index.files.get(path)
+        let parts = split(&row, "\t")
+        if parts.len < 2 or parts.items[0] != *stamp:
+            return False
+        for i in 2..parts.len:
+            if not self.valid(&parts.items[i]):
+                return False
+        if len(parts.items[1]) > 0:
+            if out.size > 0:
+                out.append(",")
+            out.append(&parts.items[1])
+        self.hits += 1
+        if self.rows.size + len(path) + len(row) + 2 <= self.budget:
+            self.rows.append(path)
+            self.rows.append_byte(9)
+            self.rows.append(&row)
+            self.rows.append_byte(10)
+        return True
+
+    def record(mut self, path: &str, stamp: &str, out: &StringBuilder, start: int) -> void:
+        if self.rows.size + len(path) + len(stamp) + 3 + out.size - start + import_probes.size > self.budget:
+            return
+        self.rows.append(path)
+        self.rows.append_byte(9)
+        self.rows.append(stamp)
+        self.rows.append_byte(9)
+        # The separator before this file depends on earlier matches.
+        if start > 0 and start < out.size:
+            start += 1
+        for i in start..out.size:
+            self.rows.append_byte(int(out.bytes[i]))
+        self.rows.append(&import_probes.build())
+        self.rows.append_byte(10)
+
+    def finish(self) -> void:
+        import_probes.clear()
+        let header = "refs " + self.target + f" {self.hits} {self.scans}\n"
+        if len(self.target) > 0 and len(header) + self.rows.size <= slot_limit:
+            import_probes.append(&header)
+            import_probes.append(&self.rows.build())

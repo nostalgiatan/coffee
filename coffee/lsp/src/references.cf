@@ -8,6 +8,7 @@ from args import Args, command_text
 from std.path import dirname, basename
 from std.maps import StrMap
 from workspace_index import WorkspaceIndex
+from reference_index import *
 from std.strings import StringBuilder, bytes_equal, contains, ends_with, str_slice
 from wire import WireCursor, json_quote, wire_body_limit
 
@@ -48,6 +49,11 @@ def reference_key(raw: &str) -> str:
 def reference_path(fl: &Flat, unit: int) -> str:
     return reference_key(&command_text(&module_path(&fl.unit_name(unit), &fl.cwd)))
 
+def reference_source(path: &str) -> Txt:
+    if disk_index.sources.contains(path):
+        return txt_of(&disk_index.sources.get(path))
+    return read_source(path)
+
 class ReferenceFile:
     fl: Flat
     scope: ModuleScope
@@ -56,12 +62,12 @@ class ReferenceFile:
     shifts: Col
 
     def load(args: &Args, doc: &Document, replacement: &str) -> ReferenceFile:
-        # No cache publication, so avoid collecting dependency digests.
         let reader = def(file: &Txt) -> Txt:
             let path = command_text(&module_path(file, &workspace.cwd))
-            if disk_index.sources.contains(&path):
-                return txt_of(&disk_index.sources.get(&path))
-            return read_source(&path)
+            let data = reference_source(&path)
+            if collecting_references:
+                observe_reference(&path, &data)
+            return data
         let fl = snapshot_flat(args, reader)
         let src = txt_of(&doc.text)
         let dir = txt_of(&dirname(&doc.path))
@@ -422,6 +428,7 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     let search = ReferenceSearch(path=owner, name=original, line=target.line, alias=alias, replacement=clone *replacement, query=query, out=StringBuilder.new(), count=0, declaration=False, cursor=WireCursor(offset=0, line=0, character=0), uri="")
     let leaf = basename(&search.path)
     let stem = str_slice(&leaf, 0, len(leaf) - 3)
+    let batch = ReferenceBatch.new(args, &search.path, &search.name, search.line, not rename and entry.fl.libs.n == 0)
     for i in 0..workspace.count:
         let other = &workspace.documents[i]
         let error = ""
@@ -436,17 +443,40 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
         for i in 0..disk_index.paths.len:
             let key = &disk_index.paths.items[i]
             let source = disk_index.sources.get(key)
+            let stamp = ""
+            # An unchanged importer can skip even import-prefix lexing.
+            # Only the owner emits a declaration, so other files can
+            # serve either value of context.includeDeclaration.
+            let cacheable = len(batch.target) > 0 and *key != search.path
+            if cacheable and batch.target == reference_index.target and reference_index.files.contains(key):
+                stamp = source_digest(&source)
+                if batch.reuse(key, &stamp, &mut search.out):
+                    if search.out.size >= wire_body_limit - 256:
+                        return "overflow"
+                    continue
             if not search.candidate(key, &source, &stem):
                 continue
+            if cacheable:
+                if len(stamp) == 0:
+                    stamp = source_digest(&source)
+                batch.scans += 1
+                import_probes.clear()
+                collecting_references = True
+            let start = search.out.size
             let other = Document(uri=lsp_uri(key), path=clone *key, text=source, version=0, imports=StrMap.new())
             let file = ReferenceFile.load(args, &other, replacement)
+            let record = collecting_references and file.fl.errs == 0 and file.fl.libs.n == 0
+            collecting_references = False
             let error = search.visit(&file, &other)
             if len(error) > 0:
                 return error
+            if record:
+                batch.record(key, &stamp, &search.out, start)
     if rename:
         if not search.declaration:
             return "conflict"
         if not disk_index.unchanged(&workspace.roots, path, &opened):
             return "incomplete"
         return "{\"changes\":{" + search.out.build() + "}}"
+    batch.finish()
     return "[" + search.out.build() + "]"

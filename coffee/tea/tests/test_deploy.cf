@@ -9,7 +9,7 @@ from std_files import *
 from std.process import Command
 from std.strings import starts_with, replace, contains, str_slice
 from std.sha256 import sha256
-from libc import access of c
+from libc import access, chmod of c
 from test_pack import put, check, setup, enter, absent
 from test_pack_deps import make_pkg
 from test_shared_cflib import portable
@@ -66,6 +66,75 @@ def manifest_case(fs: &StdFs, bin: &str, scale: &str, bias: &str) -> void raises
     check("deploy moved/app --to unpinned", 0)?
     check("deploy unpinned/app --check --manifest release.lock", 0)?
 
+# A single publish carries the same inventory as an independent release pin.
+# Verification discovers the program from the directory, even after a move.
+def directory_case(fs: &StdFs, bin: &str, leaf: &str, symlink_at: int) -> void raises Error:
+    check("deploy moved/app --to output/kit --with-manifest --manifest release.lock", 0)?
+    check("deploy moved/app --to output/kit --with-manifest", 1)?
+    if deploy_output_count(fs)? != 1:
+        raise Error(1, "failed deploy left a staging directory")
+    move_path(fs, "output/kit", "offline")?
+    check("deploy --verify offline", 0)?
+    check("deploy --verify offline/ --manifest release.lock", 0)?
+    check("deploy offline/app --check --manifest offline/coffee.deploy", 0)?
+    let pin = read_file(&txt_of("release.lock"))
+    if not file_matches(&txt_of("offline/coffee.deploy"), &pin):
+        raise Error(1, "bundled manifest differs from release pin")
+    let client = Command.new("./offline/app")
+    if client.run()? != 42:
+        raise Error(1, "offline client failed")
+    check("deploy --verify moved", 1)?
+    check("deploy --verify offline --manifest bad.lock", 1)?
+    check("deploy moved/app --to output/bad --with-manifest --manifest bad.lock", 1)?
+    absent("output/bad")?
+    put("offline/libc.so.6", "unlisted")?
+    check("deploy --verify offline", 1)?
+    remove_file(&txt_of("offline/libc.so.6"))
+    put("offline/app", &(*bin + "x"))?
+    check("deploy --verify offline", 1)?
+    put("offline/app", bin)?
+    if chmod("offline/app", 420) != 0:
+        raise Error(1, "cannot clear execute bits")
+    check("deploy --verify offline", 1)?
+    if chmod("offline/app", 493) != 0:
+        raise Error(1, "cannot restore execute bits")
+    let path = "offline/" + *leaf
+    if chmod(path, 493) != 0:
+        raise Error(1, "cannot mark second executable")
+    check("deploy --verify offline", 1)?
+    if chmod(path, 420) != 0:
+        raise Error(1, "cannot restore provider mode")
+    check("deploy --verify offline", 0)?
+    move_path(fs, &path, "saved.so")?
+    check("deploy --verify offline", 1)?
+    put(&path, "broken")?
+    check("deploy --verify offline", 1)?
+    remove_file(&txt_of(&path))
+    move_path(fs, "saved.so", &path)?
+    put("offline/coffee.deploy", "wrong")?
+    check("deploy --verify offline --manifest release.lock", 1)?
+    remove_file(&txt_of("offline/coffee.deploy"))
+    check("deploy --verify offline", 1)?
+    if syscall(symlink_at, int("../release.lock" as object), -100, int("offline/coffee.deploy" as object)) != 0:
+        raise Error(1, "cannot create bundled manifest link")
+    check("deploy --verify offline", 1)?
+    remove_file(&txt_of("offline/coffee.deploy"))
+    put("offline/coffee.deploy", &command_text(&pin))?
+    check("deploy --verify offline", 0)?
+    move_path(fs, "moved/app", "moved/coffee.deploy")?
+    check("deploy moved/coffee.deploy --to output/bad --with-manifest", 1)?
+    absent("output/bad")?
+    move_path(fs, "moved/coffee.deploy", "moved/app")?
+    check("deploy moved/app --to output/standalone --with-manifest", 0)?
+    check("deploy --verify output/standalone", 0)?
+    if syscall(symlink_at, int("offline" as object), -100, int("alias-dir" as object)) != 0:
+        raise Error(1, "cannot create deployment link")
+    check("deploy --verify alias-dir", 1)?
+
+def deploy_output_count(fs: &StdFs) -> int raises Error:
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int("output" as object), fs.directory, 0))
+    return directory_names(fs, dir.fd, "output")?.len
+
 def exercise_deploy() -> void raises Error:
     let fs = std_fs()?
     let root = f"deploy-{fs.pid}"
@@ -81,14 +150,21 @@ def exercise_deploy() -> void raises Error:
     check("deploy missing --check --manifest", 2)?
     check("deploy missing --write-manifest new --manifest old", 2)?
     check("deploy missing --to output --manifest --check", 2)?
+    check("deploy --verify", 2)?
+    check("deploy --verify output --to bad", 2)?
+    check("deploy missing --check --with-manifest", 2)?
+    check("deploy missing --to output --with-manifest --with-manifest", 2)?
     let app = "[package]\nname=\"app\"\n[dependencies]\nchild=\"child\"\noffset={path=\"vendor dir/bias.cflib\",link=\"shared\"}\n"
     let child = "[package]\nname=\"child\"\n[dependencies]\nmath={path=\"../vendor dir/scale.cflib\",link=\"shared\"}\n"
+    child += "seed={path=\"../vendor dir/seed.cflib\",link=\"static\"}\n"
     make_pkg(&fs, "project", &app, "main", "from child import number\nfrom bias import bias of c\ndef main() -> int:\n    return bias(number())\n")?
     enter("project")?
-    make_pkg(&fs, "child", &child, "child", "from scale import scale of c\ndef number() -> int:\n    return scale(10)\n")?
+    make_pkg(&fs, "child", &child, "child", "from scale import scale of c\nfrom seed import starting_value of c\ndef number() -> int:\n    return scale(starting_value())\n")?
     setup(&fs, "vendor dir")?
     portable("scale", "c def scale(x: int) -> int:\n    return x * 4\n")?
     portable("bias", "c def bias(x: int) -> int:\n    return x + 2\n")?
+    # Its code must travel inside the client, with no third provider.
+    portable("seed", "c def starting_value() -> int:\n    return 10\n")?
     check("lock", 0)?
     check("pack --deps --to ../app.cfp", 0)?
     enter("..")?
@@ -108,8 +184,7 @@ def exercise_deploy() -> void raises Error:
     check("deploy built/app --write-manifest release.lock", 0)?
     check("deploy built/app --to output/release --manifest release.lock", 0)?
     check("deploy built/app --to output/release", 1)?
-    let dir = StdFd(fd=syscall(fs.open_at, -100, int("output" as object), fs.directory, 0))
-    if directory_names(&fs, dir.fd, "output")?.len != 1:
+    if deploy_output_count(&fs)? != 1:
         raise Error(1, "failed publication left staged files")
     move_path(&fs, "output/release", "moved")?
     let dest = StdFd(fd=syscall(fs.open_at, -100, int("moved" as object), fs.directory, 0))
@@ -133,6 +208,7 @@ def exercise_deploy() -> void raises Error:
     let symlink_at = 36
     if host_machine() == 62:
         symlink_at = 266
+    directory_case(&fs, &bin, &leaf, symlink_at)?
     if syscall(symlink_at, int("release.lock" as object), -100, int("alias.lock" as object)) != 0:
         raise Error(1, "cannot create manifest link")
     check("deploy moved/app --check --manifest alias.lock", 1)?
@@ -196,6 +272,7 @@ def exercise_deploy() -> void raises Error:
     check("deploy target/build/app --to ../output/bad --manifest ../release.lock", 1)?
     absent("../output/bad")?
     check("deploy target/build/app --write-manifest ../next.lock", 0)?
+    check("deploy --verify ../offline --manifest ../next.lock", 1)?
     check("deploy target/build/app --to ../moved --manifest ../next.lock", 1)?
     check("deploy target/build/app --to ../output/next --manifest ../next.lock", 0)?
     enter("..")?

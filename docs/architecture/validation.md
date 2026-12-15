@@ -8,6 +8,62 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Modular stage zero and optimizer handoffs · 2026-12-15
+
+The [normal build](../../coffee/driver/tools/build-from-seed.sh) now runs
+the compiler built from runtime CFL2 units. On Linux x86-64 the two final
+whole-program generations and the refreshed seed matched
+`7b55cd7b9b5b491b6cb76c3f90e813a42f871e81a72bbc3b68620d2586a4c80b`.
+The modular image, relocated source-free link and next modular generation
+matched `8dffcbce992cdc476dfb6e08499b2e51c36a0928f0c51e3dda51665f5883d96d`.
+All 149 members, both manifests and 2,638 source-to-source symbol edges
+matched. All eight package layers were acyclic for imports, objects, live
+symbols and code. A repeated development build reused 148 compilation
+units. Editing only the jump threading pass rebuilt one and reused 147.
+
+- [Graph lifetime](../../coffee/ir/tests/test_opt_dom.cf) covers an equal-size
+  redirect and a new preheader. A first prototype tried to inspect a vacant
+  slot and crashed during self-compilation. The optimizer now unconditionally
+  initializes the first graph round. A [second regression](../../coffee/ir/tests/test_opt_graph_orders.cf)
+  reproduced an extension that changed a successor on a rejected redirect
+  (exit 6). Checking external uses before extending the block fixed it (exit 0).
+- The [joint matrix](../../coffee/driver/tools/check-optimizer.sh) ran
+  `-O0` and `-O1` on Linux x86-64 and QEMU AArch64 and RV64. Signed
+  fields, a borrowed private generic instance and owner transfer coexist in
+  one library. Each client returned 42. Each pipeline and machine-specific
+  test returned zero. Both guest compilers reproduced themselves and
+  relinked their own source-free distributions. The differential run
+  (seed 20261222) covered 64 programs, 128 executions and eight diagnostics.
+- Integration ran 357 test files with no failures across IR (112),
+  driver (72), linker (28), ownership (11), parser (18), LSP (15),
+  Tea (28), JIT (17) and standard library (56). These counts span
+  revisions. After the path and redirect fixes, four affected driver and
+  eight IR tests ran again, along with the final self-builds, profile
+  checks, differential and joint matrix. The earlier cross run passed
+  six sets of 191 cases, including two sandbox sets.
+- The [driver byte test](../../coffee/driver/tests/test_cache_bytes.cf)
+  distinguishes two UTF-8 names of the same byte length. An on-disk copy
+  with spaces and Chinese characters in the source path built twice,
+  hit the manifest, relinked without sources and ran a second program
+  with a UTF-8 name and cache directory (exit 42).
+- The [shared ELF check](../../coffee/ld/tests/shared_panic/README.md)
+  validated hash chains for three targets and ran a Linux x86-64 host.
+  Wine executed x64 PE source-free linking, cache recovery, an absent
+  library rejection, a signed-layout client and directory removal. PE
+  and Mach-O images linked on both CPUs in the host checks. These runs
+  preceded the last driver and optimizer fixes. Windows ARM64 compiler,
+  Tea and LSP and the macOS compiler and LSP were cross-built as objects.
+  Native macOS, Windows and FreeBSD execution remains unverified locally.
+- The [JIT test](../../coffee/jit/tests/test_embed_churn.cf) retained a
+  callable importer during 320 replacements. The sampled export-table
+  peak fell from 190,624 to 13,464 bytes after warmup. This excludes RSS
+  and mapped code. [Reference queries](../../coffee/lsp/tests/test_workspace_index.cf)
+  reused three unchanged disk candidates and rescanned one after a change.
+  Renames still validate the complete snapshot.
+
+See [costs and limits](performance-paths.md), [the modular gate](modular-bootstrap.md)
+and [the remaining work](roadmap.md).
+
 ## PE, Mach-O and ELF module sets · 2026-12-15
 
 The integrated Linux x86-64 compiler (`a8d390037ad5`) reached a fixed

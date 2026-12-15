@@ -1,5 +1,5 @@
-# Native counterpart of embed_churn.c. Use real CIR, mappings and checked
-# calls. Inspect only the module index buffers, independently of allocator RSS.
+# Native counterpart of embed_churn.c. Measure module and context index
+# buffers separately from allocator RSS using real CIR and checked calls.
 from embed import *
 from drive import *
 
@@ -149,6 +149,57 @@ def last_return(a: &buf<u8>, b: &buf<u8>) -> int:
         return 20
     return 0
 
+# The only importer is a retained raw entry. Change a second export on
+# every swap after a one-off large provider. Count the context table
+# separately from the retired module's private import record.
+def rotate_names(count: int) -> int:
+    let h = cfjit_new()
+    let s = ctx_slot(h)
+    let wide = version(1, 256)
+    let caller = artifact("from user import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n", "c def compute(x: int) -> int:\n")
+    let other = artifact("c def anchor(x: int) -> int:\n    return x\n", "")
+    let live = cfjit_load(h, buf_ptr(&wide), len(wide), 0 as object, 0)
+    let old = cfjit_load(h, buf_ptr(&caller), len(caller), 0 as object, 0)
+    let raw = int(cfjit_unsafe_sym(h, "run" as object))
+    let anchor = cfjit_replace(h, old, buf_ptr(&other), len(other), 0 as object, 0)
+    if live <= 0 or old <= 0 or raw == 0 or anchor <= 0 or call_addr(raw, 3) != 8:
+        return 25
+    let peak = 0
+    let bytes = 0
+    let rebuilds = 0
+    for i in 0..count:
+        let name = f"revision_{i}"
+        let data = artifact(f"c def compute(x: int) -> int:\n    return x + {i}\n\nc def {name}(x: int) -> int:\n    return x\n", "")
+        let before = ctxs[s][0].ex.names.cnt
+        if i == 2:
+            # Force rollback when dropping compute would compact the index.
+            if cfjit_swap(h, live, buf_ptr(&other), len(other), 0 as object, 0) != -5:
+                return 26
+            if ctxs[s][0].ex.names.cnt != before or call_addr(raw, 3) != 8 or not checked(h, 4):
+                return 27
+        let prev = live
+        live = cfjit_swap(h, prev, buf_ptr(&data), len(data), 0 as object, 0)
+        if live <= prev or cfjit_unload(h, prev) != -1 or not checked(h, i + 3) or call_addr(raw, 3) != 2 * (i + 3):
+            return 28
+        let ex = &ctxs[s][0].ex
+        if ex.n != 3 or ex.find(&txt_of(&name)) == 0 or ex.find(&txt_of("anchor")) == 0:
+            return 29
+        if ex.names.cnt < before:
+            rebuilds += 1
+        if i >= 2:
+            if ex.names.cnt > peak:
+                peak = ex.names.cnt
+            if ex.capacity_bytes() > bytes:
+                bytes = ex.capacity_bytes()
+    say(f"swaps={count} live={ctxs[s][0].ex.n} peak_names={peak} peak_bytes={bytes} rebuilds={rebuilds}\n")
+    if cfjit_unload(h, live) != -2 or cfjit_unload(h, old) != 0 or cfjit_unload(h, live) != 0:
+        return 30
+    if cfjit_unload(h, anchor) != 0 or cfjit_close(h) != 0:
+        return 31
+    if peak > 70 or bytes > 32768 or rebuilds == 0 or rebuilds > 8:
+        return 32
+    return 0
+
 def main() -> int:
     boot_native()
     let data = version(1, 32)
@@ -160,4 +211,7 @@ def main() -> int:
     rc = last_return(&a, &b)
     if rc != 0:
         return rc
-    return repeat_edits(&a, &b, 32)
+    rc = repeat_edits(&a, &b, 32)
+    if rc != 0:
+        return rc
+    return rotate_names(320)

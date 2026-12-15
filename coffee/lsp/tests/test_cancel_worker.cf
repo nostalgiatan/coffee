@@ -3,6 +3,8 @@ from frontend import *
 from lsp_host import lsp_machine
 from lsp_posix import run_snapshot
 from analysis_cache import analyze, analysis_cache
+from reference_index import reference_index, publish_references
+from std.maps import StrMap
 from cancel import inbox, check_cancelled
 from args import parse_args, command_text
 from wire import wire_write_fd
@@ -72,6 +74,27 @@ def main() -> int:
     except Error as err:
         if err.code != -32800 or waitpid(-1, buf_ptr(status), 1) >= 0 or inbox.next() != body:
             return 20
+
+    # Neither a cancelled worker nor cancellation just before publication
+    # can displace the previous completed reference search.
+    workspace.documents[0] = Document(uri="file:///worker.cf", path=clone path, text=clone text, version=3, imports=StrMap.new())
+    workspace.count = 1
+    reference_index.target = "previous"
+    for phase in 0..2:
+        inbox.begin("2")
+        wire_write_fd(out, &body)
+        try:
+            if phase == 0:
+                let unexpected = reference_query(&args, &path, LspQuery.References, 4, "")
+            else:
+                publish_references("refs replacement 1 0\n/reader.cf\trow\n")
+            return 21
+        except Error as err:
+            if err.code != -32800 or waitpid(-1, buf_ptr(status), 1) >= 0 or inbox.next() != body:
+                return 22
+        if reference_index.target != "previous" or reference_index.files.size != 0 or workspace.documents[0].version != 3:
+            return 23
+    workspace.count = 0
 
     # Check cancellation before returning an existing cache entry and
     # before starting another worker. Neither may publish a new entry.

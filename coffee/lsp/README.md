@@ -177,9 +177,9 @@ Open buffers keep their text, versions and import subscriptions. The next
 search checks the new folders on disk.
 
 The server builds a [bounded source snapshot](src/workspace_index.cf)
-for each request, then uses the driver's declaration index for the selected
-build and potential direct importers. It checks the resolved module, original
-spelling and declaration line. Before returning a project rename, it checks
+for each request. It uses the driver's declaration index to check the
+resolved module, original spelling and declaration line for the selected
+build. Before returning a project rename, it checks
 the file list and contents in every folder again. The next request sees
 creations, deletions and same-size changes without a watcher. Edits use unversioned
 `changes`, so clients should still check for changes before applying them.
@@ -280,6 +280,22 @@ source content, path, search order, request kind and cursor offset. A hit
 rechecks unsaved and on-disk dependencies, including previously missing
 paths. Passing a `.cfc` file with `-I` disables caching.
 
+References have a separate [per-file index](src/reference_index.cf).
+The server retains up to 256 KiB of serialized locations and dependency
+records for one declaration and build. On another search for that declaration,
+it can skip parsing and binding an unopened importer when its content and
+all dependency probes still match. This includes transitive imports, editor
+overlays and previously missing paths. A file that binds a different
+declaration can reuse its empty result. Changing `includeDeclaration` still
+allows reuse because the defining file and all open documents are checked
+again. Every search still walks the folders and reads the source snapshot.
+
+The worker skips storage for oversized rows, failed expansions, library
+inputs tracked outside the source reader and paths that change under
+normalization. A successful search replaces the index after a cancellation
+check. A folder change clears it. Prepare Rename and Rename always resolve
+bindings afresh.
+
 A body edit can reuse the [import index](src/import_index.cf) when the
 import prefix and dependencies still match. The server rebuilds bindings
 and checks the edited text. If discovery changed, it searches again.
@@ -309,6 +325,11 @@ These eight tests cover [edit batches](tests/test_changes.cf),
 [workspace discovery](tests/test_workspace_index.cf). The workspace test
 checks unopened declarations, near and distant namesakes, overlays,
 conditional imports, disk changes, conflicts and size limits.
+It compares incremental and cold reference results byte for byte. With
+three unopened candidate importers, the worker reports three scans on
+the first query, three hits on repetition and two hits plus one scan
+after a same-length edit to one importer. These counts exclude the entry
+and defining file.
 The [workspace session](tests/test_workspace_session.cf) checks a closed
 declaration and a nested Unicode importer over stdio, including an unsaved
 overlay and restoration on close. The [multi-root session](tests/test_workspace_folders.cf)

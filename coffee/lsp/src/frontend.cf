@@ -17,6 +17,7 @@ from std.strings import str_matches_at, starts_with, str_slice, split_lines, Str
 from wire import *
 from definition import *
 from references import *
+from reference_index import ReferenceIndex, reference_index, publish_references
 from workspace_symbols import workspace_symbols
 from workspace_index import index_change, same_roots, WorkspaceIndex
 from completion import *
@@ -57,6 +58,7 @@ def change_workspace_folders(params: &str) -> void raises Error:
         return
     workspace.roots = roots
     invalidate_analysis()
+    reference_index = ReferenceIndex.new()
     disk_index = WorkspaceIndex.new()
 
 def location_range(text: &str, start: int, end: int) -> str:
@@ -102,6 +104,8 @@ def workspace_query(args: &Args, path: &str, query: LspQuery, offset: int, name:
     try:
         let result = run_snapshot(args, path, name, query, offset)
         reply = clone result.reply
+        if (query == LspQuery.References or query == LspQuery.ReferencesWithDeclaration) and starts_with(&reply, "["):
+            publish_references(&result.probes)
     except Error as err:
         if err.code == -32800:
             raise err

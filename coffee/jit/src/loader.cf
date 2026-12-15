@@ -57,7 +57,7 @@ class Exports:
     addr: buf<int>
     live: buf<int>
     n: int
-    peak: int  # maximum live count since the last compaction
+    previous: int  # live count before the preceding nonempty drop
 
     # The address of the symbol spelled `w`, 0 when there is none.
     def find(self, w: &Txt) -> int:
@@ -90,7 +90,7 @@ class Exports:
         self.names = names
         self.addr = addr
         self.live = live
-        self.peak = self.n
+        self.previous = self.n
 
     def drop_range(mut self, lo: int, hi: int) -> void:
         let j = 0
@@ -105,14 +105,15 @@ class Exports:
                 j = j + 1
         if j == self.n:
             return
-        if self.n > self.peak:
-            self.peak = self.n
+        # Keep room for alternating sets, even when their sizes differ.
+        # A one-off peak leaves the budget after two smaller drops. No-op
+        # drops (e.g. unmapping a retired image) do not advance the window.
+        let budget = self.previous + self.n + 64
+        self.previous = self.n
         self.n = j
-        # Preserve IDs for alternating small modules, but bound a past peak
-        # by current live data. Each ID needs off, nn, hs, addr, live and
-        # two hash buckets. Allow for doubling and room between rebuilds.
+        # Each live ID needs off, nn, hs, addr, live and two hash buckets.
         let live_bytes = (chars + 7 * self.n) * sizeof(int)
-        if self.names.cnt >= 2 * self.peak + 256 or self.capacity_bytes() > 512 * 1024 + 4 * live_bytes:
+        if self.names.cnt >= budget or self.capacity_bytes() > 512 * 1024 + 4 * live_bytes:
             self.compact()
 
     # The first live definition wins.
@@ -131,7 +132,7 @@ class Exports:
         self.n = self.n + 1
 
 def new_exports() -> Exports:
-    return Exports(names=new_names(), addr=new_buf(int, 16), live=new_buf(int, 16), n=0, peak=0)
+    return Exports(names=new_names(), addr=new_buf(int, 16), live=new_buf(int, 16), n=0, previous=0)
 
 # The name that starts at `at` in `names`.
 def name_txt(names: &Txt, at: int) -> Txt:

@@ -242,7 +242,19 @@ The image is laid out in pages with their own rights: the code and the stubs of 
 
 `Exports` uses the IR [name table](../ir/src/names.cf) to look up symbols by hash and compare the full name on a match. The first live definition wins. Unloading scans only live bindings and clears addresses in the unloaded range. Rebinding a retained name reuses its ID.
 
-After removing bindings, the loader rebuilds the index from live names when the number of distinct names reaches twice the peak live count since the last rebuild plus 256. It also rebuilds when allocated buffers exceed 512 KiB plus four times the estimated live data. This bounds retained space after a short peak or a very long name. Rebuilding can renumber private index entries. Module handles and resolved addresses stay unchanged.
+On a drop that removes at least one binding, the loader adds the live
+counts just before this drop and the preceding effective drop, then allows
+64 more names. Reaching that number of distinct names triggers a rebuild
+from live bindings. This preserves IDs for two alternating sets while a
+one-time peak stops affecting the limit after two smaller drops. Unmapping
+an already unpublished image does not advance the count history. A rebuild
+resets the history to the surviving count.
+
+The separate capacity limit remains 512 KiB plus four times the estimated
+live data. Either limit can trigger a rebuild. The checks run on removal,
+so a newly loaded image can exceed either limit until a later drop.
+Rebuilding can renumber private index entries. Module handles and resolved
+addresses stay unchanged.
 
 `cfjit main.cflib --with=lib.cflib --with=more.cflib` loads `lib`, then `more`,
 then the program. Each module can call exports from earlier ones. The
@@ -330,6 +342,16 @@ export rows. The reported bytes cover the name arenas and the import and
 export columns. They exclude module records, allocator overhead, the context
 export table and executable mappings. Keeping old addresses callable still
 costs one mapping and any imports per retained generation.
+
+A separate measurement in the same test starts with a 257-export provider
+and swaps it 320 times. Each replacement supplies `compute` and a fresh
+`revision_N` alongside an unrelated live `anchor`. The test samples the
+context export table after swaps 3 through 320, once both recent counts
+reflect small providers. It reports peak interned names and allocated
+buffer capacity, excluding the temporary rollback copy. A retained caller
+is the only importer of `compute`. Its saved address must still work after
+a rejected edit and follow each successful rebind. It blocks unloading
+the provider until the caller itself is unloaded.
 
 The same test interleaves two checked reservations on an old importer with
 one on its successor in a single Coffee process. It checks rollback and

@@ -81,9 +81,14 @@ tables until the bundle records their selection.
 
 ```sh
 tea deploy target/build/client --write-manifest client.manifest
-tea deploy target/build/client --to ../release --manifest client.manifest
-tea deploy ../release/client --check --manifest client.manifest
+tea deploy target/build/client --to ../release --with-manifest --manifest client.manifest
+tea deploy --verify ../release --manifest client.manifest
 ```
+
+`--with-manifest` adds `coffee.deploy` to the same directory publication.
+`tea deploy --verify DIR` checks that directory offline, including the single
+executable, providers, bundled inventory and absence of extra files. Use an
+independent `--manifest FILE` to detect replacement of the entire set.
 
 The [optional manifest](../../coffee/tea/README.md#pin-a-release-for-offline-deployment)
 pins the executable and direct providers by name and SHA-256 in loader order.

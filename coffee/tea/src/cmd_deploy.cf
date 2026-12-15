@@ -7,6 +7,7 @@ from pack_host import *
 from pack_snapshot import StdEntry, StdSnapshot
 from cmd_pack import pack_arg, pack_limit, pack_failure
 from cmd_init import init_target
+from replace import file_stamp
 from cmd_lock import lock_record
 from std.mem import StrBuf
 from std.maps import StrMap
@@ -149,21 +150,19 @@ def deploy_digest(leaf: &str) -> str raises Error:
             raise Error(1, f"invalid provider digest in {leaf}")
     return str_slice(leaf, dash + 1, len(leaf) - 3)
 
-def deploy_snapshot(fs: &StdFs, src: &str) -> StdSnapshot raises Error:
+def deploy_snapshot(fs: &StdFs, dir: int, name: &str) -> StdSnapshot raises Error:
     select_shared_host()?
-    let dir = pack_parent(fs, src)?
-    let name = basename(src)
-    if name == "libc.so.6" or name == "libm.so.6":
+    if *name == "libc.so.6" or *name == "libm.so.6":
         raise Error(1, "executable would shadow a system library")
-    let exe = pack_read(fs, dir.fd, &name, pack_limit())?
+    let exe = pack_read(fs, dir, name, pack_limit())?
     let names = deploy_needed(&deploy_image(&exe), True)?
-    let pkg = StdSnapshot(entries=new_buf(StdEntry, names.len + 1), count=0)
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, names.len + 2), count=0)
     let left = pack_limit() - len(exe)
-    pkg.add(&name, exe, False)
+    pkg.add(name, exe, False)
     for i in 0..names.len:
         let leaf = names.get(i)
         let digest = deploy_digest(&leaf)?
-        let data = pack_read(fs, dir.fd, &leaf, left)?
+        let data = pack_read(fs, dir, &leaf, left)?
         if sha256(&data) != digest:
             raise Error(1, f"shared library SHA-256 mismatch: {leaf}")
         let image = deploy_image(&data)
@@ -196,42 +195,91 @@ def deploy_write_manifest(fs: &StdFs, parent: int, name: &str, data: &str) -> vo
         file.rollback(fs, parent)
         raise err
 
+# Never interpret a manifest as paths. Both the bundled copy and any
+# independent release pin must match the inventory of the same snapshot.
+def deploy_compare(fs: &StdFs, parent: int, path: &str, expected: &str) -> void raises Error:
+    let actual = pack_read(fs, parent, &basename(path), len(expected))?
+    if not bytes_equal(&actual, expected):
+        raise Error(1, f"deployment manifest mismatch: {path}")
+
+def deploy_pin(fs: &StdFs, path: &str, expected: &str) -> void raises Error:
+    let parent = pack_parent(fs, path)?
+    deploy_compare(fs, parent.fd, path, expected)?
+
+# install_snapshot marks only the client executable. Discover it from the
+# directory, then use DT_NEEDED to recover the exact ordered set of providers.
+def deploy_verify(fs: &StdFs, path: &str, pin: &str) -> void raises Error:
+    let root = fs.path(&txt_of(path), -1)?
+    let dir = pack_directory(fs, root.fd, ".")
+    let files = directory_names(fs, dir.fd, path)?
+    let name = ""
+    for i in 0..files.len:
+        let leaf = files.get(i)
+        let stamp = file_stamp(fs, dir.fd, &leaf)?
+        if stamp.file.kind != 32768 or stamp.mode > 511:
+            raise Error(1, f"expected regular deployment file: {leaf}")
+        # Any execute bit (0111) identifies a candidate. Require owner X (0100).
+        if (stamp.mode & 73) != 0:
+            if len(name) > 0 or (stamp.mode & 64) == 0 or leaf == "coffee.deploy":
+                raise Error(1, "expected one executable client with owner execute permission")
+            name = leaf
+    if len(name) == 0:
+        raise Error(1, "missing executable in deployment")
+    let pkg = deploy_snapshot(fs, dir.fd, &name)?
+    let expected = deploy_manifest(&pkg)?
+    deploy_compare(fs, dir.fd, "coffee.deploy", &expected)?
+    # All required, distinct leaves were opened under this same directory.
+    if files.len != pkg.count + 1:
+        raise Error(1, f"unexpected files in deployment: {path}")
+    if len(pin) > 0:
+        deploy_pin(fs, pin, &expected)?
+    say(f"verified {path} ({name}, {pkg.count - 1} shared libraries)\n")
+
 @catch(pack_failure)
 def run_deploy(a: &Args) -> int:
     let n = a.n
-    let pinned = n >= 6 and a.get(n - 2).is("--manifest") and pack_arg(&a.get(n - 1), False)
-    if pinned:
+    let pin = ""
+    if n >= 6 and a.get(n - 2).is("--manifest") and pack_arg(&a.get(n - 1), False):
+        pin = txt_str(&a.get(n - 1))
         n -= 2
+    if n == 4 and a.get(2).is("--verify") and pack_arg(&a.get(3), True):
+        let fs = std_fs()?
+        deploy_verify(&fs, &txt_str(&a.get(3)), &pin)?
+        return 0
     let check = n == 4 and a.get(3).is("--check")
-    let publish = n == 5 and a.get(3).is("--to") and pack_arg(&a.get(4), True)
-    let write = not pinned and n == 5 and a.get(3).is("--write-manifest") and pack_arg(&a.get(4), False)
+    let bundled = n == 6 and a.get(5).is("--with-manifest")
+    let publish = (n == 5 or bundled) and a.get(3).is("--to") and pack_arg(&a.get(4), True)
+    let write = len(pin) == 0 and n == 5 and a.get(3).is("--write-manifest") and pack_arg(&a.get(4), False)
     if (not check and not publish and not write) or not pack_arg(&a.get(2), False):
-        say("usage: tea deploy EXE (--check | --to DIR) [--manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
+        say("usage: tea deploy EXE --to DIR [--with-manifest] [--manifest FILE]\n       tea deploy --verify DIR [--manifest FILE]\n       tea deploy EXE --check [--manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
         return 2
     let fs = std_fs()?
     let src = txt_str(&a.get(2))
-    let pkg = deploy_snapshot(&fs, &src)?
-    if write or pinned:
-        let path = txt_str(&a.get(a.n - 1))
-        let parent = pack_parent(&fs, &path)?
-        let name = basename(&path)
+    let dir = pack_parent(&fs, &src)?
+    let name = basename(&src)
+    if bundled and name == "coffee.deploy":
+        raise Error(1, "executable conflicts with bundled manifest")
+    let pkg = deploy_snapshot(&fs, dir.fd, &name)?
+    let providers = pkg.count - 1
+    if write or bundled or len(pin) > 0:
         let expected = deploy_manifest(&pkg)?
         if write:
-            deploy_write_manifest(&fs, parent.fd, &name, &expected)?
+            let path = txt_str(&a.get(4))
+            let parent = pack_parent(&fs, &path)?
+            deploy_write_manifest(&fs, parent.fd, &basename(&path), &expected)?
             say(f"wrote deployment manifest {path} for {src}\n")
             return 0
-        # Never resolve paths from the manifest. Compare the entire record
-        # before staging and install exactly the snapshot we just checked.
-        let actual = pack_read(&fs, parent.fd, &name, len(expected))?
-        if not bytes_equal(&actual, &expected):
-            raise Error(1, f"deployment manifest mismatch: {path}")
+        if len(pin) > 0:
+            deploy_pin(&fs, &pin, &expected)?
+        if bundled:
+            pkg.add("coffee.deploy", expected, False)
     if check:
         for i in 1..pkg.count:
             say(f"  {pkg.entries[i].path}\n")
-        say(f"verified {src} ({pkg.count - 1} shared libraries)\n")
+        say(f"verified {src} ({providers} shared libraries)\n")
     else:
         let dst = txt_str(&a.get(4))
         let parent = pack_parent(&fs, &dst)?
         install_snapshot(&fs, parent.fd, &basename(&dst), &pkg, True)?
-        say(f"deployed {src} to {dst} ({pkg.count - 1} shared libraries)\n")
+        say(f"deployed {src} to {dst} ({providers} shared libraries)\n")
     return 0

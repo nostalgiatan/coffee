@@ -20,9 +20,11 @@ Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "sh
 
 ```sh
 tea deploy target/build/client --write-manifest client.manifest
-tea deploy target/build/client --to ../release --manifest client.manifest
-tea deploy ../release/client --check --manifest client.manifest
+tea deploy target/build/client --to ../release --with-manifest --manifest client.manifest
+tea deploy --verify ../release --manifest client.manifest
 ```
+
+`--with-manifest` 将 `coffee.deploy` 与程序和依赖一同发布。`tea deploy --verify DIR` 离线检查唯一可执行文件、依赖、清单和多余文件。若要发现整个目录被替换，还需保留目录外独立的 `--manifest FILE`。
 
 [可选部署清单](../../coffee/tea/README.md#pin-a-release-for-offline-deployment)记录可执行文件和直接依赖的名称、顺序与 SHA-256。用可信构建生成清单后单独保管。内容不一致时，Tea 在创建暂存目录前停止。省略清单参数仍会检查 ELF 和依赖信息。
 
