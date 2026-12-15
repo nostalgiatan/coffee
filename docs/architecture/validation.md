@@ -41,6 +41,15 @@ libraries sufficed for the [source-free link](modular-bootstrap.md).
   checks for the timer and four coroutine programs. Local cross builds
   alone do not establish native runtime results.
 
+The [first CI run](https://github.com/nostalgiatan/coffee/actions/runs/49546400805)
+passed the native macOS, Windows, Linux ARM64 and FreeBSD jobs. Its cross
+job still expected removal of an optional release hook to reject the
+client. The [revised gate](../../coffee/driver/tools/check-optimizer.sh)
+passed locally at `-O0` and `-O1` on x86-64, AArch64 and RV64. Warm and
+fresh images matched through provider edits, hook removal and restoration.
+A C declaration without the checked library still produced three E17 errors
+and left the previous image intact.
+
 <a id="sdk-0120"></a>
 
 ## Coffee 0.12.0 SDK · 2026-12-15

@@ -74,6 +74,11 @@ whose only reference to the binding comes from the library.
 
 The [frame regression](portable/client/frame_client.cf) checks two live
 owners, double cancellation, a failed wait and destruction while suspended.
+The [edit test](../../driver/tools/check-optimizer.sh) removes and restores
+the provider hook. The checked layout permits both versions. The client
+exits 42 when all hooks ran in order and 43 when none ran. Replacing the
+library with its C declarations alone must fail at all three suspensions
+and preserve the last published executable.
 [Shared cleanup tests](test_portable_cleanup.cf) verify that a join retains
 the original owner and skips its release while dropping the others.
 

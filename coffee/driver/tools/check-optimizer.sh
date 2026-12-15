@@ -36,7 +36,7 @@ for opt in 0 1; do
 done
 
 # A warm frame may reuse the client after a body edit. Removing the
-# provider's release binding must invalidate that storage decision.
+# provider hook changes cleanup but keeps the validated owning layout.
 frame="$out/frame-edits"
 mkdir -p "$frame"
 client="$src/client/frame_client.cf"
@@ -50,6 +50,7 @@ build_frame_client() {
    done
    cmp "$frame/warm.exe" "$frame/fresh-$step.exe"
    "$frame/warm.exe" || rc=$?
+   echo "frame $step exited $rc, expected $expected"
    test "$rc" = "$expected"
 }
 cp "$out/1/frame_fields.cflib" "$lib"
@@ -61,9 +62,18 @@ cp "$out/1/frame_fields.cflib" "$lib"
 build_frame_client 42 restored
 sed '/    def __drop__(self):/,+1d; /c def cf_release_Ticket/d' "$input" > "$frame/plain.cf"
 "$cc" "$frame/plain.cf" --emit-lib --verify -j 1 -o "$lib"
-if "$cc" "$client" --static -I library -I "$lib" --function-units \
+build_frame_client 43 plain
+cp "$out/1/frame_fields.cflib" "$lib"
+build_frame_client 42 rebound
+
+mkdir -p "$frame/c-only"
+cp "$out/1/frame_fields.cfc" "$frame/c-only/"
+# A matching C declaration alone cannot prove an imported owner. Retain
+# the warm cache and verify that the previous executable stays published.
+if "$cc" "$client" --static -I library -I "$frame/c-only" --function-units \
       --incremental "$frame/warm" --verify -j 1 -o "$frame/warm.exe" > "$frame/reject.log" 2>&1; then
    exit 1
 fi
-grep -q 'parse error 17' "$frame/reject.log"
-echo 'PASS portable frame edits and invalidation'
+test "$(grep -c 'parse error 17' "$frame/reject.log")" = 3
+cmp "$frame/warm.exe" "$frame/fresh-rebound.exe"
+echo 'PASS portable frame edits, plain owners and missing metadata'

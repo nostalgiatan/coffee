@@ -15,8 +15,8 @@ requires no open socket. The TCP API in `std.net` still targets Linux and Window
 A static client can hold an imported owner across `await`. Import the
 class and any forwarding function explicitly before the task. Either
 can use an [`as` alias](../../coffee/ir/tests/portable/client/frame_alias_client.cf).
-The binding still names the original export. The checked CFL2 directory identifies a resource even
-when only a nested field has a release hook. A plain C declaration,
+The binding still names the original export. The checked CFL2 directory establishes ownership for ordinary classes
+and identifies release hooks on the class or its nested fields. A plain C declaration,
 a borrowed argument or a missing class import cannot establish ownership.
 
 ```coffee

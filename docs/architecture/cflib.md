@@ -290,7 +290,10 @@ nested fields without adding a wire flag. The driver passes the module,
 class and function result identities to each fresh parse. The ordinary
 type and ownership checks still run. [Local aliases](../../coffee/ir/tests/portable/client/frame_alias_client.cf)
 for a class or factory preserve the checked export identity. This also lets completion describe a
-parent as a resource even if only its child has a release hook.
+parent as a resource even if only its child has a release hook. A checked
+plain class can also survive a wait. Removing an optional hook changes the
+cleanup contract and invalidates the affected units. The new directory
+still supplies the class layout and ownership evidence.
 
 When multiple returns drop the same parameter, the reader can emit one
 cleanup tail. Each edge passes the result and the potentially live owners.
