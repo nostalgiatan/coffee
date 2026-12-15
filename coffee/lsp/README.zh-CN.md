@@ -54,11 +54,13 @@
 
 从已打开文档发起请求。Linux、macOS 和 Windows 的[引用查找](src/references.cf)、重命名预检查和重命名还会搜索同一工作区内未打开的 `.cf`。编辑器的未保存内容优先，关闭后下次请求读取磁盘。客户端负责应用编辑，服务器不写源码。
 
-初始化时可指定一个本地 `workspaceFolders` 条目或 `rootUri`，都省略时使用工作目录。显式空根且没有文件夹、多根、非本地 URI、文件系统根目录或请求在根外时只检查打开的文档。Windows 需使用本地盘符根目录下的子目录，不支持 UNC。外部 `-I` 只影响导入解析。重命名要求声明已打开或被索引。
+初始化时可通过 `workspaceFolders` 指定多个本地文件夹，变更列表后重启服务。请求位于任一根内时搜索全部根，重复或嵌套的目录只遍历一次。跨根导入沿用编译器的搜索顺序，按需传入 `-I`。工作区文件夹不会自动加入导入路径，外部 `-I` 也不会扩大索引范围。重命名要求声明已打开或被索引。
 
-每次请求建立[有界快照](src/workspace_index.cf)，复用当前构建配置的声明索引。返回工作区重命名结果前再次核对文件列表和内容。客户端应用无版本 `changes` 前仍需确认内容未变。
+`workspaceFolders` 缺失或为 null 时使用 `rootUri`，后者缺失时使用工作目录。空数组、含有无效或非本地条目的列表、文件系统或盘符根目录、回退时显式指定的 null 根，以及所有根之外的请求，都只检查打开的文档。
 
-跳过符号链接、隐藏项、`target`、`build`、`dist` 和 `node_modules`。深度上限为 12，最多检查 16,384 条目录记录、1,024 个未打开的源文件。路径最长 4,096 字节，单文件最多 1 MiB，总计 16 MiB。遍历失败、无效 UTF-8、NUL 或超限均返回 `-32803`。排除的文件和未启用的 `when` 分支不产生磁盘编辑。
+每次请求建立[有界快照](src/workspace_index.cf)，复用当前构建配置的声明索引。返回工作区重命名结果前再次核对所有根的文件列表和内容。客户端应用无版本 `changes` 前仍需确认内容未变。
+
+跳过符号链接、隐藏项、`target`、`build`、`dist` 和 `node_modules`。规范化后最多允许 64 个不同的根，每根深度上限为 12。所有根合计最多检查 16,384 条目录记录、1,024 个未打开的源文件和 16 MiB 源码。路径最长 4,096 字节，单文件最多 1 MiB。任一根遍历失败、无效 UTF-8、NUL 或超限均返回 `-32803`。排除的文件和未启用的 `when` 分支不产生磁盘编辑。
 
 假设 `lib.cf` 定义了顶层函数 `value`，另一个已打开的文件中有以下代码。
 
@@ -116,7 +118,8 @@ W="$PWD/target/coffee-seed"
 export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
   tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
-  tests/test_references.cf)
+  tests/test_references.cf tests/test_workspace_index.cf tests/test_workspace_session.cf \
+  tests/test_workspace_folders.cf)
 ```
 
-这四项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)和[引用与重命名](tests/test_references.cf)。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。
+这七项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)和[多根会话](tests/test_workspace_folders.cf)。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。

@@ -93,25 +93,31 @@ External changes on disk alone do not trigger diagnostics.
 
 Start a request in an open document. On Linux, macOS and Windows,
 [reference search](src/references.cf) and both rename requests also consider
-unopened `.cf` files under the same workspace root. Open buffers override disk
+unopened `.cf` files across all workspace folders. Open buffers override disk
 contents, including unsaved imports.
 Closing a buffer restores its disk version on the next request. The client
 applies edits. The server never writes a source file.
 
-At initialization, specify one local `workspaceFolders` entry or a local
-`rootUri`. If both are omitted, the server uses its working directory.
-An explicit null root without a folder, multiple folders, a nonlocal URI,
-the filesystem root, or a request outside the root leaves only open documents
-in scope. On Windows, use a local folder below the drive root. An external
-`-I` directory participates in import resolution but does not extend the
-search area. To rename a declaration it must be open or indexed.
+Set `workspaceFolders` at initialization to an array of folders with local
+file URIs, such as `[{"uri":"file:///repo/app","name":"app"},{"uri":"file:///repo/lib","name":"lib"}]`.
+Restart after changing the list. A request inside any folder searches all of
+them. Duplicate and nested folders are scanned once. Import lookup keeps the
+compiler's search order. For example, pass `-I /repo/lib` to resolve imports
+from the app. Adding a folder does not add an import path, and external
+`-I` paths do not expand the search. A declaration must be open or indexed
+to be renamed.
+
+If `workspaceFolders` is missing or null, the server uses `rootUri`, or its
+working directory when `rootUri` is missing. An empty array, a malformed or
+nonlocal entry, a filesystem or drive root, an explicit null fallback root,
+or a request outside all folders limits the search to open documents.
 
 The server builds a [bounded source snapshot](src/workspace_index.cf)
 for each request, then uses the driver's declaration index for the selected
 build and potential direct importers. It checks the resolved module, original
 spelling and declaration line. Before returning a project rename, it checks
-the disk file list and contents again. The next request sees creations,
-deletions and same-size changes without a watcher. Edits use unversioned
+the file list and contents in every folder again. The next request sees
+creations, deletions and same-size changes without a watcher. Edits use unversioned
 `changes`, so clients should still check for changes before applying them.
 
 Discovery skips symlinks, dot-prefixed names, `target`, `build`, `dist` and
@@ -121,10 +127,12 @@ editor and on disk. Only Windows drive letters are case-normalized.
 [macOS](src/index_macos.cf) and [Linux](src/index_linux.cf) open each
 directory relative to its parent without following links.
 
-Discovery allows 12 levels below the root, 16,384 directory
-records, 1,024 unopened regular sources, paths up to 4,096 bytes, 1 MiB
-per source and 16 MiB of source text in total. A failed walk, invalid
-UTF-8 or NUL in a disk source, or a limit violation returns `-32803`.
+Discovery allows up to 64 distinct normalized roots and 12 levels below
+each. All folders share a budget of 16,384 directory records, 1,024 unopened
+regular sources and 16 MiB of source text. Paths may contain up to 4,096
+bytes and each source up to 1 MiB. A failed walk in any folder, invalid
+UTF-8 or NUL in a disk source, or a limit violation returns `-32803` for
+the entire request.
 Excluded files and inactive `when` suites receive no disk edits.
 
 For example, suppose `lib.cf` defines a top-level function `value` and an
@@ -226,10 +234,11 @@ W="$PWD/target/coffee-seed"
 export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
   tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
-  tests/test_references.cf tests/test_workspace_index.cf tests/test_workspace_session.cf)
+  tests/test_references.cf tests/test_workspace_index.cf tests/test_workspace_session.cf \
+  tests/test_workspace_folders.cf)
 ```
 
-These six tests cover [edit batches](tests/test_changes.cf),
+These seven tests cover [edit batches](tests/test_changes.cf),
 [cancellation and version handling](tests/test_cancel.cf),
 [Linux worker cleanup](tests/test_cancel_worker.cf),
 [references and rename](tests/test_references.cf) and
@@ -238,9 +247,13 @@ checks unopened declarations, near and distant namesakes, overlays,
 conditional imports, disk changes, conflicts and size limits.
 The [workspace session](tests/test_workspace_session.cf) checks a closed
 declaration and a nested Unicode importer over stdio, including an unsaved
-overlay and restoration on close. To exercise Win64 under Wine, run the
-compiled Linux test in a private directory containing the newly built
-`cflsp.exe` with `CFLSP_WINE=1`, `wine64` on PATH and the default Z: mapping.
+overlay and restoration on close. The [multi-root session](tests/test_workspace_folders.cf)
+checks overlapping folders, cross-folder imports, same-named declarations,
+live disk changes and shared limits through a pair of pipes.
+
+To exercise the single-root session on Win64 under Wine, run its compiled
+Linux test in a private directory containing the newly built `cflsp.exe`
+with `CFLSP_WINE=1`, `wine64` on PATH and the default Z: mapping.
 The [session test](tests/test_session.cf) compares direct and Tea-launched
 responses. Additional suites cover [diagnostics](tests/test_diagnostics.cf),
 [framing and coordinates](tests/test_wire.cf) and

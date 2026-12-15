@@ -2,8 +2,8 @@
 # buffers or cache a negative directory probe.
 from std.maps import StrMap
 from std.mem import StrBuf
-from std.strings import starts_with, ends_with, StringBuilder
-from std.json import JsonCode, json_field_str, json_field_object, json_field_reader, json_field_array, json_array
+from std.strings import starts_with, ends_with, str_slice, StringBuilder
+from std.json import JsonCode, JsonReader, json_field_str, json_field_object, json_field_reader
 from std.path import path_normalize
 from wire import uri_path, wire_width
 from std.sys import sys_read_into
@@ -23,45 +23,70 @@ def index_path_ok(path: &str) -> bool:
             return False
     return True
 
-# Prefer one explicitly selected workspace folder. Do not combine unrelated
-# projects or treat a malformed URI as permission to index the current dir.
-def index_uri(params: &str) -> str raises Error:
-    let folders = False
-    try:
-        let field = json_field_reader(params, "workspaceFolders")
-        folders = params[field.lo] != 'n'
-    except Error as err:
-        if err.code != int(JsonCode.Missing):
-            raise err
-    if not folders:
-        return json_field_str(params, "rootUri")?
-    try:
-        let items = json_array(&json_field_array(params, "workspaceFolders"), 1)
-        return json_field_str(&items.item_object(0), "uri")
-    except Error as err:
-        return ""
+let workspace_folder_limit = 64
 
-# Without workspace metadata, Tea's working directory is the project root.
-def index_root(body: &str, cwd: &str) -> str:
-    let root = ""
+def index_add(roots: &mut StrMap, path: &str) -> void raises Error:
+    if len(path) > 4096 or not index_path_ok(path):
+        raise Error(1, "invalid workspace path")
+    when target.os == "windows":
+        let root = win_root(path)
+    else:
+        let root = path_normalize(path)
+    if len(root) <= 1 or len(root) > 4096 or root[0] != '/':
+        raise Error(1, "invalid workspace root")
+    roots.put(&root, "")
+
+# The field reader already validated the array syntax. Read one item at a
+# time without allocating an offset table for an unbounded folder list.
+def index_folders(field: &mut JsonReader, params: &str) -> StrMap raises Error:
+    let roots = StrMap.new()
+    field.pos = field.lo
+    if not field.eat(params, '['):
+        raise Error(1, "expected workspace folders")
+    field.spaces(params)
+    while not field.eat(params, ']'):
+        let start = field.pos
+        field.value(params, 1, "")?
+        let item = str_slice(params, start, field.pos)
+        let uri = json_field_str(&item, "uri")?
+        index_add(&mut roots, &uri_path(&uri)?)?
+        # Keep the overflow visible to requests. Never walk a truncated set.
+        if roots.size > workspace_folder_limit:
+            break
+        field.spaces(params)
+        field.eat(params, ',')
+        field.spaces(params)
+    return roots
+
+# Missing metadata selects Tea's working directory. An explicit folder list
+# takes precedence as a whole, even if empty or malformed.
+def index_roots(body: &str, cwd: &str) -> StrMap:
+    let params = "{}"
     try:
-        let params = json_field_object(body, "params")
-        let uri = index_uri(&params)
-        let path = uri_path(&uri)
-        if len(path) > 4096 or not index_path_ok(&path):
-            return ""
-        root = take path
+        params = json_field_object(body, "params")
     except Error as err:
         if err.code != int(JsonCode.Missing):
-            return ""
-        root = clone *cwd
-    when target.os == "windows":
-        root = win_root(&root)
-    else:
-        root = path_normalize(&root)
-    if len(root) <= 1 or len(root) > 4096 or root[0] != '/' or not index_path_ok(&root):
-        return ""
-    return root
+            return StrMap.new()
+    let field = JsonReader.new()
+    try:
+        field = json_field_reader(&params, "workspaceFolders")
+    except Error as err:
+        if err.code != int(JsonCode.Missing):
+            return StrMap.new()
+    try:
+        if field.lo >= 0 and params[field.lo] != 'n':
+            return index_folders(&mut field, &params)
+        let path = clone *cwd
+        try:
+            path = uri_path(&json_field_str(&params, "rootUri"))
+        except Error as err:
+            if err.code != int(JsonCode.Missing):
+                raise err
+        let roots = StrMap.new()
+        index_add(&mut roots, &path)
+        return roots
+    except Error as err:
+        return StrMap.new()
 
 class WorkspaceIndex:
     paths: StrBuf
@@ -112,7 +137,7 @@ class WorkspaceIndex:
             except Error as err:
                 return ""
 
-    def walk(mut self, dir: &mut IndexDirectory, path: &str, depth: int, opened: &StrMap) -> void raises Error:
+    def walk(mut self, dir: &mut IndexDirectory, path: &str, depth: int, roots: &StrMap, opened: &StrMap) -> void raises Error:
         while True:
             let leaf = dir.next()?
             if len(leaf) == 0:
@@ -129,21 +154,36 @@ class WorkspaceIndex:
             if not index_path_ok(&leaf) or len(child) > 4096:
                 raise Error(1, "invalid workspace path")
             if kind == 16384:
+                # A nested folder has its own anchor and depth budget. Walk
+                # its contents exactly once, regardless of folder order.
+                if roots.contains(&child):
+                    continue
                 if depth >= 12:
                     raise Error(1, "workspace directory limit")
                 let nested = dir.child(&leaf, &child)?
-                self.walk(&mut nested, &child, depth + 1, opened)?
+                self.walk(&mut nested, &child, depth + 1, roots, opened)?
             elif not opened.contains(&child):
                 if self.paths.len >= 1024:
                     raise Error(1, "workspace source count limit")
                 let file = dir.source(&leaf, &child)?
                 self.source(&file, &child)?
 
-    def populate(mut self, root: &str, path: &str, opened: &StrMap) -> void raises Error:
-        if len(root) <= 1 or not starts_with(path, &(root + "/")):
+    def populate(mut self, roots: &StrMap, path: &str, opened: &StrMap) -> void raises Error:
+        if roots.size > workspace_folder_limit:
+            raise Error(1, "workspace folder limit")
+        let folders = roots.keys()
+        let inside = False
+        for i in 0..folders.len:
+            if starts_with(path, &(folders.items[i] + "/")):
+                inside = True
+                break
+        if not inside:
             return
-        let dir = IndexDirectory.root(root)?
-        self.walk(&mut dir, root, 0, opened)?
+        # Share counters and physical identities across the whole request.
+        for i in 0..folders.len:
+            let root = &folders.items[i]
+            let dir = IndexDirectory.root(root)?
+            self.walk(&mut dir, root, 0, roots, opened)?
         # Sort indices once, without copying long paths on each swap.
         let order = new_buf(int, self.paths.len)
         for i in 0..self.paths.len:
@@ -159,10 +199,10 @@ class WorkspaceIndex:
 
     # Refuse a partial edit if a source appeared, vanished or changed
     # while bindings were being checked. No reliance on size or mtime.
-    def unchanged(self, root: &str, path: &str, opened: &StrMap) -> bool:
+    def unchanged(self, roots: &StrMap, path: &str, opened: &StrMap) -> bool:
         let current = WorkspaceIndex.new()
         try:
-            current.populate(root, path, opened)
+            current.populate(roots, path, opened)
         except Error as err:
             return False
         if current.paths.len != self.paths.len:

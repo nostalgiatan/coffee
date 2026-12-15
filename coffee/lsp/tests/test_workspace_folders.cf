@@ -1,0 +1,191 @@
+# Keep one real server alive across disk changes. Each response provides a
+# synchronization point, so the test needs neither polling nor sleeps.
+from wire import wire_write_fd, wire_read_fd, path_uri, json_quote
+from std.fs import write_file, read_file
+from std.json import json_field_int, json_field_object, json_field_array, json_field_bool, json_array
+from std.strings import contains
+from std import eprintln
+from libc import getcwd, mkdir, remove, pipe, close, dup2, fork, execvp, _exit, waitpid of c
+
+def failed(err: Error) -> int:
+    eprintln(clone err.note)
+    return 1
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+class Session:
+    pid: int
+    input: int
+    output: int
+
+    def start() -> Session raises Error:
+        let requests = new_buf(i32, 2)
+        let replies = new_buf(i32, 2)
+        require(pipe(int(buf_ptr(requests))) == 0 and pipe(int(buf_ptr(replies))) == 0, "pipe")?
+        let pid = fork()
+        require(pid >= 0, "fork")?
+        if pid == 0:
+            if dup2(int(requests[0]), 0) != 0 or dup2(int(replies[1]), 1) != 1:
+                _exit(126)
+            for i in 0..2:
+                close(int(requests[i]))
+                close(int(replies[i]))
+            let words = ["cflsp", "-I", "lib one"]
+            let argv = new_buf(int, 4)
+            for i in 0..3:
+                argv[i] = int(words[i] as object)
+            argv[3] = 0
+            execvp(words[0], int(buf_ptr(argv)))
+            _exit(127)
+        close(int(requests[0]))
+        close(int(replies[1]))
+        return Session(pid=pid, input=int(requests[1]), output=int(replies[0]))
+
+    def send(self, body: &str) -> void raises Error:
+        wire_write_fd(self.input, &("{\"jsonrpc\":\"2.0\"," + body + "}"))?
+
+    def call(self, id: int, method: &str, params: &str) -> str raises Error:
+        self.send(&("\"id\":" + f"{id}" + ",\"method\":" + json_quote(method) + ",\"params\":" + params))?
+        while True:
+            let msg = wire_read_fd(self.output)?
+            if contains(&msg, "textDocument/publishDiagnostics"):
+                continue
+            require(json_field_int(&msg, "id")? == id, &msg)?
+            return msg
+        return ""
+
+    def open_doc(self, uri: &str, text: &str) -> void raises Error:
+        self.send(&("\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(uri) + ",\"version\":1,\"text\":" + json_quote(text) + "}}"))?
+
+    def query(self, id: int, method: &str, uri: &str) -> str raises Error:
+        let params = "{\"textDocument\":{\"uri\":" + json_quote(uri) + "},\"position\":{\"line\":0,\"character\":17}"
+        if *method == "references":
+            params = params + ",\"context\":{\"includeDeclaration\":true}"
+        elif *method == "rename":
+            params = params + ",\"newName\":\"fresh\""
+        return self.call(id, &("textDocument/" + method), &(params + "}"))?
+
+    def refs(self, id: int, uri: &str, count: int) -> str raises Error:
+        let result = json_field_array(&self.query(id, "references", uri)?, "result")?
+        require(json_array(&result, -1)?.count == count, &result)?
+        return result
+
+    def reject(self, id: int, method: &str, uri: &str) -> void raises Error:
+        let reply = self.query(id, method, uri)?
+        let error = json_field_object(&reply, "error")?
+        require(json_field_int(&error, "code")? == -32803 and not contains(&reply, "\"result\""), &reply)?
+
+    def stop(self) -> void raises Error:
+        let reply = self.call(99, "shutdown", "null")?
+        require(contains(&reply, "\"result\":null"), &reply)?
+        self.send("\"method\":\"exit\"")?
+        close(self.input)
+        close(self.output)
+        let status = new_buf(int, 1)
+        require(waitpid(self.pid, buf_ptr(status), 0) == self.pid and status[0] == 0, "cflsp failed")?
+
+def folder(uri: &str) -> str:
+    return "{\"uri\":" + json_quote(uri) + ",\"name\":\"project\"}"
+
+@catch(failed)
+def main() -> int:
+    let bytes = new_buf(u8, 4096)
+    require(int(getcwd(buf_ptr(bytes), len(bytes))) != 0, "getcwd")
+    let cwd = path_uri(&(buf_ptr(bytes) as str))
+    let lib = cwd + "/lib%20one"
+    let app = cwd + "/app"
+    let other = cwd + "/other"
+    let doc = app + "/main.cf"
+    let peer = app + "/sub/%E8%AF%BB.cf"
+    let owner = lib + "/leaf.cf"
+    let module = "def value() -> int: return 1\n"
+    let client = "from leaf import value\ndef use() -> int: return value()\n"
+    let alias = "from leaf import value as pick\ndef run() -> int: return pick()\n"
+    mkdir("lib one", 493)
+    mkdir("app", 493)
+    mkdir("app/sub", 493)
+    mkdir("other", 493)
+    write_file("outside.cf", "\0")
+    write_file("app/main.cf", "\0")
+    write_file("app/sub/读.cf", &alias)
+    write_file("lib one/leaf.cf", &module)
+    write_file("other/leaf.cf", &module)
+    write_file("other/use.cf", &client)
+    let roots = folder(&(app + "/sub")) + "," + folder(&other) + "," + folder(&lib) + "," + folder(&app) + "," + folder(&(lib + "/."))
+    let server = Session.start()
+    let init = server.call(1, "initialize", &("{\"rootUri\":" + json_quote(&cwd) + ",\"workspaceFolders\":[" + roots + "]}"))
+    let caps = json_field_object(&json_field_object(&init, "result"), "capabilities")
+    let support = json_field_object(&json_field_object(&caps, "workspace"), "workspaceFolders")
+    require(json_field_bool(&support, "supported") and not json_field_bool(&support, "changeNotifications"), &init)
+    server.open_doc(&doc, &client)
+    let refs = server.refs(2, &doc, 6)
+    require(contains(&refs, &owner) and contains(&refs, &peer) and not contains(&refs, &other), &refs)
+    let prepared = server.query(3, "prepareRename", &doc)
+    require(json_field_object(&prepared, "result") == "{\"start\":{\"line\":0,\"character\":17},\"end\":{\"line\":0,\"character\":22}}", &prepared)
+    let edit = server.query(4, "rename", &doc)
+    let changes = json_field_object(&json_field_object(&edit, "result"), "changes")
+    require(json_array(&json_field_array(&changes, &owner), -1).count == 1, &edit)
+    require(json_array(&json_field_array(&changes, &doc), -1).count == 2, &edit)
+    require(json_array(&json_field_array(&changes, &peer), -1).count == 1 and not contains(&changes, &other), &edit)
+    require(read_file("lib one/leaf.cf") == module and read_file("app/sub/读.cf") == alias, "server modified sources")
+
+    # A same-size change in another folder removes one use. A local module
+    # appearing ahead of -I redirects the entry, but not the nested importer.
+    write_file("app/sub/读.cf", "from leaf import value as pick\ndef run() -> int: return 123456\n")
+    server.refs(5, &doc, 5)
+    write_file("app/leaf.cf", &module)
+    let shadow = server.refs(6, &doc, 3)
+    require(contains(&shadow, &(app + "/leaf.cf")) and not contains(&shadow, &owner), &shadow)
+    require(remove("app/leaf.cf") == 0, "delete shadow")
+    server.open_doc(&peer, "# unsaved\n")
+    server.refs(7, &doc, 3)
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(&peer) + "}}"))
+    server.refs(8, &doc, 5)
+
+    # A conflict or incomplete scan in a different root must never produce
+    # a partial edit. The next request retries after the disk is repaired.
+    write_file("lib one/conflict.cf", "from leaf import *\nlet fresh = 1\n")
+    server.reject(9, "rename", &doc)
+    write_file("lib one/conflict.cf", "\0")
+    server.reject(10, "references", &doc)
+    server.reject(11, "prepareRename", &doc)
+    server.reject(12, "rename", &doc)
+    let outside = cwd + "/app-extra/main.cf"
+    server.open_doc(&outside, &client)
+    server.refs(13, &outside, 4)
+    require(contains(&server.query(14, "rename", &outside), "\"result\":null"), "outside edit")
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(&outside) + "}}"))
+    require(remove("lib one/conflict.cf") == 0, "repair folder")
+
+    # The same spelling in the other root still resolves locally when it
+    # becomes the entry. An unsaved declaration in the library shadows disk.
+    let second = other + "/use.cf"
+    server.open_doc(&second, &client)
+    let local = server.refs(15, &second, 3)
+    require(contains(&local, &(other + "/leaf.cf")) and not contains(&local, &lib), &local)
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(&second) + "}}"))
+    server.open_doc(&owner, &("# moved\n" + module))
+    write_file("lib one/leaf.cf", "def other() -> int: return 1\n")
+    let moved = server.refs(16, &doc, 5)
+    require(contains(&moved, "\"line\":1,\"character\":4"), &moved)
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(&owner) + "}}"))
+    require(contains(&server.query(17, "prepareRename", &doc), "\"result\":null"), "stale declaration")
+    write_file("lib one/leaf.cf", &module)
+
+    # Exactly 1,024 unopened sources across all roots including the four
+    # files above. Duplicate and nested roots must not consume extra slots.
+    for i in 0..510:
+        write_file(&("lib one/f" + f"{i}" + ".cf"), "")
+        write_file(&("app/sub/f" + f"{i}" + ".cf"), "")
+    server.refs(18, &doc, 5)
+    write_file("other/overflow.cf", "")
+    server.reject(19, "rename", &doc)
+    require(remove("other/overflow.cf") == 0, "remove overflow")
+    server.refs(20, &doc, 5)
+    server.stop()
+    for i in 0..510:
+        remove("lib one/f" + f"{i}" + ".cf")
+        remove("app/sub/f" + f"{i}" + ".cf")
+    return 0
