@@ -1,0 +1,58 @@
+from module_sample import *
+from std import eprintln, println
+from std.mem import IntBuf
+
+def rejects(text: &str, source: bool, units: int, hot: bool) -> bool:
+    try:
+        let bad = check_log(text, source, units, hot)
+    except Error as err:
+        return True
+    return False
+
+def ambiguous() -> bool:
+    try:
+        let bad = edit_usage("def usage() -> int:\n    return 2\n    return 2\n\ndef main() -> int:\n")
+    except Error as err:
+        return True
+    return False
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(fail)
+def main() -> int:
+    let src = "def usage() -> int:\n    if win():\n        return 2\n    return 2\n\ndef main() -> int:\n    return 2\n"
+    let edited = edit_usage(&src)?
+    if edited != "def usage() -> int:\n    if win():\n        return 2\n    return 3\n\ndef main() -> int:\n    return 2\n" or not ambiguous():
+        return 2
+    let cold = check_log("modules: 7 parsed, 0 reused\nincremental: 9 compiled, 0 reused\n  link              104 ms\n", True, 0, False)?
+    let edit = check_log("incremental: 1 compiled, 8 reused\nincremental: replayed static link (one object)\n  link   0 ms\n", True, cold.units, False)?
+    let prime = check_log("modules: 10 generated, 0 reused (full static link)\n", False, 0, False)?
+    let replay = check_log("modules: 1 generated, 9 reused, replayed static link (one object)\n", False, prime.units, False)?
+    let hot = check_log("modules: 0 generated, 10 reused (image hit)\n", False, prime.units, True)?
+    if cold.link_ms != 104 or edit.link_ms != 0 or replay.link_ms != -1 or hot.units != 10:
+        return 3
+    if not rejects("incremental: 1 compiled, 8 reused\n  link   2 ms\n", True, 9, False) or not rejects("incremental: 9 compiled, 0 reused\n", True, 0, False):
+        return 4
+    if not rejects("modules: 1 generated, 9 reused (full static link)\n", False, 10, False) or not rejects("modules: 0 generated, 10 reused (image restored)\n", False, 10, True):
+        return 5
+    if not rejects("modules: 0 generated, 11 reused (image hit)\n", False, 10, True) or not rejects("incremental: 1 compiled, 8 reused\n  link   2 ms\n", True, 0, False):
+        return 6
+    if not rejects("incremental: 9 compiled, 0 reused\n  link  bad ms\n", True, 0, False) or not rejects("modules: 0 generated, 10 reused (image hit)\nmodules: 0 generated, 10 reused (image hit)\n", False, 10, True):
+        return 7
+    let series = Series(wall=IntBuf.new(), link=IntBuf.new())
+    series.add(5500600, 3)
+    series.add(2500000, 0)
+    if series.report() != "2\t2.500\t4.000\t5.501\t1.500":
+        return 8
+    let times = IntBuf.new()
+    record(&mut times, 13)
+    record(&mut times, 3)
+    if median(&times) != 8:
+        return 9
+    record(&mut times, 5)
+    if median(&times) != 5 or times.get(0) != 3 or times.get(2) != 13:
+        return 10
+    println("PASS usage edit, phase timing, cache paths and medians")
+    return 0

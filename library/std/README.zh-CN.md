@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到对应的系统目录，缺少实现时会报导入错误。[Linux](src/platform/linux/) 和 [Windows](src/platform/windows/) 提供上述接口。[macOS](src/platform/macos/) 和 [FreeBSD](src/platform/freebsd/) 对象编译可使用时钟和环境变量适配器。它们共用 POSIX 的 `clock_gettime` 和 `getenv` 调用，各自选择时钟编号，环境变量会复制为独立字符串。FreeBSD 还提供文件打开模式转换，可用 `std.fs` 读写和追加文件。所有平台共用[时间换算与溢出检查](src/time.cf)。[打开标志转换](src/core/files.cf)和[分块逐行解析](src/core/lines.cf)不依赖文件描述符。解析器跨分块保留 CRLF 和超长行状态，仍需运行时提供内存分配。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到对应的系统目录，缺少实现时会报导入错误。[Linux](src/platform/linux/) 和 [Windows](src/platform/windows/) 提供上述接口。[macOS](src/platform/macos/) 和 [FreeBSD](src/platform/freebsd/) 对象编译可使用时钟和环境变量适配器。它们共用 POSIX 的 `clock_gettime` 和 `getenv` 调用，各自选择时钟编号，环境变量会复制为独立字符串。FreeBSD 和 macOS 还提供文件打开模式转换，可用 `std.fs` 读写和追加文件。Apple Silicon 上的 `open` 由编译器直接按 Darwin 变参约定生成。内置 Mach-O 链接器可直接解析 `open`、`close`、`read`、`write` 和 `getattrlist`。所有平台共用[时间换算与溢出检查](src/time.cf)。[打开标志转换](src/core/files.cf)和[分块逐行解析](src/core/lines.cf)不依赖文件描述符。解析器跨分块保留 CRLF 和超长行状态，仍需运行时提供内存分配。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
 
 ## TCP 和 HTTP
 
@@ -291,7 +291,8 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
         writer.close()?
 ```
 
-- `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，Linux 新文件权限为 0666 再应用 umask。Windows 使用 UTF-16 路径、二进制模式和不可继承的文件描述符，区分追加、截断和独占创建。
+- [路径类型查询](tests/test_path_kind.cf) `std.fs.path_kind(path: &str)` 无需 shell。普通文件、目录和其他类型分别返回 `PathKind.Regular`、`Directory` 和 `Other`。空路径、内嵌 NUL 或查询失败返回 `Unknown`。`is_file(path)` 和 `is_dir(path)` 遇到 Other 或 Unknown 均返回假。POSIX 跟随符号链接。Windows 按条目自身的目录属性判断，包括重解析点，仅适用于普通文件系统路径，不含设备名。内置 PE 链接器可直接解析 Kernel32 的 `GetFileAttributesW`。Linux 直接调用 `statx`，系统无法提供时返回 `Unknown`。
+- `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，Linux、macOS 和 FreeBSD 新文件权限为 0666 再应用 umask。Windows 使用 UTF-16 路径、二进制模式和不可继承的文件描述符，区分追加、截断和独占创建。
 - `writer.write(data: &str) -> void raises Error` 借用数据，按字节长度写入，保留 NUL。空串可写。遇到短写会继续写剩余字节，出错或无进展时报告 `IoCode.Write`。文件可能已写入部分数据，重试整个参数可能产生重复内容。
 - `writer.close() -> void raises Error` 需要可写借用。首次调用即使报告 `IoCode.Close` 也会将资源标为已关闭。再次关闭无操作，之后写入任何数据（包括空串）都报告 `IoCode.Write`。不要手动关闭或改写 `writer.fd`。
 - 正常离开 `with`、提前返回或传播错误时，析构只关闭仍打开的描述符，忽略关闭错误，保留正在传播的错误。需要检查关闭结果时，在成功路径上显式调用 `writer.close()?`。关闭成功不保证数据已落盘，分次写入也不保证整体原子性。

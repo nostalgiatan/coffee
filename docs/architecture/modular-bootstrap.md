@@ -73,8 +73,9 @@ on a warm cache. Use `--time` on both invocations to see which path ran.
 3. The local `.cflib.key` receipt binds the source key to the library digest
    and the formatting-runtime flag. The native receipt uses a digest of this
    record. Damage to a library forces a rebuild from source. Damage to an
-   object only requires another machine-code pass. The existing static
-   source-build layout cache can replay one object. Manifest-based links can replay several.
+   object only requires another machine-code pass. Static source builds and source-free links can both replay several changed
+   objects. Every input must pass the layout and digest checks before any
+   output changes. A failed check falls back to a full link.
 4. After a successful link the driver publishes a sealed `modules.manifest`.
    It records the target CPU, RISC-V extensions and function alignment,
    followed by each unit's name and digest in link order. A second link

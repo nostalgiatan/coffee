@@ -47,6 +47,13 @@ jobs:
           done
           "$RUNNER_TEMP/w/coffee2" coffee/ir/tools/bench_cflib.cf "${inc[@]}" -j 1 --verify --no-cc -o "$RUNNER_TEMP/w/bench_cflib"
           "$RUNNER_TEMP/w/bench_cflib" 20 3
+      - name: Verify modular timing and replay assertions
+        run: |
+          export TMPDIR="$RUNNER_TEMP/w"
+          for tool in test_measure_modules measure_modules; do
+            "$TMPDIR/coffee2" "coffee/driver/tools/$tool.cf" -j 1 --verify --no-cc -o "$TMPDIR/$tool"
+          done
+          "$TMPDIR/test_measure_modules"
       - name: Differential compiler smoke test
         run: |
           export TMPDIR="$RUNNER_TEMP/w"
@@ -197,6 +204,8 @@ jobs:
           ./check
           cc objects/file-modes.o -o file-modes
           ./file-modes
+          cc objects/path-kind.o -o path-kind
+          ./path-kind
 
   macos:
     needs: portable
@@ -225,7 +234,7 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
-          for app in objects/{direct,binary,boxes,calls}.${{ matrix.cpu }}-macos; do
+          for app in objects/{direct,binary,boxes,parcels,calls}.${{ matrix.cpu }}-macos; do
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
             rc=0
@@ -234,6 +243,12 @@ jobs:
             if [[ $app == objects/calls.* ]]; then
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
+          done
+          for test in kind modes; do
+            app="objects/$test-${{ matrix.cpu }}-macos"
+            chmod +x "$app"
+            codesign --verify --strict --verbose "$app"
+            "$app"
           done
           sh objects/mac/link.sh
           sh objects/mac/smoke.sh
@@ -269,10 +284,12 @@ jobs:
         shell: pwsh
         working-directory: objects
         run: |
-          foreach ($app in './binary.exe', './owned.exe', './boxes.exe') {
+          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './three.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
           }
+          & ./path-kind.exe
+          if ($LASTEXITCODE) { throw "ARM64 path type check failed ($LASTEXITCODE)" }
           & ./file-modes.exe
           if ($LASTEXITCODE) { throw "ARM64 file modes failed ($LASTEXITCODE)" }
           $hello = & ./hello.exe

@@ -1,8 +1,10 @@
 # Coffee host for cfjit.cfc + cfjit.o. One trusted module per context,
 # on one thread. Use load(), never construct from or share the internal
-# handles. Raw addresses, host callbacks and background jobs are excluded.
+# handles. No raw addresses or host callbacks. Snapshot jobs require a
+# single-threaded Linux parent with waitable children.
 from cfjit import cfjit_new, cfjit_close, cfjit_load, cfjit_swap of c
 from cfjit import cfjit_call_i64v, cfjit_call_void of c
+from cfjit import cfjit_submit_i64v, cfjit_submit_void, cfjit_wait, cfjit_cancel, cfjit_cancel_all of c
 
 def check_jit_name(name: str) -> void raises Error:
     for i in 0..len(name):
@@ -27,7 +29,11 @@ class JitModule:
         return owner
 
     def __drop__(self) -> void:
-        cfjit_close(self._ctx)
+        # A suspended task can be dropped without resuming to collect
+        # its results. Only the regular close may release the mappings.
+        if cfjit_close(self._ctx) == -6:
+            cfjit_cancel_all(self._ctx)
+            cfjit_close(self._ctx)
 
     def call_i64(mut self, name: str, args: buf<int>) -> int raises Error:
         check_jit_name(name)?
@@ -44,6 +50,48 @@ class JitModule:
         let rc = cfjit_call_void(self._ctx, name, buf_ptr(args), len(args), buf_ptr(err), len(err))
         if rc != 0:
             raise Error(rc, buf_ptr(err) as str)
+
+    # The module owns each submitted job. The returned key selects a
+    # result, including after the owner moves across a suspension point.
+    def submit_i64(mut self, name: str, args: buf<int>) -> int raises Error:
+        check_jit_name(name)?
+        let err = new_buf(i8, 256)
+        let key = cfjit_submit_i64v(self._ctx, name, buf_ptr(args), len(args), buf_ptr(err), len(err))
+        if key <= 0:
+            raise Error(key, buf_ptr(err) as str)
+        return key
+
+    def submit_void(mut self, name: str, args: buf<int>) -> int raises Error:
+        check_jit_name(name)?
+        let err = new_buf(i8, 256)
+        let key = cfjit_submit_void(self._ctx, name, buf_ptr(args), len(args), buf_ptr(err), len(err))
+        if key <= 0:
+            raise Error(key, buf_ptr(err) as str)
+        return key
+
+    def wait_i64(mut self, key: int, timeout_ms: int) -> int raises Error:
+        let err = new_buf(i8, 256)
+        let value = 0
+        let rc = cfjit_wait(self._ctx, key, &mut value, timeout_ms, buf_ptr(err), len(err))
+        if rc != 0:
+            raise Error(rc, buf_ptr(err) as str)
+        return value
+
+    def wait_void(mut self, key: int, timeout_ms: int) -> void raises Error:
+        let err = new_buf(i8, 256)
+        let rc = cfjit_wait(self._ctx, key, 0 as object, timeout_ms, buf_ptr(err), len(err))
+        if rc != 0:
+            raise Error(rc, buf_ptr(err) as str)
+
+    def cancel(mut self, key: int) -> void raises Error:
+        let rc = cfjit_cancel(self._ctx, key)
+        if rc != 0:
+            raise Error(rc, "could not cancel JIT job")
+
+    def cancel_all(mut self) -> void raises Error:
+        let rc = cfjit_cancel_all(self._ctx)
+        if rc != 0:
+            raise Error(rc, "could not cancel all JIT jobs")
 
     def replace(mut self, data: str) -> void raises Error:
         let old = self._module

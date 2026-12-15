@@ -29,4 +29,33 @@ A multi-object attempt stages the entire executable beside its destination,
 checks the bytes through EOF and publishes by rename. The directory must
 be writable. Other hard links keep the old inode. Native slots can survive
 a failed output write and are rechecked on retry. The cache still assumes
-a single writer. Ordinary source builds retain their existing replay policy.
+a single writer.
+
+## Editing sources with `--modules`
+
+Run [test_modules_relink_many.cf](test_modules_relink_many.cf) in the same
+environment as above.
+
+```bash
+coffee2 coffee/driver/tests/test_modules_relink_many.cf -j 1 --verify --no-cc \
+  -I coffee/driver/src -I coffee/ir/src -I coffee/ld/src -I coffee/own/src \
+  -I coffee/types/src -I coffee/sema/src -I coffee/parser/src -I coffee/lexer/src \
+  -o work/test_modules_relink_many
+(cd work && ./test_modules_relink_many)
+```
+
+`--modules DIR --time` reports `replayed static link (N objects)` for
+multiple changed native inputs. Recompiling a caller can produce identical
+bytes, so the count can be smaller than the number of recompiled units.
+The driver checks the ordered input paths and previous executable against
+`build.relink`, reads changed objects one at a time and uses the same ELF
+layout checks and batch publication as the source-free linker. A change
+to discarded code (for example after inlining) can require a full link.
+Plain `--incremental DIR` uses the same batch path. [The incremental link test](test_incremental_relink.cf) requires a two-object replay and checks the result.
+
+The test executes each successful build and compares the entire program
+with a fresh `--link-modules` result. It checks consecutive edits, aligned
+shift instructions and their reversal, a growing object, reordered inputs,
+damaged cache entries, shifted function offsets and a damaged output.
+Blocking the staging path during replay and late fallback must preserve
+the previous program, both manifests and the layout record.

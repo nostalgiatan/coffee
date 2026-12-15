@@ -8,6 +8,39 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Nested ownership and source replay · 2026-12-15
+
+The [paired build report](performance-paths.md) identifies both compilers
+and the fixed input. Local Linux x86-64 coverage included these checks.
+
+- Ordinary gen1 and gen2 matched. Both compressed seeds matched generated
+  binaries. The native-only profile also reproduced itself. A source-free
+  link with no tools on PATH used 149 libraries and a manifest.
+  It matched both modular generations (`673419084f42`). The resulting
+  compiler reproduced the whole-program compiler (`06ca2408854f`).
+- The driver passed 66 test files, including the regression for
+  [two hosted syscall users](../../coffee/driver/tests/test_dynamic_nocc.cf).
+  Before that fix, the host linker could not resolve `cf_syscall` in
+  `test_modules_from`. The earlier integrated pass covered IR (92),
+  parser (17), linker (25), Tea (27), LSP (14), JIT (16) and std (49).
+  Five affected IR cases were repeated after the link fix. Binding tests
+  covered 15 Python and 13 Rust cases. Differential checks ran 32 cases
+  at two optimization levels plus eight diagnostic cases.
+- The [parcel library](../../coffee/driver/tests/portable/parcels.cf)
+  returned 42 at both optimization levels. The checker rejected a moved
+  argument and a write through a read-only path. Valgrind reported 335
+  allocations, 335 frees and zero errors on the optimized
+  [async buffer fixture](../../library/std/tests/test_async_buffer_lifetime.cf).
+- QEMU ran 191 cases in each of four static Linux and two sandbox
+  configurations. AArch64 and RV64 self-compiles passed. The x86-64
+  freestanding test printed `CF42` and exited 85. The object checks
+  covered macOS, Windows ARM64, FreeBSD and freestanding targets.
+  Local Wine checks covered the x86-64 multi-object PE, nested owners
+  and path queries. Native platform jobs have separate CI results.
+
+These checks cover a jointly typed compiler. Independent package interfaces,
+arbitrary destructor imports and portable isolation remain open.
+
 ## Portable class owners and modular replay · 2026-12-14
 
 The integrated Linux x86-64 build used `27467e3` as its starting point.

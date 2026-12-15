@@ -70,7 +70,19 @@ def main() -> int:
     request(fd, 4, "references", &doc, &context)
     send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
     request(fd, 5, "rename", &doc, ",\"newName\":\"fresh\"")
-    send(fd, "\"id\":6,\"method\":\"shutdown\",\"params\":{}")
+    # Queue changes behind a running request. They must take effect in
+    # wire order, even when cancellation polling reads the frames early.
+    let change = "\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":{\"event\":"
+    let key = path_uri(&(path + "/."))
+    if env_or("CFLSP_WINE", "") == "1":
+        key = path_uri(&("/z:" + path + "/."))
+    let folder = "[{\"uri\":" + json_quote(&key) + ",\"name\":\"project\"}]"
+    send(fd, &(change + "{\"removed\":" + folder + ",\"added\":[]}}"))
+    request(fd, 6, "references", &doc, &context)
+    request(fd, 7, "rename", &doc, ",\"newName\":\"fresh\"")
+    send(fd, &(change + "{\"removed\":[],\"added\":" + folder + "}}"))
+    request(fd, 8, "rename", &doc, ",\"newName\":\"fresh\"")
+    send(fd, "\"id\":9,\"method\":\"shutdown\",\"params\":{}")
     send(fd, "\"method\":\"exit\"")
     requests.close()
     require(system(command + " -I 'project one' < requests > replies") == 0, "server failed")
@@ -88,6 +100,11 @@ def main() -> int:
     require(json_array(&json_field_array(&changes, &owner), -1).count == 1, &edit)
     require(json_array(&json_field_array(&changes, &peer), -1).count == 2 and contains(&changes, "\"newText\":\"fresh\""), &edit)
     require(json_array(&json_field_array(&changes, &(root + "/app.cf")), -1).count == 2, &edit)
-    response(r, 6)
+    let alone = response(r, 6)
+    require(json_array(&json_field_array(&alone, "result"), -1).count == 2 and not contains(&alone, &owner) and not contains(&alone, &peer), &alone)
+    require(contains(&response(r, 7), "\"result\":null"), "removed declaration still editable")
+    let restored = response(r, 8)
+    require(json_field_object(&json_field_object(&restored, "result"), "changes") == changes, &restored)
+    response(r, 9)
     require(read_file("project one/leaf.cf") == module, "server wrote disk source")
     return 0

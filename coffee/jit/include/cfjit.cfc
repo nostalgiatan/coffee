@@ -30,5 +30,7 @@ c def cfjit_submit_void(h: int, name: str, args: object, argc: int, err: object,
 # Wait takes a result pointer for i64 or 0 as object for void. Timeout starts here (0 means unlimited).
 c def cfjit_wait(h: int, job: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
 c def cfjit_cancel(h: int, job: int) -> int:
+# Single-threaded Linux parent. Discard this context's results and reap its jobs.
+c def cfjit_cancel_all(h: int) -> int:
 # Trusted unary integer map, available in the packaged cfjit.o. No callbacks.
 c def cfjit_map_i64(h: int, name: str, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:

@@ -13,7 +13,9 @@ def build(label: &str, options: &str, mode: &str, result: int) -> int:
     let rc = system(f"coffee2 entry.cf -j 1 --time --static --incremental obj -o app {options} > build.log 2>&1")
     let log = read_file(&txt_of("build.log"))
     let actual = "full"
-    if find_in(&log, 0, log.n, "replayed static link") >= 0:
+    if find_in(&log, 0, log.n, "replayed static link (2 objects)") >= 0:
+        actual = "two"
+    elif find_in(&log, 0, log.n, "replayed static link") >= 0:
         actual = "one"
     elif find_in(&log, 0, log.n, "reused static output") >= 0:
         actual = "zero"
@@ -188,7 +190,7 @@ def main() -> int:
     m += build("added input", "-O0", "full", 8)
     write_file(&lib, &txt_of("def value() -> int:\n    return 7\n"))
     fixture("from lib import value\ndef main() -> int:\n    return value() + 3\n")
-    m += build("two objects", "-O0", "full", 10)
+    m += build("two objects", "-O0", "two", 10)
     write_file(&txt_of("other.cf"), &txt_of("def extra() -> int:\n    return 4\n"))
     let body = "def main() -> int:\n    return value() + extra()\n"
     fixture(&("from lib import value\nfrom other import extra\n" + body))

@@ -342,6 +342,49 @@ def verify_replay(out: &Txt, image: &ReplayImage) -> bool:
             return False
         pos += got
 
+# A late rejection of a batch must preserve the same publication guarantee
+# as a successful replay, including when the full link changes image size.
+def write_link_result(out: &Txt, exe: &Txt, batch: bool) -> int:
+    if not batch:
+        return write_executable(out, exe)
+    let image = ReplayImage(b=new_buf(u8, exe.n), n=exe.n)
+    for i in 0..exe.n:
+        image.b[i] = u8(exe.b[i])
+    if not replace_replay(out, &image):
+        say(f"error: cannot write '{txt_str(out)}'\n")
+        return 1
+    return 0
+
+class SourceEdit:
+    index: int
+    path: Txt
+    digest: Txt
+
+# Read one changed input at a time. Only the private image and plan are
+# patched. The full linker can still read all current inputs on a miss.
+def replay_source_rows(plan: &mut Txt, count: int, edits: &buf<SourceEdit>, changed: int, image: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    let cursor = ReplayCursor(at=0, prev=0, last=0)
+    if not begin_replay(plan, 64 + count * 32, count, image, &mut cursor):
+        return False
+    let obj = new_txt()
+    let k = 0
+    for i in 0..count:
+        let swap = k < changed and edits[k].index == i
+        if swap:
+            obj = read_file(&edits[k].path)
+            if obj.n <= 0 or not cache_digest(&obj).same(&edits[k].digest):
+                return False
+        if not replay_row(plan, &mut cursor, swap, &mut obj, image, span):
+            return False
+        if swap:
+            let at = 64 + 32 * i
+            if not cache_digest(&obj).same(&slice(plan, at, at + 32)):
+                return False
+            for j in 0..32:
+                plan.b[at + j] = edits[k].digest.b[j]
+            k += 1
+    return k == changed and cursor.at == plan.n
+
 # Like link_static, but retain the exact bytes produced by the built-in
 # linker. A successful cc fallback or a partial output must never be
 # certified as a successful built-in link. -1 asks for the host fallback.
@@ -353,14 +396,14 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
     let key = build_context(&fl.modules.context, plain, out)
     let plan = new_txt()
     let digest = new_txt()
+    let batch = False
     if eligible and access(txt_str(out), 1) == 0:
         plan = read_record(&path)
     if plan.n >= 64 and slice(&plan, 0, 32).same(&key):
         let start = 0
         let at = 64
-        let changed = -1
-        let obj = new_txt()
-        let old = new_txt()
+        let edits = new_buf(SourceEdit, 2)
+        let changed = 0
         for i in 0..plain.n:
             if plain.b[i] != 10:
                 continue
@@ -377,36 +420,33 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
                 break
             let expected = slice(&plan, at, at + 32)
             if not current.same(&expected):
-                if changed >= 0:
-                    break
-                obj = read_file(&p)
-                if obj.n <= 0 or not current.same(&cache_digest(&obj)):
-                    break
-                changed = (at - 64) // 32
-                old = expected
-                for k in 0..32:
-                    plan.b[at + k] = current.b[k]
+                if changed == len(edits):
+                    edits = buf_resize(edits, 2 * changed)
+                edits[changed] = SourceEdit(index=u, path=p, digest=current)
+                changed += 1
             at += 32
-            # Advance only on success. A read failure or a second change
-            # must fail the complete-list check even on the last input.
+            # Advance only on success, including for the last runtime.
             start = i + 1
         if start == plain.n:
+            batch = changed > 1
             let previous_digest = slice(&plan, 32, 64)
             let blocks = new_txt()
             let prev = read_replay(out, &previous_digest, &mut blocks)
             let span = ReplaySpan(lo=0, hi=0)
-            if prev.n > 0 and replay_layout_span(&plan, at, (at - 64) // 32, changed, &mut obj, &mut prev, &mut span):
-                if changed < 0:
+            if replay_source_rows(&mut plan, (at - 64) // 32, &edits, changed, &mut prev, &mut span):
+                if changed == 0:
                     if t_on:
                         say("incremental: reused static output (identical objects)\n")
                     publish_manifest(fl, &previous_digest, plain, reused, &plan)
                     return 0
-                if old.same(&cache_digest(&obj)):
-                    digest = write_replay(out, &prev, &span, &mut blocks, False, False)
-                    if digest.n != 32:
-                        say(f"error: cannot write '{txt_str(out)}'\n")
-                        return 1
-                    if t_on:
+                digest = write_replay(out, &prev, &span, &mut blocks, False, batch)
+                if digest.n != 32:
+                    say(f"error: cannot write '{txt_str(out)}'\n")
+                    return 1
+                if t_on:
+                    if batch:
+                        say(f"incremental: replayed static link ({changed} objects)\n")
+                    else:
                         say("incremental: replayed static link (one object)\n")
     if digest.n == 0:
         let l = new_linker()
@@ -435,7 +475,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
             return 1
         if not eligible or not record_layout(&l, &ends, &mut plan):
             plan.clear()
-        if write_executable(out, &exe) != 0:
+        if write_link_result(out, &exe, batch) != 0:
             return 1
         digest = linked_digest(&exe)
     if plan.n > 0:

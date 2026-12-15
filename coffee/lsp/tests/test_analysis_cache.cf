@@ -1,6 +1,7 @@
 # Run the real host adapter. These counters live on the server side of fork.
 from frontend import *
 from analysis_cache import *
+from references import disk_index
 from args import Args, parse_args, command_text
 from files import write_file
 from std.maps import StrMap
@@ -24,6 +25,28 @@ def check_doc(args: &Args, path: &str, text: &str, expected: &str) -> void raise
         expect_cache(result.reply == "[]", &result.reply)?
     else:
         expect_cache(contains(&result.reply, expected), &result.reply)?
+
+def check_folder_cache(args: &Args, path: &str, text: &str) -> void raises Error:
+    let runs = analysis_cache.runs
+    let hits = analysis_cache.hits
+    let replayed = analysis_cache.reused_units
+    workspace.roots.put("/one", "")
+    disk_index.sources.put("/one/old.cf", "# previous snapshot")
+    let drop = "\"removed\":[{\"uri\":\"file:///one\"}]"
+    change_workspace_folders(&("{\"event\":{" + drop + ",\"added\":[{\"uri\":\"file://localhost/one/.\"}]}}"))?
+    let rejected = False
+    try:
+        change_workspace_folders(&("{\"event\":{" + drop + ",\"added\":[{\"uri\":\"file:///two\"},{\"uri\":false}]}}"))
+    except Error as err:
+        rejected = True
+    expect_cache(rejected, "invalid event accepted")?
+    check_doc(args, path, text, "")?
+    expect_cache(analysis_cache.hits == hits + 1 and disk_index.sources.size == 1 and workspace.roots.contains("/one"), "no-op or invalid event evicted state")?
+    change_workspace_folders(&("{\"event\":{" + drop + ",\"added\":[{\"uri\":\"file:///two\"}]}}"))?
+    expect_cache(workspace.roots.size == 1 and workspace.roots.contains("/two"), "same-size replacement")?
+    expect_cache(analysis_cache.count == 0 and graph_slot == -1 and disk_index.sources.size == 0, "stale snapshot")?
+    check_doc(args, path, text, "")?
+    expect_cache(analysis_cache.runs == runs + 1 and analysis_cache.reused_units == replayed, "expected cold analysis after replacement")?
 
 @catch(cache_failure)
 def main() -> int:
@@ -63,6 +86,7 @@ def main() -> int:
     expect_cache(contains(&completion.reply, "call"), "query kind")
     let same = analyze(&args, &path, &text, LspQuery.Completion, pos)
     expect_cache(same.reply == completion.reply and analysis_cache.hits == 4, "completion hit")
+    check_folder_cache(&args, &path, &text)
 
     # Same-size, same-tick writes, overlays with recycled versions and close.
     disk("lib/leaf.cf", &broken)

@@ -342,3 +342,25 @@ cp lib/boxes.cflib lib/other.cflib
 reject 1 collision "$bin/coffee2" consumer/box_client.cf -I lib/boxes.cflib -I lib/other.cflib --static -o collision
 grep -q 'duplicate portable class' collision.log
 echo 'PASS portable class layout, mutation, owner selection, destruction and nominal type checks'
+
+# The provider declares its children after their parent. Keep the client
+# separate so every nested layout must arrive through the binary index.
+cp "$portable/parcel_client.cf" consumer/
+for opt in -O0 -O1; do
+    "$bin/coffee2" "$portable/parcels.cf" "$opt" --verify --emit-lib -o lib/parcels.cflib
+    "$bin/coffee2" consumer/parcel_client.cf "$opt" -I lib/parcels.cflib --verify --static -o parcels
+    check_client ./parcels
+done
+"$bin/coffee2" -c lib/parcels.cflib -o shared/parcels.cfc
+"$bin/coffee2" lib/parcels.cflib --shared --verify -o shared/libparcels.so
+"$bin/coffee2" consumer/parcel_client.cf -I "$work/shared" --verify --no-cc -o parcels-shared
+rc=0
+env -u LD_LIBRARY_PATH ./parcels-shared || rc=$?
+[[ $rc == 42 ]]
+sed 's/return consume(winner)/consume(winner)\n    return winner.item.data.count/' consumer/parcel_client.cf > consumer/parcel-moved.cf
+reject 1 parcel-moved "$bin/coffee2" consumer/parcel-moved.cf -I lib/parcels.cflib --static -o parcel-moved
+grep -q E302 parcel-moved.log
+sed 's/p: \&mut Parcel/p: Parcel/' "$portable/parcels.cf" > producer/readonly.cf
+reject 1 readonly.cflib "$bin/coffee2" producer/readonly.cf --emit-lib -o readonly.cflib
+grep -q E303 readonly.cflib.log
+echo 'PASS nested class layouts, read-only paths, mutation, move and recursive cleanup'

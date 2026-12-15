@@ -1,0 +1,41 @@
+# Probe the erased scheduler ABI with integer tokens. Neither callback
+# dereferences its argument. Different callbacks share the inline slot.
+from std.tasks import Task
+
+let order = 0
+
+def record_slot(p: object) -> void:
+    order = 10 * order + int(p)
+
+def record_other(p: object) -> void:
+    order = 10 * order + int(p) + 1
+
+def exercise_slots() -> int:
+    let frame = Task.new(0)
+    frame.save_owner(0, 1 as object, record_slot)
+    if len(frame.saved_owner) != 0:
+        return 1
+    frame.save_owner(0, 2 as object, record_other)
+    if order != 1:
+        return 2
+    frame.save_owner(1, 4 as object, record_slot)
+    frame.save_owner(3, 6 as object, record_slot)
+    frame.save_owner(2, 5 as object, record_slot)
+    if int(frame.load_owner(2)) != 5 or order != 1:
+        return 3
+    return 0
+
+def main() -> int:
+    let code = exercise_slots()
+    if code != 0:
+        return code
+    if order != 1643:
+        return 4
+    let frame = Task.new(0)
+    frame.save_owner(0, 7 as object, record_slot)
+    if int(frame.load_owner(0)) != 7:
+        return 5
+    del frame
+    if order != 1643:
+        return 6
+    return 0

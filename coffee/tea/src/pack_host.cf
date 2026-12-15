@@ -30,7 +30,14 @@ def pack_read(fs: &StdFs, parent: int, name: &str, limit: int) -> str raises Err
 # Only validated parent-first entries reach this private, empty directory.
 # Publish the entire tree in one rename. Roll back in reverse creation order.
 def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void raises Error:
+    install_snapshot(fs, parent, dst, pkg, False)?
+
+# Only deploy passes a trusted executable as the first entry. Unpacked
+# archives cannot select the file mode.
+def install_snapshot(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot, deploy: bool) -> void raises Error:
     let tmp = f".tea-unpack-{fs.pid}"
+    if deploy:
+        tmp = f".tea-deploy-{fs.pid}"
     if *dst == tmp or syscall(fs.mkdir_at, parent, int(tmp as object), 448) != 0:
         raise Error(1, "cannot stage package")
     let stage = fs.anchor(parent, &tmp)
@@ -46,7 +53,10 @@ def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void 
                     raise Error(1, f"cannot create {entry.path}")
                 made += 1
             else:
-                let fd = syscall(fs.open_at, stage.fd, path, fs.nofollow | 193, 420)
+                let mode = 420
+                if deploy and i == 0:
+                    mode = 493
+                let fd = syscall(fs.open_at, stage.fd, path, fs.nofollow | 193, mode)
                 if fd < 0:
                     raise Error(1, f"cannot create {entry.path}")
                 made += 1

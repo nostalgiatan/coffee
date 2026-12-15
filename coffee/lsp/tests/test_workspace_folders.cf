@@ -59,6 +59,10 @@ class Session:
     def open_doc(self, uri: &str, text: &str) -> void raises Error:
         self.send(&("\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(uri) + ",\"version\":1,\"text\":" + json_quote(text) + "}}"))?
 
+    def folders(self, added: &str, removed: &str) -> void raises Error:
+        let event = "{\"added\":[" + added + "],\"removed\":[" + removed + "]}"
+        self.send(&("\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":{\"event\":" + event + "}"))?
+
     def query(self, id: int, method: &str, uri: &str) -> str raises Error:
         let params = "{\"textDocument\":{\"uri\":" + json_quote(uri) + "},\"position\":{\"line\":0,\"character\":17}"
         if *method == "references":
@@ -89,6 +93,82 @@ class Session:
 def folder(uri: &str) -> str:
     return "{\"uri\":" + json_quote(uri) + ",\"name\":\"project\"}"
 
+def live_folders(server: &Session, cwd: &str, doc: &str, peer: &str, owner: &str, client: &str) -> void raises Error:
+    let app = folder(&(cwd + "/app"))
+    let nested = folder(&(cwd + "/app/sub"))
+    let lib = folder(&(cwd + "/lib%20one"))
+    let alias = folder(&(cwd + "/lib%20one/./"))
+    let other = folder(&(cwd + "/other"))
+    let missing = folder(&(cwd + "/missing"))
+
+    # Removing a closed declaration limits editing but leaves -I intact.
+    server.folders("", &(alias + "," + lib))?
+    let external = server.refs(21, doc, 4)?
+    require(contains(&external, peer) and not contains(&external, owner), &external)?
+    require(contains(&server.query(22, "definition", doc)?, owner), "lost include path")?
+    require(contains(&server.query(23, "prepareRename", doc)?, "\"result\":null"), "external declaration")?
+    require(contains(&server.query(24, "rename", doc)?, "\"result\":null"), "external edit")?
+    server.folders(&(lib + "," + alias), &(nested + "," + missing))?
+    # The parent still covers the nested importer.
+    let edit = server.query(25, "rename", doc)?
+    let changes = json_field_object(&json_field_object(&edit, "result")?, "changes")?
+    require(json_array(&json_field_array(&changes, owner)?, -1)?.count == 1 and contains(&changes, peer), &edit)?
+
+    # Replace the parent with its child. An outside entry sees only open
+    # documents. The child can still see the library and the open parent.
+    server.folders(&nested, "")?
+    server.folders("", &app)?
+    server.refs(26, doc, 2)?
+    server.open_doc(peer, client)?
+    let inside = server.refs(27, peer, 5)?
+    require(contains(&inside, doc) and contains(&inside, owner), &inside)?
+    server.folders("", &(lib + "," + nested + "," + other))?
+    server.send(&("\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(doc) + ",\"version\":1},\"contentChanges\":[{\"text\":\"\"}]}"))?
+    server.refs(28, doc, 4)?
+    server.folders(&(app + "," + lib), "")?
+    server.refs(29, doc, 5)?
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(peer) + "}}"))?
+
+    # Each bad batch would drop the owner or introduce an unwalkable
+    # directory if either half were applied independently.
+    let bad = ["file://remote/share", "file:///a/..", "file:///a%00", "file:///a%0A", "file:///a%GG", "file:///a?b"]
+    for i in 0..len(bad):
+        server.folders(&(missing + "," + folder(&bad[i])), &lib)?
+    let suffix = "/."
+    for i in 0..11:
+        suffix = suffix + suffix
+    server.folders("", &folder(&(cwd + "/lib%20one" + suffix)))?
+    server.folders(&missing, &(lib + ",{}"))?
+    server.folders(&missing, &(lib + ",{\"uri\":\"file:///a\",\"uri\":\"file:///b\"}"))?
+    server.send(&("\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":{\"event\":{\"removed\":[" + lib + "]}}"))?
+    server.send(&("\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":{\"event\":{\"added\":[" + missing + "],\"removed\":null}}"))?
+    let request = server.call(30, "workspace/didChangeWorkspaceFolders", &("{\"event\":{\"added\":[],\"removed\":[" + lib + "]}}"))?
+    require(json_field_int(&json_field_object(&request, "error")?, "code")? == -32601, &request)?
+    server.refs(31, doc, 5)?
+
+    # Two roots plus 62 distinct additions. A duplicate consumes no slot.
+    let batch = alias
+    for i in 0..62:
+        let dir = f"extra{i}"
+        mkdir(dir, 493)
+        batch = batch + "," + folder(&(cwd + "/" + dir))
+    write_file("extra61/last.cf", client)?
+    server.folders(&batch, "")?
+    require(contains(&server.refs(32, doc, 7)?, "/extra61/last.cf"), "last root missing")?
+    # Reject 65 distinct removals as well as a 65-root result.
+    server.folders(&missing, &(batch + "," + app + "," + other))?
+    server.folders(&(other + "," + missing), &lib)?
+    server.refs(33, doc, 7)?
+    server.folders(&other, &lib)?
+    server.refs(34, doc, 6)?
+    server.folders(&lib, &other)?
+    require(contains(&server.query(35, "rename", doc)?, "/extra61/last.cf"), "swap at capacity")?
+    server.folders(&missing, &folder(&(cwd + "/extra61")))?
+    server.reject(36, "references", doc)?
+    server.reject(37, "rename", doc)?
+    server.folders("", &missing)?
+    server.refs(38, doc, 5)?
+
 @catch(failed)
 def main() -> int:
     let bytes = new_buf(u8, 4096)
@@ -118,7 +198,7 @@ def main() -> int:
     let init = server.call(1, "initialize", &("{\"rootUri\":" + json_quote(&cwd) + ",\"workspaceFolders\":[" + roots + "]}"))
     let caps = json_field_object(&json_field_object(&init, "result"), "capabilities")
     let support = json_field_object(&json_field_object(&caps, "workspace"), "workspaceFolders")
-    require(json_field_bool(&support, "supported") and not json_field_bool(&support, "changeNotifications"), &init)
+    require(json_field_bool(&support, "supported") and json_field_bool(&support, "changeNotifications"), &init)
     server.open_doc(&doc, &client)
     let refs = server.refs(2, &doc, 6)
     require(contains(&refs, &owner) and contains(&refs, &peer) and not contains(&refs, &other), &refs)
@@ -184,8 +264,9 @@ def main() -> int:
     server.reject(19, "rename", &doc)
     require(remove("other/overflow.cf") == 0, "remove overflow")
     server.refs(20, &doc, 5)
-    server.stop()
     for i in 0..510:
         remove("lib one/f" + f"{i}" + ".cf")
         remove("app/sub/f" + f"{i}" + ".cf")
+    live_folders(&server, &cwd, &doc, &peer, &owner, &client)
+    server.stop()
     return 0

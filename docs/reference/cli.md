@@ -37,7 +37,7 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
 | `--emit-obj` | Write a native object file and stop before linking. |
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
-| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays, `take str` or flat classes with `int` and `str` fields. `foo.cf` produces `foo.cflib`. |
+| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays, `take str` or acyclic classes with `int`, `str` and nested class fields. `foo.cf` produces `foo.cflib`. |
 | `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Mac direct links allow [selected libSystem calls](../../coffee/ld/tests/mach-imports.md). With `--emit-obj`, the library supplies declarations and calls remain unresolved. Linux `--incremental` caches generated objects. |
 | `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
@@ -59,7 +59,7 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `--sandbox` | Generate sandboxed code. See [cfjit](../../coffee/jit/README.md) for how to run a sandboxed module. |
 | `--verify` | Check each function's IR before generating machine code. Standard backends skip this check by default. `tea test` enables it. Experimental scalar backends always verify every retained function. |
 | `--static` | Require a static executable. Standard Linux targets use the [built-in linker and runtime](#linking-on-linux) and support `--incremental`. Experimental scalar targets write a static executable directly and reject `--static` with `--emit-obj`. |
-| `--dynamic` | Skip automatic static linking. The driver normally invokes `cc`. For a Windows target on Linux, it invokes MinGW-w64. |
+| `--dynamic` | Skip automatic static linking. The driver normally invokes `cc`. Linux executable units that call `syscall` supply a weak `cf_syscall` so multiple objects can link together. For a Windows target on Linux, it invokes MinGW-w64. |
 | `--no-cc` | Use Coffee's dynamic linker on Linux x86-64, AArch64 or RV64. For Windows targets, require the built-in PE linker, which reports an error if it can't resolve an import. |
 
 ### Build and inspection options
@@ -198,7 +198,7 @@ to inspect them.
 |---|---|
 | `x86_64-linux`, `aarch64-linux`, `riscv64-linux` | The `-linux` suffix is optional. Use `--emit-obj` for ELF objects and `--static` for static executables. See the cross-compilation guides for [AArch64](aarch64-backend.md) and [RV64](riscv64-backend.md). |
 | `riscv64-linux-rva22`, `riscv64-linux-rva23` | RVA22 enables Zba and Zbb. RVA23 also enables the vector extension. |
-| `x86_64-windows`, `x86_64-windows-gnu` | The [Windows target](windows-backend.md) uses the Win64 calling convention. The built-in PE linker links a single Coffee COFF object by default. On Linux, use `--dynamic` to cross-link with MinGW-w64. |
+| `x86_64-windows`, `x86_64-windows-gnu` | The [Windows target](windows-backend.md) uses the Win64 calling convention. The built-in PE linker also accepts multiple same-target Coffee COFF inputs with `--link-objects a.obj b.obj --no-cc`. On Linux, use `--dynamic` to cross-link with MinGW-w64. |
 | `x86_64-linux-ms` | Test the Win64 calling convention in an ELF object. |
 | `loongarch64-linux`, `ppc64le-linux`, `mips64el-linux` | These [experimental scalar targets](../architecture/targets.md) require the full name. They produce static ELF64 executables by default. Use `--emit-obj` for [restricted ELF64 objects](../architecture/scalar-objects.md). |
 
@@ -316,8 +316,8 @@ On a miss, the driver can still reuse earlier work.
    and analyzed to infer borrow sources.
 3. Object keys determine which files need new machine code. The built-in
    static linker can reuse the executable if the object bytes match.
-   If only one object's code changes and the layout checks pass, the
-   linker can update just that part of the executable.
+   If one or more objects change and all layout checks pass, the linker
+   can update the affected regions together.
 
 See [Incremental compilation and module import caching](../../coffee/driver/INCREMENTAL.md)
 for restrictions on dynamic linking, external libraries and extra outputs.

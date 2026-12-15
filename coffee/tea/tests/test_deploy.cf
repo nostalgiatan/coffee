@@ -1,0 +1,145 @@
+# A source bundle is rebuilt once. Deploy must work after the project is
+# gone and must use the executable's actual DT_NEEDED, not a directory glob.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from col import rd16, rd32, rd64, wr64
+from std_files import *
+from std.process import Command
+from std.strings import starts_with, replace, contains, str_slice
+from std.sha256 import sha256
+from libc import access of c
+from test_pack import put, check, setup, enter, absent
+from test_pack_deps import make_pkg
+from test_shared_cflib import portable
+
+def move_path(fs: &StdFs, source: &str, dest: &str) -> void raises Error:
+    if syscall(fs.rename_at2, -100, int(source as object), -100, int(dest as object), 1) != 0:
+        raise Error(1, f"cannot move {source}")
+
+def reject_runtime() -> void raises Error:
+    check("deploy moved/app --check", 1)?
+    check("deploy moved/app --to output/bad", 1)?
+    absent("output/bad")?
+
+def run_client(code: int) -> void raises Error:
+    let cmd = Command.new("./moved/app")
+    if cmd.run()? != code:
+        raise Error(1, f"expected relocated client to exit {code}")
+
+def exercise_deploy() -> void raises Error:
+    let fs = std_fs()?
+    let root = f"deploy-{fs.pid}"
+    while access(root, 0) == 0:
+        root += "x"
+    setup(&fs, &root)?
+    enter(&root)?
+    setup(&fs, "output")?
+    check("deploy", 2)?
+    check("deploy missing --to", 2)?
+    check("deploy missing --check --to output", 2)?
+    let app = "[package]\nname=\"app\"\n[dependencies]\nchild=\"child\"\noffset={path=\"vendor dir/bias.cflib\",link=\"shared\"}\n"
+    let child = "[package]\nname=\"child\"\n[dependencies]\nmath={path=\"../vendor dir/scale.cflib\",link=\"shared\"}\n"
+    make_pkg(&fs, "project", &app, "main", "from child import number\nfrom bias import bias of c\ndef main() -> int:\n    return bias(number())\n")?
+    enter("project")?
+    make_pkg(&fs, "child", &child, "child", "from scale import scale of c\ndef number() -> int:\n    return scale(10)\n")?
+    setup(&fs, "vendor dir")?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 4\n")?
+    portable("bias", "c def bias(x: int) -> int:\n    return x + 2\n")?
+    check("lock", 0)?
+    check("pack --deps --to ../app.cfp", 0)?
+    enter("..")?
+    move_path(&fs, "project", "hidden")?
+    check("unpack app.cfp --to restored", 0)?
+    enter("restored")?
+    check("lock --check", 0)?
+    check("build --locked -j 1", 0)?
+    enter("..")?
+    move_path(&fs, "restored/target/build", "built")?
+    move_path(&fs, "restored", "away")?
+    let stale = sha256("old")
+    let old = f"libscale-{stale}.so"
+    put(&("built/" + old), "old")?
+    put("built/libc.so.6", "never ship system libraries")?
+    check("deploy built/app --check", 0)?
+    check("deploy built/app --to output/release", 0)?
+    check("deploy built/app --to output/release", 1)?
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int("output" as object), fs.directory, 0))
+    if directory_names(&fs, dir.fd, "output")?.len != 1:
+        raise Error(1, "failed publication left staged files")
+    move_path(&fs, "output/release", "moved")?
+    let dest = StdFd(fd=syscall(fs.open_at, -100, int("moved" as object), fs.directory, 0))
+    let files = directory_names(&fs, dest.fd, "moved")?
+    if files.len != 3 or files.get(0) != "app" or not starts_with(&files.get(1), "libbias-") or not starts_with(&files.get(2), "libscale-") or files.get(2) == old:
+        raise Error(1, "expected exactly the executable and two current providers")
+    for i in 0..files.len:
+        let name = files.get(i)
+        if not file_matches(&txt_of(&f"moved/{name}"), &read_file(&txt_of(&f"built/{name}"))):
+            raise Error(1, f"changed bytes in {name}")
+    move_path(&fs, "built", "original")?
+    check("deploy moved/app --check", 0)?
+    run_client(42)?
+    let leaf = files.get(2)
+    let path = "moved/" + leaf
+    let image = command_text(&read_file(&txt_of(&path)))
+    let bin = command_text(&read_file(&txt_of("moved/app")))
+    if not contains(&bin, "$ORIGIN") or not contains(&bin, &leaf):
+        raise Error(1, "missing runtime strings")
+    put(&path, &(image + "x"))?
+    run_client(42)?
+    reject_runtime()?
+    remove_file(&txt_of(&path))
+    run_client(127)?
+    reject_runtime()?
+    let symlink_at = 36
+    if host_machine() == 62:
+        symlink_at = 266
+    let target = "../original/" + leaf
+    if syscall(symlink_at, int(target as object), -100, int(path as object)) != 0:
+        raise Error(1, "cannot create provider link")
+    reject_runtime()?
+    remove_file(&txt_of(&path))
+    put(&path, &image)?
+    put("moved/app", &replace(&bin, "$ORIGIN", "/broken"))?
+    reject_runtime()?
+    put("moved/app", &str_slice(&bin, 0, len(bin) - 1))?
+    reject_runtime()?
+    # Exercise the limited dynamic reader with intact string bytes but an
+    # out-of-range DT_NEEDED reference and a non-file-backed DT_STRTAB.
+    let elf = txt_of(&bin)
+    let dyn = -1
+    for i in 0..rd16(&elf, 56):
+        let h = 64 + 56 * i
+        if rd32(&elf, h) == 2:
+            dyn = rd64(&elf, h + 8)
+    if dyn < 0 or rd64(&elf, dyn) != 1:
+        raise Error(1, "expected DT_NEEDED")
+    wr64(&mut elf, dyn + 8, -1)
+    put("moved/app", &command_text(&elf))?
+    reject_runtime()?
+    elf = txt_of(&bin)
+    while dyn + 16 <= elf.n and rd64(&elf, dyn) != 5:
+        dyn += 16
+    if dyn + 16 > elf.n:
+        raise Error(1, "expected DT_STRTAB")
+    wr64(&mut elf, dyn + 8, 0x7fffffffffffffff)
+    put("moved/app", &command_text(&elf))?
+    reject_runtime()?
+    # A matching digest alone must not turn another executable into a DSO.
+    let fake = f"libscale-{sha256(&bin)}.so"
+    put(&("moved/" + fake), &bin)?
+    put("moved/app", &replace(&bin, &leaf, &fake))?
+    reject_runtime()?
+    remove_file(&txt_of(&("moved/" + fake)))
+    put("moved/app", &bin)?
+    check("deploy moved/app --check", 0)?
+    run_client(42)?
+
+def main() -> int:
+    try:
+        exercise_deploy()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

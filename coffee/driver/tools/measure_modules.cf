@@ -1,0 +1,195 @@
+# Linux self-build comparison. Run from the source root. See measure_modules.md.
+from module_sample import *
+from diff_process import fresh, now_ns
+from std import println, eprintln
+from std.args import read_args
+from std.fs import read_file, write_file, append_file
+from std.mem import IntBuf
+from std.numbers import parse_int
+from std.strings import split
+from libc import access, chdir, setenv, system, open, close, dup2, fork, execv, waitpid, _exit of c
+
+# Only fixed commands and internal labels go through the shell.
+def files(cmd: &str) -> void raises Error:
+    if system(cmd) != 0:
+        raise Error(1, f"failed: {cmd}")
+
+def source_dirs(flag: &str) -> str:
+    let packages = ["driver", "ir", "ld", "own", "types", "sema", "parser", "lexer"]
+    let dirs = ""
+    for i in 0..len(packages):
+        dirs = dirs + f" {flag}coffee/{packages[i]}/src"
+    return dirs
+
+def prepare(root: &str, a: &str, b: &str) -> void raises Error:
+    let dir = fresh(root, "modules")
+    if len(dir) == 0:
+        raise Error(1, "cannot create private work directory")
+    println(f"Results in {dir}")
+    if setenv("TMPDIR", dir, 1) != 0 or setenv("TMP", dir, 1) != 0 or setenv("TEMP", dir, 1) != 0 or setenv("LC_ALL", "C", 1) != 0:
+        raise Error(1, "cannot set temporary directory or locale")
+    files(&("cp -RL --parents" + source_dirs("") + " \"$TMPDIR/\""))?
+    if chdir(dir) != 0 or setenv("COMPILER_A", a, 1) != 0 or setenv("COMPILER_B", b, 1) != 0:
+        raise Error(1, "cannot enter private directory or record compiler paths")
+    files("mkdir logs && sha256sum -- \"$COMPILER_A\" \"$COMPILER_B\" > compilers.sha256 && sha256sum coffee/*/src/*.cf > inputs.sha256")?
+    write_file("samples.tsv", "pair\ttool\tstage\twall_ns\tlink_ms\tunits\n")?
+
+# Open the log and build argv before the clock starts. No shell, polling
+# interval or extra timing process between fork and blocking waitpid.
+def invoke(tool: &str, flags: &str, log: &str, dist: bool) -> int raises Error:
+    let words = split(flags, " ")
+    let argv = new_buf(int, words.len + 2)
+    argv[0] = int(tool as object)
+    for i in 0..words.len:
+        argv[i + 1] = int(words.items[i] as object)
+    argv[words.len + 1] = 0
+    let status = new_buf(int, 1)
+    status[0] = 0
+    let fd = open(log, 193, 384 as object) # O_WRONLY | O_CREAT | O_EXCL
+    if fd < 0:
+        raise Error(1, f"cannot open {log}")
+    let start = now_ns()
+    let pid = fork()
+    if pid == 0:
+        if dup2(fd, 1) != 1 or dup2(fd, 2) != 2 or (dist and chdir("scratch/dist") != 0):
+            _exit(125)
+        close(fd)
+        execv(tool, int(buf_ptr(argv)))
+        _exit(127)
+    close(fd)
+    if pid < 0 or waitpid(pid, buf_ptr(status), 0) != pid:
+        raise Error(1, f"cannot launch or wait for {log}")
+    let end = now_ns()
+    if status[0] != 0 or start < 0 or end <= start:
+        raise Error(1, f"build or timer failed, see {log} (wait status {status[0]})")
+    return end - start
+
+def build_flags(cache: &str, output: &str) -> str:
+    let dirs = source_dirs("-I ")
+    return f"coffee/driver/src/main.cf{dirs} --modules {cache} --static --verify --time -j 1 -o {output}"
+
+def stage_name(i: int) -> str:
+    let names = ["cold", "prime", "edit", "replay-edit", "restore", "replay-restore", "hot"]
+    return clone names[i]
+
+class Run:
+    pair: int
+    label: str
+    compiler: str
+    times: buf<Series>
+
+    def measure(mut self, i: int, units: int) -> int raises Error:
+        let source = i == 0 or i == 2 or i == 4
+        let name = stage_name(i)
+        let log = f"logs/{self.pair}-{self.label}-{name}.log"
+        let flags = "--link-modules . --incremental ../slots --static --verify --time -j 1 -o ../linked"
+        if source:
+            flags = build_flags("scratch/units", "scratch/direct")
+        let ns = invoke(&self.compiler, &flags, &log, not source)?
+        let text = read_file(&log)?
+        let sample = Sample(units=0, link_ms=-1)
+        try:
+            sample = check_log(&text, source, units, i == 6)
+        except Error as err:
+            raise Error(1, f"{log}: {err.note}")
+        let phase = "-"
+        if sample.link_ms >= 0:
+            phase = f"{sample.link_ms}"
+        self.times[i].add(ns, sample.link_ms)
+        append_file("samples.tsv", &f"{self.pair}\t{self.label}\t{name}\t{ns}\t{phase}\t{sample.units}\n")?
+        return sample.units
+
+    # Cold is already a full source build for both original and restore.
+    # Pay for one clean edited build and two uncached links per tool.
+    def reference(self, edited: bool, ref: &str, count: int, members: int) -> void raises Error:
+        if edited:
+            let log = f"logs/{self.label}-clean-edit.log"
+            let flags = build_flags("scratch/clean", ref)
+            invoke(&self.compiler, &flags, &log, False)?
+            let clean = check_log(&read_file(&log)?, True, 0, False)?
+            if clean.units != count:
+                raise Error(1, f"clean source count changed in {log}")
+        else:
+            files(&f"cp scratch/direct {ref}")?
+        let log = f"logs/{ref}-full-link.log"
+        invoke(&self.compiler, "--link-modules . --static --verify --time -j 1 -o ../full", &log, True)?
+        let full = check_log(&read_file(&log)?, False, 0, False)?
+        if full.units != members:
+            raise Error(1, f"full link count changed in {log}")
+        files(&f"cmp {ref} scratch/full && sha256sum {ref} >> outputs.sha256")?
+
+    def sequence(mut self, original: &str, edited: &str) -> void raises Error:
+        println(f"pair {self.pair} tool {self.label}")
+        files("mkdir scratch")?
+        let count = 0
+        let members = 0
+        for step in 0..3:
+            let ref = f"{self.label}.original"
+            let code = 2
+            if step == 1:
+                write_file("coffee/driver/src/main.cf", edited)?
+                ref = f"{self.label}.edited"
+                code = 3
+            elif step == 2:
+                write_file("coffee/driver/src/main.cf", original)?
+            count = self.measure(step * 2, count)?
+            files("mkdir -p scratch/dist && cp scratch/units/*.cflib scratch/units/modules.manifest scratch/dist/")?
+            members = self.measure(step * 2 + 1, members)?
+            if self.pair == 1 and step < 2:
+                self.reference(step == 1, &ref, count, members)?
+            files(&f"cmp {ref} scratch/direct && cmp {ref} scratch/linked")?
+            if system("./scratch/direct >/dev/null 2>&1") != code * 256 or system("./scratch/linked >/dev/null 2>&1") != code * 256:
+                raise Error(1, f"{ref}: expected usage exit {code}")
+        self.measure(6, members)?
+        files(&f"cmp {self.label}.original scratch/linked && sha256sum --check --status inputs.sha256")?
+        files("rm -rf scratch")?
+
+    def summarize(self) -> void raises Error:
+        for i in 0..7:
+            let row = f"{self.label}\t{stage_name(i)}\t{self.times[i].report()}"
+            println(clone row)
+            append_file("summary.tsv", &f"{row}\n")?
+
+def runner(take label: str, take compiler: str) -> Run:
+    let times = new_buf(Series, 7)
+    for i in 0..7:
+        times[i] = Series(wall=IntBuf.new(), link=IntBuf.new())
+    return Run(pair=0, label=label, compiler=compiler, times=times)
+
+def fail(err: Error) -> int:
+    eprintln(f"measure-modules: {err.note}")
+    return 1
+
+@catch(fail)
+def main() -> int:
+    let args = read_args()?
+    let pairs = 0
+    if args.len != 5 or not parse_int(&args.items[4], &mut pairs) or pairs < 1 or pairs > 100:
+        eprintln("usage: measure-modules /abs/compiler-a /abs/compiler-b /abs/work PAIRS (1..100)")
+        return 2
+    for i in 1..4:
+        if len(args.items[i]) == 0 or args.items[i][0] != '/' or access(args.items[i], 1) != 0:
+            eprintln(f"expected an accessible absolute path: {args.items[i]}")
+            return 2
+    prepare(&args.items[3], &args.items[1], &args.items[2])?
+    let original = read_file("coffee/driver/src/main.cf")?
+    let edited = edit_usage(&original)?
+    let a = runner("A", args.get(1))
+    let b = runner("B", args.get(2))
+    for pair in 1..pairs + 1:
+        a.pair = pair
+        b.pair = pair
+        if pair % 2 == 1:
+            a.sequence(&original, &edited)?
+            b.sequence(&original, &edited)?
+        else:
+            b.sequence(&original, &edited)?
+            a.sequence(&original, &edited)?
+    files("sha256sum --check --status compilers.sha256 && sha256sum --check --status outputs.sha256")?
+    let header = "tool\tstage\tn\twall_min_ms\twall_median_ms\twall_max_ms\tlink_median_ms"
+    write_file("summary.tsv", &f"{header}\n")?
+    println(header)
+    a.summarize()?
+    b.summarize()?
+    println("PASS modular builds, replay, hot links and clean byte comparisons")
+    return 0

@@ -1,0 +1,153 @@
+# Standalone Linux host. Inspect context and module handles only to prove
+# cleanup. All job submission and collection goes through JitModule.
+from jit_module import JitModule
+from cfjit import cfjit_close, cfjit_cancel_all, cfjit_unload of c
+from std.fs import read_file
+from std.tasks import Task, Scheduler, yield_now
+from libc import fork, _exit, waitpid of c
+
+let live_ctx = 0
+let stopped_ctx = 0
+
+def no_children() -> bool:
+    # Raw -ECHILD. Zero would mean a live child, a PID a zombie.
+    let status = new_buf(i32, 1)
+    return waitpid(-1, buf_ptr(status), 1) == -10
+
+def load_module() -> JitModule:
+    try:
+        return JitModule.load(read_file("plugin.cflib"))
+    except Error as err:
+        panic(f"load plugin: {err.note}\n")
+
+async def submit(mut task: Task) -> int:
+    let owner = load_module()
+    let key = 0
+    try:
+        key = owner.submit_i64("zero", new_buf(int, 0))
+        if task.value == 0:
+            live_ctx = owner._ctx
+        else:
+            stopped_ctx = owner._ctx
+            owner.submit_void("spin", new_buf(int, 0))
+    except Error as err:
+        return task.fail(err.code, clone(err.note))
+    await yield_now()
+    if task.value != 0:
+        return -1
+    try:
+        if owner.wait_i64(key, 5000) != -9000000001:
+            return -2
+        owner.replace(read_file("next.cflib"))
+        let args = new_buf(int, 1)
+        args[0] = 21
+        return owner.call_i64("twice", args)
+    except Error as err:
+        return task.fail(err.code, clone(err.note))
+
+def cancel_frame() -> int raises Error:
+    let s = Scheduler.new(2)?
+    let live = s.spawn(submit, 0)?
+    let stopped = s.spawn(submit, 1)?
+    if s.tick(0)? != 2 or live_ctx == stopped_ctx or cfjit_close(stopped_ctx) != -6:
+        return 1
+    s.cancel(stopped)?
+    if cfjit_close(stopped_ctx) != -1:
+        # Clean up even if a regression left a spinning child behind.
+        cfjit_cancel_all(stopped_ctx)
+        cfjit_close(stopped_ctx)
+        return 2
+    if cfjit_cancel_all(stopped_ctx) != -1 or cfjit_close(live_ctx) != -6:
+        return 3
+    if s.tick(0)? != 1 or s.active != 0 or s.result(live)? != 42:
+        return 4
+    if cfjit_close(live_ctx) != -1 or not no_children():
+        return 5
+    return 0
+
+# A fork outside the job API copies the registry but not the right to
+# reap a sibling. A refused operation must leave the child's copy busy.
+def rejects_inherited(h: int) -> bool:
+    let pid = int(fork())
+    if pid == 0:
+        if cfjit_cancel_all(h) == -6 and cfjit_close(h) == -6:
+            _exit(73)
+        _exit(1)
+    let status = new_buf(i32, 1)
+    return pid > 0 and waitpid(pid, buf_ptr(status), 0) == pid and status[0] == (73 << 8)
+
+def collect(m: &mut JitModule, next: str) -> int raises Error:
+    let empty = new_buf(int, 0)
+    try:
+        m.submit_i64("zero\0suffix", empty)
+        return 10
+    except Error as err:
+        if err.code != -1:
+            return 11
+    try:
+        m.submit_void("zero", empty)
+        return 12
+    except Error as err:
+        if err.code != -2:
+            return 13
+    let old = m._module
+    let ok = m.submit_i64("zero", empty)?
+    if not rejects_inherited(m._ctx):
+        return 25
+    let clear = m.submit_void("clear", empty)?
+    try:
+        m.wait_void(ok, 0)
+        return 14
+    except Error as err:
+        if err.code != -1:
+            return 15
+    m.wait_void(clear, 5000)?
+    # A wrong wait does not consume the job. Even a finished child
+    # prevents swap until reaped, and the old module remains callable.
+    try:
+        m.replace(next)
+        return 16
+    except Error as err:
+        if err.code != -6 or m._module != old or len(err.note) == 0:
+            return 17
+    if m.call_i64("zero", empty)? != -9000000001 or m.wait_i64(ok, 5000)? != -9000000001:
+        return 18
+    let slow = m.submit_void("spin", empty)?
+    try:
+        m.wait_void(slow, 5)
+        return 19
+    except Error as err:
+        if err.code != -7:
+            return 20
+    let first = m.submit_i64("zero", empty)?
+    let last = m.submit_void("clear", empty)?
+    m.cancel(first)?
+    # Leave a hole in the job table before the remaining result.
+    m.cancel_all()?
+    m.cancel_all()?
+    try:
+        m.cancel(last)
+        return 21
+    except Error as err:
+        if err.code != -1:
+            return 22
+    if not no_children():
+        return 23
+    m.replace(next)?
+    if m._module == old or cfjit_unload(m._ctx, old) != -1:
+        return 24
+    return 0
+
+def main() -> int:
+    try:
+        let rc = cancel_frame()
+        if rc != 0:
+            return rc
+        let owner = load_module()
+        rc = collect(&mut owner, read_file("next.cflib"))
+        if rc != 0:
+            return rc
+    except Error as err:
+        print(f"job error {err.code}: {err.note}\n")
+        return 100 - err.code
+    return 73

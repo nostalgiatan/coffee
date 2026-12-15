@@ -1451,9 +1451,11 @@ class Lower:
                     self.unsupported(n)
                     return self.f.undef(int(Rp.I64))
                 sig = subst_env(t, sig, inst_env)
+        # declare_c_lib already removed the trailing args: object.
         let fixed = t.count_of(sig)
-        if variadic == 1:
-            fixed = fixed - 1
+        if variadic == 1 and target_os == os_macos():
+            # Mac runtime libraries can be used on either CPU.
+            variadic = ccall_darwin_varargs()
         let ret = t.c[sig]
         let rr = self.rep(t, g, ret)
         if rr < 0:

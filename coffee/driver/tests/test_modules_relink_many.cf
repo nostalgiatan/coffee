@@ -1,0 +1,164 @@
+# Run with the driver under test first on PATH. Keep the source command
+# fixed within each series and compare with an uncached link of the set.
+from cstr import *
+from files import *
+from flat import *
+from col import *
+from libc import system, chdir, mkdir, getpid of c
+
+def sources(a: int, b: int, c: int, grow: bool) -> bool:
+    let left = f"def base() -> int: return 1\ndef left() -> int: return (base() << 1) + {a}\n"
+    let mid = f"def mid() -> int: return {b}\n"
+    let right = f"def step() -> int: return 3\ndef right() -> int: return step() + {c}\n"
+    if grow:
+        right = f"def step() -> int: return 3\ndef right() -> int: return step() + {c} + step()\n"
+    return write_complete(&txt_of("left.cf"), &txt_of(&left)) and write_complete(&txt_of("mid.cf"), &txt_of(&mid)) and write_complete(&txt_of("right.cf"), &txt_of(&right))
+
+def request(flags: &str) -> str:
+    return f"coffee2 entry.cf {flags} --modules build --verify --time -j 1 -o app > build.log 2>&1"
+
+def check_build(flags: &str, mode: &str, code: int) -> bool:
+    let rc = system(request(flags))
+    let log = read_file(&txt_of("build.log"))
+    let ok = find_in(&log, 0, log.n, mode) >= 0
+    if txt_of(mode).is("full"):
+        ok = find_in(&log, 0, log.n, "replayed static link") < 0 and find_in(&log, 0, log.n, "reused static output") < 0
+    if rc != 0 or not ok or find_in(&log, 0, log.n, "manifest hit") >= 0 or system("./app") != code * 256:
+        say(f"expected {mode}, exit {code}\n{txt_str(&log)}")
+        return False
+    if system(f"coffee2 --link-modules build {flags} --verify -j 1 -o fresh && cmp app fresh") != 0:
+        return False
+    say(f"{mode}, exit {code}, matches fresh link\n")
+    return True
+
+def check(mode: &str, code: int) -> bool:
+    return check_build("-O0", mode, code)
+
+# Reserve the staging name before exec. Even on a late layout rejection
+# the driver must leave the previous program and published records intact.
+def blocked_write() -> bool:
+    let plan = read_file(&txt_of("build/build.relink"))
+    let index = read_file(&txt_of("build/modules.manifest"))
+    let manifest = read_file(&txt_of("build/build.manifest"))
+    if system("mkdir app.relink-$$ && exec " + request("-O0")) != 256:
+        return False
+    if system("grep -q 'cannot write' build.log && cmp app fresh") != 0:
+        return False
+    return file_matches(&txt_of("build/build.relink"), &plan) and file_matches(&txt_of("build/modules.manifest"), &index) and file_matches(&txt_of("build/build.manifest"), &manifest)
+
+# entry, left, mid, right, minrt. Locate right's row without relying on
+# the number of functions retained in any of the preceding objects.
+def right_row(plan: &Txt) -> int:
+    let at = 64 + 5 * 32
+    for i in 0..3:
+        if at + 12 > plan.n:
+            return -1
+        at += 12 + 4 * rd32(plan, at + 8)
+    if at + 16 > plan.n or rd32(plan, at + 8) == 0:
+        return -1
+    return at
+
+def save_plan(plan: &mut Txt) -> bool:
+    seal_record(plan)
+    return write_complete(&txt_of("build/build.relink"), plan)
+
+# Keep both functions live under the default optimizer. Each loop leaves
+# n == 4. Change both shift immediates without changing instruction widths.
+def shift_unit(name: &str, bits: int) -> bool:
+    let src = f"def {name}() -> int:\n    let n = 1\n    for i in 0..3:\n"
+    src += "        if i % 2 == 0:\n            n += i + 1\n        else:\n            n -= i\n"
+    src += "    if n < 0:\n        return 0\n    if n > 100:\n        return 100\n"
+    src += f"    return n << {bits}\n"
+    return write_complete(&txt_of(&f"{name}.cf"), &txt_of(&src))
+
+def main() -> int:
+    let dir = f"modules-many-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let entry = txt_of("from left import left\nfrom mid import mid\nfrom right import right\ndef main() -> int:\n    let tail = \"")
+    for i in 0..65537:
+        entry.put_byte('x')
+    entry.put("\"\n    return left() + mid() + right() + int(tail[65536]) - 120\n")
+    let plan = txt_of("build/build.relink")
+    let two = "replayed static link (2 objects)"
+    let three = "replayed static link (3 objects)"
+    let zero = "reused static output (identical objects)"
+    if not write_complete(&txt_of("entry.cf"), &entry) or not sources(1, 2, 3, False) or not check("full", 11):
+        return 2
+    # Nonadjacent edits, then a third edit. Keep the previous inode to
+    # detect accidental in-place publication of the first batch.
+    if system("ln app old && cp app original") != 0 or not sources(2, 2, 4, False) or not check(&two, 13) or system("cmp old original") != 0:
+        return 3
+    if not sources(3, 3, 5, False) or not check(&three, 16) or not check(&zero, 16):
+        return 4
+    let saved = read_file(&plan)
+    remove_file(&plan)
+    if saved.n <= 32 or not check("full", 16) or not file_matches(&plan, &saved):
+        return 5
+    # A later object grows after the first swap. The new layout must
+    # support the next pair of edits, including shifted source positions.
+    let before = read_record(&plan)
+    let at = right_row(&before)
+    if at < 0 or not sources(4, 3, 6, True) or not check("full", 21):
+        return 6
+    let larger = read_record(&plan)
+    let pos = right_row(&larger)
+    if pos < 0 or rd32(&larger, pos) <= rd32(&before, at):
+        return 7
+    if not sources(5, 3, 7, True):
+        return 8
+    let left = txt_of("left.cf")
+    let prefixed = txt_of("# moved\n\n")
+    prefixed.put_all(&read_file(&left))
+    if not write_complete(&left, &prefixed) or not check(&two, 23):
+        return 8
+    # A valid seal cannot certify a shifted live destination or a bad
+    # old digest on the final changed row. Discard every earlier swap.
+    let shifted = read_record(&plan)
+    let row = right_row(&shifted)
+    if row < 0 or rd32(&shifted, row + 12) == 0:
+        return 9
+    let moved = rd32(&shifted, row + 12) + 1
+    wr32(&mut shifted, row + 12, moved)
+    if not save_plan(&mut shifted) or not sources(6, 3, 8, True) or not check("full", 25):
+        return 10
+    let bad = read_record(&plan)
+    if right_row(&bad) < 0:
+        return 11
+    let last = 64 + 3 * 32
+    bad.b[last] = bad.b[last] ^ 1
+    if not save_plan(&mut bad) or not sources(5, 2, 7, True) or not check("full", 22):
+        return 12
+    let extra = read_record(&plan)
+    extra.put_byte(0)
+    if not save_plan(&mut extra) or not sources(4, 2, 6, True) or not check("full", 20):
+        return 13
+    if system("printf x >> build/build.relink") != 0 or not sources(3, 2, 5, True) or not check("full", 18):
+        return 14
+    if system("printf x >> app") != 0 or not sources(2, 2, 4, True) or not check("full", 16):
+        return 15
+    if not sources(1, 2, 3, True) or not blocked_write() or not check(&two, 14):
+        return 16
+    if not sources(2, 2, 4, False) or not blocked_write() or not check("full", 13):
+        return 17
+    if not sources(2, 3, 4, False) or not check("replayed static link (one object)", 14):
+        return 18
+    # A reordered input set must establish a new layout. The next edit
+    # must use its new object indices and repair the unchanged middle slot.
+    let reversed = txt_of("from right import right\nfrom mid import mid\nfrom left import left\n")
+    reversed.put_all(&slice(&entry, find_in(&entry, 0, entry.n, "def main"), entry.n))
+    if not write_complete(&txt_of("entry.cf"), &reversed) or not sources(3, 3, 5, False) or not check("full", 16):
+        return 19
+    if system("set -- build/mid_*.o && cp \"$1\" mid.saved && printf x >> \"$1\"") != 0:
+        return 20
+    if not sources(4, 3, 6, False) or not check(&two, 18) or system("cmp mid.saved build/mid_*.o") != 0:
+        return 21
+    if not shift_unit("left", 2) or not shift_unit("right", 3) or not check_build("--align", "full", 51):
+        return 22
+    if system("cp left.cf left.before && cp right.cf right.before && cp app aligned") != 0:
+        return 23
+    if not shift_unit("left", 3) or not shift_unit("right", 4) or not check_build("--align", &two, 99):
+        return 24
+    if system("cp left.before left.cf && cp right.before right.cf") != 0 or not check_build("--align", &two, 51) or system("cmp app aligned") != 0:
+        return 25
+    return 0

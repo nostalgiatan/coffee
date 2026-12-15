@@ -3,7 +3,7 @@
 [Portable libraries](../../docs/architecture/cflib.md) let the full driver
 produce an indexed `.cflib`, extract C declarations and generate native
 objects or a Linux shared library for x86-64, AArch64 or RV64. Read,
-modify or transfer [flat class instances](tests/portable/boxes.cf) without
+modify or transfer [nested class instances](tests/portable/parcels.cf) without
 sharing the producer source. The consuming target inserts cleanup. See
 [the end-to-end check](tools/check-cflib.sh).
 
@@ -81,7 +81,8 @@ The [Win64 build](tools/build-win64.sh) uses the same compiler entry point and
 a [Windows host adapter](../platform/windows/driver_host.cf). `coffee2.exe`
 defaults to a Win64 console executable (`a.exe`). Use `--emit-obj`,
 `--emit-lib=runtime` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
-supports a single whole-program object with selected CRT, Kernel32 and
+accepts several same-target Coffee objects with `--link-objects --no-cc`.
+A source build supports selected CRT, Kernel32 and
 Shell32 imports and the `cfjit.dll` API. Use `-I` for directories. Incremental builds, header
 generation and parallel workers remain Linux features. The
 [SDK](../platform/windows/README.md) includes Tea, cflsp, the JIT executable,

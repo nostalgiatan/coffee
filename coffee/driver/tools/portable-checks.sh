@@ -11,6 +11,7 @@ src=coffee/driver/tests/portable
 # Reuse the same portable library for every target in the native matrix.
 "$cc" "$src/host.cf" --emit-lib -O0 -o "$out/host.cflib"
 "$cc" "$src/boxes.cf" --emit-lib --verify -o "$out/boxes.cflib"
+"$cc" "$src/parcels.cf" --emit-lib --verify -o "$out/parcels.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
@@ -25,8 +26,11 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     esac
     case "$target" in
         *-macos)
+            "$cc" library/std/tests/test_path_kind.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/kind-$target"
+            "$cc" library/std/tests/test_file_modes.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modes-$target"
             "$cc" "$src/mac_calls.cf" --target="$target" --no-cc --verify -j 1 -o "$out/calls.$target"
             "$cc" "$src/box_client.cf" -I "$out/boxes.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/boxes.$target"
+            "$cc" "$src/parcel_client.cf" -I "$out/parcels.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/parcels.$target"
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
@@ -41,8 +45,15 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
                 -o "$out/$target.dylib" "$out/combined.$target.o"
             ;;
         aarch64-windows)
+            "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
+            "$cc" --target="$target" --link-objects "${pair[0]}" "$out/entry.$target.o" "${pair[1]}" --no-cc -o "$out/three.exe"
+            if "$cc" --target="$target" --link-objects "$out/entry.$target.o" --no-cc -o "$out/unresolved.exe"; then
+                echo 'unexpected PE success with unresolved symbol' >&2
+                exit 1
+            fi
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.exe"
             "$cc" "$src/box_client.cf" -I "$out/boxes.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/boxes.exe"
+            "$cc" "$src/parcel_client.cf" -I "$out/parcels.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/parcels.exe"
             "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
@@ -60,6 +71,8 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
 done
 
 cp "$src/check.c" "$out/"
+"$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/path-kind.o"
+"$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/path-kind.exe"
 # A standalone main, kept separate from the object interop harness.
 "$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
     --target=x86_64-freebsd --emit-obj -o "$out/file-modes.o"

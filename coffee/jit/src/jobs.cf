@@ -118,3 +118,21 @@ c def cfjit_cancel(h: int, key: int) -> int:
     if got != pid:
         return -6
     return 0
+
+# A single-threaded parent can abandon all results when its owner goes
+# away. Keep the job table as the only record of what still needs reaping.
+# Never change pending directly or signal a PID without cfjit_cancel's
+# process ownership and waitability checks. Try every job even on failure.
+c def cfjit_cancel_all(h: int) -> int:
+    let s = ctx_slot(h)
+    if s < 0:
+        return -1
+    if ctxs[s][0].busy():
+        return -6
+    let rc = 0
+    for j in 0..len(ctxs[s][0].jobs):
+        if len(ctxs[s][0].jobs[j]) > 0:
+            let key = ctxs[s][0].jobs[j][0].key
+            if cfjit_cancel(h, key) != 0:
+                rc = -6
+    return rc

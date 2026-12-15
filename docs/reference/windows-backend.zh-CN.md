@@ -11,6 +11,14 @@ coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
 coffee2 prog.cf --target=x86_64-windows --no-cc -o prog.exe
 ```
 
+## 链接多个 Coffee 对象
+
+```bash
+coffee2 --target=x86_64-windows --link-objects score.obj entry.obj host.obj --no-cc -o demo.exe
+```
+
+[COFF 读取器](../../coffee/ld/src/pe_objects.cf)接受同一架构、由 Coffee 生成且合计有一个 `main` 的对象。ARM64 构建需把全部对象与链接目标换成 `aarch64-windows`。先解析跨文件定义，再跟踪可达代码。声明与实现须使用相同签名。原始对象不含 Coffee 的库清单，此路径使用默认 CRT 导入。暂不支持归档、弱符号、COMDAT 与第三方 DLL。
+
 ## Windows 宿主预览
 
 [工具包说明](../../coffee/platform/windows/README.zh-CN.md)包含 PowerShell 命令、导入列表和 C、Coffee 两个嵌入示例。Linux 上准备当前版本的 `coffee2` 和 MinGW-w64，在仓库根目录执行以下命令。构建无需 Wine，后续验收需要 Wine 的默认 Z 盘映射和磁盘上的专用前缀。

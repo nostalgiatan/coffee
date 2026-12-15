@@ -1,7 +1,7 @@
 # coffee/tea
 
 On Linux, Windows and macOS, `tea build --lib` uses `coffee2 --emit-lib` to write a portable
-`.cflib` library with scalar values, length views, fixed arrays or transferred strings and flat classes.
+`.cflib` library with scalar values, length views, fixed arrays or transferred strings and nested classes.
 [Use a local `.cflib` dependency](../../docs/reference/tea.md#portable-libraries)
 to build and check a client without the library's source. On Linux x86-64, AArch64 or RV64
 you can also [link a portable library at startup](#shared-portable-libraries).
@@ -100,6 +100,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
 | [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to include transitive local sources and portable libraries. SHA-256 covers the entire archive body. Both commands require a new destination. |
+| [`tea deploy EXE --to DIR` and `tea deploy EXE --check`](#publish-or-check-a-shared-linux-application) | Publish or verify a shared Linux executable and its required Coffee libraries. |
 | [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
@@ -162,6 +163,44 @@ with the rebuilt Tea first on `PATH` in this directory.
 ```sh
 tea test -j 1 tests/test_shared_cflib.cf tests/test_cflib.cf
 ```
+
+### Publish or check a shared Linux application
+
+Use [`tea deploy`](src/cmd_deploy.cf) on an existing build. Replace `client`
+with the package name. Choose a new destination under an existing directory.
+
+```sh
+tea build --locked -j 1
+tea deploy target/build/client --to ../release
+tea deploy ../release/client --check
+```
+
+Tea reads `DT_NEEDED` and `RUNPATH` from the executable's ELF program
+headers. It requires `$ORIGIN` and at least one Coffee shared library. It
+checks each named provider beside the executable against the SHA-256 in
+its name and checks the native ELF tables. `--check` lists the verified
+providers without writing files. Neither operation executes the client,
+invokes a compiler or reads a project manifest.
+
+`--to` stages the same verified bytes in a private directory and publishes
+the executable and providers together with one no-replace rename. Move
+that directory as a unit. Older libraries, portable inputs, system libraries
+and unrelated files stay behind. An existing destination is never replaced.
+The rename gives atomic visibility. It does not guarantee durability after
+power loss.
+
+Use native Tea Linux builds with up to 32 MiB of executable and providers
+combined. Paths must be free of symlinks. Providers with their own
+`DT_NEEDED` entries and clients with other dependencies beyond Coffee
+providers, `libc.so.6` and `libm.so.6` are unsupported. Trust the executable
+separately. The check covers its recorded Coffee dependencies, leaving
+system libraries, loader environment overrides and subsequent file changes
+outside its scope.
+
+Run the [offline deployment test](tests/test_deploy.cf) with
+`tea test -j 1 tests/test_deploy.cf`. It rebuilds a bundle with direct and
+transitive shared inputs, relocates the published directory and exercises
+missing, altered and malformed runtime files.
 
 ## Rebuild with portable dependencies offline
 

@@ -94,14 +94,14 @@ on x86-64 and ARM64. Both paths recheck each library digest and decode the
 functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
 combines a writable global with a call into the same portable library on
 all four targets. PE can import cleanup from the CRT. The built-in Mac linker resolves
-[15 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
+[20 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
 With `--emit-obj`, both targets read the binary declarations and leave
 client references unresolved for the final link.
 
 ## Smallest useful contract
 
 The portable profile accepts zero to eight `int`, `bool`, `&int`,
-`&mut int`, `&str`, `&[int]`, `&[int; N]`, `take str` or flat class parameters. Results are `int`, `bool` or one transferred owner. At least one
+`&mut int`, `&str`, `&[int]`, `&[int; N]`, `take str` or acyclic class parameters. Results are `int`, `bool` or one transferred owner. At least one
 function must be a `c def` export. Branches, loops, recursion and direct
 scalar calls are allowed. Target conditions, external imports, globals,
 arbitrary memory operations and general runtime services are excluded.
@@ -158,11 +158,18 @@ cannot reuse either input or pass an unrelated class with identical fields.
 Both sides must use the same Coffee allocator and layout.
 
 The [binary directory](../reference/ir-object.md#portable-directory) carries
-up to 254 named classes with 1–32 ordered `int` or `str` fields each. A
+up to 254 named classes with 1–32 ordered fields each. Fields may be
+`int`, `str` or another owned class. Forward references are allowed.
+Every root must expand to at most 512 fields, counting repeated children.
+Cycles are rejected before code generation. A
 read-only parameter may use `T` or `&T`. Use `mut p: T` or `p: &mut T` to
 update integers and `take p: T` to transfer ownership. The portable body
-can read string lengths. String replacement, packed or nested classes,
-methods, inheritance, custom destructors and owner construction are outside
+can read string lengths. In [the parcel library](../../coffee/driver/tests/portable/parcels.cf),
+`raise_cost` writes `p.item.cost` through the exclusive root. `select_parcel`
+returns one whole owner and destroys the other from the inside out. The
+[client](../../coffee/driver/tests/portable/parcel_client.cf) builds both trees.
+Returning a child, replacing a pointer, packed classes, methods,
+inheritance, custom destructors and owner construction in the library are outside
 this profile. Class and export names must be distinct across linked libraries.
 
 The [index](../../coffee/ir/src/cflib_index.cf) checks lengths, names,

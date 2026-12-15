@@ -12,3 +12,4 @@ c def GetExitCodeProcess(handle: int, status: object) -> int(4)+:
 c def GetEnvironmentVariableW(name: object, data: object, cap: int(4)) -> int(4):
 c def SetLastError(code: int(4)) -> void:
 c def GetLastError() -> int(4):
+c def GetFileAttributesW(path: object) -> int(4):

@@ -97,7 +97,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
 
-**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接可写全局变量和 [15 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接可写全局变量和 [20 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
@@ -105,7 +105,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#cfl2)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.228 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,847,568 字节**，仅支持宿主目标的版本为 **1,545,640 字节**。两者各自连续两代自举均逐字节一致。[八组同源交替测试](docs/explanation/performance.md#class-measurements)的单改中位数为 **165.3 毫秒**。另测无源码重建，首次从 148 份库生成编译器用时 811 毫秒，使用已校验的缓存恢复缺失的可执行文件中位数为 **42.2 毫秒**。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,870,680 字节**，仅保留宿主目标为 **1,555,632 字节**。两者连续两代自举均逐字节一致。模块化自举从 **149 份库和一份清单**重建编译器。[七组同源增量对照](docs/architecture/performance-paths.md)中，修改入口一行的中位数从 **199.7 降至 160.1 毫秒**。触发完整重链接的另一处修改为 **276.6 毫秒**。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

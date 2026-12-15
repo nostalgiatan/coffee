@@ -25,6 +25,8 @@ class Obj:
     s_sec: buf<int>
     # 1 for a symbol the object offers to the world (a `c def`); the others are hidden with `--pic`
     s_pub: buf<int>
+    # The optional Linux syscall shim in objects for the host linker.
+    weak_stub: int
     # the initialized data
     data: Txt
     ns: int
@@ -118,7 +120,7 @@ class Obj:
 def new_obj() -> Obj:
     let nm = new_txt()
     nm.put_byte(0)
-    let o = Obj(ro=new_txt(), names=nm, s_name=new_buf(int, 16), s_def=new_buf(int, 16), s_size=new_buf(int, 16), s_sec=new_buf(int, 16), s_pub=new_buf(int, 16), data=new_txt(), ns=0, hx=new_buf(int, 256), dbg=new_txt())
+    let o = Obj(ro=new_txt(), names=nm, s_name=new_buf(int, 16), s_def=new_buf(int, 16), s_size=new_buf(int, 16), s_sec=new_buf(int, 16), s_pub=new_buf(int, 16), weak_stub=-1, data=new_txt(), ns=0, hx=new_buf(int, 256), dbg=new_txt())
     # the zero block that stands in for `undef` aggregates
     for k in 0..256:
         o.ro.put_byte(0)
@@ -302,6 +304,8 @@ def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
         if o.s_def[k] >= 0:
             if o.s_sec[k] == 8:
                 out.put_byte(17)
+            elif k == o.weak_stub:
+                out.put_byte(34)  # STB_WEAK | STT_FUNC
             else:
                 out.put_byte(18)
             # with `--pic` what is not a `c def` is hidden: references to it can be resolved by the

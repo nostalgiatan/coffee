@@ -159,7 +159,7 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
                 lw.lib.aux[q] = ids[callee] - 1
             lw.lib.ln[q] = 0
         lw.lib.restore(i, &mut lw.f)
-        if not portable_values(&lw.f, &bools, i, refs[i]):
+        if not portable_values(&lw.f, &bools, i, refs[i], records):
             return new_txt()
         let at = out.n
         put_fun_record(&mut out, &lw.lib, i)
@@ -222,8 +222,8 @@ def portable_shape(f: &Fun) -> bool:
                     return False
     return verify(f).n == 0
 
-def portable_addresses(f: &Fun, refs: int) -> bool:
-    if not portable_accesses(f, refs):
+def portable_addresses(f: &Fun, refs: int, layouts: &buf<CflRecord>) -> bool:
+    if not portable_accesses(f, refs, layouts):
         return False
     for b in 0..f.nb:
         for k in 0..f.nsucc(b):
@@ -235,8 +235,8 @@ def portable_addresses(f: &Fun, refs: int) -> bool:
 
 # Calls have no signature in ordinary SSA verification. Check arguments
 # after forwarding and results against the same directory used for cfc.
-def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int) -> bool:
-    if refs != 0 and not portable_addresses(f, refs):
+def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int, layouts: &buf<CflRecord>) -> bool:
+    if refs != 0 and not portable_addresses(f, refs, layouts):
         return False
     let typed = bools[id] != 0
     for b in 0..f.nb:
@@ -315,6 +315,24 @@ def portable_drop_string(f: &mut Fun, p: int) -> void:
     f.br(next)
     f.set_block(next)
 
+# The directory has already bounded the expanded, acyclic layout.
+# Release children in reverse declaration order, then their parent.
+def portable_drop_class(f: &mut Fun, p: int, records: &buf<CflRecord>, id: int) -> void:
+    let next = portable_nonnull(f, p)
+    let j = len(records[id].fields)
+    while j > 0:
+        j -= 1
+        let kind = records[id].kinds[j]
+        if kind > 0:
+            let value = f.load(int(Rp.Ptr), -1, f.field(p, j * 8))
+            if kind == 1:
+                portable_drop_string(f, value)
+            else:
+                portable_drop_class(f, value, records, kind - 2)
+    f.free(p)
+    f.br(next)
+    f.set_block(next)
+
 # Materialize the callee's ownership obligations only after checking
 # every return value. The stream cannot supply a free instruction.
 def portable_release(f: &mut Fun, x: &CflIndex, id: int) -> void:
@@ -338,17 +356,7 @@ def portable_release(f: &mut Fun, x: &CflIndex, id: int) -> void:
             if (cfl_records(x.refs[id]) & (1 << k)) == 0:
                 portable_drop_string(f, p)
                 continue
-            let next = portable_nonnull(f, p)
-            let layout = x.extents[8 * id + k] - 1
-            let j = len(x.records[layout].fields)
-            while j > 0:
-                j -= 1
-                if (x.records[layout].strings & (1 << j)) != 0:
-                    let value = f.load(int(Rp.Ptr), -1, f.field(p, j * 8))
-                    portable_drop_string(f, value)
-            f.free(p)
-            f.br(next)
-            f.set_block(next)
+            portable_drop_class(f, p, &x.records, x.extents[8 * id + k] - 1)
         f.link(term)
     recount_uses(f)
 
@@ -413,7 +421,7 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
                     end += 1
                     seen[to] = True
         lw.lib.restore(n, &mut lw.f)
-        if not portable_shape(&lw.f) or not portable_values(&lw.f, &x.bools, id, x.refs[id]):
+        if not portable_shape(&lw.f) or not portable_values(&lw.f, &x.bools, id, x.refs[id], &x.records):
             return cfl_bad_range()
         # Match the selected record to its directory entry, then restore
         # the ordinary reference marker for code generation.

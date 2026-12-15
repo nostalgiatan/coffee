@@ -59,8 +59,11 @@ class TaskOwner:
             let cleanup = self.release
             cleanup(self.handle as object)
 
-# A suspension can advance to the next segment or select a branch or loop.
-# No borrowed stack addresses survive suspension.
+def unused_release(value: object) -> void:
+    return
+
+# Slot zero lives in the frame, with no TaskOwner allocation.
+# Later slots spill into saved_owner in reverse declaration order.
 class Task:
     pc: int
     value: int
@@ -72,12 +75,14 @@ class Task:
     saved: buf<int>
     saved_str: buf<str>
     saved_owner: buf<TaskOwner>
+    first_owner: int
+    release_first: def(object) -> void
     request: TaskRequest
     child_step: def(&mut Task) -> int
     child_value: int
 
     def new(value: int) -> Task:
-        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0), saved_owner=new_buf(TaskOwner, 0), request=TaskRequest.Idle, child_step=unused_step, child_value=0)
+        return Task(first_owner=0, release_first=unused_release, pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0), saved_owner=new_buf(TaskOwner, 0), request=TaskRequest.Idle, child_step=unused_step, child_value=0)
 
     # Use directly as "await task.start_child(step, value)". The scheduler
     # consumes the typed request after the step returns, without a borrowed
@@ -141,15 +146,22 @@ class Task:
     # Buffer cleanup visits elements from low to high. Count from the
     # other end so cancellation unwinds in reverse declaration order.
     def save_owner(mut self, index: int, take value: object, release: def(object) -> void) -> void:
+        if index == 0:
+            if self.first_owner != 0:
+                let previous = self.release_first
+                previous(self.first_owner as object)
+            self.release_first = release
+            self.first_owner = int(value)
+            return
         let size = len(self.saved_owner)
-        if index >= size:
-            let grown = new_buf(TaskOwner, 2 * index + 1)
+        if index > size:
+            let grown = new_buf(TaskOwner, 2 * index - 1)
             for i in 0..size:
                 if int(self.saved_owner[i] as object) != 0 and self.saved_owner[i].handle != 0:
                     let handle = self.saved_owner[i].extract()
                     grown[len(grown) - size + i] = TaskOwner(handle=handle, release=self.saved_owner[i].release)
             self.saved_owner = take grown
-        let at = len(self.saved_owner) - 1 - index
+        let at = len(self.saved_owner) - index
         if int(self.saved_owner[at] as object) != 0 and self.saved_owner[at].handle == 0:
             # Sibling suites can reuse this index for a different class.
             self.saved_owner[at].release = release
@@ -158,7 +170,19 @@ class Task:
             self.saved_owner[at] = TaskOwner(handle=int(value), release=release)
 
     def load_owner(mut self, index: int) -> object:
-        return self.saved_owner[len(self.saved_owner) - 1 - index].extract() as object
+        if index == 0:
+            let result = self.first_owner
+            self.first_owner = 0
+            return result as object
+        return self.saved_owner[len(self.saved_owner) - index].extract() as object
+
+    def __drop__(mut self) -> void:
+        if self.first_owner != 0:
+            # Cancel the later slots before releasing the first one.
+            if len(self.saved_owner) != 0:
+                self.saved_owner = new_buf(TaskOwner, 0)
+            let cleanup = self.release_first
+            cleanup(self.first_owner as object)
 
     def save_str(mut self, index: int, take value: str) -> void:
         if index >= len(self.saved_str):

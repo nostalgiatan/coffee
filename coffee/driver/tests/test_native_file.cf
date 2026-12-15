@@ -1,0 +1,46 @@
+# Linux: the file check must run in this process, even with a shell installed.
+from cstr import *
+from txt import *
+from files import *
+from static_cfc import native_file, static_header
+from host_io import tool_open
+from libc import close of c
+
+def main() -> int:
+    when target.arch == "x86_64":
+        let symlink_at = 266
+        let mknod_at = 259
+    else:
+        let symlink_at = 36
+        let mknod_at = 33
+    let name = "native's file"
+    let path = txt_of(&name)
+    let link = txt_of("native.cfc")
+    remove_file(&path)
+    remove_file(&link)
+    if native_file(&path) or native_file(&txt_of(".")) or native_file(&txt_of("/dev/null")):
+        return 1
+    if not write_complete(&path, &new_txt()) or not native_file(&path):
+        return 2
+    # O_CLOEXEC makes this link disappear if the checker execs /bin/sh.
+    let fd = tool_open(name, 524288, 0 as object)
+    if fd < 0:
+        return 3
+    let own = txt_of(&f"/proc/self/fd/{fd}")
+    let visible = native_file(&own)
+    if close(fd) != 0 or not visible or native_file(&own):
+        say("file check lost the close-on-exec descriptor\n")
+        return 4
+    if syscall(symlink_at, int(name as object), -100, int("native.cfc" as object)) != 0 or not native_file(&link):
+        return 5
+    remove_file(&path)
+    if native_file(&link):
+        return 6
+    # S_IFIFO | 0600. No writer will ever open this pipe.
+    if syscall(mknod_at, -100, int(name as object), 4096 | 384, 0) != 0:
+        return 7
+    if native_file(&path) or native_file(&link) or static_header(&path, False) or static_header(&link, True):
+        return 8
+    remove_file(&link)
+    remove_file(&path)
+    return 0

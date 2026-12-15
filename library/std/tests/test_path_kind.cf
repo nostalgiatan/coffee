@@ -1,0 +1,22 @@
+from std.fs import write_file, path_kind, PathKind, is_file, is_dir
+
+def unexpected_kind_error(err: Error) -> int:
+    return 10
+
+@catch(unexpected_kind_error)
+def main() -> int:
+    let path = "kind space-咖啡.bin"
+    write_file(&path, "")
+    if path_kind(&path) != PathKind.Regular or not is_file(&path) or is_dir(&path):
+        return 1
+    if path_kind(".") != PathKind.Directory or is_file(".") or not is_dir("."):
+        return 2
+    if path_kind("") != PathKind.Unknown or path_kind("kind space-咖啡.bin/child") != PathKind.Unknown:
+        return 3
+    let invalid = "kind space-咖啡.bin\0ignored"
+    if path_kind(&invalid) != PathKind.Unknown or is_file(&invalid) or is_dir(&invalid):
+        return 4
+    when target.os == "linux":
+        if path_kind("/dev/null") != PathKind.Other or is_file("/dev/null") or is_dir("/dev/null"):
+            return 5
+    return 0

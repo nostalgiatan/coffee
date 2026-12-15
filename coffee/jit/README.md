@@ -66,9 +66,34 @@ across suspension. Cancellation releases one while the other can replace
 its module on resumption. The [host tests](tests/test_jit_module.cf)
 also reject copies, use after move and replacement during a borrow.
 Treat the underscored fields as internal. This wrapper excludes raw
-addresses, callbacks, parallel calls and background work. Linux pthread
-hosts can use a [managed context](#managed-contexts-on-linux) to replace
-a module while checked calls are running.
+addresses, callbacks and parallel in-process calls. Linux pthread hosts
+can use a [managed context](#managed-contexts-on-linux) to replace a
+module while checked calls are running.
+
+In a **single-threaded Linux parent**, a module can own up to 16
+[process jobs](#process-jobs). Rebuild `cfjit.o` and `cfjit.cfc` together
+for the new `cfjit_cancel_all` entry point. Each submission returns a key
+for use with the same owner.
+
+```coffee
+let owner = JitModule.load(data)?
+let key = owner.submit_i64("zero", new_buf(int, 0))?
+let value = owner.wait_i64(key, 5000)?
+owner.replace(next)?
+```
+
+Use `submit_void` and `wait_void` for a void entry. A wait blocks the
+calling thread, including any cooperative scheduler on it. The timeout
+starts at wait. An invalid timeout or wrong result kind leaves the job
+pending. Use `cancel(key)?` or `cancel_all()?` to discard results.
+Replacement still fails with -6 until every job has been reaped.
+
+[Dropping a suspended task](tests/isolated/task_jobs.cf) drops its module.
+If close reports busy, the destructor tries to cancel and reap the owner's
+remaining jobs, then retries the normal checked close. Cleanup can block.
+Call `cancel_all()?` explicitly to handle system errors before dropping
+the owner. A destructor cannot report a failure, and an unreaped job
+keeps the context mapped.
 
 ## Portable child calls
 
@@ -256,6 +281,7 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_map_i64(ctx, name, inputs, n, outputs, workers, err, errn)` | map a pure integer export over an array on up to 16 threads |
 | `cfjit_submit_i64v` / `cfjit_submit_void` | fork a snapshot of a loaded entry and return a positive job handle |
 | `cfjit_wait` / `cfjit_cancel` | collect a job or terminate and reap it |
+| `cfjit_cancel_all(ctx)` | discard and reap every outstanding job in this context |
 | `cfjit_run` | [choose a fresh native worker or sandbox](#choose-an-execution-mode) with an explicit mode and limits |
 | `cfjit_run_i64v_worker` / `cfjit_run_void_worker` | [load and call in a separate process](#isolate-failures-from-the-c-api) from a multithreaded host |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads either kind of `.cflib` from memory and returns a positive module handle or a negative code and the reason |
@@ -301,7 +327,7 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and validate imports from other modules, including retired ones. They rebind those imports at publication, except for slots held by an active [managed exclusive call](#managed-contexts-on-linux). If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
 
 - `cfjit_replace` keeps the old mapping and its imports alive. Previously obtained addresses can still call the old code. Use `cfjit_unload` on the old handle once those uses have stopped, or let context close reclaim it.
-- `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Even a finished job must be collected with `cfjit_wait` or `cfjit_cancel` before retrying.
+- `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Reap even finished jobs with `cfjit_wait`, `cfjit_cancel` or `cfjit_cancel_all` before retrying.
 
 In an ordinary context the host can look up data with `cfjit_unsafe_sym`. Modules share data through `c def` accessors. Unloading a module also unmaps its data. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
 
@@ -398,6 +424,14 @@ Only the coordinator uses the static Coffee allocator. The freestanding [Linux e
 Use a single-threaded Linux parent for `cfjit_submit_i64v` or `cfjit_submit_void`. Each successful submit returns a distinct handle to a forked snapshot. Up to 16 jobs per context can remain outstanding, including finished children awaiting collection. Outstanding jobs allow `cfjit_replace` and `cfjit_unload` but block `cfjit_swap` and `cfjit_close`. The child sees the bindings and private data from submission time. Keep child processes waitable.
 
 Collect in any order using `cfjit_wait(ctx, job, out, timeout_ms, err, errn)`. Pass a writable integer pointer or NULL for void. The deadline starts at **wait**, with the same millisecond range as the worker. Timeout returns -7 after killing and reaping the child. Invalid arguments or failure to read the initial clock leave the job pending. Use `cfjit_cancel(ctx, job)` to terminate and reap a job without taking its result. A reaped or foreign handle returns -1. Close returns -6 while a job remains. See the [Coffee host](tests/isolated/jobs.cf).
+
+`cfjit_cancel_all(ctx)` leaves the context open. It returns -1 for an
+invalid context and -6 without touching jobs during an active call or
+edit. Otherwise it attempts each occupied slot using the same process
+ownership checks as `cfjit_cancel`. It returns 0 on success, including an
+empty table, or -6 on any failure. Some results may already have been
+discarded on failure. Retry cancellation before closing if needed. Only
+direct children are supervised.
 
 ### Returning plugin failures to the host
 

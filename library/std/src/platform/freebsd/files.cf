@@ -1,5 +1,5 @@
 from std.core.files import translate_open_flags
-from libc import open of c
+from libc import open, stat of c
 
 def platform_open(path: &str, flags: int) -> int:
     # FreeBSD O_CREAT, O_EXCL, O_TRUNC, O_APPEND.
@@ -8,3 +8,10 @@ def platform_open(path: &str, flags: int) -> int:
         return -1
     # 0666 before the process umask. Only used when creating a file.
     return open(path, mode, 438 as object)
+
+# Native LE64 struct stat. Only the low 16 bits of st_mode are needed.
+def platform_path_mode(path: &str) -> int:
+    let info = new_buf(u16, 128)
+    if stat(path, buf_ptr(info)) != 0:
+        return -1
+    return int(info[12]) & 0xf000

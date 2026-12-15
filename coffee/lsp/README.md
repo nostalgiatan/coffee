@@ -61,6 +61,7 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 | Request or notification | Behavior |
 |---|---|
 | `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, completion, references and rename with preparation. Send `shutdown` before `exit`. |
+| `workspace/didChangeWorkspaceFolders` | Update workspace folders between requests. The server advertises `workspace.workspaceFolders.changeNotifications = true`. |
 | `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
@@ -100,8 +101,8 @@ applies edits. The server never writes a source file.
 
 Set `workspaceFolders` at initialization to an array of folders with local
 file URIs, such as `[{"uri":"file:///repo/app","name":"app"},{"uri":"file:///repo/lib","name":"lib"}]`.
-Restart after changing the list. A request inside any folder searches all of
-them. Duplicate and nested folders are scanned once. Import lookup keeps the
+A request inside any folder searches all of them. Duplicate and nested
+folders are scanned once. Import lookup keeps the
 compiler's search order. For example, pass `-I /repo/lib` to resolve imports
 from the app. Adding a folder does not add an import path, and external
 `-I` paths do not expand the search. A declaration must be open or indexed
@@ -111,6 +112,36 @@ If `workspaceFolders` is missing or null, the server uses `rootUri`, or its
 working directory when `rootUri` is missing. An empty array, a malformed or
 nonlocal entry, a filesystem or drive root, an explicit null fallback root,
 or a request outside all folders limits the search to open documents.
+
+After initialization, send a notification without an ID to change the list.
+This example replaces a library folder while keeping the app open.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "workspace/didChangeWorkspaceFolders",
+  "params": {
+    "event": {
+      "removed": [{"uri": "file:///repo/lib", "name": "lib"}],
+      "added": [{"uri": "file:///repo/shared", "name": "shared"}]
+    }
+  }
+}
+```
+
+Both arrays are required. Use `[]` for an empty side. The server removes
+exact normalized paths first, then adds folders. Duplicate additions and
+unknown removals have no effect. Removing a parent leaves explicitly added
+children active. Removing a child still allows discovery through a remaining
+parent. Removing the last root keeps only open documents in scope, without
+falling back to the working directory.
+
+A malformed event, invalid URI or more than 64 distinct roots in either
+array or the resulting set leaves the entire previous state intact. If the
+initial list exceeded the limit, restart with a valid list. A change to
+the root set clears cached replies, import indexes and disk snapshots.
+Open buffers keep their text, versions and import subscriptions. The next
+search checks the new folders on disk.
 
 The server builds a [bounded source snapshot](src/workspace_index.cf)
 for each request, then uses the driver's declaration index for the selected
@@ -235,10 +266,10 @@ export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
   tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
   tests/test_references.cf tests/test_workspace_index.cf tests/test_workspace_session.cf \
-  tests/test_workspace_folders.cf)
+  tests/test_workspace_folders.cf tests/test_analysis_cache.cf)
 ```
 
-These seven tests cover [edit batches](tests/test_changes.cf),
+These eight tests cover [edit batches](tests/test_changes.cf),
 [cancellation and version handling](tests/test_cancel.cf),
 [Linux worker cleanup](tests/test_cancel_worker.cf),
 [references and rename](tests/test_references.cf) and
@@ -249,7 +280,9 @@ The [workspace session](tests/test_workspace_session.cf) checks a closed
 declaration and a nested Unicode importer over stdio, including an unsaved
 overlay and restoration on close. The [multi-root session](tests/test_workspace_folders.cf)
 checks overlapping folders, cross-folder imports, same-named declarations,
-live disk changes and shared limits through a pair of pipes.
+live folder changes, invalid batches and shared limits through a pair of
+pipes. The [cache test](tests/test_analysis_cache.cf) checks cold analysis
+after a root swap and cache retention after rejected or redundant events.
 
 To exercise the single-root session on Win64 under Wine, run its compiled
 Linux test in a private directory containing the newly built `cflsp.exe`

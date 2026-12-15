@@ -41,6 +41,12 @@ def main() -> int:
         return 15
     if system("./task-host") != (73 << 8):
         return 16
+    if system("coffee2 -j 1 ../../../tests/isolated/task_jobs.cf -I ../../../src -I . -I ../../../../../library --verify --static --no-cc -o task-jobs") != 0:
+        return 17
+    let jobs = system("timeout 30 ./task-jobs")
+    if jobs != (73 << 8):
+        say(f"JitModule jobs failed: wait status {jobs}\n")
+        return 18
     if not rejected("copy", "def copy(m: JitModule) -> JitModule:\n    return clone m\n", 104):
         return 9
     if not rejected("readonly", "def run(m: JitModule) -> int raises Error:\n    return m.call_i64(\"zero\", new_buf(int, 0))?\n", 303):
@@ -51,6 +57,8 @@ def main() -> int:
         return 11
     if not rejected("replace", start + "    m.replace(\"bad\")?\n" + end, 303):
         return 12
+    if not rejected("cancel_borrowed", start + "    m.cancel_all()?\n" + end, 303):
+        return 19
     if not rejected("move", "def stale(take m: JitModule) -> int raises Error:\n    let other = m\n    return m.call_i64(\"zero\", new_buf(int, 0))?\n", 302):
         return 13
     return 0

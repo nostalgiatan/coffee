@@ -7,7 +7,7 @@
 ## Portable libraries
 
 On Linux, Windows and macOS, `tea build --lib` emits `target/build/<package>.cflib` for
-[functions with scalar, borrow, fixed-array, string and flat class contracts](../architecture/cflib.md). To use a
+[functions with scalar, borrow, fixed-array, string and nested class contracts](../architecture/cflib.md). To use a
 file without its source, declare it under `[dependencies]`.
 
 ```toml
@@ -69,6 +69,22 @@ the lock when the selected graph changes. Use `check` or `lsp` for foreign
 targets on native Mac and Windows hosts. An explicit target uses a whole
 build on Linux. `pack --deps` rejects conditional sections and feature
 tables until the bundle records their selection.
+
+## Deploy a shared application on Linux
+
+```sh
+tea deploy target/build/client --to ../release
+tea deploy ../release/client --check
+```
+
+[Deployment](../../coffee/tea/README.md#publish-or-check-a-shared-linux-application)
+checks the executable's `$ORIGIN` run path, required Coffee libraries and
+their SHA-256 names without executing them. The destination must be new.
+Tea stages the verified files together and uses a no-replace rename.
+That gives atomic visibility. A power loss can still lose data.
+Use symlink-free paths and at most 32 MiB combined. Providers cannot
+have their own `DT_NEEDED` entries. The client may also use
+`libc.so.6` and `libm.so.6`. System library resolution is outside the check.
 
 ## Project commands
 

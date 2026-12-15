@@ -29,6 +29,19 @@ structured exception handling (SEH) unwind data.
 
 <a id="windows-宿主预览"></a>
 
+## Link separate Coffee objects
+
+```bash
+coffee2 --target=x86_64-windows --link-objects score.obj entry.obj host.obj --no-cc -o demo.exe
+```
+
+The [COFF reader](../../coffee/ld/src/pe_objects.cf) accepts Coffee-generated
+objects for one architecture with one `main`. Switch all inputs and the link
+to `aarch64-windows` for ARM64. Names are resolved before reachability.
+Keep signatures identical across files. Raw objects lack Coffee's library
+list, so this path uses the default CRT imports. Archives, weak symbols,
+COMDAT and third-party DLL imports are outside this subset.
+
 ## Windows host preview
 
 The [SDK guide](../../coffee/platform/windows/README.md) includes PowerShell

@@ -14,7 +14,8 @@ as it works today, see the [architecture overview](../explanation/architecture.m
 [pipeline reference](../reference/pipeline.md) and [project status](../explanation/status.md).
 
 The first seven workstreams have been integrated. The [roadmap](roadmap.md)
-tracks subsequent changes.
+tracks subsequent changes. The [performance report](performance-paths.md)
+separates source edits, source-free replay and full-link fallbacks.
 
 - The compiler reuses analysis results that identify where returned borrows originate and which values have their addresses taken.
 - Incremental builds can skip eligible long function bodies in unchanged files and reuse the layout of a previous static link.

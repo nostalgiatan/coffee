@@ -46,28 +46,27 @@ priority numbers below apply only to compiler work.
 ## Current work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-148 runtime libraries and a manifest on Linux. A source-free link can replay
+149 runtime libraries and a manifest on Linux. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
-checks flat class layouts, borrowed fields and ownership of returned values.
+checks acyclic class layouts, borrowed fields and ownership of returned values.
 Compiler units still depend on a jointly checked program.
 
-The latest compiler comparison uses `27467e3` as a common input.
+The [performance investigations](performance-paths.md) use `3c78dca` as a common input for the paired builds.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 15 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 20 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
 | Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and owners with nested resources or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Check exception paths before accepting waits in `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
-| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. | Measure large renames across up to 64 roots and handle changes to the folder list. |
+| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Eight paired edits](../explanation/performance.md#class-measurements)
-on `27467e3` input measured 165.3 ms against 165.0 ms. The 100 ms target
-remains open. Restoring the current 148-unit compiler took 42.2 ms with
-a verified cached image. Keep measuring both paths separately.
+[Seven paired edits](performance-paths.md) reduced median entry latency from
+199.7 to 160.1 ms. A change that also affected discarded code took 276.6 ms.
+The 100 ms target remains open. Track source-free replay separately.
 
 [Four paired builds at `55015cf`](../explanation/performance.md#cfl2)
 measured 162.5 ms per edit, 1.556 s per full build and 2.099 s with an
@@ -84,7 +83,7 @@ cover AArch64 and RV64 with a shared project and no explicit guest target.
 unused imports. Extend them beyond Linux after testing the host adapters.
 [CFL2](cflib.md) unifies runtime modules and portable functions. The
 portable ABI covers booleans, integer borrows, read-only lengths, fixed
-arrays, transferred strings and flat classes. Private generic helpers can specialize to integers and booleans.
+arrays, transferred strings and nested classes. Private generic helpers can specialize to integers and booleans.
 Linux pthread hosts and the threaded Mac and Windows ARM64 preview objects
 can replace an owned module while its previous
 generation and its transitive providers finish running. Tea can deploy mixed static and shared

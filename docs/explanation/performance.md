@@ -2,6 +2,19 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+## Nested owners and incremental builds · 2026-12-15
+
+The [paired measurements and follow-up experiments](../architecture/performance-paths.md)
+use `3c78dca` source for both compilers. The entry edit took 160.1 ms
+with `--incremental` and 207.6 ms with `--modules`. The source-free image
+hit took 38.6 ms. The [Coffee runner](../../coffee/driver/tools/measure_modules.md)
+checks clean and replayed bytes separately for each compiler.
+
+The Linux x86-64 development compiler grew by 23,112 bytes to 1,870,680.
+Its SHA-256 is `06ca2408854f4079c636f483b681c8117add2a9685a20241becd643f2355f840`.
+The native-only build was 1,555,632 bytes. The source-free bootstrap
+used 10,325,539 bytes of runtime libraries and a 7,927-byte manifest.
+
 <a id="class-measurements"></a>
 
 ## Flat classes and multi-object links · 2026-12-14

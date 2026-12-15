@@ -84,9 +84,36 @@ def prepare_portable_views(f: &mut Fun, rs: &Reps, refs: int, rt_exit: int) -> v
             f.blk[i] = -1
             f.fwd[i] = -1
 
+# Resolve a Field back to its entry parameter, even if the producer
+# reordered SSA rows. Low byte = root parameter bit, high byte = field
+# kind. A string length has no writable owner. Reject unrooted paths.
+def portable_member(f: &Fun, field: int, roots: &buf<int>, records: int, layouts: &buf<CflRecord>, depth: int) -> int:
+    if depth > len(layouts) or field < 0 or field >= f.ni or f.op[field] != int(Op.Field):
+        return -1
+    let base = f.a[field]
+    if base < 0 or base >= f.ni or f.rep[base] != int(Rp.Ptr):
+        return -1
+    let owner = roots[base] & records
+    let id = -1
+    if owner != 0:
+        id = (((-3 - f.ty[base]) >> 2) & 255) - 1
+    elif f.op[base] == int(Op.Load):
+        let parent = portable_member(f, f.a[base], roots, records, layouts, depth + 1)
+        if parent < 0:
+            return -1
+        let kind = parent >> 8
+        if kind == 1 and f.aux[field] == -8:
+            return 0
+        id = kind - 2
+        owner = parent & 255
+    let off = f.aux[field]
+    if id < 0 or id >= len(layouts) or off < 0 or (off & 7) != 0 or off >= len(layouts[id].fields) * 8:
+        return -1
+    return (layouts[id].kinds[off >> 3] << 8) | owner
+
 # Shared by producer and reader. Only a real entry parameter can provide
 # a base. The type selects the offset, never the other way round.
-def portable_accesses(f: &Fun, refs: int) -> bool:
+def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>) -> bool:
     let records = cfl_records(refs)
     let bits = new_buf(int, f.ni)
     let p = f.pfirst[0]
@@ -123,14 +150,8 @@ def portable_accesses(f: &Fun, refs: int) -> bool:
         if op == int(Op.Field):
             if not live[i] or f.rep[i] != int(Rp.Ptr) or f.b[i] != -1 or f.c[i] != -1 or f.ty[i] != -1:
                 return False
-            if (records & bit) != 0:
-                let count = ((-3 - f.ty[base]) >> 10) & 63
-                if f.aux[i] < 0 or (f.aux[i] & 7) != 0 or f.aux[i] >= 8 * count:
-                    return False
-            elif bit == 0:
-                # The only permitted pointer read is a string field. Its
-                # only addressable word is the length at offset -8.
-                if f.op[base] != int(Op.Load) or f.rep[base] != int(Rp.Ptr) or f.aux[i] != -8:
+            if (records & bit) != 0 or bit == 0:
+                if portable_member(f, i, &bits, records, layouts, 0) < 0:
                     return False
             elif (refs & (bit * cfl_array_ref())) != 0:
                 let off = f.aux[i]
@@ -148,14 +169,13 @@ def portable_accesses(f: &Fun, refs: int) -> bool:
             let parent = f.a[base]
             if parent < 0 or parent >= f.ni:
                 return False
-            let owner = bits[parent] & records
-            if owner != 0:
-                let field = f.aux[base] >> 3
-                if field < 0 or field >= 32:
+            if (bits[parent] & records) != 0 or bits[parent] == 0:
+                let member = portable_member(f, base, &bits, records, layouts, 0)
+                if member < 0:
                     return False
-                if (((-3 - f.ty[parent]) >> (16 + field)) & 1) != 0:
+                if (member >> 8) != 0:
                     expected = int(Rp.Ptr)
-                writable = ((cfl_takes(refs) | (refs >> 8)) & owner) != 0
+                writable = ((cfl_takes(refs) | (refs >> 8)) & member & 255) != 0
         elif (records & bit) != 0 or (refs & (bit | (bit << 8))) == 0:
             return False
         if op == int(Op.Load):

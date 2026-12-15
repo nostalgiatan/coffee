@@ -96,13 +96,18 @@ on entry and exclude the upper bound.
   with a destructor, including a typed buffer of such elements. Supported
   fields include `int`, `bool`, `str`, `u8`, an earlier eligible class and
   `buf<T>` of those types. The [nested owner test](../../library/std/tests/test_async_owner_fields.cf)
-  covers reverse cleanup, cancellation and failed wait registration. A
-  standalone buffer local cannot cross a suspension. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
+  covers reverse cleanup, cancellation and failed wait registration. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
   work. Declare `def acquire() -> Guard` first. A factory must be a direct,
   non-generic, non-throwing function. The compiler rejects rebinding,
   inheritance, borrowed fields and factories returning references.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.
+- A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may
+  cross `await` when created by `new_buf(T, n)` or an earlier direct,
+  non-throwing factory returning `buf<T>`. A fresh literal such as
+  `let xs: [int] = [4, 7]` gets fixed `[int; 2]` backing storage. Each live
+  declaration has a private owner. Slot zero lives in the frame. Extra
+  slots unwind before it. Borrowed slices, aliases and rebinding are rejected.
 - Use [`with acquire() as g:`](../../library/std/tests/test_async_with.cf)
   to hold an eligible owner for the entire block, even after its last use.
   The same constructor and factory rules apply. Each entry acquires once.

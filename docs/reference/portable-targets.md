@@ -42,8 +42,8 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | The direct linker supports writable globals and [15 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use the SDK for other imports. |
-| `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links one whole program with selected imports. Use a host linker for DLLs. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | The direct linker supports writable globals and [20 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use the SDK for other imports. |
+| `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links a whole program with selected imports or [separate Coffee objects](windows-backend.md#link-separate-coffee-objects) with the default CRT. Use a host linker for DLLs. |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
 
@@ -105,7 +105,8 @@ coffee2 "$src/binary.cf" -I host.cflib --target=x86_64-windows --no-cc -o app.ex
 
 On Windows ARM64 the built-in linker emits a console executable. Use
 `--emit-obj` for a COFF object instead. ARM64 macOS and Windows limit
-C calls to eight fixed arguments. Windows ARM64 rejects frames of 4096 bytes
+C calls to eight fixed arguments. On macOS the backend also supports
+[scalar variadic arguments](../../coffee/ir/tests/darwin_varargs.md) on the stack. Windows ARM64 rejects frames of 4096 bytes
 or more and supplies no SEH unwind records. The [target system](../../coffee/ir/src/target_system.cf)
 selects `std.platform.*` imports. Missing adapters are errors. These ports
 exclude Linux syscalls, incremental linking, debug images and sandbox builds.

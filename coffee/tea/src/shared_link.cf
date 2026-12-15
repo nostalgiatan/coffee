@@ -119,6 +119,17 @@ def bind_provider(l: &mut Linker, source: &str, image: &Txt, name: &str) -> void
         if id < 0 or l.g_dyn.b[id] != slot or l.g_def.b[id] >= 0 or l.g_dty.b[id] != 2:
             raise Error(1, f"missing or conflicting shared export {txt_str(symbol)} in {source}")
 
+def select_shared_host() -> void raises Error:
+    let machine = host_machine()
+    if machine == 183:
+        set_ld_arch(1)
+    elif machine == 243:
+        set_ld_arch(2)
+    elif machine == 62:
+        set_ld_arch(0)
+    else:
+        raise Error(1, "unsupported shared client architecture")
+
 def shared_publish(fs: &StdFs, source: &str, out: &str) -> void raises Error:
     if syscall(fs.rename_at2, -100, int(source as object), -100, int(out as object), 0) != 0:
         raise Error(1, f"cannot publish {out}")
@@ -131,15 +142,7 @@ def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Tx
     cmd.arg(obj)
     if cmd.run()? != 0 or not jit_nonempty(&txt_of(&obj))?:
         raise Error(1, "failed to compile shared client object")
-    let machine = host_machine()
-    if machine == 183:
-        set_ld_arch(1)
-    elif machine == 243:
-        set_ld_arch(2)
-    elif machine == 62:
-        set_ld_arch(0)
-    else:
-        raise Error(1, "unsupported shared client architecture")
+    select_shared_host()?
     let l = new_linker()
     l.dyn_on = True
     l.rpath.put("$ORIGIN\n")

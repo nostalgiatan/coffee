@@ -31,7 +31,7 @@ coffee2 -c header.h [-o output.cfc]
 | `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；无法映射到源码的指令（包括生成的运行时代码）会跳过。配合 `-g`（符号表）和 `coffee/driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
-| `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组、`take str` 和平坦类所有权转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
+| `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组、`take str` 和无环嵌套类所有权转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
 | `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 内置链接器支持[部分 libSystem 调用](../../coffee/ld/tests/mach-imports.md)。`--emit-obj` 直接读取库声明，保留未解析符号。Linux 的 `--incremental` 缓存原生对象。 |
 | `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
@@ -84,6 +84,7 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
 
 - 调用方用 `from calc import twice of c` 读取用户 `calc.cfc` 中的 `c def` 声明。参数个数须固定，每个参数和返回值都须为 64 位整数。普通 Coffee 导入会把实现展开到同一模块。
 - 对象至少定义一个函数，所有函数的 IR 参数和返回值都须为 `I64`。若定义 `main`，它必须无参。不接受全局数据、内置库调用、`cf_syscall` 或可变参数。库可省略 `main`。有 `main` 的对象会定义保留符号 `_start`，链接时只放入一份。
+- `coffee2 --target=x86_64-windows --link-objects a.obj b.obj --no-cc -o demo.exe` 可直接链接同目标的多个 Coffee COFF 对象，也可改用 `aarch64-windows`。详见 [Windows 链接](windows-backend.zh-CN.md)。
 - 在 Linux 上运行 `coffee2 --target=loongarch64-linux --link-objects client.o calc.o -o app`，内置链接器接受受限的 Coffee 标量对象布局。测试另用 LLD 独立核对结果。链接器只按符号名解析，声明须与另一对象的定义匹配。
 
 三个实验目标均拒绝 `--emit-lib=runtime`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
@@ -109,7 +110,7 @@ qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 
 清单未命中时，驱动重查模块搜索路径，按需复用 `.imports` 导入索引、`bindings` 声明位置和改名记录。非调试构建还可通过 `suites` 省略未变的长函数正文。
 声明环境稳定时，驱动可以从 `ownership` 恢复未变函数的返回借用来源。可能携带引用的正文改变时，沿调用关系重查。摘要缺失或损坏时检查全部正文。`--time` 单列检查、复用和来源求解的函数数。
-对象键决定哪些文件需要重新生成机器码。内置静态链接可在对象字节相同时沿用输出，也可在只有一个对象的代码变化且布局验证通过时局部更新。动态链接、外部库和额外输出等限制见
+对象键决定哪些文件需要重新生成机器码。内置静态链接可在对象字节相同时沿用输出，也可在一个或多个对象的代码变化且全部通过布局验证时局部更新。动态链接、外部库和额外输出等限制见
 [增量编译与模块导入缓存](../../coffee/driver/INCREMENTAL.md)。
 
 ## 默认输出

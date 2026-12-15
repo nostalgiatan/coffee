@@ -1,0 +1,106 @@
+# Shared checks for measure_modules and its small, compiler-free tests.
+from std.strings import find, find_from, str_slice, split, split_lines, starts_with, trim
+from std.numbers import parse_int
+from std.mem import IntBuf
+
+# Only the final, top-level return in usage() is the Linux exit code.
+def edit_usage(src: &str) -> str raises Error:
+    let start = find(src, "def usage() -> int:\n")
+    let stop = find_from(src, "\ndef main()", start)
+    let marker = "\n    return 2\n"
+    let at = find_from(src, &marker, start)
+    if start < 0 or at < 0 or at >= stop or trim(&str_slice(src, at + len(marker), stop)) != "":
+        raise Error(1, "cannot isolate the final return 2 in usage()")
+    let digit = at + len(marker) - 2
+    return str_slice(src, 0, digit) + "3" + str_slice(src, digit + 1, len(src))
+
+# Determine the two populations separately. The source counters and the
+# number of manifest members need not agree.
+def cold_count(line: &str, source: bool) -> int:
+    let parts = split(line, " ")
+    let n = 0
+    if parts.len < 2 or not parse_int(&parts.items[1], &mut n) or n < 2:
+        return 0
+    if source and *line == f"incremental: {n} compiled, 0 reused":
+        return n
+    if not source and *line == f"modules: {n} generated, 0 reused (full static link)":
+        return n
+    return 0
+
+class Sample:
+    units: int
+    link_ms: int
+
+# A matching binary alone could hide an expensive fallback.
+def check_log(log: &str, source: bool, units: int, hot: bool) -> Sample raises Error:
+    let lines = split_lines(log)
+    let summary = ""
+    let replay = False
+    let ms = -1
+    for i in 0..lines.len:
+        let line = lines.get(i)
+        let generated = starts_with(&line, "modules: ") and find(&line, " generated, ") >= 0
+        let compiled = starts_with(&line, "incremental: ") and find(&line, " compiled, ") >= 0
+        if generated or compiled:
+            if len(summary) > 0:
+                raise Error(1, "duplicate build summary")
+            summary = clone line
+        if line == "incremental: replayed static link (one object)":
+            if replay or not source:
+                raise Error(1, "unexpected source replay")
+            replay = True
+        if starts_with(&line, "  link "):
+            let tail = find(&line, " ms")
+            let field = trim(&str_slice(&line, 7, tail))
+            if tail + 3 != len(line) or ms >= 0 or not parse_int(&field, &mut ms) or ms < 0:
+                raise Error(1, "invalid --time link phase")
+    if source and ms < 0:
+        raise Error(1, "missing --time link phase")
+    let n = units
+    let ok = False
+    if units == 0:
+        n = cold_count(&summary, source)
+        ok = n > 0 and not replay and not hot
+    elif source:
+        ok = replay and summary == f"incremental: 1 compiled, {n - 1} reused"
+    elif hot:
+        ok = summary == f"modules: 0 generated, {n} reused (image hit)"
+    else:
+        ok = summary == f"modules: 1 generated, {n - 1} reused, replayed static link (one object)"
+    if not ok:
+        raise Error(1, f"unexpected counts or link mode in '{summary}'")
+    return Sample(units=n, link_ms=ms)
+
+def record(times: &mut IntBuf, ns: int) -> void:
+    let pos = times.len
+    times.push(ns)
+    while pos > 0 and times.items[pos - 1] > ns:
+        times.items[pos] = times.items[pos - 1]
+        pos -= 1
+    times.items[pos] = ns
+
+def median(times: &IntBuf) -> int:
+    let lo = times.get((times.len - 1) // 2)
+    let hi = times.get(times.len // 2)
+    return lo + (hi - lo) // 2
+
+# Keep exact wall readings in samples.tsv. Convert only for the summary.
+def millis(ns: int) -> str:
+    let us = (ns + 500) // 1000
+    return f"{us // 1000}.{us % 1000:03}"
+
+class Series:
+    wall: IntBuf
+    link: IntBuf
+
+    def add(mut self, ns: int, link_ms: int) -> void:
+        record(&mut self.wall, ns)
+        if link_ms >= 0:
+            record(&mut self.link, link_ms * 1000000)
+
+    def report(self) -> str:
+        let n = self.wall.len
+        let phase = "-"
+        if n > 0 and self.link.len == n:
+            phase = millis(median(&self.link))
+        return f"{n}\t{millis(self.wall.get(0))}\t{millis(median(&self.wall))}\t{millis(self.wall.get(n - 1))}\t{phase}"

@@ -14,8 +14,11 @@ and `getenv` and copy the current environment value into an owned string.
 Each OS selects its own clock IDs. [Time conversion](src/time.cf) checks the
 nanosecond range and integer overflow on every platform.
 
-The [FreeBSD file adapter](src/platform/freebsd/files.cf) also lets you compile
+The [FreeBSD](src/platform/freebsd/files.cf) and [macOS](src/platform/macos/files.cf) adapters also let you compile
 `std.fs` and `std.io` into objects for linking against libc on the target host.
+On Apple Silicon the compiler passes the optional creation mode to `open`
+on the stack. The built-in Mach-O linker resolves `open`, `close`, `read`,
+`write` and `getattrlist` directly from libSystem.
 Missing adapters fail at import time. Keep the subdirectories intact when
 copying the library. The Windows notes apply to executables built with
 the built-in PE linker. The JIT exposes fewer host functions.
@@ -529,11 +532,19 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
         writer.close()?
 ```
 
+- `std.fs.path_kind(path: &str)` queries metadata without a shell. It returns
+  `PathKind.Regular`, `Directory`, or `Other` on success and `Unknown` for
+  empty paths, embedded NULs or lookup errors. Both `is_file(path)` and
+  `is_dir(path)` return false for Other and Unknown. POSIX targets follow
+  symlinks. Windows reports the directory bit of the entry itself, including
+  reparse points. Use ordinary filesystem paths, excluding device names.
+  The built-in PE linker supports `GetFileAttributesW` from Kernel32.
+  Linux uses `statx` directly. An unavailable syscall returns `Unknown`.
 - `FileWriter.create(path: str)` truncates an existing file on open.
   `FileWriter.append(path: str)` preserves its contents and places each
   underlying write at the current end of the file. Both create a missing file,
   return `FileWriter` and declare `raises Error`. File APIs reject NUL in paths.
-  Linux and FreeBSD create files with mode 0666 subject to the umask.
+  Linux, macOS and FreeBSD create files with mode 0666 subject to the umask.
   Windows uses UTF-16 paths, binary mode and non-inheritable descriptors.
 - `writer.write(data: &str) -> void raises Error` borrows the string and
   writes its full byte length, including NULs. Empty strings are valid.
@@ -558,7 +569,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 - `std.sys.sys_open` keeps the existing flag numbers. The portable subset
   combines access (0 for read, 1 for write, 2 for both) with create (64),
   exclusive create (128 with 64), truncate (512) and append (1024).
-  Truncate and append require write access. [FreeBSD](src/platform/freebsd/files.cf)
+  Truncate and append require write access. [macOS](src/platform/macos/files.cf), [FreeBSD](src/platform/freebsd/files.cf)
   and [Windows](src/platform/windows/files.cf) use the
   [same validation and translation](src/core/files.cf) with different
   native flag values. Linux still accepts native flags outside this subset.
@@ -814,7 +825,7 @@ for generated model decoders.
 ```sh
 tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_reactor.cf tests/test_http.cf
 tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
-tea test -j 1 tests/test_core_files.cf tests/test_core_lines.cf tests/test_file_modes.cf tests/test_lines.cf tests/test_line_reader.cf
+tea test -j 1 tests/test_path_kind.cf tests/test_core_files.cf tests/test_core_lines.cf tests/test_file_modes.cf tests/test_lines.cf tests/test_line_reader.cf
 tea test -j 1 -I src tests/test_json*.cf tests/test_filter.cf
 tea test -j 1 tests/test_path.cf tests/test_process.cf tests/test_sha256.cf
 ```

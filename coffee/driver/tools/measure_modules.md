@@ -1,0 +1,46 @@
+# Paired modular self-builds
+
+Run from the source root on Linux with procfs, a native Coffee toolchain,
+a POSIX shell, GNU coreutils and `cmp`. Choose an existing disk directory
+outside the source packages and absolute paths to two trusted compilers.
+The example uses the same compiler twice for a one-pair smoke test.
+
+```sh
+mkdir -p work
+export TMPDIR="$PWD/work" TMP="$PWD/work" TEMP="$PWD/work"
+a=$(command -v coffee2)
+b="$a"
+"$a" coffee/driver/tools/test_measure_modules.cf -j 1 --verify --no-cc -o work/test_measure_modules
+work/test_measure_modules
+"$a" coffee/driver/tools/measure_modules.cf -j 1 --verify --no-cc -o work/measure-modules
+work/measure-modules "$a" "$b" "$PWD/work" 1
+```
+
+For a comparison set `b` to the candidate, pin the runner to an available
+CPU with e.g. `taskset -c 7`, and request several pairs (1–100). Each pair
+alternates A/B order and gives each compiler empty build and native caches.
+Both use the same private snapshot, include order and paths, with
+`--static --verify --time -j 1`. The runner leaves the OS page cache alone.
+
+* **cold, edit, restore** run `--modules`. Change only the final Linux
+  `usage()` return from 2 to 3 and back, following [measure-bootstrap.sh](measure-bootstrap.sh).
+  Both changes must compile one unit and replay the static link.
+* After each build copy only the manifest and libraries into a separate
+  directory, as in [modular-bootstrap.sh](modular-bootstrap.sh). Run
+  `--link-modules . --incremental ../slots` there. **prime** generates all
+  native slots. **replay-edit** and **replay-restore** regenerate one each.
+  **hot** repeats the restored link with the executable present and requires
+  an image hit.
+* Check exit codes 2 → 3 → 2 and compare each result byte for byte with
+  that compiler's own cold original or clean edited build. Also check an
+  uncached source-free link for each input. Reuse these references across
+  pairs. Different compilers may emit different bytes.
+
+Use the printed directory from a successful run. `samples.tsv` records
+monotonic wall nanoseconds from fork through wait, including launch and
+logging. Copying, reference builds and checks are outside each sample.
+`link_ms` is the driver's integer `--time` link phase. A dash means the
+driver reported no phase. `summary.tsv` shows wall range and median in
+milliseconds and a separate link median. Keep `logs/` for full diagnostics
+and `*.sha256` for tool, source and reference identities. A failed check
+stops the run and leaves its scratch files for inspection.

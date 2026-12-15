@@ -58,6 +58,38 @@ def index_folders(field: &mut JsonReader, params: &str) -> StrMap raises Error:
         field.spaces(params)
     return roots
 
+# Keep explicit nested roots. Removing a parent must leave its children
+# registered, and removing a child must not exclude it from a parent walk.
+def index_change(roots: &StrMap, params: &str) -> StrMap raises Error:
+    # Initialization may have stopped at the first excess folder. Never
+    # turn that incomplete list into a seemingly valid subset by removal.
+    if roots.size > workspace_folder_limit:
+        raise Error(1, "incomplete initial workspace folders")
+    let event = json_field_object(params, "event")?
+    let removals = json_field_reader(&event, "removed")?
+    let removed = index_folders(&mut removals, &event)?
+    let additions = json_field_reader(&event, "added")?
+    let next = index_folders(&mut additions, &event)?
+    # Compute (current - removed) union added before changing live state.
+    # A name change can remove and add the same normalized path.
+    let current = roots.keys()
+    for i in 0..current.len:
+        let path = &current.items[i]
+        if not removed.contains(path):
+            next.put(path, "")
+    if removed.size > workspace_folder_limit or next.size > workspace_folder_limit:
+        raise Error(1, "workspace folder limit")
+    return next
+
+def same_roots(current: &StrMap, next: &StrMap) -> bool:
+    if current.size != next.size:
+        return False
+    let paths = current.keys()
+    for i in 0..paths.len:
+        if not next.contains(&paths.items[i]):
+            return False
+    return True
+
 # Missing metadata selects Tea's working directory. An explicit folder list
 # takes precedence as a whole, even if empty or malformed.
 def index_roots(body: &str, cwd: &str) -> StrMap:

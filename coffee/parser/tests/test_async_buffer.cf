@@ -1,0 +1,43 @@
+from tree_shape import *
+from say import *
+
+def buffer_case(src: str, code: int, count: int) -> int:
+    let m = miss_error(src, code, count)
+    if m != 0:
+        say(f"unexpected async buffer diagnostic for\n{src}")
+    return m
+
+def main() -> int:
+    let head = "async def job(mut task: Task) -> int:\n"
+    let end = "    await wait()\n    return len(b)\n"
+    let bad = int(Ec.AsyncLocal)
+    let item = "class Item:\n    n: int\n    def __drop__(self):\n        return\n"
+    let make = "def acquire() -> buf<Item>:\n    return new_buf(Item, 1)\n"
+    let decl = "    let b = new_buf(int, 4)\n"
+    let m = buffer_case(head + decl + end, 0, 0)
+    m += buffer_case(head + "    let b: buf<u8> = new_buf(u8, 0)\n" + end, 0, 0)
+    m += buffer_case(head + "    let b: [int] = [1, 2]\n" + end, 0, 0)
+    m += buffer_case(head + "    let b: [str] = []\n" + end, 0, 0)
+    m += buffer_case(item + make + head + "    let b = acquire()\n" + end, 0, 0)
+    m += buffer_case(item + make + head + "    let b: buf<Item> = acquire()\n" + end, 0, 0)
+    m += buffer_case(head + "    let b: [int] = &task.values\n" + end, bad, 1)
+    m += buffer_case(head + "    let b = task.values[1..]\n" + end, bad, 1)
+    m += buffer_case(head + "    let b = &mut task.values\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: buf<int> = task.values\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: buf<int> = get()\n" + end, bad, 1)
+    m += buffer_case("def get() -> &buf<int>:\n    return &x\n" + head + "    let b: buf<int> = get()\n" + end, bad, 1)
+    m += buffer_case("def get() -> [int]:\n    return x\n" + head + "    let b = get()\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: buf<bool> = new_buf(int, 1)\n" + end, bad, 1)
+    m += buffer_case(item + make + head + "    let b: buf<int> = acquire()\n" + end, bad, 1)
+    m += buffer_case(head + "    let b = new_buf(object, 1)\n" + end, bad, 1)
+    m += buffer_case("class View:\n    p: &int\n" + head + "    let b = new_buf(View, 1)\n" + end, bad, 1)
+    m += buffer_case(head + decl + "    b = new_buf(int, 2)\n" + end, bad, 1)
+    m += buffer_case(head + decl + "    if True:\n        let b = 1\n" + end, bad, 1)
+    m += buffer_case(head + decl + "    match task.value:\n        (_, b) -> return b\n" + end, bad, 1)
+    m += buffer_case(head + "    let b = new_buf(int)\n" + end, bad, 1)
+    m += buffer_case(head + "    let b = new_buf(int, 2, 3)\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: [int] = task.values\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: [object] = []\n" + end, bad, 1)
+    m += buffer_case(head + "    let b = new_buf(bool, 0)\n" + end, 0, 0)
+    m += buffer_case(head + decl + "    let p = &b[0]\n    await wait()\n    return *p + len(b)\n", bad, 1)
+    return m

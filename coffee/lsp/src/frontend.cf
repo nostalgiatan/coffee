@@ -17,6 +17,7 @@ from std.strings import str_matches_at, starts_with, str_slice, split_lines, Str
 from wire import *
 from definition import *
 from references import *
+from workspace_index import index_change, same_roots, WorkspaceIndex
 from completion import *
 from analysis_cache import *
 from import_index import *
@@ -45,6 +46,16 @@ class Workspace:
 
 # The same reader serves import expansion, diagnostics and navigation.
 let workspace = Workspace(documents=new_buf(Document, 8), count=0, cwd=pwd_of(), roots=StrMap.new())
+
+# Dispatch runs between snapshots. Keep editor versions and dependency
+# subscriptions intact: changing search coverage does not change -I.
+def change_workspace_folders(params: &str) -> void raises Error:
+    let roots = index_change(&workspace.roots, params)?
+    if same_roots(&workspace.roots, &roots):
+        return
+    workspace.roots = roots
+    invalidate_analysis()
+    disk_index = WorkspaceIndex.new()
 
 def location_range(text: &str, start: int, end: int) -> str:
     let a = lsp_position(text, start)

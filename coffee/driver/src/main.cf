@@ -25,6 +25,7 @@ from incr import *
 from timing import *
 from static_link import *
 when not build.feature("coffee.single"):
+    from pe_objects import link_pe_files
     from pe import pe_link, pe_libraries, link_pe_arm64
 from cheader import *
 from libc import fflush, system, exit of c
@@ -361,10 +362,10 @@ def usage() -> int:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
+        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=<cpu>-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=<cpu>-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -438,10 +439,20 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             let mach_input = target_os == os_macos() and cli.scalar == 0 and not cli.wasm and not cli.static_link
             let partial = mach_input and cli.emit_only and not cli.dynamic
             let direct = mach_input and not cli.emit_only and use_builtin_dynamic
+            let pe_input = target_os == os_windows() and cli.scalar == 0 and not cli.wasm and not cli.static_link and not cli.emit_only and use_builtin_dynamic
             let scalar = scalar_object_machine(cli.scalar) and not cli.emit_only and not windows_driver()
-            if (not scalar and not partial and not direct) or cli.objects.n == 0 or cli.flat_only or (cli.dynamic and not direct) or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.runtime_lib or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0:
-                say("error: --link-objects requires scalar Linux objects or macOS objects with --emit-obj or --no-cc\n")
+            if (not scalar and not partial and not direct and not pe_input) or cli.objects.n == 0 or cli.flat_only or (cli.dynamic and not direct and not pe_input) or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.runtime_lib or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0 or fl.portable_keys.n > 0:
+                say("error: --link-objects requires scalar Linux, Windows --no-cc or macOS --emit-obj/--no-cc\n")
                 return 1
+            if pe_input:
+                let machine = 0x8664
+                if windows_arm64():
+                    machine = 0xaa64
+                let pe = link_pe_files(&cli.objects, pe_libraries(&fl.libs), machine)
+                if pe.n == 0:
+                    return 1
+                phase("link")
+                return write_output(&cli.out_path(), &pe)
             if partial or direct:
                 let combined = link_macho_files(&cli.objects, target_arch == arch_aarch64())
                 if combined.n == 0:
@@ -642,6 +653,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         # nothing the built-in C library lacks is imported: no `cc` needed
         cli.static_link = True
         cli.auto_static = True
+    set_host_syscall(target_os == os_linux() and not (cli.emit_only or cli.static_link or use_builtin_dynamic or target_sandbox))
     let opt = 0
     if cli.level > 0:
         opt = 1

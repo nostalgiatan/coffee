@@ -1,0 +1,194 @@
+# Ship the bytes already linked, without a project, a compiler or readelf.
+# Coffee executables have no section table. Resolve virtual addresses only
+# through the file-backed parts of PT_LOAD, as laid out by ld/src/exe.cf.
+from shared_link import select_shared_host, provider_tables
+from exe import *
+from pack_host import *
+from pack_snapshot import StdEntry, StdSnapshot
+from cmd_pack import pack_arg, pack_limit, pack_failure
+from std.mem import StrBuf
+from std.maps import StrMap
+from std.path import basename
+from std.strings import starts_with, ends_with, str_slice
+from std.sha256 import sha256
+
+# Reserve the exact byte count once for the linker's wide representation.
+def deploy_image(data: &str) -> Txt:
+    let image = Txt(b=new_buf(int, len(data)), n=0)
+    image.put(data)
+    return image
+
+def deploy_offset(image: &Txt, addr: int, size: int) -> int raises Error:
+    let result = -1
+    for i in 0..rd16(image, 56):
+        let h = 64 + 56 * i
+        let base = rd64(image, h + 16)
+        if rd32(image, h) != 1 or base < 0 or addr < base:
+            continue
+        if ld_span(addr - base, size, rd64(image, h + 32)):
+            if result >= 0:
+                raise Error(1, "ambiguous ELF mapping")
+            result = rd64(image, h + 8) + (addr - base)
+    if result < 0:
+        raise Error(1, "unmapped ELF table")
+    return result
+
+def deploy_string(image: &Txt, start: int, size: int, index: int) -> str raises Error:
+    if index < 0 or index >= size:
+        raise Error(1, "invalid dynamic string offset")
+    let pos = start + index
+    for i in pos..start + size:
+        if image.b[i] == 0:
+            return txt_str(&cut(image, pos, i))
+        if i - pos >= 255 or image.b[i] < 32 or image.b[i] > 126:
+            break
+    raise Error(1, "invalid dynamic string")
+
+# Accept the native Coffee ELF profile only. A provider has no interpreter,
+# RUNPATH, SONAME or further DT_NEEDED entries. Never execute the input.
+def deploy_needed(image: &Txt, client: bool) -> StrBuf raises Error:
+    let kind = 3
+    if client:
+        kind = 2
+    if image.n < 64 or rd32(image, 0) != 0x464c457f or rd32(image, 4) != 0x010102 or rd16(image, 16) != kind or rd16(image, 18) != machine_of(ld_arch) or rd32(image, 48) != eflags_of(ld_arch):
+        raise Error(1, "expected native Coffee ELF")
+    let count = rd16(image, 56)
+    if rd32(image, 20) != 1 or rd64(image, 32) != 64 or rd16(image, 52) != 64 or rd16(image, 54) != 56 or not ld_span(64, 56 * count, image.n):
+        raise Error(1, "invalid program headers")
+    let interp = False
+    let entry = rd64(image, 24)
+    let executable = False
+    let dyn = -1
+    let addr = 0
+    let size = 0
+    for i in 0..count:
+        let h = 64 + i * 56
+        let ty = rd32(image, h)
+        let at = rd64(image, h + 8)
+        let n = rd64(image, h + 32)
+        if not ld_span(at, n, image.n) or n > rd64(image, h + 40):
+            raise Error(1, "invalid ELF segment")
+        if ty == 1 and (rd32(image, h + 4) & 1) != 0:
+            let base = rd64(image, h + 16)
+            if base >= 0 and entry >= base and entry - base < n:
+                executable = True
+        elif ty == 3:
+            if interp or not client or n != len(dyn_interp()) + 1 or deploy_string(image, at, n, 0)? != dyn_interp():
+                raise Error(1, "unexpected ELF interpreter")
+            interp = True
+        elif ty == 2:
+            if dyn >= 0 or n < 16 or n % 16 != 0 or n > 16 * (1024 + 14):
+                raise Error(1, "invalid dynamic segment")
+            dyn = at
+            addr = rd64(image, h + 16)
+            size = n
+    if (client and not executable) or interp != client or dyn < 0 or deploy_offset(image, addr, size)? != dyn:
+        raise Error(1, "missing or inconsistent dynamic headers")
+    let offsets = new_col()
+    let strings = -1
+    let length = 0
+    let runpath = -1
+    let seen = 0
+    for i in 0..size // 16:
+        let tag = rd64(image, dyn + i * 16)
+        let value = rd64(image, dyn + i * 16 + 8)
+        if tag == 0:
+            if (i + 1) * 16 != size:
+                raise Error(1, "early end of dynamic table")
+            break
+        if (i + 1) * 16 == size:
+            raise Error(1, "unterminated dynamic table")
+        if client and tag == 1:
+            offsets.push(value)
+            continue
+        # dynlink.cf and shared_elf.cf emit only these other tags.
+        if not ((tag >= 4 and tag <= 11) or (client and (tag == 21 or tag == 29 or tag == 30))):
+            raise Error(1, "unsupported dynamic tag")
+        if (seen & (1 << tag)) != 0:
+            raise Error(1, "duplicate dynamic tag")
+        seen = seen | (1 << tag)
+        if tag == 5:
+            strings = value
+        elif tag == 10:
+            length = value
+        elif tag == 29:
+            runpath = value
+    # DT_HASH, STRTAB, SYMTAB, STRSZ and SYMENT occur in both outputs.
+    let required = (1 << 4) | (1 << 5) | (1 << 6) | (1 << 10) | (1 << 11)
+    if (seen & required) != required:
+        raise Error(1, "incomplete dynamic table")
+    if length <= 0:
+        raise Error(1, "missing ELF string table")
+    let table = deploy_offset(image, strings, length)?
+    let names = StrBuf.new()
+    if client:
+        if runpath < 0 or deploy_string(image, table, length, runpath)? != "$ORIGIN":
+            raise Error(1, "expected $ORIGIN RUNPATH")
+        let unique = StrMap.new()
+        for i in 0..offsets.n:
+            let leaf = deploy_string(image, table, length, offsets.b[i])?
+            if not unique.put(&leaf, ""):
+                raise Error(1, "duplicate shared dependency")
+            if leaf != "libc.so.6" and leaf != "libm.so.6":
+                names.push(leaf)
+        if names.len == 0:
+            raise Error(1, "no shared Coffee providers")
+    return names
+
+# Validate the whole leaf before passing it to openat. The digest is the
+# identity of the generated DSO, not the .cflib digest in coffee.lock.
+def deploy_digest(leaf: &str) -> str raises Error:
+    let dash = len(leaf) - 68
+    if dash <= 3 or not starts_with(leaf, "lib") or not ends_with(leaf, ".so") or leaf[dash] != '-' or not static_c_name(&txt_of(&str_slice(leaf, 3, dash))):
+        raise Error(1, f"unexpected shared dependency {leaf}")
+    for i in dash + 1..len(leaf) - 3:
+        let c = leaf[i]
+        if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')):
+            raise Error(1, f"invalid provider digest in {leaf}")
+    return str_slice(leaf, dash + 1, len(leaf) - 3)
+
+def deploy_snapshot(fs: &StdFs, src: &str) -> StdSnapshot raises Error:
+    select_shared_host()?
+    let dir = pack_parent(fs, src)?
+    let name = basename(src)
+    if name == "libc.so.6" or name == "libm.so.6":
+        raise Error(1, "executable would shadow a system library")
+    let exe = pack_read(fs, dir.fd, &name, pack_limit())?
+    let names = deploy_needed(&deploy_image(&exe), True)?
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, names.len + 1), count=0)
+    let left = pack_limit() - len(exe)
+    pkg.add(&name, exe, False)
+    for i in 0..names.len:
+        let leaf = names.get(i)
+        let digest = deploy_digest(&leaf)?
+        let data = pack_read(fs, dir.fd, &leaf, left)?
+        if sha256(&data) != digest:
+            raise Error(1, f"shared library SHA-256 mismatch: {leaf}")
+        let image = deploy_image(&data)
+        if not provider_tables(&image):
+            raise Error(1, f"invalid shared library: {leaf}")
+        deploy_needed(&image, False)?
+        left -= len(data)
+        pkg.add(&leaf, data, False)
+    return pkg
+
+@catch(pack_failure)
+def run_deploy(a: &Args) -> int:
+    let check = a.n == 4 and a.get(3).is("--check")
+    let publish = a.n == 5 and a.get(3).is("--to") and pack_arg(&a.get(4), True)
+    if (not check and not publish) or not pack_arg(&a.get(2), False):
+        say("usage: tea deploy EXE (--check | --to DIR)\n")
+        return 2
+    let fs = std_fs()?
+    let src = txt_str(&a.get(2))
+    let pkg = deploy_snapshot(&fs, &src)?
+    if check:
+        for i in 1..pkg.count:
+            say(f"  {pkg.entries[i].path}\n")
+        say(f"verified {src} ({pkg.count - 1} shared libraries)\n")
+    else:
+        let dst = txt_str(&a.get(4))
+        let parent = pack_parent(&fs, &dst)?
+        install_snapshot(&fs, parent.fd, &basename(&dst), &pkg, True)?
+        say(f"deployed {src} to {dst} ({pkg.count - 1} shared libraries)\n")
+    return 0

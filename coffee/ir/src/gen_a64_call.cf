@@ -29,9 +29,17 @@ def ga_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool
     let ni = 0
     let nx = 0
     let on_stack = 0
+    # Darwin starts unnamed arguments at [sp] even when both register
+    # banks have room. Each supported argument occupies one 8-byte slot.
+    let fixed = g.nav
+    if variadic and f.c[i] == ccall_darwin_varargs():
+        fixed = f.ty[i]
     for k in 0..g.nav:
         let r = f.rep[g_res(g, f, g.av[k])]
-        if r >= rp_first_agg() or g_is_int_class(g, r):
+        if k >= fixed:
+            cls[k] = 2
+            on_stack = on_stack + 1
+        elif r >= rp_first_agg() or g_is_int_class(g, r):
             if ni < ta_nint_args():
                 ni = ni + 1
                 cls[k] = 0

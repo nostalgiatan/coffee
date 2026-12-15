@@ -158,6 +158,11 @@ int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
                    char *err, int64_t errn);
 /* Terminate and reap the job. Returns 0 on success. */
 int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job);
+/* Single-threaded Linux parent only. Cancel and reap all jobs in this
+ * context, discarding results. Returns 0 even if already empty, -1 for an
+ * invalid context, -6 if busy (no change) or cancellation failed (some
+ * jobs may have been reaped). Does not close the context or unload code. */
+int64_t cfjit_cancel_all(cfjit_ctx ctx);
 
 /* One named call in a fresh Linux process. Link the POSIX library and
  * supply the matching cfjit executable. NULL out requests a void entry.

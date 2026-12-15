@@ -1,0 +1,31 @@
+# This integration test uses the IR package's full front end.
+from drive import *
+
+def check_buffer(src: str, expected: int) -> int:
+    let actual = first_error(src)
+    if actual == expected:
+        return 0
+    say(f"expected {expected}, got {actual}\n{src}")
+    return 1
+
+def main() -> int:
+    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int):\n        self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void):\n        return\n"
+    frame += "    def load_owner(mut self, i: int) -> object:\n        return 0 as object\n"
+    let head = frame + "async def job(mut task: Task) -> int:\n"
+    let start = head + "    let b = new_buf(int, 2)\n"
+    let wait = "    await 0\n"
+    let end = "    return len(b) + b[0]\n"
+    let drop = "    del b\n"
+    let done = "    return 0\n"
+    let m = check_buffer(start + wait + end, -1)
+    m += check_buffer(start + wait + drop + done, -1)
+    m += check_buffer(start + drop + wait + end, 301)
+    m += check_buffer(start + wait + drop + drop + done, 301)
+    m += check_buffer(start + wait + drop + wait + end, 301)
+    m += check_buffer(start + "    let alias = b\n" + wait + end, 302)
+    m += check_buffer(start + wait + "    let alias = take b\n" + wait + end, 302)
+    m += check_buffer(start + wait + "    let view = &mut b[0]\n" + wait + "    return *view\n", 2)
+    m += check_buffer(start + "    let view = b[0..1]\n" + wait + "    return len(view)\n", 2)
+    m += check_buffer(head + "    let b: [int] = [4, 5]\n" + wait + drop + drop + done, 301)
+    return m

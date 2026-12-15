@@ -1,0 +1,122 @@
+# Cross-check the front-end signature and the ARM64 call site without a Mac.
+from cflib_emit import *
+from asm_a64 import *
+
+def expect_abi(what: &str, ok: bool) -> int:
+    if ok:
+        return 0
+    say(f"MISS: {what}\n")
+    return 1
+
+# One external call, with no other outgoing stack arguments. AAPCS64
+# frame saves are relative to x29, the outgoing slots are relative to sp.
+def call_site(a: &Asm, slots: int) -> bool:
+    let call = -1
+    for i in 0..a.nrl:
+        if a.rl_ty[i] == r_a64_call26():
+            if call >= 0:
+                return False
+            call = a.rl_at[i]
+    if call < 4 or call + 8 > a.pos():
+        return False
+    let size = (slots * 8 + 15) // 16 * 16
+    let stores = 0
+    let adjusts = 0
+    for i in 0..call // 4:
+        let w = a64_get(a, 4 * i)
+        if (w & 0xffc003ff) == 0xd10003ff:  # sub sp, sp, #imm
+            adjusts += 1
+            if adjusts == 2 and ((w >> 10) & 4095) != size:
+                return False
+        if (w & 0xffc003e0) == 0xf90003e0:  # str xN, [sp, #imm]
+            if adjusts != 2 or ((w >> 10) & 4095) != stores:
+                return False
+            stores += 1
+    if slots == 0:
+        return adjusts == 1 and stores == 0
+    return adjusts == 2 and stores == slots and a64_get(a, call + 4) == (0x910003ff | (size << 10))
+
+def probe(src: str, decl: str, opt: int, fixed: int, slots: int) -> int:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), opt, decl, &mut t, &mut g)
+    if lw.bad != 0 or lw.lib.nf != 1:
+        return expect_abi("fixture must reach the backend", False)
+    lw.lib.restore(0, &mut lw.f)
+    let found = False
+    for i in 0..lw.f.ni:
+        if lw.f.op[i] == int(Op.CCall) and lw.f.c[i] != 0:
+            found = True
+            if target_os == os_macos() and lw.f.ty[i] != fixed:
+                return expect_abi("fixed parameter count", False)
+    if not found:
+        return expect_abi("variadic C call", False)
+    if slots < 0:
+        return expect_abi("unsupported signature", not portable_arm_calls(&mut lw.mc, &lw.f))
+    lw.generate()
+    return expect_abi("argument slots and balanced sp", lw.mc_err == 0 and lw.ver_err == 0 and call_site(&lw.mc.a, slots) and lw.object().n > 0)
+
+# Use literals to check the register destinations independently of allocation.
+def create_args(a: &Asm) -> bool:
+    let path = False
+    let flags = False
+    let mode = False
+    for i in 0..a.pos() // 4:
+        let w = a64_get(a, i * 4)
+        if w == 0x90000000:  # adrp x0, path
+            path = True
+        if w == (0xd2800001 | (513 << 5)):  # mov x1, #513
+            flags = True
+        if (w & 0xffffffe0) == (0xd2800000 | (438 << 5)) and i * 4 + 8 <= a.pos():
+            mode = a64_get(a, i * 4 + 4) == (0xf90003e0 | (w & 31))  # str xN, [sp]
+    return path and flags and mode
+
+# A Mac runtime library can be lowered on Intel and replayed on ARM.
+def replay() -> int:
+    set_target(&txt_word("x86_64-macos"))
+    let src = "from libc import open of c\nc def create() -> int: return open(\"p\", 513, i32(438))\n"
+    let lib = build_runtime_lib(bytes_of_str(&src), len(src), 1, "")
+    set_target(&txt_word("aarch64-macos"))
+    let lw = new_lower()
+    if read_cflib(&lib, &mut lw) != 0 or lw.lib.nf != 1:
+        return expect_abi("read Mac runtime library", False)
+    lw.generate()
+    if lw.mc_err != 0 or not call_site(&lw.mc.a, 1):
+        return expect_abi("replay stack argument", False)
+    let m = expect_abi("path in x0, flags in x1, mode at sp", create_args(&lw.mc.a))
+    for i in 0..lw.f.ni:
+        if lw.f.op[i] == int(Op.CCall):
+            lw.f.c[i] = 1
+            lw.f.ty[i] = 1
+            return m + expect_abi("reject legacy variadic metadata", not portable_arm_calls(&mut lw.mc, &lw.f))
+    return m + 1
+
+def main() -> int:
+    if set_target(&txt_word("aarch64-macos")) != 0:
+        return 1
+    let create = "from libc import open of c\nc def create(p: str) -> int: return open(p, 513, i32(438))\n"
+    let read = "from libc import open of c\nc def reader(p: str) -> int: return open(p, 0)\n"
+    let mixed = "from probe import sink of c\nc def send(p: str, x: float) -> int: return sink(1, x, 3, i32(4), x, p)\n"
+    let decl = "c def sink(a: int, b: float, c: int, args: object) -> int:\n"
+    let m = 0
+    for opt in 0..2:
+        m += probe(create, "", opt, 2, 1)
+        m += probe(read, "", opt, 2, 0)
+        m += probe(mixed, decl, opt, 3, 3)
+    let eight = "c def many(a: int,b: int,c: int,d: int,e: int,f: int,g: int,h: int,args: object) -> int:\n"
+    let wide = "from probe import many of c\nc def send() -> int: return many(1,2,3,4,5,6,7,8,9,10)\n"
+    m += probe(wide, eight, 1, 8, 2)
+    m += probe(wide, "c def many(a: int,b: int,c: int,d: int,e: int,f: int,g: int,h: int,i: int,args: object) -> int:\n", 1, 9, -1)
+    m += probe(mixed, "c def sink(args: object) -> int:\n", 1, 0, -1)
+    m += probe(mixed, "c def sink(a: int, b: float, c: int(2)+, args: object) -> int:\n", 1, 3, -1)
+    m += probe(mixed, "c def sink(a: int, b: float, c: int, args: object) -> int(1)+:\n", 1, 3, -1)
+    let head = "from probe import sink of c\nc def send() -> int: return sink(1, 2.0, 3, "
+    m += probe(head + "i16(4))\n", decl, 1, 3, -1)
+    m += probe(head + "4.0 as float(4))\n", decl, 1, 3, -1)
+    m += probe(head + "(4, 5))\n", decl, 1, 3, -1)
+    m += replay()
+    set_target(&txt_word("aarch64-windows"))
+    m += probe(create, "", 1, 2, -1)
+    set_target(&txt_word("aarch64-linux"))
+    m += probe(create, "", 1, 2, 0)
+    return m

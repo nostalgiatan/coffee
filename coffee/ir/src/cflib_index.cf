@@ -105,17 +105,21 @@ def cfl_ident(name: &Txt) -> bool:
     return True
 
 def cfl_read_name(t: &Txt, at: int) -> Txt:
-    let name = new_txt()
-    if at < t.n and t.b[at] < t.n - at:
-        for k in 0..t.b[at]:
-            name.put_byte(t.b[at + 1 + k])
+    if at >= t.n or t.b[at] >= t.n - at:
+        return new_txt()
+    let name = Txt(b=new_buf(int, t.b[at]), n=0)
+    for k in 0..t.b[at]:
+        name.put_byte(t.b[at + 1 + k])
     return name
 
 # A field is one 64-bit word. No producer addresses or local type IDs.
 class CflRecord:
     name: Txt
     fields: buf<Txt>
-    strings: int
+    # Wire tags 0 and 1 mean int and str. A child uses its class ID + 1.
+    kinds: buf<int>
+    layout: int
+    weight: int
 
     def valid(self) -> bool:
         if not cfl_ident(&self.name) or self.name.is("Error") or len(self.fields) < 1 or len(self.fields) > 32:
@@ -133,7 +137,7 @@ class CflRecord:
         out.put_all(&self.name)
         out.put_byte(len(self.fields))
         for j in 0..len(self.fields):
-            out.put_byte((self.strings >> j) & 1)
+            out.put_byte(self.kinds[j])
             out.put_byte(self.fields[j].n)
             out.put_all(&self.fields[j])
 
@@ -145,7 +149,48 @@ class CflRecord:
             mode = 1
         elif (cfl_takes(refs) & (1 << k)) != 0:
             mode = 2
-        return -3 - (mode | (id << 2) | (len(self.fields) << 10) | (self.strings << 16))
+        return -3 - (mode | (id << 2) | (self.layout << 10))
+
+# Resolve forward references once. A visiting record cannot own itself.
+# Count the expanded tree, including repeated siblings, before emitting
+# any destructor code. A small shared graph can denote an enormous tree.
+def cfl_layout(records: &mut buf<CflRecord>, id: int) -> bool:
+    if records[id].weight != 0:
+        return records[id].weight > 0
+    records[id].weight = -1
+    let n = len(records[id].fields)
+    let weight = n
+    let mask = 0
+    let nested = False
+    let stamp = n
+    for j in 0..n:
+        let kind = records[id].kinds[j]
+        stamp = ((stamp ^ kind) * 1099511628211) & 2251799813685247
+        if kind == 1:
+            mask = mask | (1 << j)
+        elif kind >= 2:
+            let child = kind - 2
+            if child >= len(records) or not cfl_layout(records, child):
+                return False
+            nested = True
+            weight += records[child].weight
+            if weight > 512:
+                return False
+            stamp = ((stamp ^ records[child].layout) * 1099511628211) & 2251799813685247
+    # Flat layouts have an exact bitmap. The high bit separates nested
+    # layout fingerprints from those bitmaps. Neither authenticates input.
+    if nested:
+        records[id].layout = stamp | (1 << 51)
+    else:
+        records[id].layout = n | (mask << 6)
+    records[id].weight = weight
+    return True
+
+def cfl_layouts(records: &mut buf<CflRecord>) -> bool:
+    for i in 0..len(records):
+        if not cfl_layout(records, i):
+            return False
+    return True
 
 class CflIndex:
     count: int
@@ -173,16 +218,18 @@ class CflIndex:
                     return -1
             let fields = new_buf(Txt, t.b[at])
             at += 1
-            let strings = 0
+            let kinds = new_buf(int, len(fields))
             for j in 0..len(fields):
-                if at >= t.n or t.b[at] > 1:
+                if at >= t.n or t.b[at] > len(self.records) + 1:
                     return -1
-                strings += t.b[at] << j
+                kinds[j] = t.b[at]
                 fields[j] = cfl_read_name(t, at + 1)
                 at += 2 + fields[j].n
-            self.records[i] = CflRecord(name=name, fields=fields, strings=strings)
+            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, layout=0, weight=0)
             if not self.records[i].valid():
                 return -1
+        if not cfl_layouts(&mut self.records):
+            return -1
         return at
 
     def declarations(self) -> Txt:
@@ -196,7 +243,12 @@ class CflIndex:
             for j in 0..len(self.records[i].fields):
                 out.put("    ")
                 out.put_all(&self.records[i].fields[j])
-                if (self.records[i].strings & (1 << j)) != 0:
+                let kind = self.records[i].kinds[j]
+                if kind >= 2:
+                    out.put(": ")
+                    out.put_all(&self.records[kind - 2].name)
+                    out.put_byte(10)
+                elif kind == 1:
                     out.put(": str\n")
                 else:
                     out.put(": int\n")
@@ -357,7 +409,7 @@ def cfl_index(t: &Txt) -> CflIndex:
         x.arity[i] = arity
         total += size
         if width > 0:
-            let name = new_txt()
+            let name = Txt(b=new_buf(int, width), n=0)
             let h = 0
             for k in 0..width:
                 let c = t.b[at + k]

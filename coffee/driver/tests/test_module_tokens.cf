@@ -92,6 +92,20 @@ def small_span_case() -> int:
     text.b[find_in(&text, 0, text.n, "    return")] = 9
     return m + token_case(&text, "", "", "", -1)
 
+# A replacement may still spell an identifier while the surrounding
+# literal no longer closes at the predicted offset. Reject the handoff
+# and leave the lexer's input bound intact on failure.
+def stale_literal() -> int:
+    let before = txt_of("f\"{v()}\"")
+    let after = txt_of("f\"{value()}!")
+    let tk = lex_bytes(&before.b, before.n)
+    let saved = lexed_len
+    let moves = new_col()
+    binding_move(&mut moves, 3, 4, 8)
+    if move_identifiers(&mut tk, &after, &moves) or lexed_len != saved:
+        return 1
+    return 0
+
 def main() -> int:
     if system("mkdir -p token-test") != 0 or chdir("token-test") != 0:
         return 1
@@ -139,5 +153,10 @@ def main() -> int:
     write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int:\r\n    return 3\r\ndef longer() -> int: return 4\r\n"))
     m += rewrite_case("def caller() -> int:\r\n    if True:\r\n        return v() + deliberately_long_alias() + v()\r\n    return v()\r\n", True)
     m += rewrite_case("def caller() -> int: return v() # last", True)
-    m += rewrite_case("def caller() -> str: return f\"{v()}\"\n", False)
+    m += rewrite_case("def caller() -> str: return f\"{v()}\"\n", True)
+    # Growth and shrinkage within one literal, another literal on the
+    # same line, and ordinary moves on both sides. Check replay as well.
+    m += rewrite_case("def caller() -> int:\r\n    return v() + len(f\"{{x}} {v()} {deliberately_long_alias()}\") + len(f\"{v()}\") + v()\r\n", True)
+    m += rewrite_case("def caller() -> str: return f\"{deliberately_long_alias()}\" # last", True)
+    m += stale_literal()
     return m + rewrite_case("def caller() -> str: return v\"literal\"\n", False)

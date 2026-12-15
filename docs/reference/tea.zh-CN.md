@@ -4,7 +4,7 @@
 
 ## 可移植库
 
-Linux、Windows 和 macOS 上运行 `tea build --lib` 可将满足可移植约定的函数（支持整数借用、只读长度、定长数组、字符串与平坦类转移）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖按摘要锁定，暂不支持版本约束。`pack --deps` 保留链接模式。详见[可移植库](../architecture/cflib.zh-CN.md)。
+Linux、Windows 和 macOS 上运行 `tea build --lib` 可将满足可移植约定的函数（支持整数借用、只读长度、定长数组、字符串与无环嵌套类转移）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖按摘要锁定，暂不支持版本约束。`pack --deps` 保留链接模式。详见[可移植库](../architecture/cflib.zh-CN.md)。
 
 Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "shared"`，执行 `tea lock` 和 `tea run --locked`。将可执行文件与 `lib<模块>-<sha256>.so` 放在同一目录，由 glibc 加载器按 `$ORIGIN` 查找。不同库可混合静态与共享方式，同一库的模式冲突会报错。`check`、`lsp` 只读声明。`build --lib`、`jit`、`prof` 拒绝共享依赖。
 
@@ -13,6 +13,15 @@ Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "sh
 根清单的 `[features]` 支持 `default = ["fast"]`、`fast = ["math"]`、`math = []` 这样的传递关系。每个名称只展开一次。`tea check --no-default-features --features math` 关闭默认组并选择指定特性。源文件使用 `when build.feature("math"):`。`test` 和 `lsp --test` 同时启用 `build.test`。切换条件后重启语言服务器。
 
 `build`、`check`、`run`、`test`、`lsp`、`deps` 和 `lock` 均接受选择参数。`[target.windows.dependencies]` 和 `[target.linux.test-dependencies]` 只在目标系统匹配时加入普通依赖图，也支持 `macos`、`freebsd`、`none`。依赖图改变后重新执行相应目标的 `tea lock`。Windows 和 macOS 宿主用 `check` 和 `lsp` 查看其他目标。Linux 显式指定目标时使用整编。`pack --deps` 暂拒绝带特性或条件表的清单。详见[完整示例](tea.md#select-dependencies-and-features)。
+
+## 部署 Linux 共享应用
+
+```sh
+tea deploy target/build/client --to ../release
+tea deploy ../release/client --check
+```
+
+[部署命令](../../coffee/tea/README.md#publish-or-check-a-shared-linux-application)静态检查程序的 `$ORIGIN` 搜索路径、依赖和库名中的 SHA-256。使用无符号链接的路径，总计最多 32 MiB。目标目录必须尚不存在。一次禁止覆盖的重命名让程序和库同时可见，断电持久性仍取决于文件系统。库本身不能再有 `DT_NEEDED`。程序还可使用 `libc.so.6` 和 `libm.so.6`，检查范围不含系统库解析。
 
 ## 项目命令
 

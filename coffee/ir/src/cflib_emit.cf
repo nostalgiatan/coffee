@@ -166,49 +166,51 @@ def portable_name(a: &Ast, tok: int) -> Txt:
         name.put_byte(a.byte_at(q))
     return name
 
-# Restrict the wire layout to ordinary, flat classes with a structural
-# destructor. Never discard methods, inherited fields or packing rules.
+# Collect names before fields so the same directory handles forward
+# references. Only structural destructors are portable.
 def portable_records(a: &Ast) -> buf<CflRecord>:
+    let nodes = new_buf(int, 254)
     let count = 0
     let it = a.child[a.root]
     while it >= 0:
         if a.kind[it] == int(Nk.Class):
+            if count == len(nodes) or a.pa[it] < 0 or a.pb[it] >= 0 or a.pc[it] == 1 or a.pd[it] == 1:
+                return new_buf(CflRecord, 0)
+            nodes[count] = it
             count += 1
         it = a.next[it]
-    if count > 254:
-        return new_buf(CflRecord, 0)
     let records = new_buf(CflRecord, count)
-    let i = 0
-    it = a.child[a.root]
-    while it >= 0:
-        if a.kind[it] == int(Nk.Class):
-            if a.pa[it] < 0 or a.pb[it] >= 0 or a.pc[it] == 1 or a.pd[it] == 1:
+    for i in 0..count:
+        let name = portable_name(a, a.pa[nodes[i]])
+        for j in 0..i:
+            if records[j].name.same(&name):
                 return new_buf(CflRecord, 0)
-            let field = a.child[it]
-            let n = 0
-            let strings = 0
-            while field >= 0:
-                if a.kind[field] != int(Nk.Field) or a.pb[field] >= 0 or n >= 32:
-                    return new_buf(CflRecord, 0)
-                if portable_str(a, a.pa[field]):
-                    strings += 1 << n
-                elif not portable_int(a, a.pa[field]):
-                    return new_buf(CflRecord, 0)
-                n += 1
-                field = a.next[field]
-            let fields = new_buf(Txt, n)
-            field = a.child[it]
-            for j in 0..n:
-                fields[j] = portable_name(a, a.tok[field])
-                field = a.next[field]
-            records[i] = CflRecord(name=portable_name(a, a.pa[it]), fields=fields, strings=strings)
-            if not records[i].valid():
+        let n = 0
+        let field = a.child[nodes[i]]
+        while field >= 0:
+            if a.kind[field] != int(Nk.Field) or a.pb[field] >= 0 or n >= 32:
                 return new_buf(CflRecord, 0)
-            for j in 0..i:
-                if records[j].name.same(&records[i].name):
+            n += 1
+            field = a.next[field]
+        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), layout=0, weight=0)
+    for i in 0..count:
+        let field = a.child[nodes[i]]
+        for j in 0..len(records[i].fields):
+            let kind = 0
+            if portable_str(a, a.pa[field]):
+                kind = 1
+            elif not portable_int(a, a.pa[field]):
+                let id = portable_record_id(a, &records, a.pa[field], False)
+                if id == 0:
                     return new_buf(CflRecord, 0)
-            i += 1
-        it = a.next[it]
+                kind = id + 1
+            records[i].fields[j] = portable_name(a, a.tok[field])
+            records[i].kinds[j] = kind
+            field = a.next[field]
+        if not records[i].valid():
+            return new_buf(CflRecord, 0)
+    if not cfl_layouts(&mut records):
+        return new_buf(CflRecord, 0)
     return records
 
 def portable_record_id(a: &Ast, records: &buf<CflRecord>, t: int, borrow: bool) -> int:

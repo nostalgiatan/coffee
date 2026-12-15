@@ -2,7 +2,9 @@
 # declaration/object pair before it dispatches a build or a batch of tests.
 from parser import *
 from host_io import tool_open
-from libc import access, read, close, system of c
+from libc import access, read, close of c
+when target.os != "linux":
+    from libc import system of c
 
 def static_c_name(name: &Txt) -> bool:
     if name.n == 0 or name.is("libc") or name.is("libm") or not is_alpha(name.b[0]):
@@ -24,14 +26,28 @@ def is_cfc_input(path: &Txt) -> bool:
 
 # Do not block on a FIFO or accept a directory as an empty declaration.
 def native_file(path: &Txt) -> bool:
-    let cmd = txt_of("test -f '")
-    for i in 0..path.n:
-        if path.b[i] == 39:
-            cmd.put("'\\''")
+    when target.os == "linux":
+        # statx(AT_FDCWD, path, 0, STATX_TYPE, ...): follow symlinks.
+        # Use the CPU of the running tool even when it emits foreign code.
+        when target.arch == "x86_64":
+            let stat_x = 332
         else:
-            cmd.put_byte(path.b[i])
-    cmd.put("'")
-    return system(txt_str(&cmd)) == 0
+            let stat_x = 291
+        let name = txt_str(path)
+        let data = new_buf(int, 32)
+        if syscall(stat_x, -100, int(name as object), 0, 1, int(buf_ptr(data))) != 0 or (data[0] & 1) == 0:
+            return False
+        # As in Tea's StdFs.info, stx_mode is at byte 28 on all three hosts.
+        return ((data[3] >> 32) & 61440) == 32768
+    else:
+        let cmd = txt_of("test -f '")
+        for i in 0..path.n:
+            if path.b[i] == 39:
+                cmd.put("'\\''")
+            else:
+                cmd.put_byte(path.b[i])
+        cmd.put("'")
+        return system(txt_str(&cmd)) == 0
 
 # The linker checks the target, relocations and symbols. Check only the
 # container header here, without reading an entire archive into Tea.

@@ -257,7 +257,11 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
             let t = f.blast[b]
             if t >= 0 and f.op[t] == int(Op.CondBr):
                 let c = f.follow(f.a[t])
-                if not f.is_const(c):
+                # An SSA predicate defined here cannot also be tested
+                # by a strict dominator. A fresh unsigned bound can still
+                # follow from a signed bound on the same operand.
+                let upper = f.op[c] == int(Op.Cmp) and f.aux[c] == int(Pr.ULt)
+                if not f.is_const(c) and (f.blk[c] != b or upper):
                     let x = b
                     let known = -1
                     while known < 0:
@@ -271,7 +275,7 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                                     known = 1
                                 elif ef == x and et != x:
                                     known = 0
-                            elif pt >= 0 and f.op[pt] == int(Op.CondBr) and implies_ult(f, f.follow(f.a[pt]), c):
+                            elif upper and pt >= 0 and f.op[pt] == int(Op.CondBr) and implies_ult(f, f.follow(f.a[pt]), c):
                                 if f.eto[f.b[pt]] == x and f.eto[f.c[pt]] != x:
                                     known = 1
                         if known < 0:

@@ -1,0 +1,134 @@
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+def native_obj(arm: bool, part: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let helper = o.sym(&txt_of("long_external_helper"))
+    let start = o.sym(&txt_of("main"))
+    let cell = o.sym(&txt_of("shared_cell"))
+    let print = o.sym(&txt_of("puts"))
+    if part == 0:
+        let pad = o.sym(&txt_of("prefix"))
+        o.define_data(pad, 16)
+        if arm:
+            a64_ret(&mut a)
+            a64_bl_sym(&mut a, start)
+            a64_bl_sym(&mut a, print)
+        else:
+            a.ret()
+            a.call_sym(start)
+            a.call_sym(print)
+        o.define(helper, 0, a.pos())
+    elif part == 1:
+        if arm:
+            a64_bl_sym(&mut a, helper)
+            a64_adr_sym(&mut a, 0, cell, 3)
+            a64_ret(&mut a)
+            a64_bl_sym(&mut a, print)
+        else:
+            a.call_sym(helper)
+            a.lea_rip(0, cell, 3)
+            a.ret()
+            a.call_sym(print)
+            a.reloc(cell, 1, 5)
+            a.le32(0)
+        o.define(start, 0, a.pos())
+    else:
+        let pad = o.sym(&txt_of("padding"))
+        o.define_data(pad, 4096)
+        o.define_data(cell, 8)
+        let dead = o.sym(&txt_of("dead"))
+        let missing = o.sym(&txt_of("missing_dead"))
+        if arm:
+            a64_bl_sym(&mut a, missing)
+        else:
+            a.call_sym(missing)
+        o.define(dead, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def call_target(e: &Txt, off: int, arm: bool) -> int:
+    if arm:
+        return off + (((rd32(e, off) & 0x3ffffff) << 38) >> 36)
+    return off + 5 + ((rd32(e, off + 1) << 32) >> 32)
+
+def check_native(e: &Txt, machine: int) -> int:
+    if e.n < 1024 or rd16(e, 132) != machine:
+        return 1
+    let table = 392
+    let ro = rd32(e, table + 60)
+    let slot = ro + rd32(e, table + 48) - 8
+    let start = rd64(e, slot) - pe_base() - 4096 + 1024
+    if start < 1040 or start + 26 > e.n:
+        return 2
+    let arm = machine == 0xaa64
+    let helper = call_target(e, start, arm)
+    if helper != start - 16:
+        return 3
+    let cell = rd32(e, table + 92) + 16 + 4096
+    if arm:
+        if rd32(e, helper) != 0xd65f03c0 or call_target(e, helper + 4, arm) != start:
+            return 4
+        let hi = rd32(e, start + 4)
+        let pages = ((hi >> 29) & 3) | (((hi >> 5) & 0x7ffff) << 2)
+        let address = ((start + 4 + 3072) & ~4095) + pages * 4096 + ((rd32(e, start + 8) >> 10) & 4095)
+        if address != cell + 3 or call_target(e, helper + 8, arm) != call_target(e, start + 16, arm):
+            return 5
+    else:
+        if e.b[helper] != 195 or call_target(e, helper + 1, arm) != start:
+            return 6
+        if start + 3072 + 12 + rd32(e, start + 8) != cell + 3 or call_target(e, helper + 6, arm) != call_target(e, start + 13, arm):
+            return 7
+        let fix = rd32(e, table + 180)
+        if rd64(e, start + 18) != pe_base() + cell + 5 or rd16(e, fix + 8) != 0xa000 + start + 18 - 1024:
+            return 8
+    return 0
+
+def exercise(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let objects = new_buf(Txt, 3)
+    for i in 0..3:
+        objects[i] = native_obj(arm, i)
+    let result = check_native(&pe_link_objects(&objects, 1, machine), machine)
+    if result != 0:
+        return result
+    let raw = rd32(&objects[1], 40)
+    if arm:
+        wr32(&mut objects[1], raw, 0x96000000)
+    else:
+        wr32(&mut objects[1], raw + 1, 0x80000000)
+    if pe_link_objects(&objects, 1, machine).n != 0:
+        return 9
+    objects[1] = native_obj(arm, 1)
+    let rel = rd32(&objects[1], 44)
+    wr32(&mut objects[1], rel + 4, 1)
+    if pe_link_objects(&objects, 1, machine).n != 0:
+        return 14
+    objects[1] = native_obj(arm, 1)
+    # Keep every required definition present while duplicating the provider.
+    let duplicate = new_buf(Txt, 4)
+    for i in 0..4:
+        duplicate[i] = native_obj(arm, i % 3)
+    if pe_link_objects(&duplicate, 1, machine).n != 0:
+        return 10
+    objects[2] = native_obj(not arm, 2)
+    if pe_link_objects(&objects, 1, machine).n != 0:
+        return 11
+    let pair = new_buf(Txt, 2)
+    pair[0] = native_obj(arm, 1)
+    pair[1] = native_obj(arm, 2)
+    if pe_link_objects(&pair, 1, machine).n != 0:
+        return 12
+    pair[0] = native_obj(arm, 0)
+    if pe_link_objects(&pair, 1, machine).n != 0:
+        return 13
+    return 0
+
+def main() -> int:
+    let x = exercise(0x8664)
+    let a = exercise(0xaa64)
+    say(f"PE objects AMD64={x} ARM64={a}\n")
+    return x + a

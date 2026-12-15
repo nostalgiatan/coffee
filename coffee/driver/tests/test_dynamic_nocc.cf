@@ -21,6 +21,13 @@ def main() -> int:
     if o.n != 12:
         say(f"MISS: output has {o.n} bytes, want 12\n")
         m = 1
+    # Both units need the Linux syscall shim. A libc-only symbol selects
+    # hosted linking by default. Keep separate calls at -O0.
+    write_file(&txt_of("dn/other.cf"), &txt_of("def second() -> int:\n    return syscall(-1)\n"))
+    write_file(&txt_of("dn/both.cf"), &txt_of("from other import second\nfrom libc import chdir of c\ndef main() -> int:\n    if chdir(\".\") != 0 or syscall(-1) != -38 or second() != -38:\n        return 1\n    return 0\n"))
+    if system("cd dn && coffee2 both.cf -O0 -j 1 --incremental cache -o both && ./both && coffee2 both.cf -O0 --no-cc -o builtin && ./builtin") != 0:
+        say("MISS: hosted and built-in Linux syscall links\n")
+        m += 1
     # C code that reads library variables directly (copy relocations), when a C compiler can make the object
     if system("command -v cc > /dev/null 2>&1") == 0:
         let cs = "#include <stdio.h>\nextern char **environ;\nint f(int x) { fputs(\"hi\\n\", stdout); return environ != 0 ? x + 1 : 0; }\n"

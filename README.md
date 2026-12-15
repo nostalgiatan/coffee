@@ -115,7 +115,7 @@ It reads the guest executable before compiling.
 
 **Current limits.** Package dependencies are local. Incremental builds and
 the JIT sandbox are Linux-only. The Windows preview supports selected
-system imports. Windows ARM64 can link EXEs directly. The macOS linker handles writable globals and [15 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
+system imports. Windows ARM64 can link EXEs directly. The macOS linker handles writable globals and [20 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
 
@@ -127,13 +127,13 @@ The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
 exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,847,568 bytes**.
-The native-only build is **1,545,640 bytes**. Both reproduced themselves byte
-for byte. A one-file edit took **165.3 ms** in [eight paired tests](docs/explanation/performance.md#class-measurements)
-on the same compiler sources. A separate source-free build from 148 libraries
-took 811 ms. Restoring the executable from a verified cache took **42.2 ms**.
-[Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
-to compare full builds, cache hits and edits on your machine.
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,870,680 bytes**.
+The native-only build is **1,555,632 bytes**. Both reproduced themselves byte
+for byte. The modular build reproduced the compiler from **149 libraries**
+and one manifest. In [seven paired builds](docs/architecture/performance-paths.md)
+on the same source, the median time to change one line in the compiler
+entry point fell from **199.7 to 160.1 ms**. An edit that required a full
+relink took **276.6 ms**. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).
 
 An [extended CI run](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) verified 4,096
 HTTP responses on **each** of Linux x86-64, Linux ARM64 and Windows x86-64.

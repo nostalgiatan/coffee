@@ -30,8 +30,7 @@ Fields may be `int`, `bool`, `str`, `u8`, an earlier eligible class or
 `buf<T>` of one of those types. The parser checks each class once per
 task in declaration order. It rejects references, slices, bare `buf`,
 `object`, aliases, nested buffer types, generic classes, inheritance and
-cycles anywhere in the fields. A typed buffer on its own still cannot
-cross an `await`.
+cycles anywhere in the fields.
 
 The entire object occupies one frame slot. Resuming clears the slot.
 Completion, early return and cancellation use ordinary class cleanup.
@@ -42,6 +41,40 @@ slots in reverse order.
 See the [field checks](tests/test_async_owner_fields.cf),
 [one-slot cleanup test](../ir/tests/test_async_owner.cf) and
 [parent and child tasks](../../library/std/tests/test_async_owner_fields.cf).
+
+### Standalone buffers across `await`
+
+```coffee
+async def count(mut task: Task) -> int:
+    let bytes = new_buf(u8, 3)
+    let weights: [int] = [4, 7]
+    bytes[2] = u8(5)
+    await yield_now()
+    weights[0] += 1
+    return weights[0] + int(bytes[2])
+```
+
+A standalone `buf<T>` can come from `new_buf(T, n)` or an earlier direct
+factory returning exactly `buf<T>`. The annotation is optional. The same
+element checks apply as for buffer fields. A local declared as `[T]` must
+start with a fresh array literal. Its private backing field is `[T; N]`,
+where `N` is the number of elements. Fixed-array rules apply to that field,
+including the restriction on replacing resource elements. A borrowed
+slice, subrange or reference cannot cross the suspension.
+
+The parser puts the backing storage in a private class and rewrites uses
+to access its field. This costs one class allocation per live declaration.
+Each suspension transfers the same class handle through `save_owner`.
+Restoring clears the slot through `load_owner`. Normal scope exit and the
+cancellation callback use the same field cleanup. Rebinding and shadowing
+are rejected. A direct `del` targets the owner, so ordinary ownership checks
+still detect a second deletion. A `with` binding keeps its scoped restrictions.
+
+The [parser cases](tests/test_async_buffer.cf) run with the parser package.
+The [ownership cases](../ir/tests/test_async_buffer_errors.cf) also need the IR test
+include paths. Compile the [scheduler fixture](../../library/std/tests/test_async_buffer_lifetime.cf)
+with the rebuilt driver and `-I library`. It checks completion, early exit,
+cancellation at both waits, failed wait registration and slot reuse.
 
 ## API
 

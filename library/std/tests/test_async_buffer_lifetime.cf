@@ -1,0 +1,123 @@
+# Compile this fixture with the rebuilt driver and -I library.
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, yield_now
+
+let drops = 0
+let made = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+def acquire() -> buf<Ticket>:
+    made += 1
+    let items = new_buf(Ticket, 3)
+    items[0] = Ticket(id=1)
+    items[2] = Ticket(id=2)
+    return items
+
+async def job(mut task: Task) -> int:
+    let items = acquire()
+    let bytes: buf<u8> = new_buf(u8, 3)
+    let names = new_buf(str, 2)
+    let values: [int] = [5, 7]
+    let empty: [str] = []
+    let tokens: [Ticket] = [Ticket(id=5), Ticket(id=6)]
+    let last = new_buf(Ticket, 1)
+    last[0] = Ticket(id=3)
+    names[0] = f"task {task.value}"
+    bytes[2] = u8(6)
+    await yield_now()
+    if len(empty) != 0 or len(tokens) != 2 or len(items) != 3 or len(values) != 2 or len(names[0]) != 6:
+        return -1
+    tokens[1].id += 1
+    items[2].id += 2
+    values[0] += 1
+    names[1] = f"n{values[0]}"
+    if task.value == 1:
+        return items[2].id
+    if task.value == 4:
+        await delay(-1)
+    await yield_now()
+    return values[0] + int(bytes[2]) + len(names[1]) + items[2].id + last[0].id
+
+def check(mode: int) -> int raises Error:
+    drops = 0
+    made = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, mode)?
+    if s.tick(0)? != 1 or made != 1 or drops != 0:
+        return 1
+    if mode == 3:
+        s.cancel(id)?
+        s.cancel(id)?
+        s.close()?
+        if drops != 35612 or made != 1:
+            return 2
+        return 0
+    if mode == 4:
+        try:
+            s.tick(0)
+            return 3
+        except Error as err:
+            if err.code != 1:
+                return 4
+    elif s.tick(0)? != 1:
+        return 5
+    elif mode == 1:
+        if s.result(id)? != 4:
+            return 6
+    else:
+        if drops != 0:
+            return 7
+        if mode == 2:
+            s.cancel_all()?
+        else:
+            s.run()?
+            if s.result(id)? != 21:
+                return 8
+    if drops != 35714 or made != 1 or s.active != 0:
+        return 9
+    s.close()?
+    if drops != 35714:
+        return 10
+    return 0
+
+# The two scopes reuse slot zero with different cleanup functions.
+async def sibling(mut task: Task) -> int:
+    with new_buf(Ticket, 1) as pending:
+        pending[0] = Ticket(id=8)
+        await yield_now()
+        pending[0].id = 9
+    let b: [Ticket] = [Ticket(id=4), Ticket(id=2)]
+    await yield_now()
+    return len(b)
+
+def reuse() -> int raises Error:
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(sibling, 0)?
+    if s.tick(0)? != 1 or drops != 0:
+        return 11
+    if s.tick(0)? != 1 or drops != 9:
+        return 12
+    s.cancel(id)?
+    s.close()?
+    if drops != 942:
+        return 13
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..5:
+        let code = check(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
+            return code
+    return reuse()?

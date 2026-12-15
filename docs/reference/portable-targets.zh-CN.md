@@ -29,7 +29,7 @@ console.log(new WebAssembly.Instance(mod).exports.twice(21n))'
 | 目标 | 产物与边界 |
 |---|---|
 | `x86_64-macos`、`aarch64-macos` | 输出 Mach-O 对象，支持可写全局变量和函数地址。原生驱动默认使用 SDK。自包含函数、只读常量与可写全局量可用 `--no-cc` 直接生成带临时签名的可执行文件，也可先用 `--link-objects` 组合。仍需 dyld 和 libSystem 启动。[三对象示例](portable-targets.md#choose-the-linker)。 |
-| `aarch64-windows` | 输出 COFF 或用内置链接器将单个整程序对象生成控制台 EXE。DLL 仍需宿主链接器。 |
+| `aarch64-windows` | 输出 COFF 或用内置链接器从整程序对象或[多个同目标对象](windows-backend.zh-CN.md#链接多个-coffee-对象)生成控制台 EXE。DLL 仍需宿主链接器。 |
 | `x86_64-freebsd`、`aarch64-freebsd`、`riscv64-freebsd` | 输出 ELF64 对象。CI 在 FreeBSD x86-64 虚拟机中链接运行，另外两种架构只做交叉验证。 |
 | `x86_64-none`、`aarch64-none`、`riscv64-none` | 输出 ELF64 对象。宿主提供启动代码和内存布局。 |
 
@@ -48,14 +48,14 @@ cc coffee/driver/tests/portable/check.c host.o score.o check.o -o check
 ./check
 ```
 
-Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。内置链接器支持[15 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。其他外部导入或函数地址交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
+Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。内置链接器支持[20 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。其他外部导入或函数地址交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
 
 ```bash
 coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combined.o
 coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o hello.exe
 ```
 
-ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、增量链接、调试映像和沙盒。
+ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持通过栈传递[标量变参](../../coffee/ir/tests/darwin_varargs.md)。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、增量链接、调试映像和沙盒。
 
 ## 工具链预览与启动验证
 

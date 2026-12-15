@@ -35,6 +35,24 @@ def coroutine_index(a: &mut Ast, i: int) -> int:
     let q = coroutine_token(a, a.pos, int(Tk.Int), &f"{i}")
     return a.fin(a.add(int(Nk.Int), q))
 
+# A bare buf, a view or a nested type cannot supply an element proof.
+def coroutine_buffer_element(a: &Ast, ty: int) -> int:
+    if ty >= 0:
+        let q = a.tok[ty]
+        if a.end[ty] == q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[q + 3] == int(Tk.Gt):
+            return q + 2
+    return -1
+
+# new_buf(T, length) is the only allocator recognized by spelling.
+def coroutine_allocation_element(a: &Ast, call: int) -> int:
+    let first = a.child[call]
+    if a.pb[call] >= 0 or a.pd[call] >= 0 or first < 0 or a.kind[first] != int(Nk.Name):
+        return -1
+    let length = a.next[first]
+    if length < 0 or a.next[length] >= 0:
+        return -1
+    return a.tok[first]
+
 # Scalars have known storage here. Owner candidates still need a class
 # check before they can escape their segment.
 def coroutine_storage(a: &Ast, n: int) -> int:
@@ -43,6 +61,10 @@ def coroutine_storage(a: &Ast, n: int) -> int:
     let ty = a.pb[n]
     if ty >= 0:
         if a.end[ty] != a.tok[ty] + 1:
+            if a.kind[a.pc[n]] == int(Nk.Call) and coroutine_buffer_element(a, ty) >= 0:
+                return 4
+            if a.kind[a.pc[n]] == int(Nk.Array) and a.end[ty] == a.tok[ty] + 3 and a.toks.kind[a.tok[ty]] == int(Tk.LBracket):
+                return 4
             return 0
         let k = a.toks.kind[a.tok[ty]]
         if k == int(Tk.KwInt):
@@ -77,11 +99,16 @@ def coroutine_call_type(a: &Ast, call: int, name: int) -> int:
         if (a.kind[f] == int(Nk.Fn) or a.kind[f] == int(Nk.Class)) and a.pa[f] >= 0 and coroutine_same(a, a.pa[f], name):
             # Empty constructors are still calls until name resolution.
             if a.kind[f] == int(Nk.Class):
-                if a.child[call] < 0:
+                if a.child[call] < 0 and not a.is_word(name, "buf"):
                     return name
                 return -1
             let rt = a.pb[f]
-            if a.pd[f] != 0 or rt < 0 or a.end[rt] != a.tok[rt] + 1 or a.toks.kind[a.tok[rt]] != int(Tk.Ident):
+            if a.pd[f] != 0 or rt < 0 or a.toks.kind[a.tok[rt]] != int(Tk.Ident):
+                return -1
+            if a.is_word(a.tok[rt], "buf"):
+                if coroutine_buffer_element(a, rt) < 0:
+                    return -1
+            elif a.end[rt] != a.tok[rt] + 1:
                 return -1
             # Exclude generic, decorated and throwing signatures.
             let p = a.child[f]
@@ -188,10 +215,13 @@ def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
     if ty < 0:
         return int(CoroutineClass.Unsupported)
     let q = a.tok[ty]
-    if a.end[ty] == q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[q + 3] == int(Tk.Gt):
+    if coroutine_buffer_element(a, ty) >= 0:
         q += 2
     elif a.end[ty] != q + 1:
         return int(CoroutineClass.Unsupported)
+    return coroutine_element_storage(a, known, q)
+
+def coroutine_element_storage(a: &Ast, known: &SegmentNames, q: int) -> int:
     let k = a.toks.kind[q]
     if k == int(Tk.KwInt) or k == int(Tk.KwBool) or k == int(Tk.KwStr) or a.is_word(q, "u8"):
         return int(CoroutineClass.Plain)
@@ -234,6 +264,33 @@ def coroutine_owner_classes(a: &Ast) -> SegmentNames:
             known.bind(a, a.pa[c], storage)
         c = a.next[c]
     return known
+
+# The frame erases one handle, never a pointer/length pair. Give the
+# generated class an owning field. For a fresh [T] literal the backing
+# array has a known size. Storing a [T] view itself would lose its owner.
+def coroutine_backing(a: &mut Ast, elem: int, init: int) -> int:
+    let array = a.kind[init] == int(Nk.Array)
+    let q = a.toks.count
+    if array:
+        coroutine_token(a, elem, int(Tk.LBracket), "[")
+    else:
+        coroutine_token(a, elem, int(Tk.Ident), "buf")
+        coroutine_token(a, elem, int(Tk.Lt), "<")
+    a.toks.push(a.toks.kind[elem], a.toks.start[elem], a.toks.end[elem], a.toks.line[elem], a.toks.col[elem])
+    if array:
+        let count = 0
+        let c = a.child[init]
+        while c >= 0:
+            count += 1
+            c = a.next[c]
+        coroutine_token(a, elem, int(Tk.Semi), ";")
+        coroutine_token(a, elem, int(Tk.Int), &f"{count}")
+        coroutine_token(a, elem, int(Tk.RBracket), "]")
+    else:
+        coroutine_token(a, elem, int(Tk.Gt), ">")
+    let ty = a.add(int(Nk.TypeRef), q)
+    a.end[ty] = a.toks.count
+    return ty
 
 # A with statement is already a lexical block by the time we lower it.
 def coroutine_with(a: &Ast, n: int) -> bool:
@@ -284,6 +341,7 @@ class Coroutine:
     uses: buf<int>
     saved: buf<int>
     owners: SegmentNames
+    boxes: int
     count: int
     work: int
 
@@ -293,38 +351,120 @@ class Coroutine:
     def pauses(self, a: &Ast, n: int) -> bool:
         return self.bound(a, n) > self.waits[a.tok[n] - self.first]
 
+    # Pin the allocation in one private class for its entire lifetime.
+    # Rewrite only original uses in the declaration's scope. The generated
+    # take, restore and drop operations still refer to the whole owner.
+    def box_buffer(mut self, a: &mut Ast, decl: int, block: int, elem: int) -> void:
+        let name = a.pa[decl]
+        let init = a.pc[decl]
+        let id = a.source_id(decl)
+        let cls = coroutine_token(a, name, int(Tk.Ident), &f"$buffer{id}")
+        let data = coroutine_token(a, name, int(Tk.Ident), "$data")
+        let box = a.add(int(Nk.Class), a.tok[decl])
+        a.pa[box] = cls
+        let field = a.add(int(Nk.Field), data)
+        a.pa[field] = coroutine_backing(a, elem, init)
+        a.child[box] = a.fin(field)
+        a.next[box] = self.boxes
+        self.boxes = a.fin(box)
+
+        let ty = a.add(int(Nk.TypeRef), cls)
+        a.end[ty] = cls + 1
+        let make = a.add(int(Nk.StructLit), a.tok[init])
+        a.pa[make] = a.fin(a.add(int(Nk.Name), cls))
+        let arg = a.add(int(Nk.FieldInit), data)
+        a.pa[arg] = init
+        a.child[make] = a.fin(arg)
+        a.pb[decl] = ty
+        a.pc[decl] = a.fin(make)
+        let start = a.pd[decl]
+        if start == 2:
+            start = block + 1
+        for i in start..a.pd[block]:
+            if a.kind[i] == int(Nk.Rm):
+                # del b targets the owner. Keep direct targets as names
+                # so the normal move checker diagnoses repeated deletion.
+                let target = a.pa[i]
+                if target >= 0 and a.kind[target] == int(Nk.Name):
+                    self.uses[target - self.offset] = -1
+                target = a.child[i]
+                while target >= 0:
+                    if a.kind[target] == int(Nk.Name):
+                        self.uses[target - self.offset] = -1
+                    target = a.next[target]
+            elif a.kind[i] == int(Nk.Name) and self.uses[i - self.offset] != -1 and coroutine_same(a, a.tok[i], name):
+                let base = a.add(int(Nk.Name), a.tok[i])
+                a.end[base] = a.end[i]
+                a.kind[i] = int(Nk.Member)
+                a.tok[i] = data
+                a.pa[i] = base
+
     # A spill refers to a source binding by spelling, before resolution.
     # Never erase a shadowing value or a replacement of a different class.
     def owner(mut self, a: &mut Ast, decl: int, block: int) -> bool:
         let init = a.pc[decl]
-        let target = a.pa[init]
-        if a.kind[target] != int(Nk.Name):
-            return False
-        let source = a.tok[target]
-        let cls = source
-        if a.kind[init] == int(Nk.Call):
-            cls = coroutine_call_type(a, init, source)
         let ty = a.pb[decl]
-        if cls < 0 or (ty >= 0 and not coroutine_same(a, a.tok[ty], cls)):
-            return False
+        let source = -1
+        let cls = -1
+        let elem = -1
+        if a.kind[init] == int(Nk.Array):
+            # Only a literal owns its backing. Never promote a slice
+            # variable, a range expression or a function returning [T].
+            elem = a.tok[ty] + 1
+        else:
+            let target = a.pa[init]
+            if a.kind[target] != int(Nk.Name):
+                return False
+            source = a.tok[target]
+            if coroutine_same(a, source, self.frame):
+                return False
+            cls = source
+            if a.kind[init] == int(Nk.Call):
+                if a.is_word(source, "new_buf"):
+                    elem = coroutine_allocation_element(a, init)
+                    if elem < 0:
+                        return False
+                else:
+                    cls = coroutine_call_type(a, init, source)
+                    if cls < 0:
+                        return False
+                    if a.is_word(cls, "buf"):
+                        elem = cls + 2
+            if elem >= 0:
+                let expected = coroutine_buffer_element(a, ty)
+                if ty >= 0 and (expected < 0 or not coroutine_same(a, expected, elem)):
+                    return False
+            elif ty >= 0 and not coroutine_same(a, a.tok[ty], cls):
+                return False
         if len(self.owners.names) == 0:
             self.owners = coroutine_owner_classes(a)
-        if self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
-            return False
-        if coroutine_same(a, source, self.frame):
+        if elem >= 0:
+            if coroutine_element_storage(a, &self.owners, elem) == int(CoroutineClass.Unsupported):
+                return False
+        elif self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
             return False
         let name = a.pa[decl]
         for i in self.offset..self.offset + len(self.uses):
             let binding = -1
             if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn)):
                 binding = a.pa[i]
+            elif elem >= 0 and a.kind[i] == int(Nk.Arm):
+                # A pattern may bind more than one name. Do not turn
+                # any such binding into a field access before resolution.
+                for q in a.tok[i]..a.end[a.pa[i]]:
+                    if a.toks.kind[q] == int(Tk.Ident) and coroutine_same(a, q, name):
+                        return False
+            elif elem >= 0 and a.kind[i] == int(Nk.Param):
+                binding = a.tok[i]
+            elif elem >= 0 and a.kind[i] == int(Nk.Try):
+                binding = a.pc[i]
             elif a.kind[i] == int(Nk.Assign) and a.kind[a.pa[i]] == int(Nk.Name):
                 binding = a.tok[a.pa[i]]
             elif a.kind[i] == int(Nk.Class) or a.kind[i] == int(Nk.TypeAlias):
                 return False
             # Only the initializer uses the source name. Every spill uses
             # the owner name, even after the last user-written access.
-            if binding >= 0 and i < decl and coroutine_same(a, source, binding):
+            if binding >= 0 and source >= 0 and i < decl and coroutine_same(a, source, binding):
                 return False
             if binding >= 0 and coroutine_same(a, name, binding):
                 # Sibling with scopes can reuse an alias. An enclosing
@@ -332,6 +472,9 @@ class Coroutine:
                 if a.pd[decl] == 2 and a.kind[i] == int(Nk.Let) and a.pd[i] == 2 and (i < decl or i >= a.pd[block]):
                     continue
                 return False
+        if elem >= 0:
+            self.box_buffer(a, decl, block, elem)
+            return True
         # Pin inferred owners to the same checked type used by both casts.
         if ty < 0:
             let inferred = a.add(int(Nk.TypeRef), cls)
@@ -753,7 +896,7 @@ def parse_async(a: &mut Ast) -> int:
     for i in 1..len(waits):
         waits[i] += waits[i - 1]
     let cursor = coroutine_token(a, start, int(Tk.Ident), "$resume")
-    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), saved=new_buf(int, count), owners=segment_names(0), count=0, work=0)
+    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), saved=new_buf(int, count), owners=segment_names(0), boxes=-1, count=0, work=0)
     if plan.bound(a, body) == 0:
         plan.index(a, body)
     else:
@@ -773,6 +916,12 @@ def parse_async(a: &mut Ast) -> int:
     let init = a.add(int(Nk.Let), start)
     a.pa[init] = cursor
     a.pc[init] = a.fin(pc)
+    # hoist_classes moves the private declarations to module scope.
+    while plan.boxes >= 0:
+        let box = plan.boxes
+        plan.boxes = a.next[box]
+        a.next[box] = a.child[body]
+        a.child[body] = box
     a.next[init] = a.child[body]
     a.child[body] = a.fin(init)
     return a.fin(fn)

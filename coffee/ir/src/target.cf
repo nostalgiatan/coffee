@@ -98,8 +98,24 @@ def set_target(name: &Txt) -> int:
         return 1
     return select_machine(cpu, cfg.system, cfg.ms, cfg.extensions)
 
-# Apple and Windows have distinct conventions for unnamed arguments.
-# Restrict the public boundary to fixed signatures passed in registers.
+# Darwin's named arguments must fit the existing register-only boundary.
+# Narrow integers need signedness for extension. Unnamed floats must
+# already have undergone C default argument promotion to double.
+def darwin_arm_varargs(f: &Fun, i: int) -> bool:
+    # One immediate stack adjustment covers at most 4080 aligned bytes.
+    let fixed = f.ty[i]
+    if f.c[i] != ccall_darwin_varargs() or fixed < 1 or fixed > 8 or fixed > f.b[i] or f.b[i] - fixed > 510:
+        return False
+    let ret = f.rep[i]
+    if ret != int(Rp.Void) and (ret < int(Rp.I32) or ret >= rp_first_agg()):
+        return False
+    for k in 0..f.b[i]:
+        let r = f.rep[f.follow(f.val_at(i, k))]
+        if r < int(Rp.I32) or r >= rp_first_agg() or (k >= fixed and r == int(Rp.F32)):
+            return False
+    return True
+
+# Public entries and indirect calls still use register arguments only.
 def portable_arm_calls(g: &mut Gen, f: &Fun) -> bool:
     if f.npar[0] > 8:
         let name = new_txt()
@@ -109,8 +125,12 @@ def portable_arm_calls(g: &mut Gen, f: &Fun) -> bool:
         if g.o.s_pub[sym - 2] != 0 or name.is("main"):
             return False
     for i in 0..f.ni:
-        if f.op[i] == int(Op.CCall) and (f.c[i] != 0 or f.b[i] > 8):
-            return False
+        if f.op[i] == int(Op.CCall):
+            if f.c[i] != 0:
+                if target_os != os_macos() or not darwin_arm_varargs(f, i):
+                    return False
+            elif f.b[i] > 8:
+                return False
         if f.op[i] == int(Op.CallI) and f.b[i] > 8:
             return False
     return True
@@ -123,7 +143,10 @@ def gen_function(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
         if target_arch == arch_aarch64():
             if target_os == os_macos() or target_os == os_windows():
                 if not portable_arm_calls(g, f):
-                    say("error: ARM64 macOS and Windows objects require fixed C signatures with at most eight arguments\n")
+                    if target_os == os_macos():
+                        say("error: ARM64 macOS requires at most eight fixed arguments and promoted scalar C varargs\n")
+                    else:
+                        say("error: unsupported ARM64 C signature or argument count for this target\n")
                     return False
                 if not ga_gen_fun(g, f, rs, sy):
                     return False
@@ -204,10 +227,15 @@ def undef_syscall(o: &Obj) -> int:
             return k
     return 0 - 1
 
-# With `--pic`: when the object calls `cf_syscall` and does not define it, defines it (hidden) from the
-# target's stub.
+let host_syscall = False
+
+def set_host_syscall(on: bool) -> void:
+    host_syscall = on
+
+# PIC libraries get a hidden stub. For a host-linked Linux executable,
+# multiple incremental units may need it and a strong definition wins.
 def g_add_syscall_stub(g: &mut Gen) -> void:
-    if not elf_hide or target_os != os_linux():
+    if not (elf_hide or host_syscall) or target_os != os_linux():
         return
     let found = undef_syscall(&g.o)
     if found < 0:
@@ -219,3 +247,5 @@ def g_add_syscall_stub(g: &mut Gen) -> void:
         g.a.byte(code[k])
     g.a.end_fun()
     g.o.define(found + 2, start, g.a.pos() - start)
+    if host_syscall:
+        g.o.weak_stub = found

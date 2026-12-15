@@ -3,3 +3,15 @@ from libc import open of c
 def platform_open(path: &str, flags: int) -> int:
     # 0666 before the process umask. Only used when creating a file.
     return open(path, flags, 438 as object)
+
+# statx has the same result layout on all three Linux targets.
+# Follow links without opening the target (which may be a FIFO).
+def platform_path_mode(path: &str) -> int:
+    when target.arch == "x86_64":
+        let stat_x = 332
+    else:
+        let stat_x = 291
+    let info = new_buf(int, 32)
+    if syscall(stat_x, -100, int((*path) as object), 0, 1, int(buf_ptr(info))) != 0 or (info[0] & 1) == 0:
+        return -1
+    return (info[3] >> 32) & 0xf000

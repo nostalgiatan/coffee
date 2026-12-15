@@ -81,7 +81,7 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if pe_member("_wopen", name):
         spelling.put_all(name)
         return 0
-    if (libraries & 4) != 0 and pe_member("GetCommandLineW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
+    if (libraries & 4) != 0 and pe_member("GetCommandLineW GetFileAttributesW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
         spelling.put_all(name)
         return 2
     if (libraries & 8) != 0 and name.is("CommandLineToArgvW"):
@@ -596,7 +596,10 @@ def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites
                 if offset % 4 != 0 or not pe_arm64_reloc(code, at, ty, target):
                     return pe_fail("unsupported or invalid ARM64 COFF relocation")
             elif ty == 4:
-                let rel = target + rd32(code, at) - (4096 + at + 4)
+                let add = (rd32(code, at) << 32) >> 32
+                let rel = target + add - (4096 + at + 4)
+                if rel < -2147483648 or rel > 2147483647:
+                    return pe_fail("AMD64 REL32 out of range")
                 wr32(code, at, rel)
             elif ty == 1:
                 let address = pe_base() + target + rd64(code, at)
@@ -664,27 +667,38 @@ def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> Txt:
         let id = prog.binding[slot]
         if id != 0 and prog.sections[0].used[id] == 0:
             return pe_error("missing portable definition")
+    let entry = prog.sections[0].rva[prog.root]
+    return pe_complete(obj, &prog.objects, 0, &mut prog.sections, entry, main_fixup, &mut imp, &mut code, &mut ro, &mut data)
+
+# The main pointer follows the combined constant pool at 8-byte alignment.
+def pe_data_rva(code_size: int, ro_size: int) -> int:
+    return align_to(align_to(4096 + code_size, 4096) + align_to(ro_size, 8) + 8, 4096)
+
+# Portable clients are borrowed separately. Native lists include the first
+# object at index zero, so skip it when patching the remaining inputs.
+def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSections>, entry: int, main_fixup: int, imp: &mut PeImports, code: &mut Txt, ro: &mut Txt, data: &mut Txt) -> Txt:
+    let arm64 = imp.machine == 0xaa64
     let ro_at = align_to(4096 + code.n, 4096)
-    pe_align(&mut ro, 8)
+    let data_at = pe_data_rva(code.n, ro.n)
+    pe_align(ro, 8)
     let main_ptr = ro_at + ro.n
-    put64(&mut ro, pe_base() + prog.sections[0].rva[prog.root])
+    put64(ro, pe_base() + entry)
     if arm64:
-        pe_arm64_load(&mut code, main_fixup, main_ptr)
+        pe_arm64_load(code, main_fixup, main_ptr)
     else:
-        wr32(&mut code, main_fixup, main_ptr - (4096 + main_fixup + 4))
-    let data_at = align_to(ro_at + ro.n, 4096)
+        wr32(code, main_fixup, main_ptr - (4096 + main_fixup + 4))
     if data.n == 0:
         data.put_byte(0)
-    let imports = imp.build(align_to(data_at + data.n, 4096), &mut code)
+    let imports = imp.build(align_to(data_at + data.n, 4096), code)
     let sites = new_col()
-    if not pe_patch(obj, &mut prog.sections[0], arm64, &mut code, &mut sites, ro_at, data_at):
+    if not pe_patch(obj, &mut units[0], arm64, code, &mut sites, ro_at, data_at):
         return new_txt()
-    for i in 0..len(prog.objects):
-        if prog.objects[i].n != 0 and not pe_patch(&prog.objects[i], &mut prog.sections[i + 1], arm64, &mut code, &mut sites, ro_at, data_at):
+    for i in skip..len(others):
+        if others[i].n != 0 and not pe_patch(&others[i], &mut units[i + 1 - skip], arm64, code, &mut sites, ro_at, data_at):
             return new_txt()
     sites.push(main_ptr)
     let fix = pe_relocs(&sites)
-    return pe_image(&code, &ro, &data, &imports, &fix, &imp)
+    return pe_image(code, ro, data, &imports, &fix, imp)
 
 def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
     let prog = pe_program(machine, libraries, 0, 0)

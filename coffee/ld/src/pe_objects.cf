@@ -1,0 +1,168 @@
+# Native Coffee COFF inputs have strong external definitions and one
+# private .rdata symbol (index zero) per object. No archive extraction.
+from pe import *
+from names import Names, new_names
+from files import read_file
+
+class PeGlobals:
+    names: Names
+    owner: Col
+    section: Col
+    value: Col
+    thunk: Col
+
+def pe_index(obj: &Txt, unit: int, sec: &mut PeSections, g: &mut PeGlobals) -> bool:
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
+    let strings = tab + ns * 18
+    if not pe_symbol(obj, tab, strings).is(".rdata") or obj.b[tab + 16] != 3 or obj.b[tab + 17] != 1:
+        return pe_fail("expected Coffee .rdata symbol")
+    for s in sec.rs..len(sec.size):
+        if sec.count[s] != 0:
+            return pe_fail("unsupported non-code relocations")
+    for id in 2..ns:
+        let p = tab + id * 18
+        let name = pe_symbol(obj, p, strings)
+        if name.n == 0 or obj.b[p + 16] != 2 or obj.b[p + 17] != 0:
+            return pe_fail("invalid Coffee external symbol")
+        if rd32(obj, p) == 0 and strings + rd32(obj, p + 4) + name.n >= obj.n:
+            return pe_fail("unterminated COFF name")
+        let slot = g.names.intern(&name)
+        if slot == g.owner.n:
+            g.owner.push(-1)
+            g.section.push(0)
+            g.value.push(0)
+            g.thunk.push(0)
+        # Save global indices until all live symbols have final RVAs.
+        sec.used[id] = slot
+        let s = rd16(obj, p + 12)
+        let value = rd32(obj, p + 8)
+        if s == 0:
+            if value != 0:
+                return pe_fail("unsupported common symbol")
+            continue
+        if g.owner.b[slot] >= 0:
+            return pe_fail(&f"duplicate definition '{txt_str(&name)}'")
+        if s < sec.rs:
+            if value != 0 or sec.size[s] == 0 or rd16(obj, p + 14) != 32:
+                return pe_fail("invalid function definition")
+        elif s != sec.ds or value > sec.size[s]:
+            return pe_fail("invalid data definition")
+        g.owner.b[slot] = unit
+        g.section.b[slot] = s
+        g.value.b[slot] = value
+    return True
+
+# Queue global functions only once, even for cycles between inputs.
+def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals, root: int, libraries: int, imp: &mut PeImports, code: &mut Txt) -> bool:
+    let queue = new_col()
+    queue.push(root)
+    units[g.owner.b[root]].live[g.section.b[root]] = 1
+    let head = 0
+    while head < queue.n:
+        let fn = queue.b[head]
+        head += 1
+        let i = g.owner.b[fn]
+        let s = g.section.b[fn]
+        for j in 0..units[i].count[s]:
+            let p = units[i].rel[s] + j * 10
+            let id = rd32(&objects[i], p + 4)
+            let branch = imp.machine == 0xaa64 and rd16(&objects[i], p + 8) == 3
+            if id == 0 and not branch:
+                continue
+            if id < 2 or id >= len(units[i].used):
+                return pe_fail("invalid COFF reference")
+            let slot = units[i].used[id]
+            let owner = g.owner.b[slot]
+            let dst = g.section.b[slot]
+            if owner >= 0:
+                if dst == units[owner].ds:
+                    if branch:
+                        return pe_fail("ARM64 branch to data")
+                elif units[owner].live[dst] == 0:
+                    units[owner].live[dst] = 1
+                    queue.push(slot)
+            elif g.thunk.b[slot] == 0:
+                let name = new_txt()
+                g.names.put(&mut name, slot)
+                if name.is("exit"):
+                    g.thunk.b[slot] = 4096 + imp.stub.b[0]
+                    continue
+                let spelling = new_txt()
+                let dll = pe_import(&name, libraries, &mut spelling)
+                if dll < 0:
+                    return pe_fail(&f"undefined symbol '{txt_str(&name)}'")
+                g.thunk.b[slot] = 4096 + code.n
+                imp.add(dll, &spelling, code)
+    return True
+
+def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:
+    if len(objects) == 0 or libraries < 0 or (machine != 0x8664 and machine != 0xaa64):
+        return pe_error("invalid native PE inputs")
+    let units = new_buf(PeSections, len(objects))
+    let g = PeGlobals(names=new_names(), owner=new_col(), section=new_col(), value=new_col(), thunk=new_col())
+    for i in 0..len(objects):
+        if not pe_read(&objects[i], machine, &mut units, i):
+            return new_txt()
+        if not pe_index(&objects[i], i, &mut units[i], &mut g):
+            return new_txt()
+    let root = g.names.find(&txt_of("main"))
+    if root < 0 or g.owner.b[root] < 0 or g.section.b[root] >= units[g.owner.b[root]].rs:
+        return pe_error("no main function")
+    let arm64 = machine == 0xaa64
+    let imp = PeImports(machine=machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
+    let code = new_txt()
+    let fixup = 0
+    if arm64:
+        fixup = pe_arm64_entry(&mut code, &mut imp)
+    else:
+        fixup = pe_amd64_entry(&mut code, &mut imp)
+    if not pe_trace(objects, &mut units, &mut g, root, libraries, &mut imp, &mut code):
+        return new_txt()
+    let ro = new_txt()
+    let data = new_txt()
+    for i in 0..len(objects):
+        if not pe_place(&objects[i], &mut units[i], arm64, &mut code, &mut ro, &mut data):
+            return new_txt()
+    # Include the aligned main pointer appended by pe_complete.
+    let data_at = pe_data_rva(code.n, ro.n)
+    for i in 0..len(objects):
+        for id in 2..len(units[i].used):
+            let slot = units[i].used[id]
+            let owner = g.owner.b[slot]
+            let dst = g.section.b[slot]
+            let target = g.thunk.b[slot]
+            if owner >= 0:
+                target = units[owner].rva[dst] + g.value.b[slot]
+                if dst == units[owner].ds:
+                    target += data_at
+            units[i].used[id] = target
+    let entry = units[g.owner.b[root]].rva[g.section.b[root]]
+    return pe_complete(&objects[0], objects, 1, &mut units, entry, fixup, &mut imp, &mut code, &mut ro, &mut data)
+
+# Accept the driver's newline-terminated --link-objects path list.
+def link_pe_files(paths: &Txt, libraries: int, machine: int) -> Txt:
+    if paths.n <= 0 or paths.n > len(paths.b) or paths.b[paths.n - 1] != 10:
+        return pe_error("expected newline-terminated object paths")
+    let count = 0
+    for i in 0..paths.n:
+        if paths.b[i] == 10:
+            count += 1
+    let objects = new_buf(Txt, count)
+    let path = new_txt()
+    let index = 0
+    for i in 0..paths.n:
+        let c = paths.b[i]
+        if c != 10:
+            if c == 0 or c == 13:
+                return pe_error("invalid object path")
+            path.put_byte(c)
+            continue
+        if path.n == 0:
+            return pe_error("empty object path")
+        objects[index] = read_file(&path)
+        if objects[index].n < 0:
+            return pe_error(&f"cannot read {txt_str(&path)}")
+        index += 1
+        path.clear()
+    return pe_link_objects(&objects, libraries, machine)

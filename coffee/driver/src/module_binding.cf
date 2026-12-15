@@ -208,9 +208,27 @@ def shift_token_run(tk: &mut Tokens, first: int, after: int, shift: int, columns
             tk.end[q] = u32(int(tk.end[q]) + shift)
     return columns
 
-# Preserve the original layout only for whole identifier-to-identifier
-# substitutions. A qualified name, interpolation, keyword or quote boundary
-# can change tokenization. On any mismatch the caller discards the table.
+def binding_identifier(out: &Txt, at: int, stop: int) -> bool:
+    if at < 0 or stop <= at or stop > out.n or not is_alpha(out.b[at]) or (at > 0 and is_ident(out.b[at - 1])):
+        return False
+    for j in at + 1..stop:
+        if not is_ident(out.b[j]):
+            return False
+    return word_kind(&out.b, at, stop) == int(Tk.Ident) and (stop == out.n or out.b[stop] != '"')
+
+# Interpolation expressions are parsed later from the rewritten text.
+# Recheck the outer token with the lexer, including its closing boundary.
+def binding_fstring(out: &Txt, start: int, end: int) -> bool:
+    if start < 0 or end > out.n or end < start + 3 or out.b[start] != 'f' or out.b[start + 1] != '"':
+        return False
+    let saved = lexed_len
+    lexed_len = out.n
+    let actual = scan_fstring(&out.b, start + 1)
+    lexed_len = saved
+    return actual == end
+
+# Preserve whole identifiers and single-token f-strings. On any mismatch
+# the caller discards the table and lexes the rewritten source normally.
 def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
     if moves.n == 0:
         return True
@@ -222,26 +240,37 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
     let i = 0
     while i < moves.n:
         let q = binding_token(tk, first, moves.b[i])
-        if q >= tk.count or tk.kind[q] != int(Tk.Ident) or tk.start[q] != moves.b[i] or tk.end[q] != moves.b[i + 1]:
+        if q >= tk.count:
             return False
-        let at = moves.b[i] + shift
-        let stop = moves.b[i + 2]
-        if stop <= at or stop > out.n or not is_alpha(out.b[at]) or (at > 0 and is_ident(out.b[at - 1])):
-            return False
-        for j in at + 1..stop:
-            if not is_ident(out.b[j]):
+        let begin = int(tk.start[q])
+        let end = int(tk.end[q])
+        let next = shift
+        if tk.kind[q] == int(Tk.FStr):
+            # Group all edits inside this literal before shifting its end
+            # and the columns of the following tokens on the same line.
+            let last = begin + 2
+            while i < moves.n and moves.b[i] < end:
+                if moves.b[i] < last or moves.b[i + 1] <= moves.b[i] or moves.b[i + 1] >= end:
+                    return False
+                if not binding_identifier(out, moves.b[i] + next, moves.b[i + 2]):
+                    return False
+                last = moves.b[i + 1]
+                next = moves.b[i + 2] - last
+                i += 3
+            if not binding_fstring(out, begin + shift, end + next):
                 return False
-        if word_kind(&out.b, at, stop) != int(Tk.Ident) or (stop < out.n and out.b[stop] == '"'):
-            return False
-        # Include the identifier's start in the old displacement. Its
-        # end and the following run use the new displacement.
+        else:
+            if tk.kind[q] != int(Tk.Ident) or begin != moves.b[i] or end != moves.b[i + 1]:
+                return False
+            if not binding_identifier(out, begin + shift, moves.b[i + 2]):
+                return False
+            next = moves.b[i + 2] - end
+            i += 3
         columns = shift_token_run(tk, first, q + 1, shift, columns)
-        let next = stop - moves.b[i + 1]
         columns += next - shift
         shift = next
-        tk.end[q] = u32(stop)
+        tk.end[q] = u32(end + next)
         first = q + 1
-        i += 3
     shift_token_run(tk, first, tk.count, shift, columns)
     return True
 

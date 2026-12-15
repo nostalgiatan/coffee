@@ -154,17 +154,19 @@ class Server:
                 if self.stopped:
                     return 0
                 return 1
-            if self.ready and not self.stopped and (method == "textDocument/didOpen" or method == "textDocument/didChange" or method == "textDocument/didClose"):
+            if self.ready and not self.stopped:
                 try:
-                    let params = json_field_object(body, "params")
-                    self.sync(args, &method, &params)
+                    if method == "workspace/didChangeWorkspaceFolders":
+                        change_workspace_folders(&json_field_object(body, "params"))
+                    elif method == "textDocument/didOpen" or method == "textDocument/didChange" or method == "textDocument/didClose":
+                        self.sync(args, &method, &json_field_object(body, "params"))
                 except Error as err:
                     write_all_fd(2, &f"cflsp: {err.note}\n")
             return -1
         if method == "initialize" and not self.ready:
             workspace.roots = index_roots(body, &command_text(&workspace.cwd))
             self.ready = True
-            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":false}},\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
+            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}},\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
         elif not self.ready:
             rpc_error(&id, -32002, "Server not initialized")?
         elif self.stopped or method == "initialize":

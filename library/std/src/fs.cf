@@ -1,3 +1,4 @@
+from std.platform.files import platform_path_mode
 from std.core.files import append_open_flags, truncate_open_flags
 from std.core.lines import LineState, scan_line, finish_line, line_pending
 from io import IoCode, read_all_fd, write_all_fd
@@ -145,3 +146,27 @@ class LineReader:
         if state == LineState.TooLong:
             raise Error(int(IoCode.LineTooLong), f"line {self.number}: exceeds {self.limit} bytes")
         return True
+
+enum PathKind:
+    Unknown
+    Regular
+    Directory
+    Other
+
+def path_kind(path: &str) -> PathKind:
+    if len(path) == 0 or sys_path_has_nul(path):
+        return PathKind.Unknown
+    let mode = platform_path_mode(path)
+    if mode < 0:
+        return PathKind.Unknown
+    if mode == 0x8000:
+        return PathKind.Regular
+    if mode == 0x4000:
+        return PathKind.Directory
+    return PathKind.Other
+
+def is_file(path: &str) -> bool:
+    return path_kind(path) == PathKind.Regular
+
+def is_dir(path: &str) -> bool:
+    return path_kind(path) == PathKind.Directory

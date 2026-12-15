@@ -38,8 +38,11 @@ contains inspectable IR and offers no confidentiality or authentication.
 A nonzero count introduces an [index](../../coffee/ir/src/cflib_index.cf)
 at byte 12. If bit 31 is set, read a class count (u8, 1–254) first. Each
 class has a name, a field count (u8, 1–32), and ordered fields. Each field
-has a kind (u8, 0 for `int`, 1 for `str`) and a name. Names here use a u8
-length followed by identifier bytes. Class IDs start at 1 in table order.
+has a kind (u8) and a name. Kind 0 denotes `int`, 1 denotes `str`, and
+2–255 denote the owned class with one-based ID `kind - 1` in table order.
+Names use a u8 length followed by identifier bytes. A complete pass checks
+forward references, rejects cycles and caps the expanded field count of
+each root at 512, including every occurrence of a repeated child.
 
 The function directory follows. Each function, including each private
 helper, has one entry.
@@ -77,14 +80,21 @@ owner. Cleanup uses the target's `free`, a reserved export name. The
 portable body cannot request arbitrary frees or forward the owner.
 
 A [class parameter](../../coffee/ir/tests/test_portable_records.cf) has
-`ty = -3 - (mode | (id << 2) | (fieldCount << 10) | (stringBits << 16))`.
+`ty = -3 - (mode | (id << 2) | (layout << 10))`.
+Flat records use `layout = fieldCount | (stringBits << 6)`. Nested records
+set bit 51 and store a 51-bit fingerprint. Starting with the field count,
+fold each kind in order, then the child's layout for a class field.
+Each fold computes `((stamp ^ value) * 1099511628211) & ((1 << 51) - 1)`.
+This compact check can collide. The reader also validates field paths and
+permissions against the directory.
 Modes 0, 1 and 2 mean read, write and take. Each field occupies one
 eight-byte word in declaration order. The selected body must match its
 directory even when it never accesses a field. Only integer fields are
-writable. A pointer load can read a string field for its length. A returned
+writable through an exclusive or transferred root. A pointer load may
+traverse a child or read a string length. No interior pointer may escape. A returned
 class must be a consumed entry parameter of that class. At every return
-the consumer releases unreturned owners, including their string fields in
-reverse order before the class allocation. The ordinary scalar encoding
+the consumer releases unreturned owners, recursively visiting fields in
+reverse order before freeing each class allocation. The ordinary scalar encoding
 does not grow.
 
 Bodies follow in ordinal order. Prefix sums of their lengths give direct
