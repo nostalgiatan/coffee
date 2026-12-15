@@ -2,7 +2,7 @@
   "name": "coffee-lang",
   "displayName": "Coffee Language",
   "icon": "images/coffee.png",
-  "description": "Syntax highlighting for Coffee (.cf) and C function declaration files (.cfc)",
+  "description": "Syntax highlighting for Coffee (.cf, .cfc) and project tasks powered by tea",
   "version": "0.9.0",
   "publisher": "coffee",
   "license": "Apache-2.0",
@@ -12,6 +12,16 @@
   "categories": [
     "Programming Languages"
   ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onTaskType:coffee"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Highlighting is available. Coffee tasks require workspace trust to run tea."
+    }
+  },
   "contributes": {
     "languages": [
       {
@@ -36,6 +46,86 @@
         "language": "coffee-lang",
         "scopeName": "source.coffee-lang",
         "path": "./syntaxes/coffee.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "coffee.check",
+        "category": "Coffee",
+        "title": "Check Project",
+        "enablement": "isWorkspaceTrusted && processExecutionSupported && workspaceFolderCount > 0"
+      },
+      {
+        "command": "coffee.run",
+        "category": "Coffee",
+        "title": "Run Project",
+        "enablement": "isWorkspaceTrusted && processExecutionSupported && workspaceFolderCount > 0"
+      },
+      {
+        "command": "coffee.test",
+        "category": "Coffee",
+        "title": "Test Project",
+        "enablement": "isWorkspaceTrusted && processExecutionSupported && workspaceFolderCount > 0"
+      },
+      {
+        "command": "coffee.formatCheck",
+        "category": "Coffee",
+        "title": "Check File Formatting",
+        "enablement": "isWorkspaceTrusted && processExecutionSupported && workspaceFolderCount > 0 && resourceExtname == .cf"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "coffee",
+        "when": "isWorkspaceTrusted && processExecutionSupported && workspaceFolderCount > 0",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "check",
+              "run",
+              "test",
+              "formatCheck"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Workspace-relative directory of the active nested Coffee project."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "coffee",
+        "label": "Coffee",
+        "owner": "coffee",
+        "source": "coffee2",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "severity": "error",
+        "pattern": {
+          "regexp": "^\\s*(.+?\\.cfc?):(\\d+)(?::(\\d+))?:\\s+((?:scope error|type finding|ownership finding|parse error) (E?\\d+)|error: .+)\\s*$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "message": 4,
+          "code": 5
+        }
+      },
+      {
+        "name": "coffee-nested",
+        "label": "Coffee (active nested project)",
+        "base": "$coffee",
+        "fileLocation": [
+          "autoDetect",
+          "${command:coffee.projectDirectory}"
+        ]
       }
     ]
   }
