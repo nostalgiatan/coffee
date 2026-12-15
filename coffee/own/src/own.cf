@@ -513,13 +513,14 @@ class Flow:
                 self.ev_add(int(Ev.Use), v, n, 0, 0, 0, 0)
         elif k == int(Nk.Member) or k == int(Nk.Index):
             self.place_subs(t, g, ty, a, n)
-            if self.place(a, n):
-                let v = self.pvar
-                if value and x >= 0 and self.own_of(t, g, x) == int(Own.Move) and not self.is_slice_of(a, n):
+            let local = self.place(a, n)
+            # Even a temporary still drops its fields and elements. A bare
+            # enum variant constructs a value instead of reading a field.
+            if value and self.own_of(t, g, x) == int(Own.Move) and not self.is_slice_of(a, n):
+                if local or k == int(Nk.Index) or ty.enum_of(a, a.pa[n]) < 0:
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
-                self.ev_add(int(Ev.Use), v, n, self.keep_path(), self.plen, 0, 0)
-            elif value and x >= 0 and self.own_of(t, g, x) == int(Own.Move) and not self.is_slice_of(a, n) and self.global_root(g, ty, a, n):
-                self.diags.add(a.tok[n], int(Oe.CopyResource))
+            if local:
+                self.ev_add(int(Ev.Use), self.pvar, n, self.keep_path(), self.plen, 0, 0)
         elif k == int(Nk.Unary):
             self.unary(t, g, ty, a, n, value)
         elif k == int(Nk.Binary):
@@ -528,11 +529,14 @@ class Flow:
         elif k == int(Nk.Cast):
             let input = ty.node[a.pa[n]]
             let array_move = x >= 0 and t.kind[x] == int(Ty.Array) and input >= 0 and t.kind[input] == int(Ty.Buf)
-            self.ex(t, g, ty, a, a.pa[n], array_move and value)
+            # Identity casts preserve the surrounding read or move context.
+            self.ex(t, g, ty, a, a.pa[n], value and (input == x or array_move))
             if self.carrier(t, x) and self.carrier(t, ty.node[a.pa[n]]):
                 self.source[n] = -1 - a.pa[n]
         elif k == int(Nk.Call):
             self.call(t, g, ty, a, n)
+        elif k == int(Nk.Match):
+            self.match_stmt(t, g, ty, a, n)
         elif k == int(Nk.StructLit):
             let f = a.child[n]
             while f >= 0:
@@ -1336,6 +1340,7 @@ class Flow:
 
     def match_stmt(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let s = a.pa[n]
+        let rhs = a.pd[n] == 1
         self.ex(t, g, ty, a, s, False)
         self.stmt_end()
         let head = self.cur
@@ -1345,6 +1350,15 @@ class Flow:
             let ab = self.new_block()
             self.edge(head, ab)
             self.enter(ab)
+            # The next pattern may still inspect the original handle.
+            # Hold a shared loan until the guard's statement end.
+            if rhs and a.pc[arm] >= 0:
+                let base = s
+                if a.kind[s] == int(Nk.Unary) and a.pc[s] == int(Tk.Amp):
+                    base = a.pa[s]
+                if base >= 0 and (self.own_of(t, g, ty.node[base]) == int(Own.Move) or self.is_ref(t, ty.node[base])) and self.place(a, base):
+                    let loan = self.place_loan(0, self.is_ref(t, ty.node[base]) or self.through(t, a, self.pvar, base))
+                    self.ev_add(int(Ev.Borrow), self.pvar, s, self.lps[loan], self.plen, 0, loan)
             let depth = self.sn
             let mark = self.sc.n
             let pat = a.pa[arm]
@@ -1355,7 +1369,23 @@ class Flow:
             if a.pc[arm] >= 0:
                 self.ex(t, g, ty, a, a.pc[arm], False)
                 self.stmt_end()
-            self.block(t, g, ty, a, a.pb[arm])
+                if rhs:
+                    # A failed guard can have consumed an outer variable.
+                    # Merge its effects with pattern failure before retrying.
+                    let ok = self.new_block()
+                    let retry = self.new_block()
+                    self.edge(self.cur, ok)
+                    self.edge(self.cur, retry)
+                    self.edge(head, retry)
+                    self.enter(retry)
+                    self.leave_scopes(depth)
+                    head = retry
+                    self.enter(ok)
+            if rhs:
+                self.ex(t, g, ty, a, a.arm_value(arm), True)
+                self.stmt_end()
+            else:
+                self.block(t, g, ty, a, a.pb[arm])
             self.close_scope(depth, mark)
             self.edge(self.cur, join)
             arm = a.next[arm]

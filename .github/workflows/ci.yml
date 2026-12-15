@@ -42,8 +42,9 @@ jobs:
           (cd "$dist" && sha256sum -c "$kit.tar.gz.sha256" && tar -xzf "$kit.tar.gz" -C "$RUNNER_TEMP/Extracted SDK")
           bash coffee/driver/tools/check-installed.sh "$RUNNER_TEMP/Extracted SDK/$kit" "$RUNNER_TEMP/client"
           bash coffee/tea/tests/check-host-cflib.sh "$RUNNER_TEMP/Extracted SDK/$kit/bin/tea" "$RUNNER_TEMP/client"
+          bash coffee/tea/tests/check-host-fmt.sh "$RUNNER_TEMP/Extracted SDK/$kit/bin/tea" "$RUNNER_TEMP/client"
       - name: Check editor commands and project selection
-        run: node --test editors/vscode/extension.test.js
+        run: node --test editors/vscode/extension.test.js editors/vscode/syntax.test.js
       - name: Check warm builds, import invalidation and error recovery
         env:
           SESSION_EDITS: ${{ github.event_name == 'workflow_dispatch' && '1000' || '30' }}
@@ -54,6 +55,7 @@ jobs:
           bash coffee/driver/tools/check-module-boundaries.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/module-boundaries"
       - name: Check module isolation, diagnostics, loan propagation and development layouts
         run: |
+          node coffee/driver/tests/test_import_json.mjs "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP"
           for check in diagnostic-json module-repair type-islands loan-cycles loan-callgraph dev-link elf-overflow host-growth; do
             bash "coffee/driver/tools/check-$check.sh" "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/$check"
           done
@@ -345,6 +347,7 @@ jobs:
           export PATH="$PWD/objects/mac:$PATH"
           sh objects/tea/smoke.sh
           bash objects/tea/check-host-cflib.sh objects/tea/tea "$RUNNER_TEMP"
+          bash coffee/tea/tests/check-host-fmt.sh objects/tea/tea "$RUNNER_TEMP"
       - name: Exercise trusted C embedding and live replacement
         if: ${{ !cancelled() }}
         run: |
@@ -465,4 +468,11 @@ jobs:
         run: PE_MACHINE=8664 bash coffee/driver/tools/host-module-checks.sh coffee-ci-windows-x86_64/coffee2.exe target/x64-modules --native
       - name: Check source-free Tea libraries on the installed SDK
         shell: bash
-        run: bash coffee/tea/tests/check-host-cflib.sh coffee-ci-windows-x86_64/tea.exe target/tea-portable
+        run: |
+          bash coffee/tea/tests/check-host-cflib.sh coffee-ci-windows-x86_64/tea.exe target/tea-portable
+          bash coffee/tea/tests/check-host-fmt.sh coffee-ci-windows-x86_64/tea.exe target/tea-portable
+          coffee-ci-windows-x86_64/tea.exe doctor
+          mkdir -p target/tea-doctor
+          cp coffee-ci-windows-x86_64/{coffee2,tea}.exe target/tea-doctor/
+          coffee-ci-windows-x86_64/coffee2.exe coffee/tea/windows/tests/test_fmt_doctor.cf -I library -j 1 --verify --no-cc -o target/tea-doctor/test.exe
+          (cd target/tea-doctor && ./test.exe)

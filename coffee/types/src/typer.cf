@@ -346,6 +346,9 @@ class Typer:
             return self.set(n, t.simple(int(Ty.Bool)))
         if k == int(Nk.Name):
             return self.set(n, self.name(t, g, a, n))
+        if k == int(Nk.Match):
+            self.match_stmt(t, g, a, n, want)
+            return self.node[n]
         if k == int(Nk.Binary):
             return self.set(n, self.binary(t, g, a, n, want))
         if k == int(Nk.Unary):
@@ -666,10 +669,11 @@ class Typer:
                 let field = actual == -1
                 if field:
                     actual = self.bound_member(g, a, row, req, int(Sk.Field))
-                if actual < 0 or (not field and not g.has_self[actual]) or g.ty[actual] < 0 or t.kind[g.ty[actual]] != int(Ty.Fn):
+                if actual < 0 or (not field and not g.has_self[actual]) or g.ty[actual] < 0:
                     return False
+                # A field declared as F may become a callback only in Box<F> after substitution.
                 let sig = subst_env(t, g.ty[actual], target)
-                if not self.same_method_signature(t, want, sig, field):
+                if t.kind[sig] != int(Ty.Fn) or not self.same_method_signature(t, want, sig, field):
                     return False
             req = g.member_next(req) - 1
         return True
@@ -1018,7 +1022,7 @@ class Typer:
             # Both layouts own the same consecutive elements. Only the
             # buffer carries a runtime count, checked before discarding it.
             let arg = a.pa[n]
-            if a.kind[arg] != int(Nk.Unary) or a.pc[arg] != int(Tk.KwTake) or t.a[from] <= 0 or t.a[from] != t.a[to] or t.b[to] <= 0 or contains_destructor(t, g, from):
+            if a.kind[arg] != int(Nk.Unary) or a.pc[arg] != int(Tk.KwTake) or t.a[from] <= 0 or t.a[from] != t.a[to] or t.b[to] <= 0 or requires_unique_owner(t, g, from):
                 self.err(a.tok[n], int(Te.InvalidOperation), to, from)
             return to
         if not self.cast_ok(t, g, from, to):
@@ -1208,6 +1212,28 @@ class Typer:
                     self.err(tok, int(Te.InvalidOperation), 0, self.node[first])
             return t.int_ty(8, True)
         if tok_is(a, tok, "sizeof"):
+            let count = 0
+            let arg = first
+            while arg >= 0:
+                count += 1
+                arg = a.next[arg]
+            if count != 1:
+                self.err(tok, int(Te.ArityMismatch), 1, count)
+                return 0
+            # Resolve the name while the function's type parameters are in scope.
+            let operand = 0
+            if a.kind[first] == int(Nk.Name) and a.pb[n] < 0:
+                let row = self.lookup(a, a.tok[first])
+                if row < 0:
+                    # Name resolution already reported the missing name.
+                    return 0
+                let kind = self.rd.sc.loc.kind[row]
+                if kind == int(Sk.Builtin) or kind == int(Sk.Class) or kind == int(Sk.Enum) or kind == int(Sk.Alias) or kind == int(Sk.TypeParam):
+                    operand = self.rd.named_ty(t, a, a.tok[first])
+            if t.kind[operand] != int(Ty.Param) and not sizeof_ready(t, g, operand):
+                self.err(a.tok[first], int(Te.InvalidType), 0, operand)
+                return 0
+            self.set(first, operand)
             return t.int_ty(8, True)
         if tok_is(a, tok, "new_buf"):
             if first >= 0 and a.kind[first] == int(Nk.TypeRef):
@@ -1227,7 +1253,7 @@ class Typer:
         if tok_is(a, tok, "buf_resize"):
             let b = self.value(t, g, a, first, -1)
             # Resizing copies retained elements and leaves the input alive.
-            if contains_destructor(t, g, b):
+            if requires_unique_owner(t, g, b):
                 self.err(tok, int(Te.InvalidOperation), b, b)
             if first >= 0 and a.next[first] >= 0:
                 self.expect(t, g, a, a.next[first], t.int_ty(8, True))
@@ -1678,7 +1704,7 @@ class Typer:
         elif k == int(Nk.For):
             self.for_stmt(t, g, a, n)
         elif k == int(Nk.Match):
-            self.match_stmt(t, g, a, n)
+            self.match_stmt(t, g, a, n, -1)
         elif k == int(Nk.Fn):
             if a.pa[n] >= 0:
                 let sig = self.rd.fn_sig(t, a, n, -1)
@@ -1803,16 +1829,59 @@ class Typer:
         self.pop(mark)
         self.loops = self.loops - 1
 
-    def match_stmt(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int) -> void:
+    # The join has no loan of its own. Reject views even inside a tuple,
+    # class or enum. Recursive declarations need only be visited once.
+    def match_borrowed(self, t: &mut Tys, g: &mut Syms, x: int, seen: &mut buf<int>) -> bool:
+        if x < 0:
+            return False
+        let k = t.kind[x]
+        if k == int(Ty.Ref) or k == int(Ty.Object) or k == int(Ty.Slice) or k == int(Ty.Param):
+            return True
+        if k == int(Ty.Array) or k == int(Ty.Buf):
+            return self.match_borrowed(t, g, t.a[x], seen)
+        if k == int(Ty.Tuple) or k == int(Ty.Named):
+            for i in 0..t.count_of(x):
+                if self.match_borrowed(t, g, t.arg(x, i), seen):
+                    return True
+        if k != int(Ty.Named) or seen[t.a[x]] != 0:
+            return False
+        seen[t.a[x]] = 1
+        let row = g.member_head(t.a[x]) - 1
+        while row >= 0:
+            let y = g.ty[row]
+            if g.kind[row] == int(Sk.Parent):
+                let parent = g.find_class_row(row)
+                if parent >= 0 and self.match_borrowed(t, g, t.named(parent), seen):
+                    return True
+            elif g.kind[row] == int(Sk.Field):
+                if self.match_borrowed(t, g, subst_env(t, y, x), seen):
+                    return True
+            elif g.kind[row] == int(Sk.Variant) and y >= 0 and t.kind[y] == int(Ty.Fn):
+                for j in 0..t.count_of(y):
+                    if self.match_borrowed(t, g, subst_env(t, t.arg(y, j), x), seen):
+                        return True
+            row = g.member_next(row) - 1
+        return False
+
+    def match_stmt(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int, want: int) -> void:
+        let rhs = a.pd[n] == 1
         let st = self.expr(t, g, a, a.pa[n], -1)
         let arm = a.child[n]
-        let first = -1
-        # covered[0..16) the variants matched; 16: how many; 17: bits for `true` (1) and `false` (2); 18: a catch-all
-        let covered = new_buf(int, 19)
+        let first = want
+        if rhs and (self.in_fn == 0 or t.kind[st] == int(Ty.Void) or t.is_error(st)):
+            self.err(a.tok[n], int(Te.InvalidOperation), 0, st)
         let sc = self.strip_refs(t, st)
         let en = -1
+        let total = 0
         if t.kind[sc] == int(Ty.Named) and g.kind[t.a[sc]] == int(Sk.Enum):
             en = t.a[sc]
+            let row = g.member_head(en) - 1
+            while row >= 0:
+                if g.kind[row] == int(Sk.Variant):
+                    total += 1
+                row = g.member_next(row) - 1
+        # Count, boolean bits, catch-all, then the distinct variant rows.
+        let covered = new_buf(int, 3 + total)
         while arm >= 0:
             let mark = self.rd.sc.loc.n
             self.pattern(t, g, a, a.pa[arm], st)
@@ -1820,8 +1889,25 @@ class Typer:
                 self.cond(t, g, a, a.pc[arm])
             else:
                 # an arm with a guard may not match, so it covers nothing
-                self.cover(t, g, a, en, a.pa[arm], &mut covered)
-            if a.pb[arm] >= 0:
+                self.cover(t, g, a, en, a.pa[arm], &mut covered, rhs)
+            if rhs:
+                # Context (including a previous arm) types literals before
+                # checking the conversion into the common result slot.
+                let e = a.arm_value(arm)
+                if e >= 0:
+                    let before = self.diags.n
+                    let x = self.value(t, g, a, e, first)
+                    if t.is_error(x):
+                        if self.diags.n == before:
+                            self.err(a.tok[e], int(Te.InvalidType), 0, x)
+                    elif (a.kind[e] == int(Nk.Index) or (a.kind[e] == int(Nk.Member) and self.enum_of(a, a.pa[e]) < 0)) and t.kind[x] != int(Ty.Slice) and st_own(t, g, x) == int(Own.Move):
+                        # A field of a temporary is dropped with its owner.
+                        self.err(a.tok[e], int(Te.InvalidOperation), 0, x)
+                    elif first < 0:
+                        first = x
+                    elif x != first and not (t.is_numeric(x) and self.fits(t, g, x, first)):
+                        self.err(a.tok[e], int(Te.Mismatch), first, x)
+            elif a.pb[arm] >= 0:
                 let c = a.child[a.pb[arm]]
                 let only = c
                 while c >= 0:
@@ -1837,18 +1923,19 @@ class Typer:
                             self.err(a.tok[only], int(Te.Mismatch), first, x)
             self.pop(mark)
             arm = a.next[arm]
-        let seen = covered[16]
-        let truth = covered[17]
-        if covered[18] != 0 or a.child[n] < 0:
+        if rhs:
+            if first < 0:
+                first = 0
+            let visited = new_buf(int, g.n + 1)
+            if self.match_borrowed(t, g, first, &mut visited):
+                self.err(a.tok[n], int(Te.InvalidType), 0, first)
+            self.set(n, first)
+        if covered[2] != 0 or a.child[n] < 0:
             return
-        let total = 0
         if en >= 0:
-            for i in 0..g.n:
-                if g.info[i] == en and g.kind[i] == int(Sk.Variant):
-                    total = total + 1
-            if seen >= total:
+            if covered[0] >= total:
                 return
-        elif t.kind[sc] == int(Ty.Bool) and truth == 3:
+        elif t.kind[sc] == int(Ty.Bool) and covered[1] == 3:
             return
         elif t.is_error(sc):
             return
@@ -1856,32 +1943,38 @@ class Typer:
 
     # What the pattern `p` of an unguarded arm covers, recorded in `cov` (see `match_stmt`);
     # every alternative of an or-pattern counts.
-    def cover(self, t: &Tys, g: &mut Syms, a: &Ast, en: int, p: int, cov: &mut buf<int>) -> void:
+    def cover(self, t: &Tys, g: &mut Syms, a: &Ast, en: int, p: int, cov: &mut buf<int>, rhs: bool) -> void:
         if p < 0:
             return
         if a.kind[p] == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
-            self.cover(t, g, a, en, a.pa[p], cov)
-            self.cover(t, g, a, en, a.pb[p], cov)
+            self.cover(t, g, a, en, a.pa[p], cov, rhs)
+            self.cover(t, g, a, en, a.pb[p], cov, rhs)
         elif self.irrefutable(a, p):
-            cov[18] = 1
+            cov[2] = 1
         elif a.kind[p] == int(Nk.Bool):
             if tok_is(a, a.tok[p], "True"):
-                cov[17] = cov[17] | 1
+                cov[1] = cov[1] | 1
             else:
-                cov[17] = cov[17] | 2
+                cov[1] = cov[1] | 2
         elif en >= 0:
             let v = p
             if a.kind[p] == int(Nk.Call):
+                # A partial payload test cannot guarantee an RHS value.
+                if rhs:
+                    let c = a.child[p]
+                    while c >= 0:
+                        if not self.irrefutable(a, c):
+                            return
+                        c = a.next[c]
                 v = a.pa[p]
             if v >= 0 and a.kind[v] == int(Nk.Member):
                 let vr = member_of(g, a, en, a.tok[v], int(Sk.Variant))
-                let dup = False
-                for i in 0..cov[16]:
-                    if cov[i] == vr:
-                        dup = True
-                if vr >= 0 and not dup and cov[16] < 16:
-                    cov[cov[16]] = vr
-                    cov[16] = cov[16] + 1
+                for i in 0..cov[0]:
+                    if cov[3 + i] == vr:
+                        return
+                if vr >= 0:
+                    cov[3 + cov[0]] = vr
+                    cov[0] += 1
 
     # A pattern of type `st`: names bind, `E.V(p, ...)` binds the payload, anything else is
     # a value of that type.

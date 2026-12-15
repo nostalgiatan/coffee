@@ -1,9 +1,8 @@
 # coffee/tea
 
-Start with `tea --help` or `tea help check`. For Linux installations use
+Start with `tea --help` or `tea help check`. Use
 `tea doctor` to locate the compiler and standard library. From a package
-root, `tea fmt --check` scans `src/` and `tests/` on Linux. On other hosts,
-pass filenames. `tea check --json` reports source diagnostics and
+root, `tea fmt --check` scans `src/` and `tests/` on Linux, macOS and Windows. `tea check --json` reports source diagnostics and
 `tea test --json` reports per-test results. See the [Tea reference](../../docs/reference/tea.md#check-an-installation)
 and [VS Code commands](../../editors/vscode/README.md).
 
@@ -125,14 +124,14 @@ Use `[build] include` for module directories shared by builds and tests, and
 
 | Command | What it runs |
 | --- | --- |
-| [`tea doctor`](src/cmd_doctor.cf) | Locate tools and the standard library on Linux. |
+| [`tea doctor`](src/cmd_doctor.cf) | Locate tools and the standard library. |
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
 | [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to include transitive local sources and portable libraries. SHA-256 covers the entire archive body. Both commands require a new destination. |
 | [`tea deploy`](#publish-or-check-a-shared-linux-application) | Publish and verify a Linux application with its shared libraries. Use [`--pack` and `--unpack`](#transfer-a-deployment-as-one-file) for offline transfer. |
 | [`tea update NAME --path PATH [--test] [--sha256 HEX]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. A file update can require a specific SHA-256 digest. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
-| [`tea fmt [--check] [PATH...]`](src/cmd_fmt.cf) | Format files or list differences. Linux can also scan directories. Re-lex before replacing each file. |
+| [`tea fmt [--check] [PATH...]`](src/cmd_fmt.cf) | Format files or list differences. Pass files or directories. Re-lex before replacing each file. |
 | [`tea check [--json]`](src/cmd_build.cf) | Compile the project entry with IR verification and discard the object. No link or project outputs. |
 | [`tea std install --from DIR --to DIR/std`](../../docs/reference/tea-std-install.md) | Copy an offline standard library snapshot to a new package directory and print the dependency entry. |
 | [`tea deps [--test]`](src/deps.cf) | List local package sources in search order and [native libraries](NATIVE_DEPS.md) in static link order. |

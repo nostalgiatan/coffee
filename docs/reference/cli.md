@@ -102,8 +102,10 @@ require a Linux host.
 ### Source diagnostics
 
 `coffee2 main.cf --diagnostics=json` writes one object per parse, scope,
-type or ownership error to standard output. A missing Coffee module uses
-category `import`, code 600 and column 1 on the import line. `tea check --json`
+type or ownership error to standard output. Missing modules, invalid import syntax, missing C declarations and name conflicts
+use category `import`, code 600 and column 1 on the import line. An unterminated
+delimiter points back to the opener. Other end-of-file errors retain the source
+path and the final position, including after a trailing newline. `tea check --json`
 forwards these records without an extra compiler exit message. A Linux session keeps its
 one-byte replies on stdout and sends diagnostics to stderr. The process
 status still signals failure. A missing input, a bad command line or a

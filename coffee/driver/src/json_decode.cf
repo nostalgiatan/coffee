@@ -28,7 +28,7 @@ def json_kind(t: &Tys, x: int) -> str:
     let k = t.kind[x]
     if k == int(Ty.Str):
         return "str"
-    if k == int(Ty.Int) and t.a[x] == 8 and t.b[x] == 1:
+    if k == int(Ty.Int) and (t.a[x] == 1 or t.a[x] == 2 or t.a[x] == 4 or (t.a[x] == 8 and t.b[x] == 1)):
         return "int"
     if k == int(Ty.Bool):
         return "bool"
@@ -69,6 +69,8 @@ def json_length_fits(t: &Tys, x: int) -> bool:
     let stride = 8
     if t.kind[t.a[x]] == int(Ty.Bool):
         stride = 1
+    elif t.kind[t.a[x]] == int(Ty.Int):
+        stride = t.a[t.a[x]]
     elif t.kind[t.a[x]] == int(Ty.Buf):
         stride = 16
     return t.b[x] > 0 and t.b[x] <= 9223372036854775807 // stride
@@ -110,6 +112,9 @@ def json_spell(a: &Ast, t: &Tys, x: int, out: &mut Txt, depth: int) -> bool:
                 return False
             out.put(&f"; {t.b[x]}]")
         return True
+    if k == int(Ty.Int) and t.a[x] < 8:
+        json_integer_name(t, x, out)
+        return True
     if k != int(Ty.Named):
         let kind = json_kind(t, x)
         out.put(&kind)
@@ -131,6 +136,28 @@ def json_spell(a: &Ast, t: &Tys, x: int, out: &mut Txt, depth: int) -> bool:
     if t.count_of(x) > 0:
         out.put(">")
     return param < 0 or a.kind[param] != int(Nk.TypeParam)
+
+def json_integer_name(t: &Tys, x: int, out: &mut Txt) -> void:
+    if t.b[x] == 1:
+        out.put("i")
+    else:
+        out.put("u")
+    out.put_int(t.a[x] * 8)
+
+# Wrap the full-width read in a range check before the narrowing cast.
+def json_narrow(t: &Tys, x: int, scope: &ModuleScope, dest: int, location_args: &str, out: &mut Txt) -> bool:
+    let check = scope.symbol_for(dest, "json_checked_int")
+    if check.n == 0:
+        return False
+    let limit = 1 << (t.a[x] * 8 - t.b[x])
+    let low = 0
+    if t.b[x] == 1:
+        low = -limit
+    json_integer_name(t, x, out)
+    out.put_byte('(')
+    out.put_all(&check)
+    out.put(&f"({location_args}, {low}, {limit - 1}, ")
+    return True
 
 class JsonDecoders:
     prefix: Txt
@@ -241,12 +268,17 @@ class JsonDecoders:
                 if nested >= 0:
                     self.helpers.put(&mut body, nested)
                     body.put_byte('(')
+                let narrow = kind == "int" and self.t.a[ty] < 8
+                if narrow and not json_narrow(&self.t, ty, scope, dest, &f"\"{key}\", -1", &mut body):
+                    return json_reject(fl, a, a.tok[field], "missing json_checked_int in Json module")
                 body.put_all(&reader)
                 body.put("(&text, \"")
                 body.put(&key)
                 body.put("\")?")
                 if nested >= 0:
                     body.put(")?")
+                if narrow:
+                    body.put(")?)")
                 body.put_byte(10)
                 if index > 0:
                     fields.put(", ")
@@ -323,7 +355,13 @@ class JsonDecoders:
         if nested >= 0:
             self.helpers.put(&mut self.code, nested)
             self.code.put_byte('(')
+        let narrow = kind == "int" and self.t.a[elem] < 8
+        if narrow and not json_narrow(&self.t, elem, scope, dest, "\"\", i", &mut self.code):
+            json_reject(fl, a, tok, "missing json_checked_int in Json module")
+            return False
         self.code.put(&f"items.item_{kind}(i)?")
+        if narrow:
+            self.code.put(")?)")
         if nested >= 0:
             self.code.put(")?")
         self.code.put("\n        result[i] = take value\n")

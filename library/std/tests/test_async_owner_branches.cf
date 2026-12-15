@@ -1,0 +1,136 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, yield_now
+
+let drops = 0
+let made = 0
+let seen = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+class Bundle:
+    ticket: Ticket
+
+def acquire(id: int) -> Bundle:
+    made = made * 10 + id
+    seen = drops
+    return Bundle(ticket=Ticket(id=id))
+
+async def update(mut task: Task) -> int:
+    let b = acquire(1)
+    let tail = Ticket(id=9)
+    await yield_now()
+    if task.value > 0:
+        b = acquire(b.ticket.id + 1)
+    await yield_now()
+    if task.value != 0:
+        if task.value == 2:
+            b = Bundle(ticket=Ticket(id=b.ticket.id + 1))
+        elif task.value != 1:
+            if task.value == 3:
+                b = acquire(b.ticket.id + 2)
+            elif task.value < 0:
+                b = acquire(b.ticket.id + 3)
+            else:
+                if task.value == 4:
+                    b = acquire(b.ticket.id + 4)
+            # The preceding if may fall through without replacing b.
+            b = acquire(b.ticket.id + 1)
+        if task.value == 5:
+            let last = take b
+            return last.ticket.id
+    await delay(task.value)
+    return b.ticket.id + tail.id
+
+# Each digit records one ticket. Check before and after every suspension
+# so a stale frame slot or a factory called on a skipped path is visible.
+def check(mode: int, stop: int, before: int, current: int, calls: int, prior: int) -> int raises Error:
+    drops = 0
+    made = 0
+    seen = -1
+    let s = Scheduler.new(1)?
+    let id = s.spawn(update, mode)?
+    if s.tick(0)? != 1 or drops != 0 or made != 1 or seen != 0:
+        return 1
+    if stop == 1:
+        s.cancel(id)?
+        s.cancel(id)?
+        s.close()?
+        if s.active != 0 or drops != 91 or made != 1:
+            return 14
+        return 0
+    if s.tick(0)? != 1 or seen != 0:
+        return 2
+    if mode > 0:
+        if drops != 1 or made != 12:
+            return 3
+    elif drops != 0 or made != 1:
+        return 4
+    let expected = before * 100 + 90 + current
+    if stop == 2:
+        expected = 91
+        if mode > 0:
+            expected = 192
+        s.cancel(id)?
+    else:
+        if mode < 0:
+            try:
+                s.tick(0)
+                return 5
+            except Error as err:
+                if err.code != 1 or err.note != "invalid task timeout":
+                    return 6
+        elif s.tick(0)? != 1:
+            return 7
+        elif mode == 5:
+            # The moved local leaves scope before tail. No third spill.
+            expected = before * 100 + current * 10 + 9
+            if s.result(id)? != current:
+                return 8
+        elif drops != before:
+            return 9
+        elif stop == 3:
+            s.cancel(id)?
+        else:
+            s.run()?
+            if s.result(id)? != current + 9:
+                return 10
+        if made != calls or seen != prior:
+            return 11
+    if s.active != 0 or drops != expected:
+        return 12
+    s.cancel(id)?
+    s.close()?
+    if drops != expected:
+        return 13
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+def scenario(mode: int, before: int, current: int, calls: int, prior: int) -> int raises Error:
+    let limit = 4
+    if mode < 0 or mode == 5:
+        limit = 1
+    for stop in 0..limit:
+        let rc = check(mode, stop, before, current, calls, prior)?
+        if rc != 0:
+            eprintln(f"mode {mode}, stop {stop}, case {rc}, made {made}, drops {drops}, seen {seen}")
+            return 1
+    return 0
+
+@catch(fail)
+def main() -> int:
+    # mode, drops before the final wait, live ticket, factory calls, drops seen
+    let errors = scenario(-1, 14, 5, 145, 1)?
+    errors += scenario(0, 0, 1, 1, 0)?
+    errors += scenario(1, 1, 2, 12, 0)?
+    errors += scenario(2, 12, 3, 12, 0)?
+    errors += scenario(3, 124, 5, 1245, 12)?
+    errors += scenario(4, 126, 7, 1267, 12)?
+    errors += scenario(5, 12, 3, 123, 1)?
+    return errors

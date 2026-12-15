@@ -1,0 +1,24 @@
+from own_probe import *
+
+def main() -> int:
+    let guard = "let drops = 0\nclass G:\n    id: int\n    def __drop__(self):\n        drops += 1\nclass Box:\n    g: G\n"
+    let funcs = "def make() -> Box:\n    return Box(g=G(id=1))\ndef read(g: G) -> int:\n    return g.id\n"
+    let run = guard + funcs + "def run():\n"
+    # The temporary still drops its field, including inside a match arm.
+    let nested = "Box(g=Box(g=G(id=1)).g)\n"
+    let m = origins(run + "    let x = match True:\n        _ -> " + nested, 302)
+    m += origins(run + "    let x = " + nested, 302)
+    m += origins(run + "    let x = make().g\n", 302)
+    m += origins(run + "    let x = [G(id=1)][0]\n", 302)
+    # Reading through intermediate projections does not consume them.
+    m += origins(run + "    let x = read(make().g)\n    let y = make().g.id\n    let z = [G(id=1)][0].id\n", 0)
+    m += origins(guard + "def view(g: &G) -> int:\n    return g.id\ndef run():\n    let x = view(&Box(g=G(id=1)).g)\n", 0)
+    m += origins(guard + "let box = Box(g=G(id=1))\ndef run():\n    let x = box.g\n", 302)
+    let text = "class Text:\n    s: str\ndef run():\n"
+    m += origins(text + "    let x = clone Text(s=\"a\").s\n    let y = clone [\"b\"][0]\n", 0)
+    m += origins("def visit(take xs: [int]):\n    return\ndef run():\n    let b = new_buf(int, 2)\n    visit(b[0..1])\n", 0)
+    # A bare variant of an enum with payloads constructs a fresh owner.
+    let variants = "enum E:\n    Empty\n    Some(str)\ndef run():\n"
+    m += origins(variants + "    let a = E.Empty\n    let b = E.Some(\"b\")\n", 0)
+    m += origins("enum E:\n    Empty\n    Some(str)\nclass Holder:\n    e: E\ndef run():\n    let x = Holder(e=E.Empty).e\n", 302)
+    return m

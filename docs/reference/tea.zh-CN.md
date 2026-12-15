@@ -6,9 +6,9 @@
 
 ## 检查安装
 
-用 `tea --version` 和 `coffee2 --version` 核对版本，当前开发版为 `0.11.0-dev`。`tea --help` 列出本机可用命令，`tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
+用 `tea --version` 和 `coffee2 --version` 核对版本，当前开发版为 `0.12.0`。Linux SDK 中的 `cfjit`、`cfld`、`cflsp` 和 `cfprof` 也支持 `--version`。`tea --help` 列出本机可用命令，`tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
 
-Linux 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录或实际 `coffee2` 所在 SDK 的标准库入口 `std.cf` 是否可读。它会解析编译器符号链接。缺少编译器或标准库时返回 1，其他工具可选。检查过程不会启动编译器或读取 `coffee.toml`。项目依赖和 `-I` 可以另选标准库。
+Linux 和 macOS 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录或实际 `coffee2` 所在 SDK 的标准库入口 `std.cf` 是否可读。Linux 会解析编译器符号链接。Windows 在 `tea.exe` 同目录查找编译器，再检查项目或 SDK 的标准库。缺少编译器或标准库时返回 1，其他工具可选。检查过程不会启动编译器或读取 `coffee.toml`。项目依赖和 `-I` 可以另选标准库。
 
 `tea build --lib` 先暂存并验证新 `.cflib` 的索引，再替换上次成功的产物。即使自定义编译器返回 0，输出缺失、为空或索引无效时构建也会失败。
 
@@ -54,7 +54,7 @@ tea deploy --unpack client.cfd --to ../installed --manifest client.manifest
 
 ## 项目命令
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
+[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`doctor`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 省略路径时扫描 `src/` 和 `tests/`。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -72,7 +72,7 @@ tea <command> [options]
 | `update NAME --path PATH [--test] [--sha256 HEX]` | 切换到指定的本地包或可移植二进制库，并刷新锁。 |
 | [`recover`](#tea-recover) | 在当前目录恢复中断的 `tea update`，仅限 Windows。 |
 | `lsp [--test] [--locked]` | 使用项目搜索目录[启动语言服务器](#tea-lsp)。 |
-| `doctor` | Linux 上检查工具路径和标准库入口。 |
+| `doctor` | 检查工具路径和标准库入口。 |
 | `check [--json] [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
 | `fmt [--check] [PATH...]` | 格式化指定源码或列出需要修改的文件。 |
 | `std install --from DIR --to DIR/std` | [离线安装标准库](tea-std-install.md)，拒绝覆盖，输出可加入 `[dependencies]` 的本地路径。 |
@@ -115,7 +115,7 @@ Windows 与 Linux 共用本地 Coffee 源码包的锁格式及校验规则。可
 
 `tea check --json` 为每条源码错误输出一行 [JSON](cli.zh-CN.md#源码诊断)，检查成功时没有记录。参数、项目配置和部分编译器错误仍会输出文本，请同时检查退出状态。
 
-[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) 在各平台都接受显式 `.cf` 路径。Linux 还支持目录和 UTF-8 路径。省略路径时递归扫描当前目录下的 `src/` 和 `tests/`，跳过链接、隐藏项、嵌套项目、`target`、`node_modules`、`dist` 和 `build`。可以显式传入嵌套项目目录。扫描不到文件或递归深度超过 64 层时返回 1。
+[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) 在 Linux、macOS 和 Windows 上都接受文件和目录。省略路径时递归扫描当前目录下的 `src/` 和 `tests/`，跳过链接、隐藏项、嵌套项目、`target`、`node_modules`、`dist` 和 `build`。可以显式传入嵌套项目目录。扫描不到文件或递归深度超过 64 层时返回 1。
 
 格式化器处理行尾空白、末尾换行、分隔符、括号、赋值和返回箭头间距，保留缩进、续行、注释及字符串与插值内容。算术运算符、构造器命名参数和换行布局不作统一重排。重写前重新分词，核对记号、首列和泛型及 `?` 的紧邻关系。词法错误或无法确认等价时拒绝写入，不替代完整语法检查。
 

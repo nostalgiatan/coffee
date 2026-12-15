@@ -18,7 +18,7 @@ coffee2 -c header.h [-o output.cfc]
 
 ## 源码诊断
 
-`coffee2 main.cf --diagnostics=json` 逐行输出[结构化错误](cli.md#source-diagnostics)。缺失的 Coffee 模块使用 `category=import`、`code=600`，指向导入行第 1 列。`tea check --json` 直接转发这些记录。普通编译写标准输出，Linux 常驻会话把诊断写到标准错误。行号和字节列从 1 开始。`category` 与数字 `code` 一起标识错误。E100 使用 `expected` 和 `actual`，同名导入用定义文件区分。缺少信息时字符串可为空。E300、E301 能确定移动或释放位置时附带 `origin`，其余情况为 `null`。参数、文件读取和链接错误仍可能输出纯文本。请同时检查退出状态。
+`coffee2 main.cf --diagnostics=json` 逐行输出[结构化错误](cli.md#source-diagnostics)。模块或 C 声明缺失、导入语法错误及名称冲突使用 `category=import`、`code=600`，指向导入行第 1 列。`tea check --json` 直接转发这些记录。普通编译写标准输出，Linux 常驻会话把诊断写到标准错误。行号和字节列从 1 开始。`category` 与数字 `code` 一起标识错误。E100 使用 `expected` 和 `actual`，同名导入用定义文件区分。缺少信息时字符串可为空。E300、E301 能确定移动或释放位置时附带 `origin`，其余情况为 `null`。参数、文件读取和链接错误仍可能输出纯文本。请同时检查退出状态。
 
 ## 选项
 

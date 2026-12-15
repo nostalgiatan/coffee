@@ -1,0 +1,95 @@
+# Sparse slots, including handles inside tuples, stay empty across a copy.
+class Label:
+    name: str
+
+type Row: buf<Label>
+type Rows: [Row; 2]
+type Entry: (str, Label, buf<int>)
+
+def duplicate<T>(src: &buf<T>) -> buf<T>:
+    return clone *src
+
+def copy_rows<T>(src: [T; 2]) -> [T; 2]:
+    return src
+
+def sparse() -> int:
+    let rows = new_buf(Row, 4)
+    rows[2] = new_buf(Label, 3)
+    rows[2][1] = Label(name="before")
+    let other = duplicate(&rows)
+    if int(buf_ptr(other[0])) != 0 or len(other[3]) != 0:
+        return 1
+    let item = clone other[2][1]
+    other[2][1].name = "after"
+    if rows[2][1].name != "before" or item.name != "before":
+        return 2
+    del rows
+    other = buf_resize(other, 5)
+    if int(buf_ptr(other[0])) != 0 or other[2][1].name != "after":
+        return 3
+    return 0
+
+def arrays() -> int:
+    let batch = new_buf(Rows, 3)
+    batch[1] = [new_buf(Label, 2), new_buf(Label, 0)]
+    batch[1][0][1] = Label(name="first")
+    let copied = duplicate(&batch)
+    let pair = copy_rows(batch[1])
+    copied[1][0][1].name = "second"
+    pair[0][1].name = "third"
+    if batch[1][0][1].name != "first":
+        return 4
+    del batch
+    if copied[1][0][1].name != "second" or pair[0][1].name != "third":
+        return 5
+    return 0
+
+def tuples() -> int:
+    let src = new_buf(Entry, 3)
+    let ids = new_buf(int, 2)
+    ids[1] = 42
+    src[1] = ("one", Label(name="two"), ids)
+    let dst = clone src
+    del src
+    let more = buf_resize(dst, 5)
+    del dst
+    match more[1]:
+        (word, tag, nums) ->
+            if word == "one" and tag.name == "two" and nums[1] == 42:
+                return 0
+    return 6
+
+let drops = 0
+class Guard:
+    id: int
+    def __drop__(self):
+        drops += self.id
+
+type GuardSlot: (int, Guard)
+type Guards: buf<Guard>
+
+def transfer<T>(take value: T) -> T:
+    return value
+
+def release():
+    let slots = new_buf(GuardSlot, 3)
+    slots[1] = (1, Guard(id=1))
+    let src: [Guards; 2] = [new_buf(Guard, 1), new_buf(Guard, 0)]
+    src[0][0] = Guard(id=2)
+    let dst = transfer(src)
+    del dst
+
+def main() -> int:
+    let code = sparse()
+    if code != 0:
+        return code
+    code = arrays()
+    if code != 0:
+        return code
+    code = tuples()
+    if code != 0:
+        return code
+    release()
+    if drops != 3:
+        return 7
+    return 0

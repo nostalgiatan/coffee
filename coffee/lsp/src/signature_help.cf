@@ -1,6 +1,6 @@
 from definition import *
 from completion import PortableHeaders, cursor_tokens
-from hover import native_detail
+from hover import native_detail, source_head, function_label
 from conditions import may_have_when, select_suites
 from selection import suite_cursor
 from lexer import skip_line_comment, skip_block_comment
@@ -67,19 +67,15 @@ def signature_call(src: &Txt, tk: &Tokens, at: int, active: &mut int) -> int:
         i -= 1
     return -1
 
-# Parse only the head. This works with an unfinished caller and preserves
-# modifiers and nested types that a split on commas would lose.
-def signature_json(src: &Txt, take tk: Tokens, first: int, keyword: int, active: int) -> str:
+def signature_json(src: &Txt, take tk: Tokens, first: int, active: int) -> str:
     let a = packed_ast(&src.b, src.n, tk)
-    a.pos = keyword
-    let fn = a.parse_fn_head(0, -1, False)
-    if a.err_count > 0 or (a.peek() != int(Tk.Colon) and a.peek() != int(Tk.Newline)):
+    let label = function_label(src, &mut a, first)
+    if len(label) == 0:
         return "null"
-    let label = txt_str(&slice(src, a.toks.start[first], a.toks.end[a.pos - 1]))
     let out = StringBuilder.new()
     out.append(&("{\"signatures\":[{\"label\":" + json_quote(&label) + ",\"parameters\":["))
     let count = 0
-    let p = a.child[fn]
+    let p = a.child[a.root]
     while p >= 0:
         if a.kind[p] == int(Nk.Param) or a.kind[p] == int(Nk.SelfParam):
             let start = a.tok[p]
@@ -100,31 +96,6 @@ def signature_json(src: &Txt, take tk: Tokens, first: int, keyword: int, active:
         out.append(&(",\"activeParameter\":" + f"{active}"))
     out.append("}")
     return out.build()
-
-# Use the definition binding before the driver rewrites aliases. The
-# selected flat snapshot already contains the imported editor buffers.
-def source_signature(fl: &Flat, scope: &ModuleScope, take tokens: Tokens, target: &LspTarget, active: int) -> str:
-    if target.unit < 0:
-        return "null"
-    let id = scope.names.find(&target.name)
-    let row = scope.defs.lookup(target.unit, id)
-    if row < 0:
-        return "null"
-    let other = scope.defs.link[row] - 1
-    while other >= 0:
-        if scope.defs.owner[other] == target.unit:
-            return "null"
-        other = scope.defs.link[other] - 1
-    for i in 0..tokens.count:
-        if tokens.col[i] != 1 or tokens.kind[i] == int(Tk.Dedent):
-            continue
-        let name = declaration_name(&fl.out, &tokens, i)
-        if name < 0 or tokens.kind[name - 1] != int(Tk.KwDef):
-            continue
-        let line = tokens.line[i]
-        if fl.unit_of_line(line) == target.unit and fl.src_of_line(line) == target.line + 1:
-            return signature_json(&fl.out, tokens, i, name - 1, active)
-    return "null"
 
 def lsp_signature_help(take fl: Flat, path: &str, take src: Txt, offset: int, headers: &PortableHeaders) -> str:
     if offset <= 0 or offset > src.n:
@@ -159,6 +130,9 @@ def lsp_signature_help(take fl: Flat, path: &str, take src: Txt, offset: int, he
         if snap.scope.target_for(0, &word) >= 0:
             return "null"
         let header = txt_of(&detail)
-        return signature_json(&header, lex_bytes(&header.b, header.n), 0, 1, active)
+        return signature_json(&header, lex_bytes(&header.b, header.n), 0, active)
     let target = lsp_reference(&snap.fl, &snap.scope, &src, &tk, q)
-    return source_signature(&snap.fl, &snap.scope, tokens, &target, active)
+    let first = source_head(&snap.fl, &snap.scope, &tokens, &target)
+    if first < 0:
+        return "null"
+    return signature_json(&snap.fl.out, tokens, first, active)

@@ -5,11 +5,7 @@ from std.mem import StrBuf
 from std.io import read_all_fd
 
 # Match Linux byte order regardless of the host filesystem locale.
-# Test discovery requests complete paths, the lock walker needs leaves.
-def sorted_names(files: &mut StrBuf, dir: &str, tests: int) -> bool:
-    let leaves = StrBuf.new()
-    if not read_names(&mut leaves, dir, tests):
-        return False
+def leaf_order(leaves: &StrBuf) -> buf<int>:
     # Sort indices, as in std_files.directory_names. Avoid repeatedly
     # cloning long paths in large source directories.
     let order = new_buf(int, leaves.len)
@@ -27,6 +23,14 @@ def sorted_names(files: &mut StrBuf, dir: &str, tests: int) -> bool:
                 j -= gap
             order[j] = next
         gap = gap // 3
+    return order
+
+# Test discovery requests complete paths, the lock walker needs leaves.
+def sorted_names(files: &mut StrBuf, dir: &str, tests: int) -> bool:
+    let leaves = StrBuf.new()
+    if not read_names(&mut leaves, dir, tests):
+        return False
+    let order = leaf_order(&leaves)
     for i in 0..leaves.len:
         let leaf = leaves.get(order[i])
         if tests != 0:

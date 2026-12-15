@@ -1,0 +1,118 @@
+# Run in a private directory. Exercise the normal worker and dependency cache.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import Args, parse_args, command_text
+from files import write_complete, remove_file
+from std.maps import StrMap
+from std.json import json_field_object, json_field_str
+from std.strings import find
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+# Locate the spelling within a unique piece of context. The hover range
+# belongs to that spelling even when the signature uses another name.
+def expect(args: &Args, path: &str, text: &str, context: &str, word: &str, label: &str) -> void raises Error:
+    let pos = find(text, context)
+    let delta = find(context, word)
+    require(pos >= 0 and delta >= 0, context)?
+    let start = pos + delta
+    let result = analyze(args, path, text, LspQuery.Hover, start + len(*word) // 2)?
+    let note = *context + " got " + result.reply + " expected " + *label
+    if len(*label) == 0:
+        require(result.reply == "null", &note)?
+        return
+    require(result.reply != "null", &note)?
+    let body = json_field_object(&result.reply, "contents")?
+    require(json_field_str(&body, "kind")? == "plaintext" and json_field_str(&body, "value")? == *label, &note)?
+    require(json_field_object(&result.reply, "range")? == location_range(text, start, start + len(*word)), &note)?
+
+def local_functions(args: &Args, path: &str) -> void raises Error:
+    let head = "def pick<T>(x: T, take s: str) -> T raises Error"
+    let src = "let fn = pick\n" + head + ": return x\nlet n = pick<int>(1, \"s\") # pick\n"
+    expect(args, path, &src, "fn = pick", "pick", &head)?
+    expect(args, path, &src, "def pick", "pick", &head)?
+    expect(args, path, &src, "pick<int>", "pick", &head)?
+    expect(args, path, &src, "# pick", "pick", "")?
+    expect(args, path, &src, "pick<int>", "<", "")?
+    expect(args, path, &src, "let fn", "fn", "")?
+    expect(args, path, &(src + src), "fn = pick", "pick", "")?
+    expect(args, path, "def bad(x) -> int: return x\n", "def bad", "bad", "")?
+    let branch = "when build.test:\r\n    async def read(x: int) -> int: return x\r\n    let t = f\"😀 read {read(1)}\"\r\nelse:\r\n    let t = read(2)\r\n"
+    expect(args, path, &branch, "{read", "read", "async def read(x: int) -> int")?
+    expect(args, path, &branch, "read {", "read", "")?
+    expect(args, path, &branch, "read(2)", "read", "")?
+    expect(args, path, "c def ping() -> int: return 1\nlet x = ping(", "= ping(", "ping", "c def ping() -> int")?
+
+def imports(args: &Args, path: &str) -> void raises Error:
+    let head = "def run(f: def(int, int) -> int, take s: str) -> int raises Error"
+    require(write_complete(&txt_of("leaf.cf"), &txt_of("def inner() -> int: return 0\n")), "write leaf")?
+    require(write_complete(&txt_of("helper.cf"), &txt_of(&("from leaf import *\nclass Box:\n    run: int\n" + head + ": return inner()\n"))), "write helper")?
+    let alias = "from helper import run as use, Box\nimport helper as h\ndef run() -> int: return 1\nlet x = use(f, s) + h.run(f, s) + run()\n"
+    expect(args, path, &alias, "run as", "run", &head)?
+    expect(args, path, &alias, "use,", "use", &head)?
+    expect(args, path, &alias, "use(f", "use", &head)?
+    expect(args, path, &alias, "h.run", "run", &head)?
+    expect(args, path, &alias, "h.run", "h", &head)?
+    expect(args, path, &alias, "+ run()", "run", "def run() -> int")?
+    expect(args, path, &alias, "helper import", "helper", "")?
+    expect(args, path, &alias, "as h\n", "h", "")?
+    expect(args, path, &alias, ", Box", "Box", "")?
+    let star = "from helper import *\nlet x = run(f, s) + inner()\n"
+    expect(args, path, &star, "run(f", "run", &head)?
+    expect(args, path, &star, "inner()", "inner", "")?
+    let selected = "when build.test:\n    from helper import run as use\n    let n = use(f, s)\nelse:\n    from leaf import inner as use\n"
+    expect(args, path, &selected, "run as", "run", &head)?
+    expect(args, path, &selected, "use(f", "use", &head)?
+    expect(args, path, &selected, "inner as", "inner", "")?
+    expect(args, path, &("from leaf import inner as run\n" + star), "run(f", "run", "")?
+    let scoped = "from helper import run as use\nimport helper as h\ndef f(use: int, h: Box) -> int: return use + h.run\ndef g() -> int:\n    if True:\n        let use = use(f, s)\n        return use\n    return use(f, t)\n"
+    expect(args, path, &scoped, "use: int", "use", "")?
+    expect(args, path, &scoped, "use +", "use", "")?
+    expect(args, path, &scoped, "h.run", "run", "")?
+    expect(args, path, &scoped, "let use", "use", "")?
+    expect(args, path, &scoped, "= use(f", "use", &head)?
+    expect(args, path, &scoped, "return use\n", "use", "")?
+    expect(args, path, &scoped, "use(f, t)", "use", &head)?
+    expect(args, path, &(scoped + "let x = obj.use\n"), "obj.use", "use", "")?
+    expect(args, path, &(scoped + "let x = Box(use=1)\n"), "use=", "use", "")?
+    let arms = "from helper import run as use\ndef read(n: int) -> int:\n    match n:\n        use if use > 0 -> return use\n        _ -> return use(f, s)\n"
+    expect(args, path, &arms, "use >", "use", "")?
+    expect(args, path, &arms, "return use\n", "use", "")?
+    expect(args, path, &arms, "use(f", "use", &head)?
+
+def dependency_changes(args: &Args, path: &str) -> void raises Error:
+    let file = txt_of("other.cf")
+    let text = "from other import twice\nlet x = twice(2)\n"
+    let head = "def twice(n: int) -> int"
+    let edit = "def twice(x: int) -> int"
+    require(write_complete(&file, &txt_of(&(head + ": return n + n\n"))), "write other")?
+    expect(args, path, &text, "import twice", "twice", &head)?
+    expect(args, path, &text, "twice(2)", "twice", &head)?
+    let hits = analysis_cache.hits
+    expect(args, path, &text, "twice(2)", "twice", &head)?
+    require(analysis_cache.hits == hits + 1, "cold repeated hover")?
+    require(write_complete(&file, &txt_of(&(edit + ": return x + x\n"))), "same-size edit")?
+    expect(args, path, &text, "twice(2)", "twice", &edit)?
+    workspace.documents[0] = Document(uri="", path=command_text(&workspace.cwd) + "/other.cf", text=head + ": return n\n", version=1, imports=StrMap.new())
+    workspace.count = 1
+    expect(args, path, &text, "twice(2)", "twice", &head)?
+    workspace.count = 0
+    expect(args, path, &text, "twice(2)", "twice", &edit)?
+    remove_file(&file)
+    expect(args, path, &text, "twice(2)", "twice", "")?
+
+@catch(failed)
+def main() -> int:
+    let path = command_text(&workspace.cwd) + "/client.cf"
+    let args = parse_args(&txt_of("cflsp\0--test\0"))
+    local_functions(&args, &path)
+    imports(&args, &path)
+    dependency_changes(&args, &path)
+    say("source hover: local functions, imports, visibility and cache passed\n")
+    return 0

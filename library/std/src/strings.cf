@@ -56,11 +56,51 @@ def str_matches_at(s: &str, part: &str, at: int) -> bool:
 def bytes_equal(a: &str, b: &str) -> bool:
     return len(a) == len(b) and str_matches_at(a, b, 0)
 
+# Fold ASCII letters only. Preserve all other bytes, including embedded NUL.
+def ascii_lower_byte(b: int) -> int:
+    if b >= 65 and b <= 90:
+        return b + 32
+    return b
+
+def ascii_lower(s: &str) -> str:
+    let result = str_alloc(len(s))
+    for i in 0..len(s):
+        str_put(result, i, ascii_lower_byte(int(s[i])))
+    return result
+
+def ascii_upper(s: &str) -> str:
+    let result = str_alloc(len(s))
+    for i in 0..len(s):
+        let b = int(s[i])
+        if b >= 97 and b <= 122:
+            b -= 32
+        str_put(result, i, b)
+    return result
+
+def eq_ignore_ascii_case(a: &str, b: &str) -> bool:
+    if len(a) != len(b):
+        return False
+    for i in 0..len(a):
+        if ascii_lower_byte(int(a[i])) != ascii_lower_byte(int(b[i])):
+            return False
+    return True
+
 def starts_with(s: &str, prefix: &str) -> bool:
     return str_matches_at(s, prefix, 0)
 
 def ends_with(s: &str, suffix: &str) -> bool:
     return str_matches_at(s, suffix, len(s) - len(suffix))
+
+# Remove at most one exact match. A miss returns an owned copy.
+def strip_prefix(s: &str, prefix: &str) -> str:
+    if starts_with(s, prefix):
+        return str_slice(s, len(prefix), len(s))
+    return str_slice(s, 0, len(s))
+
+def strip_suffix(s: &str, suffix: &str) -> str:
+    if ends_with(s, suffix):
+        return str_slice(s, 0, len(s) - len(suffix))
+    return str_slice(s, 0, len(s))
 
 def find_from(s: &str, part: &str, start: int) -> int:
     if start < 0:
@@ -72,6 +112,15 @@ def find_from(s: &str, part: &str, start: int) -> int:
 
 def find(s: &str, part: &str) -> int:
     return find_from(s, part, 0)
+
+# Last matching byte offset, including overlaps. Empty part matches at len(s).
+def rfind(s: &str, part: &str) -> int:
+    let i = len(s) - len(part)
+    while i >= 0:
+        if str_matches_at(s, part, i):
+            return i
+        i -= 1
+    return -1
 
 def contains(s: &str, part: &str) -> bool:
     return find(s, part) >= 0

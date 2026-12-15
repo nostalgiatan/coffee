@@ -8,6 +8,10 @@ def str_hash(key: &str) -> int:
         hash = ((hash ^ int(key[i])) * 16777619) & 4294967295
     return hash
 
+class StrEntry:
+    key: str
+    value: str
+
 # Open addressing with linear probing. A removed slot cannot terminate a
 # search, since it may have displaced another key on the same probe chain.
 class StrMap:
@@ -113,3 +117,30 @@ class StrMap:
         self.state = new_buf(u8, 8)
         self.size = 0
         self.used = 0
+
+    # A snapshot in unspecified order. Later updates cannot change it.
+    def entries(self) -> buf<StrEntry>:
+        let result = new_buf(StrEntry, self.size)
+        let n = 0
+        for i in 0..len(self.state):
+            if self.state[i] == 1:
+                result[n] = StrEntry(key=clone self.names[i], value=clone self.values[i])
+                n += 1
+        return result
+
+    # An existing empty string counts as present.
+    def get_or_insert(mut self, key: &str, fallback: &str) -> str:
+        let i = self.slot(key)
+        if self.state[i] == 1:
+            return clone self.values[i]
+        self.put(key, fallback)
+        return clone *fallback
+
+    # Return an owned value and remove the key only on a hit.
+    def pop_or(mut self, key: &str, fallback: &str) -> str:
+        let i = self.slot(key)
+        if self.state[i] != 1:
+            return clone *fallback
+        let value = clone self.values[i]
+        self.remove(key)
+        return value

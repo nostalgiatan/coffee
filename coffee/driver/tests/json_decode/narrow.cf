@@ -1,0 +1,118 @@
+from std.json import Json, JsonCode
+
+class Sample<T>:
+    value: T
+    pair: [T; 2]
+    data: buf<T>
+
+def edges(low: int, high: int) -> str:
+    let values = f"[{low},{high}]"
+    return "{\"value\":" + f"{high}" + ",\"pair\":" + values + ",\"data\":" + values + "}"
+
+def endpoints() -> int raises Error:
+    let s0 = Json.parse<Sample<i8>>(edges(-128, 127))?
+    if int(s0.value) != 127 or int(s0.pair[0]) != -128 or int(s0.pair[1]) != 127 or int(s0.data[0]) != -128 or int(s0.data[1]) != 127:
+        return 1
+    let s1 = Json.parse<Sample<u8>>(edges(0, 255))?
+    if int(s1.value) != 255 or int(s1.pair[0]) != 0 or int(s1.pair[1]) != 255 or int(s1.data[0]) != 0 or int(s1.data[1]) != 255:
+        return 2
+    let s2 = Json.parse<Sample<i16>>(edges(-32768, 32767))?
+    if int(s2.value) != 32767 or int(s2.pair[0]) != -32768 or int(s2.pair[1]) != 32767 or int(s2.data[0]) != -32768 or int(s2.data[1]) != 32767:
+        return 3
+    let s3 = Json.parse<Sample<u16>>(edges(0, 65535))?
+    if int(s3.value) != 65535 or int(s3.pair[0]) != 0 or int(s3.pair[1]) != 65535 or int(s3.data[0]) != 0 or int(s3.data[1]) != 65535:
+        return 4
+    let s4 = Json.parse<Sample<i32>>(edges(-2147483648, 2147483647))?
+    if int(s4.value) != 2147483647 or int(s4.pair[0]) != -2147483648 or int(s4.pair[1]) != 2147483647 or int(s4.data[0]) != -2147483648 or int(s4.data[1]) != 2147483647:
+        return 5
+    let s5 = Json.parse<Sample<u32>>(edges(0, 4294967295))?
+    if int(s5.value) != 4294967295 or int(s5.pair[0]) != 0 or int(s5.pair[1]) != 4294967295 or int(s5.data[0]) != 0 or int(s5.data[1]) != 4294967295:
+        return 6
+    return 0
+
+def main() -> int:
+    try:
+        let status = endpoints()
+        if status != 0:
+            return status
+    except Error as err:
+        return 10 + err.code
+    try:
+        let bad = Json.parse<Sample<i8>>(edges(0, 128))
+        return 20
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 21
+    try:
+        let bad = Json.parse<[i8; 2]>("[0,-129]")
+        return 22
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 23
+    try:
+        let bad = Json.parse<Sample<u8>>(edges(0, 256))
+        return 24
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 25
+    try:
+        let bad = Json.parse<buf<u8>>("[0,-1]")
+        return 26
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 27
+    try:
+        let bad = Json.parse<Sample<i16>>(edges(0, 32768))
+        return 28
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 29
+    try:
+        let bad = Json.parse<[i16; 2]>("[0,-32769]")
+        return 30
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 31
+    try:
+        let bad = Json.parse<Sample<u16>>(edges(0, 65536))
+        return 32
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 33
+    try:
+        let bad = Json.parse<buf<u16>>("[0,-1]")
+        return 34
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 35
+    try:
+        let bad = Json.parse<Sample<i32>>(edges(0, 2147483648))
+        return 36
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 37
+    try:
+        let bad = Json.parse<[i32; 2]>("[0,-2147483649]")
+        return 38
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 39
+    try:
+        let bad = Json.parse<Sample<u32>>(edges(0, 4294967296))
+        return 40
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 41
+    try:
+        let bad = Json.parse<buf<u32>>("[0,-1]")
+        return 42
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 43
+    try:
+        let bad = Json.parse<buf<u32>>("[1.0]")
+        return 44
+    except Error as err:
+        if err.code != int(JsonCode.Type):
+            return 45
+    return 0

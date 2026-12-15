@@ -52,6 +52,10 @@
 
 ## 语言与工具链
 
+- [x] 0.12.0 的[语法和资源回归](../docs/architecture/validation.md#sdk-0120)覆盖穷尽匹配赋值、泛型 `sizeof`、回调字段和带类型缓冲区的独立复制
+- [x] 对嵌套条件中的[协程资源替换](../library/std/tests/test_async_owner_branches.cf)检查恢复、取消和析构顺序
+- [x] 统一 Linux SDK 六个命令的版本查询，检查 macOS 和 Windows 上的 `tea doctor` 和递归格式化
+
 - [x] Coffee 模块统一使用 `from … import …` 和 `import … as …`，仅 C 导入使用 `from … import … of c`
 - [x] 相对入口和绝对 `-I` 指向的同一路径只加载一次，诊断保留首次加载路径
 - [x] [语料检查和诊断探针](driver/tools/corpus.md)、C 名称表生成和 [QEMU 跨目标用例](ir/tools/cross_cases.md)均用 Coffee 实现

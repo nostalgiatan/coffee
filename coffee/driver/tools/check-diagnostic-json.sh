@@ -67,9 +67,24 @@ reject text_type type.cf
 reject text_move ownership.cf
 grep -F 'note: expected int, found str' text_type.out
 grep -F 'ownership.cf:3: note: value moved here' text_move.out
+printf 'def main() -> int:\n    return 1 +' >eof.cf
+printf 'def main() -> int:\r\n    return 1 +\r\n' >crlf.cf
+printf 'def main() -> int:\n    return (2 + 3' >open.cf
+for name in eof crlf open; do
+    reject "$name" "$name.cf" --diagnostics=json
+done
 node - "$escaped" <<'JS'
 const assert = require('node:assert/strict')
 const { readFileSync } = require('node:fs')
+
+for (const [name, line, column] of [['eof', 2, 15], ['crlf', 3, 1], ['open', 2, 12]]) {
+    const diagnostics = readFileSync(name + '.out', 'utf8').trimEnd().split('\n').map(JSON.parse)
+    assert.equal(diagnostics.length, name === 'open' ? 2 : 1)
+    for (const d of diagnostics) {
+        assert.deepEqual([d.file, d.category, d.line, d.column], [name + '.cf', 'parse', line, column])
+        if (name === 'open') assert.equal(d.help, "expected ')' to close '('.")
+    }
+}
 
 function check(name, category, code, line, columns, file = name + '.cf') {
     const raw = readFileSync(name + '.out', 'utf8')

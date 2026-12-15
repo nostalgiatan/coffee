@@ -11,13 +11,15 @@ the selected graph, even when the exports differ. See [Tea's example](../../coff
 ## Check an installation
 
 Use `tea --version` and `coffee2 --version` to compare tools. The current
-development version is `0.11.0-dev`. For a list of commands on this host,
+development version is `0.12.0`. The Linux SDK's `cfjit`, `cfld`, `cflsp` and
+`cfprof` also print their name and version with `--version`. For a list of commands on this host,
 run `tea --help`. Both `tea help build` and `tea build --help` describe one
 command. Options after `tea run --` belong to the program.
 
-On Linux, `tea doctor` lists the tools on `PATH` and checks for a readable
+On Linux and macOS, `tea doctor` lists the tools on `PATH` and checks for a readable
 `std.cf` in the working directory's library or the SDK of the selected
-`coffee2`. It follows compiler symlinks. A missing compiler or library
+`coffee2`. Linux follows compiler symlinks. On Windows, Tea looks for the compiler beside
+`tea.exe` and checks the project or SDK library. A missing compiler or library
 returns 1. Other tools are optional. This checks paths and permissions
 without starting a compiler or reading `coffee.toml`. Explicit project
 dependencies and `-I` paths can still select another copy of `std`.
@@ -171,14 +173,14 @@ tea <command> [options]
 
 This reference describes Linux unless it says otherwise. The
 [Windows x86-64 preview](../../coffee/platform/windows/README.md) supports
-`init`, `deps`, `fmt`, `lock`, `update`, `recover`, `pack`, `pack --deps`, `unpack`,
+`init`, `deps`, `doctor`, `fmt`, `lock`, `update`, `recover`, `pack`, `pack --deps`, `unpack`,
 `check`, `build`, `run`, `test` and `lsp`.
 
 - Windows Tea resolves local Coffee dependencies and checks their version
   requirements. It looks for `coffee2.exe` and `cflsp.exe` beside `tea.exe`.
   It compiles the whole program in one process and writes
   `target/build/<project>.exe`.
-- Give `fmt` explicit filenames. On Windows, `test` compiles and runs
+- Pass paths to `fmt` or omit them to scan `src/` and `tests/`. On Windows, `test` compiles and runs
   `tests/*.cf` or the relative paths you supply, one at a time. Only
   `-j 1` is supported. Each test process has a 600-second timeout.
   Test caching and parallel execution are unavailable.
@@ -190,7 +192,7 @@ This reference describes Linux unless it says otherwise. The
 
 | Command | Purpose |
 |---|---|
-| [`doctor`](#check-an-installation) | Locate installed tools and the standard library on Linux. |
+| [`doctor`](#check-an-installation) | Locate installed tools and the standard library. |
 | [`init [NAME]`](#start-a-project) | Create a manifest, a program and a test in the current directory. |
 | [`lock [--check]`](#tea-lock) | Write the local dependency lock or verify it without changing it. |
 | [`pack [--deps] --to FILE`](#transfer-a-source-package) | Archive one source package or include its local source dependencies. |
@@ -292,8 +294,8 @@ Use `tea check --json` for [one JSON object per source error](cli.md#source-diag
 A successful check prints no records. Invalid arguments, project errors
 and some compiler failures still use text. Always inspect the exit status.
 
-[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) accepts explicit `.cf` paths
-on every host. Linux also accepts directories and UTF-8 paths. With no
+[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) accepts files and directories
+on Linux, macOS and Windows. With no
 path it walks `src/` and `tests/` under the working directory. It skips
 links, hidden entries, nested packages and folders named `target`,
 `node_modules`, `dist` or `build`. Pass a nested package explicitly to

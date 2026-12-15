@@ -39,9 +39,10 @@ location for Go to Definition.
 [Hover](src/hover.cf) over either spelling in the import or over a visible
 use of `forward` to see the same declaration as plain text. The returned
 UTF-16 range covers the identifier under the cursor, including inside an
-interpolation in an active `when` suite. Hover is limited to functions and
-classes explicitly imported from a `.cflib` in the current document.
-Shadowed or ambiguous names, members and literal text return `null`.
+interpolation in an active `when` suite. Hover also shows the signature of a top-level source function
+in the current file or a direct import, including wildcard imports, renamed
+functions and module-qualified calls. Source signatures retain generics and
+`raises`. Shadowed or ambiguous names, instance members and literal text return `null`.
 In `let forward = forward(h)`, the call still refers to the import.
 
 The server rechecks the file digest on the next request. A broken library yields
@@ -124,7 +125,7 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 | `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
-| `textDocument/hover` | Show the exported declaration and identifier range for a portable library import or use. Other targets return `null`. |
+| `textDocument/hover` | Show a source function signature or portable library declaration and the identifier range. |
 | `textDocument/signatureHelp` | Show the active argument of a portable or source function call. The trigger characters are `(` and `,`. |
 | `textDocument/completion` | Complete parameters, locals, top-level names, imports and members. A dot triggers completion. Each text edit replaces the whole identifier at the cursor. |
 | `textDocument/references` | Return locations in open documents and indexed workspace sources. Set `context.includeDeclaration` to `true` to include the defining declaration when available. An unresolved target returns `[]`. |
@@ -288,10 +289,12 @@ def run() -> str:
 - Rename `value` to update its declaration, the imported name and
   `m.value`. The explicit alias `pick` and its calls keep their spelling.
 - Rename `pick` to change only the alias and its uses in this file.
+- Rename the module alias `m` to update its declaration and qualifiers in this file.
+  The imported module path and member names stay unchanged.
 
 These operations follow unique top-level bindings, including wildcard
-imports. They skip shadowed uses, comments and literal string text. Locals,
-instance members and the module alias `m` are unsupported targets. C exports
+imports. They skip shadowed uses, comments and literal string text. Locals and
+instance members are unsupported targets. C exports
 cannot be renamed. An invalid Coffee identifier in `newName` gives `-32602`.
 A conflicting binding, a rename that cannot be verified during the scan or
 an oversized reference or edit list gives `-32803`.

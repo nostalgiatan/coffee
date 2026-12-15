@@ -1,0 +1,48 @@
+from cstr import *
+from drive import *
+from files import *
+
+def check_repair(src: str, line: int, col: int, repair: &str) -> int:
+    let a = parse(src)
+    if a.err_count == 0:
+        return 1
+    let tok = a.err_tok[0]
+    let code = a.err_code[0]
+    let got = txt_of(&diag_finding_json(&a, tok, "parse", code, "", "", -1))
+    let want = new_txt()
+    want.put("{")
+    want.put(&f"\"file\":\"\",\"line\":{line},\"column\":{col},\"category\":\"parse\",\"code\":{code},\"message\":\"parse error {code}\",\"help\":\"")
+    want.put(repair)
+    want.put("\",\"expected\":\"\",\"actual\":\"\",\"origin\":null}\n")
+    if not got.same(&want):
+        say(txt_str(&got))
+        return 1
+    return 0
+
+def main() -> int:
+    let n = 0
+    let quote = "unterminated string. Add a closing double quote before the end of the line."
+    n += check_repair("let s = \"abc\\\"\n", 1, 9, &quote)
+    n += check_repair("f\"{{literal {name}", 1, 1, &quote)
+    n += check_repair("f\"{call(\"}\")}", 1, 1, &quote)
+    n += check_repair("f\"hello {name\"", 1, 1, "check the interpolation brackets and add '}' before the closing quote.")
+    n += check_repair("\"bad\\q\"", 1, 1, "invalid escape. Use two backslashes for a literal backslash.")
+    n += check_repair("x = 1\n/* abc\nxyz", 2, 1, "unterminated block comment. Add '*/' to close it.")
+    n += check_repair("run([1, 2]\n", 1, 4, "expected ')' to close '('.")
+    n += check_repair("let a = [run(1)\n", 1, 9, "expected ']' to close '['.")
+    n += check_repair("run(1]", 1, 6, "expected ')' to close '('.")
+    n += check_repair(")", 1, 1, "unmatched closing delimiter. Remove it or add the matching opener.")
+    n += check_repair("f\"{call(1}\"", 1, 1, "balance parentheses and brackets inside the interpolation before '}'.")
+    n += check_repair("'a", 1, 1, "use one character or escape between matching single quotes.")
+    let a = parse("run([1, 2]\n")
+    let zero = new_buf(int, 1)
+    let one = new_buf(int, 1)
+    one[0] = 1
+    set_line_map(&zero, &one, &zero, 1, &txt_of("entry.cf\n"), 1, &new_txt())
+    set_diag_files(txt_of("run([1, 2]\n"), empty_diag_reader())
+    let text = diagnostic_report(&a, a.err_tok[0], "", "parse error 6", "\n")
+    if a.err_code[0] != int(Ec.ExpectedClose) or not text.is("entry.cf:1: parse error 6\n  | run([1, 2]\n  |    ^ column 4\n  help: expected ')' to close '('.\n"):
+        say(txt_str(&text))
+        n += 1
+    let valid = parse("run([f\"{{literal {call(\"}\")}\", \"ok\\\"\"]) /* done */\n")
+    return n + valid.err_count

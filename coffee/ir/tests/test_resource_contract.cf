@@ -50,9 +50,13 @@ def main() -> int:
     m += reject_resource(log + "class Box<T>:\n    item: T\ndef bad(b: Box<Box<Guard>>) -> Box<Box<Guard>>:\n    return clone b\n", 104)
     m += reject_resource(log + "def bad(g: Guard):\n    match g:\n        alias -> log += alias.n\n", 104)
     m += reject_resource(log + "def bad(b: buf<Guard>):\n    c = buf_resize(b, 1)\n", 104)
+    m += reject_resource(log + "def bad(b: buf<Guard>):\n    c = clone b\n", 104)
+    m += reject_resource("def bad(b: buf):\n    c = clone b\n", 104)
+    m += reject_resource("class Raw:\n    bytes: buf\ndef bad(b: buf<Raw>):\n    c = clone b\n", 104)
     m += expect_exit(log + "def run():\n    g = Guard(n=7)\n    match g:\n        _ -> return\ndef main() -> int:\n    run()\n    return log\n", 7)
     let dup = "def dup<T>(g: T) -> T:\n    return clone g\n"
     m += reject_instance_copy(log + dup + "def main():\n    other = dup(Guard(n=3))\n")
+    m += reject_instance_copy(log + dup + "def main():\n    b = new_buf(Guard, 1)\n    other = dup(b)\n")
     m += expect_exit(dup + "def main() -> int:\n    return len(dup(\"coffee\"))\n", 6)
     m += reject_instance_copy(log + "def inspect<T>(g: T) -> int:\n    match g:\n        alias -> return 42\ndef main() -> int:\n    return inspect(Guard(n=3))\n")
     m += reject_instance_copy(log + "def grow<T>(b: buf<T>) -> buf<T>:\n    return buf_resize(b, 2)\ndef main():\n    b = new_buf(Guard, 1)\n    c = grow(b)\n")

@@ -14,7 +14,7 @@
 
 ### 稳定开发工具链
 
-0.11 优先验收[脱离源码树的安装包](../../coffee/driver/tools/check-installed.sh)，覆盖版本、项目初始化、诊断、格式化、构建产物和编辑器命令。各宿主共用[可移植库验收](../../coffee/tea/tests/check-host-cflib.sh)，分别记录 Windows 和 macOS 的交叉编译与原生运行。两端的目录格式化与 `tea doctor` 还需要等价的文件系统测试。
+0.12.0 优先验收[脱离源码树的安装包](../../coffee/driver/tools/check-installed.sh)，覆盖版本、项目初始化、诊断、格式化、构建产物和编辑器命令。各宿主共用[可移植库验收](../../coffee/tea/tests/check-host-cflib.sh)，分别记录 Windows 和 macOS 的交叉编译与原生运行。三端共用[目录格式化验收](../../coffee/tea/tests/check-host-fmt.sh)，再各自验证 `tea doctor` 对 SDK 布局的识别。
 
 ### 常驻编译与独立模块
 
@@ -22,7 +22,7 @@
 
 ### 已集成工作
 
-Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 166 份库与清单重新链接，布局匹配时支持多对象回放。公开库已支持无环嵌套类的类型和所有权检查。加入缓存键和原生对象引用后，八个包的依赖图也已无环。初次构建需联合检查，后续可让入口或选中的依赖单独修改，其他源码可离线。Windows x64 与 ARM64 可由单个对象生成[具名函数 DLL](../../coffee/ld/tests/pe-shared.md)。Windows 和 macOS 可对封闭程序复用机器码、恢复镜像，开发模式还可回放 PE 代码或沿用 Mach-O 代码区容量，后者仍要重新链接、签名。
+Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 167 份库与清单重新链接，布局匹配时支持多对象回放。公开库已支持无环嵌套类的类型和所有权检查。加入缓存键和原生对象引用后，八个包的依赖图也已无环。初次构建需联合检查，后续可让入口或选中的依赖单独修改，其他源码可离线。Windows x64 与 ARM64 可由单个对象生成[具名函数 DLL](../../coffee/ld/tests/pe-shared.md)。Windows 和 macOS 可对封闭程序复用机器码、恢复镜像，开发模式还可回放 PE 代码或沿用 Mach-O 代码区容量，后者仍要重新链接、签名。
 
 常规种子构建已用模块化编译器整编第一代。公开库支持 `i32` 与 `u32` 混合字段和私有泛型的具名 `&int` 借用。静态应用可通过[析构绑定](../../coffee/ir/tests/portable-drop-plan.md)清理整数句柄。托管 JIT 可验证无环传递依赖并在读者退出时回收旧版本。[跨库任务](../reference/async.zh-CN.md#挂起时保留库资源)可在取消和调度失败后释放帧内资源。任意析构函数体和动态提供方的生命周期仍需验证。
 

@@ -26,6 +26,8 @@ def forest(text: str) -> buf<Tree<str>> raises Error:
 
 ## 生成规则
 
+字段和数组元素支持 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`。解码器先用 `int` 读取并检查范围，越界时报告 `JsonCode.Range` 和字段名或下标。见[窄整数测试](tests/json_decode/narrow.cf)。
+
 `main.cf` 通过 `flatten_with_scope` 保留模块表，用 `parse_flattened` 解析展开后的程序。`specialize_calls` 先处理局部类重名，再调用 `expand_json_calls`。普通编译、CFL2、增量编译和语料检查复用同一棵树，只对追加的解码函数做词法分析和解析。`--emit-flat` 按原字节位置输出替换结果和辅助函数源码。
 
 专用化时把 `Nk.Call.pa` 从成员访问切换到已有的名字节点，将该记号指向辅助函数名并清空 `pb`。保留实参节点、错误传播标记和调用位置。复合赋值可能为同一记号创建两个调用节点，两处都要更新，拼写只替换一次。见[解析复用测试](tests/test_parse_reuse.cf)。

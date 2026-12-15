@@ -1,0 +1,45 @@
+from sensor_preview import preview, payload_bytes
+from std import eprintln
+from std.json import JsonCode
+from std.strings import contains
+
+def rejects_range(text: str, location: &str) -> bool:
+    try:
+        let ignored = preview(text)
+    except Error as err:
+        return err.code == int(JsonCode.Range) and contains(&err.note, location)
+    return False
+
+def unexpected_preview_error(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(unexpected_preview_error)
+def main() -> int:
+    # The first title wins, and removing it leaves just one label to print.
+    let titles = "{\"key\":\" Title \",\"value\":\"Light\"},{\"key\":\"TITLE\",\"value\":\"Other\"}"
+    let unit = "{\"key\":\"UNIT\",\"value\":\"lux\"}"
+    let text = "{\"limit\":100,\"readings\":[0,100,65535],\"labels\":[" + titles + "," + unit + "]}"
+    let report = preview(text)
+    if report != "Light (6 bytes)\nunit = lux\nraw -> shown\n0 -> 0\n100 -> 100\n65535 -> 100":
+        return 1
+    if preview("{\"limit\":0,\"readings\":[],\"labels\":[]}") != "Untitled (0 bytes)\nraw -> shown":
+        return 2
+    let full = preview("{\"limit\":65535,\"readings\":[65535],\"labels\":[]}")
+    if full != "Untitled (2 bytes)\nraw -> shown\n65535 -> 65535":
+        return 3
+
+    # Both the scalar limit and individual readings must fit in a u16.
+    if not rejects_range("{\"limit\":-1,\"readings\":[],\"labels\":[]}", "field 'limit'"):
+        return 4
+    if not rejects_range("{\"limit\":65536,\"readings\":[],\"labels\":[]}", "field 'limit'"):
+        return 5
+    if not rejects_range("{\"limit\":100,\"readings\":[-1],\"labels\":[]}", "index 0"):
+        return 6
+    if not rejects_range("{\"limit\":100,\"readings\":[42,65536],\"labels\":[]}", "index 1"):
+        return 7
+
+    # With u8 elements, a buffer of length three takes three bytes.
+    if payload_bytes(new_buf(u8, 3)) != 3:
+        return 8
+    return 0

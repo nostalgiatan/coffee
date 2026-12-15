@@ -1,0 +1,38 @@
+# The same buffer copy is available through a concrete or generic borrow.
+class Label:
+    name: str
+
+def duplicate<T>(src: T) -> T:
+    return clone src
+
+def copy_labels(labels: buf<Label>) -> buf<Label>:
+    return clone labels
+
+def main() -> int:
+    let numbers = new_buf(int, 2)
+    numbers[0] = 3
+    let copied = clone numbers
+    copied[0] = 17
+    if numbers[0] != 3 or len(copied) != 2:
+        return 1
+    let empty = clone new_buf(u8, 0)
+    if len(empty) != 0:
+        return 2
+    for i in 0..48:
+        let words = new_buf(str, 3)
+        words[1] = f"coffee {i}"
+        let other = duplicate(words)
+        words[1] = "changed"
+        del words
+        if other[1] != f"coffee {i}":
+            return 3
+        let labels = new_buf(Label, 3)
+        labels[0] = Label(name="original")
+        let cloned = copy_labels(labels)
+        cloned[0].name = "updated"
+        if labels[0].name != "original":
+            return 4
+        del labels
+        if cloned[0].name != "updated":
+            return 5
+    return 0

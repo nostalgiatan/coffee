@@ -77,7 +77,7 @@ running index
 
 ### Try the development SDK
 
-The commands above work with v0.10.1. In a packaged **0.11.0-dev** Linux
+The commands above work with v0.10.1. In a packaged **0.12.0** Linux
 build, put the extracted `bin` on `PATH` and keep `library` beside `bin`.
 You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`.
 To start a project, run these commands in an empty directory.
@@ -94,6 +94,22 @@ tea run
 Use `tea help check` for options. [VS Code commands](editors/vscode/README.md)
 run project tasks in a trusted workspace. For live diagnostics, point your
 [LSP client](coffee/lsp/README.md) at `tea lsp`.
+
+### What to try on master
+
+The [sensor preview](library/std/examples/sensor_preview.cf) reads a JSON batch,
+rejects out-of-range `u16` samples and caps a `clone` of the buffer. The original
+remains available. Its generic byte counter uses `sizeof(T)`. In a checkout with
+the 0.12.0 tools on `PATH`, run the following commands.
+
+```bash
+coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
+./sensor
+```
+
+You can also [assign an exhaustive `match`](SYNTAX.md#match-语句) to a local
+and [replace a resource between waits](docs/reference/async.md) in a nested
+conditional. The compiler tracks which value to release if the task is cancelled.
 
 ## How Coffee differs
 
@@ -146,9 +162,9 @@ The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 25
 exports into **56,787 bytes**. Median decoding took **1.118 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,143,024 bytes**.
-The native-only build is **1,797,464 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **166 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,161,680 bytes**.
+The native-only build is **1,816,376 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **167 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. An earlier [source-free link](docs/architecture/modular-bootstrap.md)
 also ran on AArch64 and RV64 under QEMU.
 

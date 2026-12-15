@@ -1,0 +1,63 @@
+# Run without arguments for a demo. To see an error at index 1, try
+# ./sensor_preview '{"limit":100,"readings":[42,65536],"labels":[]}'
+from std import println, eprintln
+from std.args import read_args
+from std.json import Json
+from std.maps import StrEntry, StrMap
+from std.strings import StringBuilder, ascii_lower, trim
+
+class Batch:
+    limit: u16
+    readings: buf<u16>
+    labels: buf<StrEntry>  # Each entry has a string key and value.
+
+# Count just the sample data. Each u16 takes two bytes.
+def payload_bytes<T>(samples: buf<T>) -> int:
+    return len(samples) * sizeof(T)
+
+def preview(text: str) -> str raises Error:
+    # Json.parse checks that every reading and the limit fit in u16 (0 to 65535).
+    let batch = Json.parse<Batch>(text)?
+
+    # Cap the displayed values while keeping the raw readings for comparison.
+    let shown = clone batch.readings
+    for i in 0..len(shown):
+        if shown[i] > batch.limit:
+            shown[i] = batch.limit
+
+    # Keep the first value for each normalized label. Use title as the heading.
+    let labels = StrMap.new()
+    for i in 0..len(batch.labels):
+        let name = trim(&batch.labels[i].key)
+        let key = ascii_lower(&name)
+        labels.get_or_insert(&key, &batch.labels[i].value)
+    let title = labels.pop_or("title", "Untitled")
+    let rest = labels.entries()
+
+    let report = StringBuilder.new()
+    report.append(&f"{title} ({payload_bytes(batch.readings)} bytes)")
+    for i in 0..len(rest):
+        report.append(&f"\n{rest[i].key} = {rest[i].value}")
+    report.append("\nraw -> shown")
+    for i in 0..len(shown):
+        report.append(&f"\n{batch.readings[i]} -> {shown[i]}")
+    return report.build()
+
+def preview_error(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(preview_error)
+def main() -> int:
+    let args = read_args()
+    if args.length() > 2:
+        eprintln("usage: sensor_preview [JSON]")
+        return 2
+
+    let title = "{\"key\":\" Title \",\"value\":\"Light\"}"
+    let unit = "{\"key\":\"UNIT\",\"value\":\"lux\"}"
+    let text = "{\"limit\":100,\"readings\":[0,42,65535],\"labels\":[" + title + "," + unit + "]}"
+    if args.length() == 2:
+        text = args.get(1)
+    println(preview(text))
+    return 0

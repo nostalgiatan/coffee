@@ -1,0 +1,145 @@
+# Run as a native program with the compiler built from this snapshot.
+let drops = 0
+
+class G:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+class Failed of Error:
+
+def inspect(g: G, mode: int) -> bool raises Failed:
+    if mode == 1:
+        raise Failed("guard")
+    return g.id == 3 and mode != 2
+
+def build(take arg: G, mode: int) -> G raises Failed:
+    if mode == 3:
+        raise Failed("body")
+    return arg
+
+# Distinguish the local, tuple scrutinee, guard temporary and selected value.
+def choose(mode: int) -> G raises Failed:
+    let local = G(id=1)
+    let x = match (G(id=2), mode):
+        (_, k) if inspect(G(id=3), k)? -> build(G(id=4), k)?
+        _ -> take local
+    return x
+
+def check_let(mode: int) -> bool:
+    drops = 0
+    try:
+        let result = choose(mode)?
+        if mode == 0:
+            return result.id == 4 and drops == 321
+        return mode == 2 and result.id == 1 and drops == 32
+    except Failed as e:
+        if mode == 1:
+            return e.message == "guard" and drops == 321
+        return mode == 3 and e.message == "body" and drops == 3421
+
+# Rebinding from self keeps the original alive. A failed RHS never commits.
+def check_assign(mode: int) -> bool:
+    drops = 0
+    let x = G(id=1)
+    try:
+        let local = G(id=5)
+        x = match G(id=2):
+            _ if inspect(G(id=3), mode)? -> build(G(id=4), mode)?
+            _ -> x
+        if mode == 0:
+            return x.id == 4 and drops == 312
+        return mode == 2 and x.id == 1 and drops == 32
+    except Failed as e:
+        if mode == 1:
+            return e.message == "guard" and x.id == 1 and drops == 325
+        return mode == 3 and e.message == "body" and x.id == 1 and drops == 3425
+
+enum Msg:
+    Text(str)
+    Empty
+
+def extract(m: &Msg) -> str:
+    let x = match m:
+        Msg.Text(s) if len(s) > 8 -> clone s
+        Msg.Text(s) -> take s
+        _ -> "empty"
+    return x
+
+def check_copy() -> bool:
+    let m = Msg.Text("cof" + "fee")
+    let x = extract(&m)
+    if x != "coffee":
+        return False
+    let long_msg = Msg.Text("coffee" + " beans")
+    let copy = extract(&long_msg)
+    del long_msg
+    if copy != "coffee beans":
+        return False
+    del x
+    x = match m:
+        Msg.Text(s) -> s
+        _ -> "other"
+    del m
+    return x == "coffee"
+
+class Pair:
+    a: G
+    b: G
+
+# No result exists on either failure. Only initialized fields need cleanup.
+def check_partial(mode: int) -> bool:
+    drops = 0
+    let x = Pair(a=G(id=1), b=G(id=2))
+    try:
+        x = match build(G(id=3), mode)?:
+            _ -> Pair(a=G(id=4), b=build(G(id=5), 3)?)
+    except Failed as e:
+        if e.message != "body" or x.a.id != 1 or x.b.id != 2:
+            return False
+        if mode == 3:
+            return drops == 3
+        return drops == 534
+    return False
+
+def check_buf() -> bool:
+    drops = 0
+    let b = new_buf(G, 1)
+    b[0] = G(id=1)
+    let x = match False:
+        True -> new_buf(G, 1)
+        _ -> take b
+    for i in 0..3:
+        x = match i:
+            1 -> new_buf(G, 1)
+            _ -> x
+        x[0] = G(id=i + 2)
+    return drops == 123
+
+def main() -> int:
+    if not check_let(0) or drops != 3214:
+        return 1
+    if not check_let(1) or drops != 321:
+        return 2
+    if not check_let(2) or drops != 321:
+        return 3
+    if not check_let(3) or drops != 3421:
+        return 4
+    if not check_assign(0) or drops != 31254:
+        return 5
+    if not check_assign(1) or drops != 3251:
+        return 6
+    if not check_assign(2) or drops != 3251:
+        return 7
+    if not check_assign(3) or drops != 34251:
+        return 8
+    if not check_copy():
+        return 9
+    if not check_partial(3) or drops != 312:
+        return 10
+    if not check_partial(0) or drops != 53412:
+        return 11
+    if not check_buf() or drops != 1234:
+        return 12
+    return 0

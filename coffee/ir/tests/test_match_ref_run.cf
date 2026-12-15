@@ -1,0 +1,51 @@
+# A whole-subject name keeps the reference in both statement and RHS arms.
+let drops = 0
+
+class G:
+    id: int
+
+    def __drop__(self):
+        drops += 1
+
+def read(n: int) -> int:
+    match &n:
+        p -> *p
+
+def check_owner() -> bool:
+    let g = G(id=7)
+    match &g:
+        p -> p.id
+    if drops != 0:
+        return False
+    let x = 0
+    match &g:
+        p | p if p.id == 0 -> return False
+        p -> x = p.id
+    return drops == 0 and x == 7 and g.id == 7
+
+enum E:
+    A(int)
+    B(int)
+
+def payload(e: &E) -> int:
+    match e:
+        E.A(n) | E.B(n) if n > 0 -> return n
+        _ -> return 0
+
+def main() -> int:
+    if not check_owner() or drops != 1:
+        return 1
+    if read(42) != 42:
+        return 2
+    let n = 12
+    let x = match &n:
+        p | p if *p > 0 -> *p
+        _ -> 0
+    if x != 12:
+        return 3
+    let a = E.A(3)
+    let b = E.B(4)
+    let c = E.B(0)
+    if payload(&a) != 3 or payload(&b) != 4 or payload(&c) != 0:
+        return 4
+    return 0

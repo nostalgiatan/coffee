@@ -14,8 +14,8 @@ export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 
 source "$root/platform/host-sources.sh"
 stage_host_sources "$stage" \
-    "$p/"{main,cli,files,init,std_files,names,tea_platform,host_io}.cf "$p/tea_host.cfc" \
-    "$shared/"{say,dispatch,portable,dep_host,fmt_host,win_lock,win_test}.cf \
+    "$p/"{main,cli,files,init,std_files,names,tea_platform,host_io,cmd_doctor,fmt_host}.cf "$p/tea_host.cfc" \
+    "$shared/"{say,dispatch,portable,dep_host,win_lock,win_test}.cf \
     "$src/"{deps,cmd_fmt}.cf "$root/ir/src/"{txt,build_config,cflib_index}.cf
 stage_macos_files "$stage" "$p"
 

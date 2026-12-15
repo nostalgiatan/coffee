@@ -81,10 +81,19 @@ def set_diag_source(on: bool) -> void:
         diag_unit = -1
         diag_read = empty_diag_reader()
 
+# The driver terminates each physical source with a synthetic newline.
+# Its final dedents and EOF are one line beyond the last source segment.
+# Map those tokens only, leaving recovery and debug line tables unchanged.
+def diag_line(a: &Ast, tok: int) -> int:
+    let ln = a.toks.line[tok]
+    if diag_source_on and ln == dbg_lines + 1 and a.toks.start[tok] == a.size and dbg_lines > 0:
+        return dbg_lines
+    return ln
+
 def diagnostic_text(a: &Ast, tok: int, indent: &str, message: &str) -> Txt:
     let line = 0
     if tok >= 0 and tok < a.toks.count:
-        line = a.toks.line[tok]
+        line = diag_line(a, tok)
     let out = new_txt()
     if diag_source_on and dbg_seg_of(line) >= 0:
         put_place(&mut out, line)
@@ -97,6 +106,67 @@ def diagnostic_text(a: &Ast, tok: int, indent: &str, message: &str) -> Txt:
             out.put(" at line ")
             out.put_int(line)
     return out
+
+# Inspect only failed tokens. Skip escaped quotes, literal double braces
+# and complete interpolation expressions before suggesting a repair.
+def put_string_help(out: &mut Txt, a: &Ast, start: int, end: int, formatted: bool) -> void:
+    let i = start + 1
+    if formatted:
+        i += 1
+    while i < end:
+        let c = a.byte_at(i)
+        if c == '\\':
+            i += 2
+        elif c == '"':
+            out.put("  help: invalid escape. Use two backslashes for a literal backslash.\n")
+            return
+        elif formatted and c == '{' and i + 1 < end and a.byte_at(i + 1) == '{':
+            i += 2
+        elif formatted and c == '{' and i + 1 < end and fpart_starts(a.byte_at(i + 1)):
+            i = fpart_close(a, i + 1, end)
+            if i < 0:
+                out.put("  help: check the interpolation brackets and add '}' before the closing quote.\n")
+                return
+            i += 1
+        else:
+            i += 1
+    out.put("  help: unterminated string. Add a closing double quote before the end of the line.\n")
+
+# Keep the parser's recovery position intact. For a synthetic EOF error
+# display the opening delimiter instead of pointing at an empty line.
+def diag_parse_site(a: &Ast, tok: int, expected_close: bool, help: &mut Txt) -> int:
+    let k = a.toks.kind_at(tok)
+    if k < 0:
+        return tok
+    let start = int(a.toks.start[tok])
+    let end = int(a.toks.end[tok])
+    let empty = k == int(Tk.Error) and start == end and start == a.size
+    if empty or k == int(Tk.RParen) or k == int(Tk.RBracket) or k == int(Tk.RBrace):
+        let left = unmatched_open(a, tok)
+        if left < 0:
+            return tok
+        let opening = a.toks.kind[left]
+        if opening == int(Tk.LParen) and k != int(Tk.RParen):
+            help.put("  help: expected ')' to close '('.\n")
+        elif opening == int(Tk.LBracket) and k != int(Tk.RBracket):
+            help.put("  help: expected ']' to close '['.\n")
+        elif opening == int(Tk.LBrace) and k != int(Tk.RBrace):
+            help.put("  help: expected '}' to close '{'.\n")
+        if empty:
+            return left
+    elif k == int(Tk.FStr) and expected_close:
+        help.put("  help: balance parentheses and brackets inside the interpolation before '}'.\n")
+    elif k == int(Tk.Error) and end > start:
+        let c = a.byte_at(start)
+        if c == '/' and a.byte_at(start + 1) == '*':
+            help.put("  help: unterminated block comment. Add '*/' to close it.\n")
+        elif c == '"' or (c == 'f' and a.byte_at(start + 1) == '"'):
+            put_string_help(help, a, start, end, c == 'f')
+        elif c == '\'':
+            help.put("  help: use one character or escape between matching single quotes.\n")
+        elif c == ')' or c == ']' or c == '}':
+            help.put("  help: unmatched closing delimiter. Remove it or add the matching opener.\n")
+    return tok
 
 def put_diag_help(out: &mut Txt, message: &str) -> void:
     let msg = new_txt()
@@ -345,10 +415,20 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
     diag_context_column(out, a, tok, True)
 
 # Positive for original byte columns, negative for flattened, zero if unknown.
+def diag_end_column(out: &mut Txt, src: &Txt, render: bool) -> int:
+    if src.n < 0:
+        return 0
+    let start = src.n
+    while start > 0 and src.b[start - 1] != 10:
+        start -= 1
+    if render and start < src.n:
+        put_diag_line(out, &src.b, start, src.n, src.n, False)
+    return src.n - start + 1
+
 def diag_context_column(out: &mut Txt, a: &Ast, tok: int, render: bool) -> int:
     if tok < 0 or tok >= a.toks.count:
         return 0
-    let line = a.toks.line[tok]
+    let line = diag_line(a, tok)
     let sg = dbg_seg_of(line)
     let at = int(a.toks.start[tok])
     if tok < len(diag_offsets) and diag_offsets[tok] > 0:
@@ -367,6 +447,8 @@ def diag_context_column(out: &mut Txt, a: &Ast, tok: int, render: bool) -> int:
     let ln = dbg_seg_src[sg] + line - 1 - dbg_seg_line[sg]
     let column = 0
     if unit == 0:
+        if line != a.toks.line[tok]:
+            return diag_end_column(out, &diag_entry, render)
         column = diag_original_column(out, &diag_entry, ln, a, lo, hi, at, render)
     else:
         if unit != diag_unit:
@@ -375,6 +457,8 @@ def diag_context_column(out: &mut Txt, a: &Ast, tok: int, render: bool) -> int:
             let reader = diag_read
             diag_import = reader(&path)
             diag_unit = unit
+        if line != a.toks.line[tok]:
+            return diag_end_column(out, &diag_import, render)
         column = diag_original_column(out, &diag_import, ln, a, lo, hi, at, render)
     if column > 0:
         return column
@@ -393,13 +477,31 @@ def diag_context_column(out: &mut Txt, a: &Ast, tok: int, render: bool) -> int:
     put_diag_window(out, &window, 0, right - left, at - left, True, at - lo + 1)
     return -(at - lo + 1)
 
+def is_parse_message(message: &str) -> bool:
+    let prefix = "parse error "
+    if len(message) <= len(prefix):
+        return False
+    for i in 0..len(prefix):
+        if message[i] != prefix[i]:
+            return False
+    return True
+
 def diagnostic_report(a: &Ast, tok: int, indent: &str, message: &str, suffix: &str) -> Txt:
-    let out = diagnostic_text(a, tok, indent, message)
+    let site = tok
+    let help = new_txt()
+    if is_parse_message(message):
+        let label = new_txt()
+        label.put(message)
+        site = diag_parse_site(a, tok, label.is("parse error 6"), &mut help)
+    let out = diagnostic_text(a, site, indent, message)
     out.put(suffix)
     # report_unsupported still has to finish its ", near '...'" on this line.
     if diag_source_on and len(suffix) == 1 and suffix[0] == 10:
-        put_diag_context(&mut out, a, tok)
-        put_diag_help(&mut out, message)
+        put_diag_context(&mut out, a, site)
+        if help.n > 0:
+            out.put_all(&help)
+        else:
+            put_diag_help(&mut out, message)
     return out
 
 def say_diagnostic(a: &Ast, tok: int, indent: &str, message: str, suffix: &str) -> void:
@@ -486,7 +588,7 @@ def put_diag_position(out: &mut Txt, a: &Ast, tok: int) -> void:
     let column = 0
     let flat = False
     if tok >= 0 and tok < a.toks.count:
-        line = a.toks.line[tok]
+        line = diag_line(a, tok)
         column = a.toks.col[tok]
         let sg = dbg_seg_of(line)
         if sg >= 0:
@@ -527,10 +629,14 @@ def diag_finding_json(a: &Ast, tok: int, category: &str, code: int, expected: &s
     elif label.is("parse"):
         message = f"parse error {code}"
     let help = new_txt()
-    put_diag_help(&mut help, &message)
+    let site = tok
+    if label.is("parse"):
+        site = diag_parse_site(a, tok, code == int(Ec.ExpectedClose), &mut help)
+    if help.n == 0:
+        put_diag_help(&mut help, &message)
     let out = new_txt()
     out.put("{")
-    put_diag_position(&mut out, a, tok)
+    put_diag_position(&mut out, a, site)
     out.put(",\"category\":")
     put_diag_quote(&mut out, &label)
     out.put(",\"code\":")

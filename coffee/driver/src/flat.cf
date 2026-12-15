@@ -190,6 +190,21 @@ class Flat:
             return ""
         return f"{txt_str(&name)}:{line}: "
 
+    def report_import(self, u: int, ln: int, message: str) -> void:
+        if diag_json:
+            # Imports are resolved before the parser has source tokens.
+            let out = new_txt()
+            out.put("{\"file\":")
+            put_diag_quote(&mut out, &self.unit_name(u))
+            out.put(",\"line\":")
+            out.put_int(ln)
+            out.put(",\"column\":1,\"category\":\"import\",\"code\":600,\"message\":")
+            put_diag_string(&mut out, &message)
+            out.put(",\"help\":\"Check the module name, dependencies and include paths.\",\"expected\":\"\",\"actual\":\"\",\"origin\":null}\n")
+            say(txt_str(&out))
+        else:
+            say(f"{self.source_prefix(u, ln)}error: {message}\n")
+
     # The directory has already ruled out cycles, borrowed fields and
     # invalid result ordinals. Raw C declarations provide no such proof.
     def frame_contracts(mut self, library: &Txt, idx: &CflIndex) -> void:
@@ -382,7 +397,7 @@ class Flat:
         let text = self.find_file(dir, lib, ".cfc", &mut found)
         if text.n < 0:
             self.count_error()
-            say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: no {txt_str(lib)}.cfc next to the program, in lib/ or in an -I directory\n")
+            self.report_import(self.cur_unit, self.src_line, f"no {txt_str(lib)}.cfc next to the program, in lib/ or in an -I directory")
             return
         self.cfc.put_all(&text)
         self.cfc.put_byte(10)
@@ -554,19 +569,7 @@ class Flat:
         if text.n < 0:
             self.count_error()
             let message = f"module '{txt_str(module)}' not found"
-            if diag_json:
-                # Imports are resolved before the parser has source tokens.
-                let out = new_txt()
-                out.put("{\"file\":")
-                put_diag_quote(&mut out, &self.unit_name(u))
-                out.put(",\"line\":")
-                out.put_int(ln)
-                out.put(",\"column\":1,\"category\":\"import\",\"code\":600,\"message\":")
-                put_diag_string(&mut out, &message)
-                out.put(",\"help\":\"Check the module name, dependencies and include paths.\",\"expected\":\"\",\"actual\":\"\",\"origin\":null}\n")
-                say(txt_str(&out))
-            else:
-                say(f"{self.source_prefix(u, ln)}error: {message}\n")
+            self.report_import(u, ln, message)
             return -1
         if result.target >= 0:
             return result.target
@@ -627,7 +630,7 @@ class Flat:
             let first = import_members(src, tk, q, &mut module, &mut end)
             if first < 0:
                 self.count_error()
-                say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: expected 'from module import name [as alias], ...', 'from module import *', 'import module as alias' or 'from library import name of c'\n")
+                self.report_import(self.cur_unit, self.src_line, "expected 'from module import name [as alias], ...', 'from module import *', 'import module as alias' or 'from library import name of c'")
                 self.nl()
             elif end >= 0:
                 self.note_c_lib(&module, dir)

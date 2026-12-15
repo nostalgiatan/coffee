@@ -20,3 +20,5 @@ c def tea_mkdir(dir: int, name: str) -> int:
 c def tea_stage(dir: int, name: str) -> int:
 c def tea_publish(dir: int, tmp: str, name: str) -> int:
 c def tea_remove(dir: int, name: str, directory: int) -> int:
+c def realpath(path: str, buffer: object) -> object:
+c def fchdir(fd: int) -> int(4)+:

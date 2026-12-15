@@ -1,0 +1,44 @@
+from drive import *
+
+def check_size(src: str, want: int) -> int:
+    let got = first_error(clone src)
+    if got == want:
+        return 0
+    say(f"FAIL: expected {want}, got {got}\n{src}\n")
+    return 1
+
+# Tag's field does not determine U. Even though T binds to Tag, its
+# incomplete instance must not silently produce a size.
+def unbound_size() -> int:
+    let src = "class Tag<U>:\n    n: int\ndef width<T>(x: T) -> int:\n    return sizeof(T)\ndef main() -> int:\n    return width(Tag(n=1))\n"
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare_ast(parse(src), "", &mut t, &mut g)
+    if not p.ok:
+        return 1
+    let lw = new_lower()
+    let entry = p.a.next[p.a.next[p.a.child[p.a.root]]]
+    lw.function(&mut t, &mut g, &mut p.ty, &p.a, entry, -1)
+    lw.run_instances(&mut t, &mut g, &mut p.ty, &p.a, &new_txt())
+    if lw.bad_node < 0 or not tok_is(&p.a, p.a.tok[lw.bad_node], "sizeof"):
+        return 1
+    return 0
+
+def main() -> int:
+    let f = "def f<T>(x: T) -> int:\n    return "
+    let bad = check_size(f + "sizeof()\n", 103)
+    bad += check_size(f + "sizeof(T, int)\n", 103)
+    bad += check_size(f + "sizeof(x)\n", 110)
+    bad += check_size(f + "sizeof(u8(1))\n", 110)
+    bad += check_size(f + "sizeof(missing)\n", 200)
+    bad += check_size("def f(u8: int) -> int:\n    return sizeof(u8)\n", 110)
+    bad += check_size("type Bad: int(0)\n" + f + "sizeof(Bad)\n", 110)
+    let box = "class Box<A>:\n    item: A\n"
+    bad += check_size(box + f + "sizeof(Box)\n", 110)
+    bad += check_size(box + "type Bad: Box<Box>\n" + f + "sizeof(Bad)\n", 110)
+    let phantom = "def size<T>() -> int:\n    return sizeof(T)\n"
+    bad += check_size(phantom, -1)
+    bad += unbound_size()
+    bad += check_size(phantom + "def main() -> int:\n    return size()\n", 104)
+    bad += check_size("def sizeof(x: int) -> int:\n    return x\ndef main() -> int:\n    return sizeof(42)\n", -1)
+    return bad

@@ -126,6 +126,24 @@ def fpart_close(a: &Ast, from: int, e: int) -> int:
         i = i + 1
     return -1
 
+# Locate the innermost outstanding delimiter for an error at EOF or a
+# mismatched closer. Never cross into a different interpolation token stream.
+def unmatched_open(a: &Ast, tok: int) -> int:
+    let depth = 0
+    let i = tok
+    while i > 0:
+        i -= 1
+        let k = a.toks.kind[i]
+        if k == int(Tk.Eof) or k == int(Tk.Newline):
+            break
+        if k == int(Tk.RParen) or k == int(Tk.RBracket) or k == int(Tk.RBrace):
+            depth += 1
+        elif k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace):
+            if depth == 0:
+                return i
+            depth -= 1
+    return -1
+
 # Nesting beyond this many expressions/blocks is an error, not a stack overflow.
 def max_depth() -> int:
     return 200
@@ -891,7 +909,7 @@ class Ast:
             self.pd[n] = 1
             self.bump()
             self.pa[n] = e
-            self.pb[n] = self.parse_expr()
+            self.pb[n] = self.parse_rhs()
             self.end_stmt()
             return self.fin(n)
         let ck = self.peek()
@@ -934,7 +952,7 @@ class Ast:
         if self.eat(int(Tk.Colon)):
             self.pb[n] = self.parse_type()
         if self.eat(int(Tk.Assign)):
-            self.pc[n] = self.parse_expr()
+            self.pc[n] = self.parse_rhs()
         self.end_stmt()
         if self.in_async:
             self.pd[n] = self.count
@@ -1025,6 +1043,28 @@ class Ast:
         self.pb[n] = self.parse_expr()
         self.pc[n] = self.parse_block()
         return self.fin(n)
+
+    # Only a whole initializer or simple assignment may introduce a value
+    # match. Keep the ordinary arm blocks, including their depth checks.
+    def parse_rhs(mut self) -> int:
+        if not self.at(int(Tk.KwMatch)) or self.in_async:
+            return self.parse_expr()
+        let n = self.parse_match()
+        self.pd[n] = 1
+        let arm = self.child[n]
+        while arm >= 0:
+            let body = self.pb[arm]
+            if body >= 0 and self.arm_value(arm) < 0:
+                self.record(self.tok[body], int(Ec.ExpectedExpr))
+            arm = self.next[arm]
+        return n
+
+    def arm_value(self, arm: int) -> int:
+        if self.pb[arm] >= 0:
+            let st = self.child[self.pb[arm]]
+            if st >= 0 and self.kind[st] == int(Nk.ExprStmt) and self.next[st] < 0:
+                return self.pa[st]
+        return -1
 
     def parse_match(mut self) -> int:
         let n = self.add(int(Nk.Match), self.pos)

@@ -1,0 +1,34 @@
+from drive import *
+
+# A digit records either a destructor or entry into a handler. Compare the
+# entire trace inside the program so an eight-bit exit status cannot hide drops.
+def ordered(body: str, want: int) -> int:
+    let guard = "let trace = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        trace = trace * 10 + self.n\n"
+    let fail = "def fail() -> int raises Error:\n    leaf = Guard(n=1)\n    raise Error(7, \"leaf\")\n"
+    let check = "def main() -> int:\n    result = run()\n    if result == 7 and trace == " + f"{want}" + ":\n        return 42\n    return 1\n"
+    return expect_exit(guard + fail + body + check, 42)
+
+def main() -> int:
+    # The inner handler retains the outer try's guard. Reraising must release
+    # the handler's locals and that guard before entering the outer handler.
+    let nested = "def run() -> int:\n    root = Guard(n=8)\n    try:\n        outer = Guard(n=6)\n        try:\n            with Guard(n=3) as scoped:\n                local = Guard(n=2)\n                return fail()?\n"
+    nested += "        except Error as inner:\n            trace = trace * 10 + 4\n            handler = Guard(n=5)\n            raise inner\n    except Error as err:\n        trace = trace * 10 + 7\n        return err.code\n"
+    let m = ordered(nested, 12345678)
+
+    # Propagation across two functions unwinds both before the listener.
+    let relay = "def relay() -> int raises Error:\n    a = Guard(n=3)\n    with Guard(n=2) as b:\n        return fail()?\n"
+    let listener = "def listen(err: Error) -> int:\n    trace = trace * 10 + 6\n    return err.code\n"
+    let caught = "@catch(listen)\ndef run() -> int:\n    c = Guard(n=5)\n    with Guard(n=4) as d:\n        return relay()?\n"
+    m += ordered(relay + listener + caught, 123456)
+
+    # Continue and break from a handler must leave the enclosing loop's
+    # parent alive while dropping the current iteration exactly once.
+    let loop = "def run() -> int:\n    root = Guard(n=9)\n    i = 0\n    while i < 3:\n        i += 1\n        with Guard(n=3 + i) as scoped:\n            try:\n                local = Guard(n=2)\n                raise Error(7)\n"
+    loop += "            except Error as err:\n                handler = Guard(n=3)\n                if i == 1:\n                    continue\n                break\n        return 0\n    trace = trace * 10 + 8\n    return 7\n"
+    m += ordered(loop, 23423589)
+
+    # A successful ? must leave the with guard alive until normal scope exit.
+    let ok = "def ok(n: int) -> int raises Error:\n    if n == 0:\n        raise Error(1)\n    return n\n"
+    let normal = "def run() -> int:\n    root = Guard(n=5)\n    value = 0\n    try:\n        with Guard(n=3) as scoped:\n            value = ok(7)?\n            local = Guard(n=2)\n            trace = trace * 10 + 1\n        trace = trace * 10 + 4\n        return value\n    except Error as err:\n        return 0\n"
+    m += ordered(ok + normal, 12345)
+    return m

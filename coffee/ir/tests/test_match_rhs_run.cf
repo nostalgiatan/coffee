@@ -1,0 +1,100 @@
+# Compile with the updated driver. Observe both control flow and drops.
+let calls = 0
+let drops = 0
+
+enum Msg:
+    Text(str)
+    Other(str)
+    Empty
+
+class Guard:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+def source(n: int) -> Msg:
+    calls += 1
+    if n == 1:
+        return Msg.Text("coffee")
+    if n == 2:
+        return Msg.Other("tea")
+    return Msg.Empty
+
+def choose(n: int) -> str:
+    let result = match source(n):
+        Msg.Text(s) | Msg.Other(s) if len(s) > 4 -> s
+        Msg.Other(s) -> s + "!"
+        _ -> "empty"
+    return result
+
+def score(n: int) -> int:
+    let points: u8 = match n:
+        0 | 1 -> 255
+        x if x > 10 ->
+            7
+        _ -> 3
+    points = match points == 255:
+        True -> 1
+        False -> points
+    return int(points)
+
+def replace(flag: bool) -> int:
+    let old = Guard(id=1)
+    let next = Guard(id=2)
+    old = match flag:
+        True -> next
+        False -> Guard(id=3)
+    return old.id
+
+def read(g: Guard) -> int:
+    return g.id
+
+def check_temps() -> bool:
+    drops = 0
+    value = match Guard(id=1):
+        _ if read(Guard(id=2)) == 0 -> 0
+        _ -> read(Guard(id=3))
+    return value == 3 and drops == 231
+
+class Failed of Error:
+
+def fail() -> Guard raises Failed:
+    raise Failed("error")
+
+def check_failure() -> bool:
+    drops = 0
+    let old = Guard(id=4)
+    try:
+        old = match Guard(id=5):
+            _ -> fail()?
+    except Failed as e:
+        return old.id == 4 and drops == 5
+    return False
+
+def main() -> int:
+    if choose(1) != "coffee" or choose(2) != "tea!" or choose(3) != "empty" or calls != 3:
+        return 1
+    if score(0) != 1 or score(12) != 7 or score(2) != 3:
+        return 2
+    if replace(True) != 2 or drops != 12:
+        return 3
+    drops = 0
+    if replace(False) != 3 or drops != 123:
+        return 4
+    let acc = 0
+    for i in 0..5:
+        acc = match i:
+            0 -> 10
+            k -> acc + k
+    if acc != 20:
+        return 5
+    if not check_temps():
+        return 6
+    if not check_failure() or drops != 54:
+        return 7
+    let number = match &acc:
+        ptr -> *ptr
+    if number != 20:
+        return 8
+    return 0

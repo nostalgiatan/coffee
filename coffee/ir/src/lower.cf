@@ -185,11 +185,6 @@ def needs_drop(t: &Tys, g: &mut Syms, x: int) -> bool:
         return g.kind[t.a[x]] == int(Sk.Class)
     return False
 
-# Is a value of type `x` moved, not copied, when it is used as a value? (Arrays are
-# copied: a copy is a new block.)
-def is_moved(t: &Tys, g: &mut Syms, x: int) -> bool:
-    return needs_drop(t, g, x) and t.kind[x] != int(Ty.Array)
-
 # The value of a hexadecimal digit, -1 for any other byte.
 def hex_val(c: int) -> int:
     if c >= '0' and c <= '9':
@@ -535,10 +530,10 @@ class Lower:
         self.bad = self.bad + 1
 
     # Only specialization knows whether a type parameter owns a unique handle.
-    def check_instance_copy(mut self, t: &mut Tys, g: &mut Syms, n: int, x: int, resize: bool) -> void:
+    def check_instance_copy(mut self, t: &mut Tys, g: &mut Syms, n: int, x: int) -> void:
         if self.penv < 0 or self.bad != 0:
             return
-        if contains_destructor(t, g, x) or (not resize and t.kind[x] == int(Ty.Buf)):
+        if requires_unique_owner(t, g, x):
             self.bad_copy = True
             self.unsupported(n)
 
@@ -1349,7 +1344,7 @@ class Lower:
             if i < t.count_of(sig):
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
-                    v = self.consume(t, g, a, c, v, at)
+                    v = self.consume(t, g, ty, a, c, v, at)
                     self.protect(t, g, v, at)
             self.push_arg(v)
             i = i + 1
@@ -1375,7 +1370,7 @@ class Lower:
             if i < t.count_of(sig):
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
-                    v = self.consume(t, g, a, c, v, at)
+                    v = self.consume(t, g, ty, a, c, v, at)
                     self.protect(t, g, v, at)
             self.push_arg(v)
             i = i + 1
@@ -1421,8 +1416,11 @@ class Lower:
             if tok_is(a, a.tok[callee], "len"):
                 return self.len_call(t, g, ty, a, n)
             if tok_is(a, a.tok[callee], "sizeof"):
-                # the bytes a value of the named type takes; for a class, its block
-                let sx = ty.rd.named_ty(t, a, a.tok[a.child[n]])
+                # Substitute this instance without changing the shared operand.
+                let sx = self.nd(t, ty, a.child[n])
+                if not sizeof_ready(t, g, sx):
+                    self.unsupported(n)
+                    return self.f.undef(int(Rp.I64))
                 let sz = st_block(t, g, sx)
                 if sz < 0:
                     sz = st_size(t, g, sx)
@@ -1557,7 +1555,7 @@ class Lower:
             if i < fixed:
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
-                    v = self.consume(t, g, a, c, v, at)
+                    v = self.consume(t, g, ty, a, c, v, at)
                     self.protect(t, g, v, at)
             self.push_arg(v)
             i = i + 1
@@ -1633,6 +1631,8 @@ class Lower:
 
     def ex(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> int:
         let k = a.kind[n]
+        if k == int(Nk.Match):
+            return self.match_stmt(t, g, ty, a, n)
         let x = self.nd(t, ty, n)
         let r = self.rep(t, g, x)
         if k == int(Nk.Int) and t.kind[x] == int(Ty.Object):
@@ -1745,12 +1745,16 @@ class Lower:
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             if k == int(Tk.KwClone):
-                self.check_instance_copy(t, g, n, res, False)
+                self.check_instance_copy(t, g, n, res)
                 let v = self.exb(t, g, ty, a, o)
                 if needs_drop(t, g, res):
+                    # A whole buffer preserves holes. A single cloned handle
+                    # must be initialized before it can stand on its own.
+                    if a.kind[o] == int(Nk.Index) and self.f.rep[v] == int(Rp.Ptr):
+                        self.guard(self.f.cmp(int(Pr.Ne), v, self.f.cint(int(Rp.Ptr), 0)))
                     return self.clone_value(t, g, v, res)
                 return v
-            return self.consume(t, g, a, o, self.ex(t, g, ty, a, o), res)
+            return self.consume(t, g, ty, a, o, self.ex(t, g, ty, a, o), res)
         if k == int(Tk.Star):
             if t.kind[x] != int(Ty.Ref):
                 self.unsupported(n)
@@ -1886,7 +1890,10 @@ class Lower:
         elif k == int(Nk.While):
             self.while_stmt(t, g, ty, a, n)
         elif k == int(Nk.For):
+            let own_mark = self.own_n
             self.for_stmt(t, g, ty, a, n)
+            self.drop_scope(t, g, a, own_mark)
+            self.own_n = own_mark
         elif k == int(Nk.Break) or k == int(Nk.Continue):
             if self.nloops == 0:
                 self.unsupported(n)
@@ -1980,7 +1987,7 @@ class Lower:
         if t.kind[to] == int(Ty.Slice) and t.kind[from] == int(Ty.Array):
             # lent, not copied: the array stays with its owner
             return v
-        return self.consume(t, g, a, n, v, from)
+        return self.consume(t, g, ty, a, n, v, from)
 
     def rm_stmt(mut self, t: &mut Tys, g: &mut Syms, ty: &Typer, a: &Ast, e: int) -> void:
         if e < 0:
@@ -2074,6 +2081,13 @@ class Lower:
         self.seal(exit)
         self.f.set_block(exit)
 
+    # The body flushes its own temporaries. Bind the iterable's owners outside
+    # push_loop so continue keeps them and all exits use normal scope cleanup.
+    def bind_for_temps(mut self, t: &mut Tys, g: &mut Syms, a: &Ast, mark: int) -> void:
+        for i in mark..self.tmp_n:
+            self.bind_var(t, g, a, -1, self.tmp_ty[i], self.tmp_v[i])
+        self.tmp_n = mark
+
     # `for i in a..b`: a counter that runs from `a` to `b - 1`; `i` is its value each time.
     def for_stmt(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> void:
         let it = a.pb[n]
@@ -2107,6 +2121,7 @@ class Lower:
             elif c0 >= 0 and a.next[c0] < 0:
                 rhi = c0
                 is_range = True
+        let temp_mark = self.tmp_n
         if is_range:
             if not rp_is_int(vr):
                 self.unsupported(n)
@@ -2136,6 +2151,7 @@ class Lower:
                 let agg = self.agg_of(t, g, ty, a, it)
                 data = self.f.extract(int(Rp.Ptr), agg, 0)
                 hi = self.f.extract(cr, agg, 1)
+        self.bind_for_temps(t, g, a, temp_mark)
         let counter = self.new_var(a, -1, cr, ct)
         self.write_var(counter, self.f.cur, lo)
         let head = self.new_block()
@@ -2181,7 +2197,9 @@ class Lower:
             if self.rep(t, g, t.arg(tt, i)) != vr:
                 self.unsupported(n)
                 return
+        let temp_mark = self.tmp_n
         let agg = self.agg_of(t, g, ty, a, it)
+        self.bind_for_temps(t, g, a, temp_mark)
         let exit = self.new_block()
         for i in 0..t.count_of(tt):
             let nxt = self.new_block()
@@ -2398,7 +2416,7 @@ class Lower:
                     let nt = self.nd(t, ty, second)
                     if t.kind[nt] == int(Ty.Str):
                         let v = self.ex(t, g, ty, a, second)
-                        note = self.consume(t, g, a, second, v, nt)
+                        note = self.consume(t, g, ty, a, second, v, nt)
                     else:
                         note = self.str_dup(self.str_view(t, g, ty, a, second))
                 else:
@@ -2668,18 +2686,23 @@ class Lower:
             return False
         return self.lookup(a, a.tok[p]) >= 0 or ty.lookup(a, a.tok[p]) < 0
 
-    # Binds the names of pattern `p` in the arm. `v` is the matched value, `x` its type. A bound
-    # resource is a copy owned by the arm.
-    def pattern_bind(mut self, t: &mut Tys, g: &mut Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int) -> void:
+    # A name binds the original subject, including its reference type. Only
+    # tests and destructuring look through a reference, even under `|`.
+    def pattern_bind(mut self, t: &mut Tys, g: &mut Syms, ty: &Typer, a: &Ast, p: int, raw: int, subject: int) -> void:
         let k = a.kind[p]
         if k == int(Nk.Name):
             if self.is_binder(ty, a, p):
-                let val = v
-                if needs_drop(t, g, x):
-                    self.check_instance_copy(t, g, p, x, False)
-                    val = self.clone_value(t, g, v, x)
-                self.bind_var(t, g, a, a.tok[p], x, val)
-        elif k == int(Nk.Call) and t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Enum):
+                let val = raw
+                if needs_drop(t, g, subject):
+                    self.check_instance_copy(t, g, p, subject)
+                    val = self.clone_value(t, g, raw, subject)
+                self.bind_var(t, g, a, a.tok[p], subject, val)
+            return
+        let x = self.strip_refs(t, subject)
+        let v = raw
+        if t.kind[subject] == int(Ty.Ref) and (not is_handle(t, g, x) or is_mut_str(t, subject)) and (k == int(Nk.Binary) or k == int(Nk.Tuple)):
+            v = self.f.load(self.rep(t, g, x), -1, raw)
+        if k == int(Nk.Call) and t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Enum):
             self.bind_variant(t, g, ty, a, p, v, x, t.a[x])
         elif k == int(Nk.StructLit) and t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Class):
             let fi = a.child[p]
@@ -2705,12 +2728,12 @@ class Lower:
             let saved = self.or_mark
             let mark = self.sc.n
             self.pat_test(t, g, ty, a, a.pa[p], v, x, second)
-            self.pattern_bind(t, g, ty, a, a.pa[p], v, x)
+            self.pattern_bind(t, g, ty, a, a.pa[p], raw, subject)
             self.jump(join)
             self.seal(second)
             self.f.set_block(second)
             self.or_mark = mark
-            self.pattern_bind(t, g, ty, a, a.pb[p], v, x)
+            self.pattern_bind(t, g, ty, a, a.pb[p], raw, subject)
             self.or_mark = saved
             self.jump(join)
             self.seal(join)
@@ -2739,15 +2762,30 @@ class Lower:
 
     # `match`: the arms are tried in order; a name or `_` matches anything. A payload that is
     # bound is a copy owned by the arm.
-    def match_stmt(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> void:
+    def match_stmt(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> int:
         let s = a.pa[n]
-        let st = self.strip_refs(t, self.nd(t, ty, s))
-        let sv = self.exb(t, g, ty, a, s)
-        if t.kind[self.nd(t, ty, s)] == int(Ty.Ref) and (not is_handle(t, g, st) or is_mut_str(t, self.nd(t, ty, s))) and self.rep(t, g, st) >= 0:
+        let subject = self.nd(t, ty, s)
+        let st = self.strip_refs(t, subject)
+        let raw = self.exb(t, g, ty, a, s)
+        let sv = raw
+        # Tuple literals and nullary enum constructors can also own the
+        # scrutinee. Ordinary member reads borrow an existing field.
+        if a.pd[n] == 1 and (a.kind[s] == int(Nk.Tuple) or (a.kind[s] == int(Nk.Member) and self.enum_row(ty, a, a.pa[s]) >= 0)) and needs_drop(t, g, st):
+            self.remember_temp(sv, st)
+        if t.kind[subject] == int(Ty.Ref) and (not is_handle(t, g, st) or is_mut_str(t, subject)) and self.rep(t, g, st) >= 0:
             sv = self.f.load(self.rep(t, g, st), -1, sv)
         if self.rep(t, g, st) < 0:
             self.unsupported(n)
-            return
+            return self.f.undef(int(Rp.I64))
+        let result = -1
+        let rt = -1
+        if a.pd[n] == 1:
+            rt = self.nd(t, ty, n)
+            let rep = self.rep(t, g, rt)
+            if rep < 0 or rep == int(Rp.Void):
+                self.unsupported(n)
+                return self.f.undef(int(Rp.I64))
+            result = self.new_var(a, -1, rep, rt)
         let join = self.new_block()
         let tail_arms = self.tailm == n
         self.tailm = -1
@@ -2758,21 +2796,31 @@ class Lower:
             self.pat_test(t, g, ty, a, p, sv, st, next)
             let own_mark = self.own_n
             let mark = self.sc.n
-            self.pattern_bind(t, g, ty, a, p, sv, st)
+            self.pattern_bind(t, g, ty, a, p, raw, subject)
             if a.pc[arm] >= 0:
                 let ok = self.new_block()
                 let gf = self.new_block()
-                self.branch(self.ex(t, g, ty, a, a.pc[arm]), ok, gf)
+                self.cond_jump(t, g, ty, a, a.pc[arm], ok, gf)
                 self.seal(ok)
                 self.seal(gf)
                 self.f.set_block(gf)
                 self.drop_scope(t, g, a, own_mark)
                 self.jump(next)
                 self.f.set_block(ok)
-            if tail_arms:
-                self.tailb = a.pb[arm]
-            self.block(t, g, ty, a, a.pb[arm])
-            self.tailb = -1
+            if result >= 0:
+                # Transfer the selected value before dropping the bindings.
+                # Only the scrutinee's temporaries live across the join.
+                let e = a.arm_value(arm)
+                self.f.line = a.toks.line[a.tok[e]]
+                let temps = self.tmp_n
+                let value = self.sink(t, g, ty, a, e, rt)
+                self.flush_temps_from(t, g, temps)
+                self.write_var(result, self.f.cur, value)
+            else:
+                if tail_arms:
+                    self.tailb = a.pb[arm]
+                self.block(t, g, ty, a, a.pb[arm])
+                self.tailb = -1
             if not self.f.terminated(self.f.cur):
                 self.drop_scope(t, g, a, own_mark)
             self.own_n = own_mark
@@ -2781,9 +2829,16 @@ class Lower:
             self.seal(next)
             self.f.set_block(next)
             arm = a.next[arm]
-        self.jump(join)
+        if result >= 0:
+            # Exhaustiveness was checked. No result comes from a failed test.
+            self.f.unreachable()
+        else:
+            self.jump(join)
         self.seal(join)
         self.f.set_block(join)
+        if result >= 0:
+            return self.read_var(result, join)
+        return -1
 
     # Drop glue of an enum with payloads: the fields of the live variant, then the block.
     def glue_enum_drop(mut self, t: &mut Tys, g: &mut Syms, x: int, p0: int) -> void:
@@ -3420,7 +3475,7 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let size = st_size(t, g, t.a[x])
-        self.check_instance_copy(t, g, n, x, True)
+        self.check_instance_copy(t, g, n, x)
         let ov = self.exb(t, g, ty, a, old)
         let odata = self.f.extract(int(Rp.Ptr), ov, 0)
         let olen = self.f.extract(int(Rp.I64), ov, 1)
@@ -3544,7 +3599,7 @@ class Lower:
             if i < t.count_of(sig):
                 v = self.coerce(t, g, v, self.nd(t, ty, c), t.arg(sig, i))
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref):
-                    v = self.consume(t, g, a, c, v, self.nd(t, ty, c))
+                    v = self.consume(t, g, ty, a, c, v, self.nd(t, ty, c))
                     self.protect(t, g, v, self.nd(t, ty, c))
             self.push_arg(v)
             i = i + 1
@@ -3581,9 +3636,18 @@ class Lower:
 
     # ---- ownership -----------------------------------------------------------
 
+    # An identity cast has no storage of its own. Find the expression that
+    # owns the move flag or the temporary, including chains of casts.
+    def cast_source(self, ty: &Typer, a: &Ast, expr: int) -> int:
+        let n = expr
+        while a.kind[n] == int(Nk.Cast) and ty.node[n] == ty.node[a.pa[n]]:
+            n = a.pa[n]
+        return n
+
     # The value of `n` where it is only borrowed: a literal stays static, a temporary that
     # owns something is released at the end of the statement.
-    def exb(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> int:
+    def exb(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, expr: int) -> int:
+        let n = self.cast_source(ty, a, expr)
         if a.kind[n] == int(Nk.Str):
             return self.f.strlit(self.str_lit(a, a.tok[n]))
         let v = self.ex(t, g, ty, a, n)
@@ -3591,21 +3655,27 @@ class Lower:
         let k = a.kind[n]
         let owned_unary = k == int(Nk.Unary) and (a.pc[n] == int(Tk.KwClone) or a.pc[n] == int(Tk.KwTake))
         if needs_drop(t, g, x) and (k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or owned_unary):
-            if self.tmp_n >= len(self.tmp_v):
-                self.tmp_v = buf_resize(self.tmp_v, (self.tmp_n + 1) * 2)
-                self.tmp_ty = buf_resize(self.tmp_ty, (self.tmp_n + 1) * 2)
-            self.tmp_v[self.tmp_n] = v
-            self.tmp_ty[self.tmp_n] = x
-            self.tmp_n = self.tmp_n + 1
+            self.remember_temp(v, x)
         return v
 
+    def remember_temp(mut self, v: int, x: int) -> void:
+        if self.tmp_n >= len(self.tmp_v):
+            self.tmp_v = buf_resize(self.tmp_v, (self.tmp_n + 1) * 2)
+            self.tmp_ty = buf_resize(self.tmp_ty, (self.tmp_n + 1) * 2)
+        self.tmp_v[self.tmp_n] = v
+        self.tmp_ty[self.tmp_n] = x
+        self.tmp_n = self.tmp_n + 1
+
     def flush_temps(mut self, t: &mut Tys, g: &mut Syms) -> void:
+        self.flush_temps_from(t, g, 0)
+
+    def flush_temps_from(mut self, t: &mut Tys, g: &mut Syms, mark: int) -> void:
         if self.reachable():
             let i = self.tmp_n - 1
-            while i >= 0:
+            while i >= mark:
                 self.drop_value(t, g, self.tmp_v[i], self.tmp_ty[i])
                 i = i - 1
-        self.tmp_n = 0
+        self.tmp_n = mark
 
     # The name number of the glue function of type `x`: `drop.N` (kind 0) or `clone.N`
     # (kind 1); it is generated when the module is finished.
@@ -3646,6 +3716,31 @@ class Lower:
                     return False
         return True
 
+    # In a zeroed slot the handle is null. A typed buffer carries it in
+    # its first word, while a tuple can contain several independent handles.
+    def slot_handle(mut self, t: &Tys, v: int, x: int) -> int:
+        if t.kind[x] == int(Ty.Buf) and t.a[x] >= 0:
+            return self.f.extract(int(Rp.Ptr), v, 0)
+        if self.f.rep[v] == int(Rp.Ptr):
+            return v
+        return -1
+
+    # Tuple fields also reach ordinary assignment cleanup outside buffer
+    # glue. Skip a null field, forwarding its zero value when cloning.
+    def live_field(mut self, handle: int, empty: int) -> int:
+        let live = self.new_block()
+        let join = self.new_block()
+        let yes = self.f.mk_edge(live)
+        if empty >= 0:
+            self.f.arg(empty)
+        let no = self.f.mk_edge(join)
+        self.note_edge(yes, live)
+        self.note_edge(no, join)
+        self.f.condbr(self.f.cmp(int(Pr.Ne), handle, self.f.cint(int(Rp.Ptr), 0)), yes, no)
+        self.seal(live)
+        self.f.set_block(live)
+        return join
+
     # Releases the value `v` of type `x`.
     def drop_value(mut self, t: &mut Tys, g: &mut Syms, v: int, x: int) -> void:
         let k = t.kind[x]
@@ -3667,7 +3762,15 @@ class Lower:
             for i in 0..t.count_of(x):
                 let et = t.arg(x, i)
                 if needs_drop(t, g, et):
-                    self.drop_value(t, g, self.f.extract(self.rep(t, g, et), v, i), et)
+                    let e = self.f.extract(self.rep(t, g, et), v, i)
+                    if self.f.rep[e] == int(Rp.Ptr) and t.kind[et] != int(Ty.Str):
+                        let join = self.live_field(e, -1)
+                        self.drop_value(t, g, e, et)
+                        self.jump(join)
+                        self.seal(join)
+                        self.f.set_block(join)
+                    else:
+                        self.drop_value(t, g, e, et)
         else:
             self.f.drop_of(v, self.glue(x, 0))
 
@@ -3702,7 +3805,17 @@ class Lower:
                 let et = t.arg(x, i)
                 if needs_drop(t, g, et):
                     let e = self.f.extract(self.rep(t, g, et), v, i)
-                    agg = self.f.insert(agg, self.clone_value(t, g, e, et), i)
+                    let handle = self.slot_handle(t, e, et)
+                    if handle >= 0:
+                        let join = self.live_field(handle, e)
+                        self.f.arg(self.clone_value(t, g, e, et))
+                        self.jump(join)
+                        self.seal(join)
+                        self.f.set_block(join)
+                        e = self.f.param(join, self.f.rep[e], -1)
+                    else:
+                        e = self.clone_value(t, g, e, et)
+                    agg = self.f.insert(agg, e, i)
             return agg
         self.f.arg(v)
         return v
@@ -3763,23 +3876,27 @@ class Lower:
             i = i - 1
 
     # `v` was used where a value of type `x` is wanted, by the expression `n`: a variable
-    # that is moved gives up what it owned; an array is copied.
-    def consume(mut self, t: &Tys, g: &mut Syms, a: &Ast, n: int, v: int, x: int) -> int:
+    # that is moved gives up what it owned. Copying an array needs a fresh block.
+    def consume(mut self, t: &mut Tys, g: &mut Syms, ty: &Typer, a: &Ast, expr: int, v: int, x: int) -> int:
         if not needs_drop(t, g, x):
             return v
+        let n = self.cast_source(ty, a, expr)
         let k = a.kind[n]
         if k == int(Nk.Name):
             let var = self.lookup(a, a.tok[n])
             if var >= 0 and self.v_flag[var] >= 0:
-                if is_moved(t, g, x):
+                # Follow the ownership pass before specialization. It consumes
+                # T and [buf<T>; N], but permits later reads of [T; N].
+                let declared = ty.node[n]
+                if t.kind[declared] == int(Ty.Param) or st_own(t, g, declared) == int(Own.Move):
                     self.write_var(self.v_flag[var], self.f.cur, self.f.cint(int(Rp.I8), 0))
                     return v
-                return self.clone_value(t, g, v, x)
-            if var < 0 and t.kind[x] == int(Ty.Array):
-                # a module-level array is read in place; a copy is a new block
-                return self.clone_value(t, g, v, x)
+        elif k != int(Nk.Member) and k != int(Nk.Index) and not (k == int(Nk.Unary) and a.pc[n] == int(Tk.Star)):
             return v
-        if (k == int(Nk.Member) or k == int(Nk.Index)) and t.kind[x] == int(Ty.Array):
+        if t.kind[x] == int(Ty.Array) or (t.kind[x] == int(Ty.Tuple) and st_own(t, g, x) == int(Own.Copy)):
+            # A borrowed parameter has no drop flag. Copyable tuples can
+            # also contain arrays whose backing storage must be duplicated.
+            self.check_instance_copy(t, g, n, x)
             return self.clone_value(t, g, v, x)
         return v
 
@@ -3952,9 +4069,10 @@ class Lower:
         self.f.condbr(self.f.cmp(int(Pr.ULt), idx, count), self.f.mk_edge(body), self.f.mk_edge(done))
         self.f.set_block(body)
         let value = self.f.load(rep, -1, self.f.index(src, idx, size))
-        if rep == int(Rp.Ptr):
+        let handle = self.slot_handle(t, value, elem)
+        if handle >= 0:
             let live = self.f.new_block()
-            self.f.condbr(self.f.cmp(int(Pr.Ne), value, self.f.cint(int(Rp.Ptr), 0)), self.f.mk_edge(live), self.f.mk_edge(step))
+            self.f.condbr(self.f.cmp(int(Pr.Ne), handle, self.f.cint(int(Rp.Ptr), 0)), self.f.mk_edge(live), self.f.mk_edge(step))
             self.f.set_block(live)
         if kind == 0:
             self.drop_value(t, g, value, elem)

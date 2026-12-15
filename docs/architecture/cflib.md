@@ -130,8 +130,12 @@ function must be a `c def` export. Branches, loops, recursion and direct
 scalar calls are allowed. A private generic helper can also read an
 [explicit shared `&int`](../../coffee/ir/tests/portable-generic-borrow.md)
 passed by name. A private `&T` parameter also works when specialization
-resolves `T` to `int`. Mutable and boolean borrows remain outside this rule.
-The specialized instance keeps its borrow mask. Target conditions, external imports, globals,
+resolves `T` to `int`. The specialized instance keeps its integer borrow mask.
+For [private boolean reads](../../coffee/ir/tests/test_portable_bool_borrow.cf),
+pass `&flag` for a named local or parameter to `&bool` or `&T` specialized to `bool`.
+When every use is a direct dereference, the producer checks the original borrows,
+passes the scalar by value and checks the rewritten program. This adds no wire
+format or public boolean reference. Mutable generic borrows remain unsupported. Target conditions, external imports, globals,
 arbitrary memory operations and general runtime services are excluded.
 String and integer slice borrows support only `len`. The producer and
 consumer check the [length field layout](../../coffee/ir/tests/portable_views.md).

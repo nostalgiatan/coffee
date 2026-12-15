@@ -30,7 +30,7 @@ a `str` here?", the answer is this table.
 | `str` | `ptr` | 8/8 | NUL-terminated bytes | move | free | deep |
 | `object` | `ptr` | 8/8 | C's | move | nothing | shallow |
 | `buf` (raw) | `ptr` | 8/8 | malloc'd | move | free | never |
-| `buf<T>` | `{ptr, i64}` | 16/8 | `len` elements | move | owned elements, then block | never directly |
+| `buf<T>` | `{ptr, i64}` | 16/8 | `len` elements | move | owned elements, then block | deep if elements permit |
 | `[T]` slice | `{ptr, i64}` | 16/8 | borrowed elements | move | its elements | shallow |
 | `[T; N]` | `ptr` | 8/8 | `N` elements | copy if `T` is, else move | its elements | deep |
 | `(A, B)` | `{A, B}` | fields, natural alignment | | copy if all are, else move | its fields | deep |
@@ -40,7 +40,7 @@ a `str` here?", the answer is this table.
 | enum, no payloads | `i64` | 8/8 | | copy | nothing | bit |
 | enum with payloads | `ptr` | 8/8 | `{i64 tag, payload}`, as big as the biggest variant | move | the live variant's fields, then the block | deep |
 
-An aggregate that owns a value with a destructor has clone mode `never`.
+An aggregate that owns a raw buffer or a value with a destructor has clone mode `never`.
 The [destructor rules](RULES.md#destructors) also apply when specializing a generic function.
 
 `own` decides what `let b = a` means. Copy duplicates, move transfers (the source is gone),

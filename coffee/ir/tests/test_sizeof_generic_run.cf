@@ -1,0 +1,38 @@
+# The parameter shadows the alias only while checking the generic body.
+type T: u16
+
+class Pair<A, B>:
+    a: A
+    b: B
+
+    def widths(self) -> int:
+        return sizeof(A) * 10 + sizeof(B)
+
+def width<T>(x: T) -> int:
+    return sizeof(T)
+
+def relay<U>(x: U) -> int:
+    return width(x)
+
+def indirect<V>(x: &V) -> int:
+    return sizeof(V)
+
+def main() -> int:
+    if width(True) != 1 or width(42) != 8 or width(False) != 1:
+        return 1
+    if relay(f32(2)) != 4 or relay(u16(3)) != 2:
+        return 2
+    let p = Pair(a=True, b=42)
+    if width(p) != 16 or p.widths() != 18:
+        return 3
+    let q = Pair(a=u16(1), b=False)
+    if width(q) != 4 or q.widths() != 21:
+        return 4
+    let a = [u16(1), u16(2), u16(3)]
+    if width(a) != 6 or width(new_buf(u8, 2)) != 16:
+        return 5
+    if sizeof(T) != 2 or sizeof(bool) != 1 or sizeof(int) != 8:
+        return 6
+    if indirect(&p) != 16 or width(&p) != 8:
+        return 7
+    return 0

@@ -35,6 +35,67 @@ expect_code() {
     fi
 }
 expect_code 1 tea init again
+# The preview compiler and Tea may be in separate output directories.
+# Use a private SDK fixture so the preview needs no installed std.
+(
+    mkdir fmt-doctor
+    cd fmt-doctor
+    here=$(pwd -P)
+    mkdir -p "Mac kit/bin" "Mac kit/library/std/src" links skip/coffee2 flat
+    printf '#!/bin/sh\nexit 99\n' > "Mac kit/bin/coffee2"
+    chmod +x "Mac kit/bin/coffee2"
+    ln -s "../Mac kit/bin/coffee2" links/coffee2
+    expect_code 2 tea doctor extra
+    expect_code 1 env PATH=skip:links "$fixtures/tea" doctor
+    grep -Fx "std: missing (required) $here/Mac kit/library/std/src/std.cf" "$scratch/expected.log"
+    touch "Mac kit/library/std/src/std.cf"
+    expect_code 0 env PATH=skip:links "$fixtures/tea" doctor
+    grep -Fx 'coffee2: links/coffee2' "$scratch/expected.log"
+    grep -Fx "std: $here/Mac kit/library/std/src/std.cf" "$scratch/expected.log"
+    cp "Mac kit/bin/coffee2" flat/
+    mkdir -p flat/library/std/src
+    touch flat/library/std/src/std.cf
+    expect_code 0 env PATH=flat "$fixtures/tea" doctor
+    grep -Fx "std: $here/flat/library/std/src/std.cf" "$scratch/expected.log"
+    mkdir -p library/std/src
+    touch library/std/src/std.cf
+    expect_code 0 tea doctor
+    grep -Fx 'std: library/std/src/std.cf' "$scratch/expected.log"
+    expect_code 1 env PATH=skip "$fixtures/tea" doctor
+    grep -Fx 'coffee2: missing (required)' "$scratch/expected.log"
+
+    expect_code 1 tea fmt
+    mkdir -p src/子 tests/pkg empty
+    expect_code 1 tea fmt --check
+    grep -Fx 'tea fmt: no .cf files found in src/ or tests/' "$scratch/expected.log"
+    for dir in .hidden target build dist node_modules; do
+        mkdir "src/$dir"
+        printf 'x=1' > "src/$dir/a.cf"
+    done
+    touch tests/pkg/coffee.toml
+    for file in other.cf src/.skip.cf src/api.cfc tests/pkg/a.cf src/z.cf 'src/子/咖啡 ☕.cf' tests/a.cf; do
+        printf 'x=1' > "$file"
+    done
+    ln -s ../other.cf tests/link.cf
+    ln -s .. tests/up
+    expect_code 1 tea fmt --check
+    test "$(cat "$scratch/expected.log")" = "$(printf 'src/z.cf\nsrc/子/咖啡 ☕.cf\ntests/a.cf')"
+    expect_code 1 tea fmt src/ empty
+    grep -Fx 'tea fmt: no .cf files found in empty' "$scratch/expected.log"
+    expect_code 2 tea fmt src later.txt
+    test "$(cat src/z.cf)" = 'x=1'
+    tea fmt
+    tea fmt --check src/ tests
+    test "$(cat 'src/子/咖啡 ☕.cf')" = 'x = 1'
+    test "$(cat tests/a.cf)" = 'x = 1'
+    test "$(cat tests/pkg/a.cf)" = 'x=1'
+    expect_code 1 tea fmt tests/up
+    expect_code 1 tea fmt tests/up/other.cf
+    expect_code 1 tea fmt tests/link.cf
+    test "$(cat other.cf)" = 'x=1'
+    tea fmt tests/pkg 'src/子/咖啡 ☕.cf'
+    test "$(cat tests/pkg/a.cf)" = 'x = 1'
+)
 mkdir -p local/src
 printf '[package]\nname = "helper"\n' > local/coffee.toml
 printf 'def code() -> int:\n    return 7\n' > local/src/helper.cf

@@ -10,7 +10,7 @@ if [[ $# != 2 || $1 != /* || $2 != /* || $1 == *:* ]]; then
     exit 2
 fi
 sdk=${1%/}
-for tool in coffee2 tea; do
+for tool in coffee2 tea cfjit cfld cflsp cfprof; do
     if [[ ! -f $sdk/bin/$tool || ! -x $sdk/bin/$tool ]]; then
         echo "missing executable: $sdk/bin/$tool" >&2
         exit 2
@@ -54,6 +54,10 @@ for tool in coffee2 tea; do
     found=${BASH_REMATCH[2]}
     [[ -z $version || $found == "$version" ]] || fail "coffee2 $version differs from tea $found"
     version=$found
+done
+for tool in cfjit cfld cflsp cfprof; do
+    run "$tool" --version
+    expect_output "$tool $version"
 done
 
 run tea doctor

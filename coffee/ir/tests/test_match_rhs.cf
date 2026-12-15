@@ -1,0 +1,43 @@
+from drive import *
+
+def check_rhs(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"expected {want}, got {got}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let head = "def f(b: bool) -> int:\n    let x = match b:\n"
+    let bad = check_rhs(head + "        True -> 1\n        False -> 0\n    return x\n", -1)
+    bad += check_rhs(head + "        True -> 1\n        False -> \"0\"\n    return x\n", 100)
+    bad += check_rhs("def empty():\n    return\n" + head + "        True -> empty()\n        False -> 0\n    return x\n", 100)
+    bad += check_rhs("def f(b: bool):\n    let x: u8 = match b:\n        True -> 256\n        _ -> 2\n", 100)
+    bad += check_rhs("def f(b: bool):\n    x = 1\n    x = match b:\n        True -> False\n        False -> 2\n", 100)
+    bad += check_rhs(head + "        True if b -> 1\n        False -> 0\n    return x\n", 112)
+    bad += check_rhs(head + "        True -> return 1\n        _ -> 0\n    return x\n", 2)
+    bad += check_rhs(head + "        _ ->\n            let y = 1\n            y\n    return x\n", 2)
+    let variants = "enum Many:\n"
+    let arms = "def f(v: Many) -> int:\n    let x = match v:\n"
+    for i in 0..17:
+        variants += f"    V{i}\n"
+        arms += f"        Many.V{i} -> {i}\n"
+    bad += check_rhs(variants + arms + "    return x\n", -1)
+    let en = "enum E:\n    A(int)\n    B\ndef f(e: &E) -> int:\n    x = match e:\n"
+    bad += check_rhs(en + "        E.A(n) -> n\n        E.B -> 0\n    return x\n", -1)
+    bad += check_rhs(en + "        E.A(n) -> n\n        E.B -> n\n    return x\n", 200)
+    bad += check_rhs(en + "        E.A(1) -> 2\n        E.B -> 0\n    return x\n", 112)
+    bad += check_rhs(en + "        E.A(n) -> &n\n        _ -> &x\n    return 0\n", 200)
+    bad += check_rhs("def f(n: int):\n    let r = match n:\n        k -> &k\n", 110)
+    bad += check_rhs("enum Loan:\n    V(&int)\ndef f(n: int):\n    let r = match n:\n        k -> Loan.V(&k)\n", 110)
+    bad += check_rhs("class Box:\n    s: str\ndef f(n: int):\n    let r = match n:\n        _ -> Box(s=\"abc\").s\n", 104)
+    bad += check_rhs("let x = match True:\n    _ -> 1\n", 104)
+    bad += check_rhs("def f(b: bool):\n    let a = [1, 2]\n    let s = match b:\n        _ -> a[0..1]\n", 110)
+    let move = "def f(b: bool) -> int:\n    let s = \"hi\"\n    let out = match b:\n        True -> s\n        False -> \"there\"\n"
+    bad += check_rhs(move + "    return len(out)\n", -1)
+    bad += check_rhs(move + "    return len(s)\n", 302)
+    bad += check_rhs("def f(b: bool):\n    s = \"a\"\n    r = match b:\n        True -> take s\n        _ -> \"b\"\n    del s\n", 300)
+    let test = "def test(take s: str) -> bool:\n    return False\ndef f(b: bool):\n    let s = \"abc\"\n"
+    bad += check_rhs(test + "    let r = match b:\n        True if test(s) -> \"ok\"\n        _ -> s\n", 302)
+    bad += check_rhs(test + "    let r = match s:\n        _ if test(s) -> 1\n        \"abc\" -> 2\n        _ -> 0\n", 303)
+    return bad

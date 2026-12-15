@@ -1,0 +1,52 @@
+from std.maps import StrMap
+from std.strings import bytes_equal
+
+def main() -> int:
+    let m = StrMap.new()
+    let empty = m.entries()
+    if len(empty) != 0 or m.pop_or("missing", "?") != "?" or m.length() != 0:
+        return 1
+    if m.get_or_insert("", "") != "" or m.get_or_insert("", "changed") != "":
+        return 2
+    # A tombstone before q must not hide it or cause a duplicate.
+    m.put("a", "first")
+    m.put("i", "middle")
+    m.put("q", "last")
+    let first = m.pop_or("a", "?")
+    if m.get_or_insert("q", "wrong") != "last" or m.length() != 3:
+        return 3
+    if m.pop_or("a", "gone") != "gone" or m.get("i") != "middle":
+        return 4
+    m.get_or_insert("x\0a", "v\0a")
+    m.get_or_insert("x\0b", "v\0b")
+    for i in 0..256:
+        let key = f"k{i}"
+        let value = f"v{i}"
+        if m.get_or_insert(&key, &value) != value:
+            return 5
+    if m.pop_or("i", "?") != "middle" or m.length() != 260:
+        return 6
+    let pairs = m.entries()
+    m.put("q", "changed")
+    let popped = m.pop_or("x\0b", "?")
+    m.clear()
+    if len(pairs) != 260 or first != "first" or not bytes_equal(&popped, "v\0b"):
+        return 7
+    let seen = StrMap.new()
+    for i in 0..len(pairs):
+        if not seen.put(&pairs[i].key, &pairs[i].value):
+            return 8
+    if seen.pop_or("", "?") != "" or seen.pop_or("q", "?") != "last":
+        return 9
+    let a = seen.pop_or("x\0a", "?")
+    let b = seen.pop_or("x\0b", "?")
+    if not bytes_equal(&a, "v\0a") or not bytes_equal(&b, "v\0b"):
+        return 10
+    for i in 0..256:
+        let key = f"k{i}"
+        if seen.pop_or(&key, "?") != f"v{i}":
+            return 11
+    let removed = seen.entries()
+    if len(removed) != 0 or seen.length() != 0:
+        return 12
+    return 0

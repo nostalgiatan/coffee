@@ -1,0 +1,23 @@
+from drive import *
+
+def reject(src: str) -> int:
+    let got = first_error(src)
+    if got == 100:
+        return 0
+    say(f"FAIL: expected E100, got {got}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let src = "interface Job:\n    def run(self, n: int) -> int\nclass Box<F>:\n    run: F\n"
+    src += "def submit<T: Job>(b: &T) -> int: return b.run(41)\n"
+    let use = "def inc(n: int) -> int: return n + 1\ndef main() -> int:\n    b = Box(run=inc)\n    return submit(&b)\n"
+    let m = expect_exit(src + use, 42)
+    let call = ") -> int: return submit(b)\n"
+    m += reject(src + "def bad(b: &Box<int>" + call)
+    m += reject(src + "def bad(b: &Box<def(int) -> i32>" + call)
+    m += reject(src + "def bad(b: &Box<def(&int) -> int>" + call)
+    m += reject(src + "def bad(b: &Box<def() -> int>" + call)
+    let writer = "interface Job:\n    def run(mut self, n: int) -> int\nclass Box<F>:\n    run: F\n"
+    writer += "def submit<T: Job>(b: T) -> int: return 0\n"
+    m += reject(writer + "def bad(b: Box<def(int) -> int>" + call)
+    return m

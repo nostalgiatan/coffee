@@ -1,0 +1,61 @@
+# A temporary backing the iterable must survive every iteration.
+let drops = 0
+
+class Batch:
+    items: [int; 3]
+    pair: (int, int)
+
+    def __drop__(self):
+        drops += 1
+
+def batch() -> Batch:
+    return Batch(items=[1, 2, 3], pair=(4, 5))
+
+def scan(mode: int) -> int raises Error:
+    let total = 0
+    for x in batch().items:
+        if drops != 0:
+            return -1
+        if x == 1:
+            continue
+        total += x
+        if mode == 1:
+            break
+        if mode == 2:
+            return total
+        if mode == 3:
+            raise Error(7)
+    if drops != 1:
+        return -2
+    return total
+
+def main() -> int:
+    # At -O0 the outer array used to be freed after the inner condbr.
+    let cases = 0
+    for mode in [0, 1, 2, 3]:
+        for i in 0..2:
+            if i > 0:
+                continue
+            drops = 0
+            try:
+                let result = scan(mode)?
+                if mode == 3 or (mode == 0 and result != 5) or (mode != 0 and result != 2):
+                    return 1
+            except Error as err:
+                if mode != 3 or err.code != 7:
+                    return 2
+            if drops != 1:
+                return 3
+            cases += 1
+    if cases != 4:
+        return 4
+    # Tuple iteration lowers each body separately, sharing the same owner.
+    drops = 0
+    let sum = 0
+    for x in batch().pair:
+        if drops != 0:
+            return 5
+        sum += x
+    if drops != 1 or sum != 9:
+        return 6
+    return 0

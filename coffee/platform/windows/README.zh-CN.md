@@ -52,7 +52,8 @@ New-Item -ItemType Directory -Path demo
 Set-Location demo
 & "$tools\tea.exe" init demo
 & "$tools\tea.exe" deps
-& "$tools\tea.exe" fmt --check src/main.cf
+& "$tools\tea.exe" doctor
+& "$tools\tea.exe" fmt --check
 & "$tools\tea.exe" lock
 & "$tools\tea.exe" lock --check
 & "$tools\tea.exe" check --locked

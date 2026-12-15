@@ -1,0 +1,68 @@
+from cflib_emit import *
+
+def bool_borrow_pack(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def bool_borrow_roundtrip(opt: int) -> int:
+    let src = "def read<T>(n: &T) -> T:\n    return *n\nc def entry(flag: bool) -> bool:\n    return read(&flag)\n"
+    let scalar = "def read<T>(take n: T) -> T:\n    return n\nc def entry(flag: bool) -> bool:\n    return read(flag)\n"
+    let data = bool_borrow_pack(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 2 or x.refs[1] != 0 or x.bools[1] != 257 or x.names[1].n != 0:
+        return 1
+    if not data.same(&bool_borrow_pack(scalar, opt)):
+        return 2
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 2:
+        return 3
+    let pick = "def pick<T>(n: &int, flag: &bool, take yes: T, take no: T) -> T:\n    if *flag and *n > 0:\n        return yes\n    return no\n"
+    let entry = "c def choose(n: &int, flag: bool) -> int:\n    return pick(n, &flag, 10, 20)\n"
+    let other = "c def other(n: &int, flag: bool) -> bool:\n    return pick(n, &flag, False, True)\n"
+    let mixed = bool_borrow_pack(pick + entry + other, opt)
+    let index = cfl_index(&mixed)
+    if index.count != 4 or index.refs[2] != 1 or index.refs[3] != 1 or index.bools[2] != 2 or index.bools[3] != 270:
+        return 4
+    let selected = reader_lower()
+    if load_portable(&mixed, &mut selected, &txt_word("other")) != 0 or (opt == 0 and selected.lib.nf != 2):
+        return 5
+    let local = "def choose<T>(a: &T, b: &T, left: bool) -> T:\n    if left:\n        return *a\n    return *b\n"
+    local += "c def flip(flag: bool) -> bool:\n    let yes = True\n    let no = False\n    return choose(&no, &yes, flag)\n"
+    let two = bool_borrow_pack(local, opt)
+    let both = cfl_index(&two)
+    if both.count != 2 or both.refs[1] != 0 or both.bools[1] != 263:
+        return 13
+    return 0
+
+def bool_borrow_limits(opt: int) -> int:
+    let read = "def read<T>(n: &T) -> T:\n    return *n\n"
+    let entry = "c def entry(flag: bool) -> bool:\n    return read(&flag)\n"
+    if bool_borrow_pack(read + entry + "c def bad(flag: &bool) -> bool:\n    return read(flag)\n", opt).n != 0:
+        return 6
+    if bool_borrow_pack(read + entry + "c def other(n: &int) -> int:\n    return read(n)\n", opt).n != 0:
+        return 7
+    if bool_borrow_pack("c " + read + entry, opt).n != 0:
+        return 8
+    if bool_borrow_pack("def read<T>(n: &mut T) -> T:\n    return *n\nc def entry(flag: bool) -> bool:\n    return read(&mut flag)\n", opt).n != 0:
+        return 9
+    if bool_borrow_pack("def read<T>(n: &T) -> T:\n    let alias = n\n    return *alias\n" + entry, opt).n != 0:
+        return 10
+    if bool_borrow_pack(read + "c def entry(n: int) -> int:\n    return read(&n)\n", opt).n != 0:
+        return 11
+    if bool_borrow_pack("def read<T>(n: T) -> bool:\n    return True\n" + entry, opt).n != 0:
+        return 12
+    # Erasing the reference before checking ownership could turn this
+    # invalid store into a harmless assignment to a private copy.
+    let store = "def bad<T>(flag: &bool, x: T) -> bool:\n    *flag = True\n    return *flag\n"
+    if bool_borrow_pack(store + "c def entry(flag: bool) -> bool:\n    return bad(&flag, 1)\n", opt).n != 0:
+        return 14
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = bool_borrow_roundtrip(opt)
+        if rc == 0:
+            rc = bool_borrow_limits(opt)
+        if rc != 0:
+            say(f"bool borrow check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

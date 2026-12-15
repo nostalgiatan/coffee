@@ -2,6 +2,7 @@
 # a normal lexical scope ending in a return to the scheduler. The final
 # segment remains subject to the usual missing-return check.
 from ast import *
+from async_owner import async_owner_choice
 from lexer import *
 
 # Virtual tokens follow the primary EOF, like interpolation tokens. They
@@ -224,13 +225,6 @@ def coroutine_replacement(a: &Ast, cls: int, stmt: int, hidden: &SegmentNames) -
         return coroutine_same(a, name, cls)
     let result = a.pb[f]
     return a.end[result] == a.tok[result] + 1 and coroutine_same(a, a.tok[result], cls)
-
-# An explicit join keeps the choice inside one ordinary segment. Only
-# immediate statements of its arms qualify, never nested loops or closures.
-def coroutine_complete_choice(a: &Ast, n: int) -> bool:
-    while n >= 0 and a.kind[n] == int(Nk.If):
-        n = a.pc[n]
-    return n >= 0 and a.kind[n] == int(Nk.Block)
 
 # Map original token spellings to declaration nodes or class storage kinds.
 class SegmentNames:
@@ -574,11 +568,9 @@ class Coroutine:
         elif self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
             return False
         let name = a.pa[decl]
-        # Follow the original lists alongside the node scan. A complete
-        # non-suspending choice can share the two enclosing direct waits.
+        # Only non-suspending if trees can share the enclosing direct waits.
         let stmt = a.next[decl]
-        let arm_stmt = -1
-        let alternative = -1
+        let writes = new_buf(u8, 0)
         let last_wait = -1
         let last_write = -1
         let can_replace = elem < 0 and a.pd[decl] != 2 and not coroutine_same(a, source, name)
@@ -589,23 +581,14 @@ class Coroutine:
             hidden.bind(a, name, 1)
         for i in self.offset..self.offset + len(self.uses):
             let direct = i == stmt
-            let in_arm = i == arm_stmt
             if direct:
                 stmt = a.next[i]
                 if a.kind[i] == int(Nk.Await):
                     last_wait = i
-                elif can_replace and last_wait >= 0 and a.kind[i] == int(Nk.If) and not self.pauses(a, i) and coroutine_complete_choice(a, i):
-                    arm_stmt = a.child[a.pb[i]]
-                    alternative = a.pc[i]
-            elif i == alternative:
-                if a.kind[i] == int(Nk.If):
-                    arm_stmt = a.child[a.pb[i]]
-                    alternative = a.pc[i]
-                else:
-                    arm_stmt = a.child[i]
-                    alternative = -1
-            elif in_arm:
-                arm_stmt = a.next[i]
+                elif can_replace and last_wait >= 0 and a.kind[i] == int(Nk.If) and not self.pauses(a, i):
+                    if len(writes) == 0:
+                        writes = new_buf(u8, len(self.uses))
+                    async_owner_choice(a, i, self.offset, &mut writes)
             let binding = -1
             if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn) or a.kind[i] == int(Nk.Enum)):
                 binding = a.pa[i]
@@ -639,6 +622,7 @@ class Coroutine:
             if binding >= 0 and source >= 0 and i < decl and coroutine_same(a, source, binding):
                 return False
             if binding >= 0 and coroutine_same(a, name, binding):
+                let in_arm = len(writes) > 0 and writes[i - self.offset] != 0
                 if can_replace and (direct or in_arm) and last_wait >= 0 and a.kind[i] == int(Nk.Assign) and coroutine_replacement(a, cls, i, &hidden):
                     last_write = i
                     continue

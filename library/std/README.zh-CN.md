@@ -318,7 +318,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 
 `Json.parse<Config>(text)` 由 `coffee2` 驱动生成解码函数。只需导入 `Json`，也可用 `from std.json import Json as Codec` 后调用 `Codec.parse<Config>(text)`。指定一个显式目标类型和一个文本实参。实参只求值一次，字段按声明顺序读取，失败时抛出读取器的原始 `Error`。
 
-- 支持有字段的顶层普通类、具体泛型类和数组作为根、字段或数组元素。字段和元素还可为 `str`、`int`、`float` 或 `bool`。例如 `Json.parse<buf<Endpoint>>(text)?` 读取端点列表，`Json.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度须为正十进制整数字面量，长度和存储字节数须能用有符号 64 位整数表示。借用切片 `[T]` 不能持有结果。
+- 支持有字段的顶层普通类、具体泛型类和数组作为根、字段或数组元素。字段和元素还可为 `str`、`int`、`float` 或 `bool`。字段和数组元素支持 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`。解码器先用 `int` 读取并检查范围，越界时报告 `JsonCode.Range` 和字段名或下标。参见[传感器示例](examples/sensor_preview.cf)。例如 `Json.parse<buf<Endpoint>>(text)?` 读取端点列表，`Json.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度须为正十进制整数字面量，长度和存储字节数须能用有符号 64 位整数表示。借用切片 `[T]` 不能持有结果。
 - 递归模型的每个环都须经过变长数组。例如 `Tree<T>` 的 `children: buf<Tree<T>>` 用 `[]` 表示叶子。必填对象或定长数组单独形成的环、无限增长的泛型实例化均被拒绝。不能解码空类、带析构方法的类、继承、接口、紧凑类、引用、枚举、用户类型别名或定宽数值。
 - 读取单个字段可从 `std.json` 导入 `json_field_str`、`json_field_int`、`json_field_float`、`json_field_bool`、`json_field_object` 或 `json_field_array`。它们借用文本和键，只查询直接成员。容器读取器返回独立的 JSON 原文。用 `let items = json_array(&text, -1)?` 建立数组索引，再用 `items.item_str(0)?` 等方法按下标读取。
 - 每次查询都校验整个对象，读取长度为 N 的对象的 K 个字段需 O(K × N) 时间。所需字段必须存在且唯一，不能为 `null`。额外字段只校验语法，允许数组和 `null`。容器深度上限为 128，根对象计为第 1 层。
@@ -378,6 +378,8 @@ def main() -> int:
 | 模块 | API | 约定 |
 | --- | --- | --- |
 | `std.strings` | `str_slice(s, lo, hi)`、`trim(s)` | 切片复制半开区间，范围无效返回空串。trim 去掉两端的空格和字节 9–13。 |
+| `std.strings` | `ascii_lower`、`ascii_upper`、`eq_ignore_ascii_case` | 只转换或忽略 ASCII 字母的大小写。 |
+| `std.strings` | `rfind`、`strip_prefix`、`strip_suffix` | 返回最后一个匹配的字节偏移或 -1，或移除一次匹配的前后缀。 |
 | `std.strings` | `find(s, part)`、`find_from(s, part, start)`、`contains`、`starts_with`、`ends_with`、`bytes_equal` | `find` 和 `find_from` 未找到或起点无效时返回 -1，其余函数返回布尔值。空串匹配任意有效起点，包括末尾。 |
 | `std.strings` | `split(s, sep)`、`join(&fields, sep)`、`replace(s, old, replacement)` | 从左到右匹配，保留首尾和连续分隔符产生的空字段。空分隔符返回单元素集合，空 old 保持原文。 |
 | `std.strings` | `StringBuilder.new()`、`append`、`append_byte`、`append_int`、`build`、`length`、`clear` | append 借用字符串，字节超出 0–255 返回 False。build 生成独立字符串，clear 保留容量。 |
@@ -448,6 +450,8 @@ let host = options.get_or("host", "localhost")
 
 | 方法 | 行为 |
 | --- | --- |
+| `entries()` | 返回独立的 `buf<StrEntry>` 键值快照，顺序未指定。 |
+| `get_or_insert(key, fallback)`、`pop_or(key, fallback)` | 前者在键缺失时插入默认值，后者在命中时取出并移除。空值算命中。 |
 | `StrMap.new()`、`length()`、`clear()` | 创建空表、返回有效键数、清空并释放旧表。 |
 | `put(key: &str, value: &str) -> bool` | 插入新键返回 True，覆盖已有值返回 False。 |
 | `contains(key: &str) -> bool`、`remove(key: &str) -> bool` | 检查键是否存在，或删除键并返回删除前是否存在。 |

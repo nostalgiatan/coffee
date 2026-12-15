@@ -1,4 +1,4 @@
-# tea fmt [--check] [FILE.cf | DIR]... (directories and defaults on Linux)
+# tea fmt [--check] [FILE.cf | DIR]...
 # Only edit gaps between lexer spans. No expression parsing or reflow.
 from lexer import *
 from fmt_host import *
@@ -139,10 +139,7 @@ def fmt_source(src: &Txt) -> Txt raises Error:
     return out
 
 def fmt_usage() -> int:
-    when target.os == "linux":
-        say("usage: tea fmt [--check] [FILE.cf | DIR]... (default: src/ and tests/)\n")
-    else:
-        say("usage: tea fmt [--check] FILE.cf...\n")
+    say("usage: tea fmt [--check] [FILE.cf | DIR]... (default: src/ and tests/)\n")
     return 2
 
 def run_fmt(a: &Args) -> int:
@@ -156,19 +153,11 @@ def run_fmt(a: &Args) -> int:
         let path = a.get(i)
         if path.n == 0 or path.b[0] == '-' or not fmt_path(&path):
             return fmt_usage()
-        when target.os != "linux":
-            if not txt_ends_with(&path, ".cf"):
-                return fmt_usage()
-            files.push(command_text(&path))
-    when target.os == "linux":
-        try:
-            fmt_collect(&mut files, a, first)
-        except Error as err:
-            say(f"tea fmt: {err.note}\n")
-            return err.code
-    else:
-        if files.len == 0:
-            return fmt_usage()
+    try:
+        fmt_collect(&mut files, a, first)
+    except Error as err:
+        say(f"tea fmt: {err.note}\n")
+        return err.code
     let rc = 0
     for i in 0..files.len:
         let path = txt_of(&files.get(i))

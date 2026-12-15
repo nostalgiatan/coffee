@@ -619,7 +619,9 @@ order and propagates the reader's original `Error` on failure.
 
 - Roots, fields and elements can be ordinary top-level classes with fields,
   concrete generic classes or arrays. Fields and elements may also be `str`,
-  `int`, `float` or `bool`. For example, `Json.parse<buf<Endpoint>>(text)?`
+  `int`, `float`, `bool`, `i8`, `u8`, `i16`, `u16`, `i32` or `u32`. Narrow integer
+  overflow reports `JsonCode.Range` with the field name or array index. See the
+  [sensor preview](examples/sensor_preview.cf). For example, `Json.parse<buf<Endpoint>>(text)?`
   reads a list of endpoints and `Json.parse<[int; 2]>(text)?` requires exactly
   two integers. A fixed length must be a positive decimal integer literal.
   Both the length and storage size in bytes must fit in a signed 64-bit integer.
@@ -744,6 +746,8 @@ the borrow explicitly, as in `split(&text, ",")`.
 | Module | API | Behavior |
 |---|---|---|
 | `std.strings` | `str_slice(s, lo, hi)`, `trim(s)` | A slice copies the half-open range and returns an empty string for an invalid range. `trim` removes spaces and bytes 9–13 from both ends. |
+| `std.strings` | `ascii_lower`, `ascii_upper`, `eq_ignore_ascii_case` | Fold only ASCII letters. All other bytes stay unchanged. |
+| `std.strings` | `rfind`, `strip_prefix`, `strip_suffix` | Return the last byte offset or -1, or remove one matching prefix or suffix. |
 | `std.strings` | `find(s, part)`, `find_from(s, part, start)`, `contains`, `starts_with`, `ends_with`, `bytes_equal` | The two search functions return -1 for a missing match or invalid start. The others return booleans. An empty substring matches at every valid start, including the end. |
 | `std.strings` | `split(s, sep)`, `join(&fields, sep)`, `replace(s, old, replacement)` | Matching proceeds left to right. Leading, trailing and consecutive separators produce empty fields. Splitting on an empty separator yields one field. An empty `old` leaves the text unchanged. |
 | `std.strings` | `StringBuilder.new()`, `append`, `append_byte`, `append_int`, `build`, `length`, `clear` | `append` borrows the string. `append_byte` returns `False` outside 0–255. `build` produces an independent string and `clear` retains capacity. |
@@ -889,6 +893,8 @@ Here `previous` is `"8080"`, `inserted` is `False` and `host` is `"localhost"`.
 
 | Method | Behavior |
 |---|---|
+| `entries()` | Return an independent `buf<StrEntry>` snapshot of keys and values in unspecified order. |
+| `get_or_insert(key, fallback)`, `pop_or(key, fallback)` | Insert the default on a miss, or remove and return an existing value. An empty value counts as present. |
 | `StrMap.new()`, `length()`, `clear()` | Create an empty map, count live keys or clear and release the old table. |
 | `put(key: &str, value: &str) -> bool` | Returns `True` for a new key and `False` when replacing an existing value. |
 | `contains(key: &str) -> bool`, `remove(key: &str) -> bool` | Check membership or remove a key and report whether it was present. |

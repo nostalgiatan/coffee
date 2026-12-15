@@ -1,0 +1,38 @@
+# The same handle can be read, moved or handed to a callee through an
+# identity cast. The cast never creates a second owner.
+let drops = 0
+
+class Guard:
+    id: int
+
+    def __drop__(self):
+        drops += 1
+
+def read_guard(g: Guard) -> int:
+    return g.id
+
+def finish(take g: Guard) -> int:
+    return g.id
+
+def run() -> int:
+    let x = Guard(id=42)
+    if read_guard(x as Guard) != 42 or drops != 0:
+        return 1
+    x = x as Guard
+    x = match True:
+        _ -> x as Guard
+    if drops != 0 or x.id != 42:
+        return 2
+    let y = (x as Guard) as Guard
+    if finish(y as Guard) != 42 or drops != 1:
+        return 3
+    let z = read_guard(Guard(id=7) as Guard)
+    if z != 7 or drops != 2:
+        return 4
+    return 0
+
+def main() -> int:
+    let result = run()
+    if drops != 2:
+        return 5
+    return result

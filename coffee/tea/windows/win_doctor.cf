@@ -1,0 +1,49 @@
+# tea_spawn resolves the default compiler beside the running Tea image.
+# Never search PATH, run a tool or load the project's manifest here.
+from host import cf_host_image of c
+from tea_platform import *
+from sdk_path import sdk_library_at
+from std.path import dirname, path_join
+from std.strings import replace
+from libc import close of c
+
+def doctor_file(path: &str) -> bool:
+    let fd = tea_lock_open(*path)
+    return fd >= 0 and close(fd) == 0
+
+def doctor_tool(name: &str, path: &str, role: &str) -> bool:
+    if doctor_file(path):
+        say(f"{name}: {path}\n")
+        return True
+    say(f"{name}: missing ({role})\n")
+    return False
+
+def run_doctor(a: &Args) -> int:
+    if a.n != 2:
+        say("usage: tea doctor\n")
+        return 2
+    let data = new_buf(u8, 98304)
+    if cf_host_image(buf_ptr(data), len(data)) != 0:
+        say("tea doctor: cannot locate the running Tea image\n")
+        return 1
+    let image = replace(&(buf_ptr(data) as str), "\\", "/")
+    let dir = dirname(&image)
+    let compiler = path_join(&dir, &tool_name("coffee2"))
+    let found = doctor_tool("coffee2", &compiler, "required")
+    say(f"tea: {image}\n")
+    doctor_tool("cflsp", &path_join(&dir, &tool_name("cflsp")), "optional")
+    doctor_tool("cfjit", &path_join(&dir, "cfjit.dll"), "optional")
+
+    # Match the driver's project override, then its flat or PREFIX/bin kit.
+    let entry = "library/std/src/std.cf"
+    if found and not doctor_file(&entry):
+        let root = sdk_library_at(&txt_of(&compiler))
+        if root.n > 0:
+            entry = txt_str(&root) + "/std/src/std.cf"
+    if not doctor_file(&entry):
+        say(f"std: missing (required) {entry}\n")
+        return 1
+    say(f"std: {entry}\n")
+    if not found:
+        return 1
+    return 0

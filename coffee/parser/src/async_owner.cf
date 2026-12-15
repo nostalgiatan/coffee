@@ -1,0 +1,22 @@
+from ast import *
+
+# The caller has ruled out suspension anywhere in this choice. Follow
+# statement lists only through if/elif/else. A skipped arm keeps the
+# restored owner, and ordinary assignment and move checks handle the join.
+# Mark positions only. Factory shadowing still depends on source order.
+def async_owner_choice(a: &Ast, branch: int, offset: int, writes: &mut buf<u8>) -> void:
+    while branch >= 0:
+        let block = branch
+        if a.kind[branch] == int(Nk.If):
+            block = a.pb[branch]
+            branch = a.pc[branch]
+        else:
+            # Final else block. An absent else needs no synthetic write.
+            branch = -1
+        let stmt = a.child[block]
+        while stmt >= 0:
+            if a.kind[stmt] == int(Nk.Assign):
+                writes[stmt - offset] = 1
+            elif a.kind[stmt] == int(Nk.If):
+                async_owner_choice(a, stmt, offset, writes)
+            stmt = a.next[stmt]

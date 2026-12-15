@@ -31,9 +31,10 @@ anonymous target's signature and body, and checks each borrowed argument
 against the caller's entry parameters. A record, string, field address,
 mutable reference or scalar cannot fill a shared integer slot. A [shared `&T`](test_portable_generic_ref_param.cf)
 can specialize to `&int`. Repeated positions must agree, including calls
-that reorder the arguments through another specialization. A boolean
-referent, a mutable reference, inference of a reference for bare `T` and
-exporting the template itself are rejected.
+that reorder the arguments through another specialization. A [private boolean borrow](test_portable_bool_borrow.cf) from a named
+local or parameter can be reduced to a scalar if all its uses are direct
+dereferences. It never occupies an integer borrow slot. Mutable references,
+inference of a reference for bare `T` and exported templates are rejected.
 
 The encoding uses existing CFL2 signature bits. Readers that reject all
 internal calls with borrow masks require an update to load these bodies.

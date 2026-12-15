@@ -1,0 +1,150 @@
+from tea_platform import *
+from std_files import *
+from win_lock import lock_bytes, sorted_names
+from tea_host import fchdir of c
+from libc import _exit of c
+from std.mem import StrBuf
+from std.path import basename, dirname, path_join, is_absolute
+from std.strings import ends_with, split
+from test_json import test_utf8_width
+
+# The serial Mac host lists and replaces by name. Scope those operations
+# to an anchored directory, including on early returns and raised errors.
+class FmtCwd:
+    previous: StdFd
+
+    def __drop__(self) -> void:
+        if fchdir(self.previous.fd) != 0:
+            say("tea fmt: cannot restore working directory\n")
+            _exit(1)
+
+def fmt_enter(fs: &StdFs, fd: int) -> FmtCwd raises Error:
+    let previous = fs.anchor(-100, ".")
+    if previous.fd < 0 or fchdir(fd) != 0:
+        raise Error(1, "cannot enter directory")
+    return FmtCwd(previous=previous)
+
+# Do not normalize away a link before '..'. Recheck every component
+# independently when formatting each discovered path.
+def fmt_parent(fs: &StdFs, path: &str) -> StdFd raises Error:
+    let start = "."
+    if is_absolute(path):
+        start = "/"
+    let dir = fs.anchor(-100, &start)
+    if dir.fd < 0:
+        raise Error(1, f"cannot open {start}")
+    let parts = split(&dirname(path), "/")
+    for i in 0..parts.len:
+        let name = parts.get(i)
+        if name == "" or name == ".":
+            continue
+        dir = fs.anchor(dir.fd, &name)
+        if dir.fd < 0:
+            raise Error(1, f"cannot open directory {name} (links are not allowed)")
+    return dir
+
+def fmt_file(path: &Txt, check: bool) -> bool raises Error:
+    let fs = std_fs()?
+    let file = command_text(path)
+    let parent = fmt_parent(&fs, &file)?
+    let leaf = basename(&file)
+    let cwd = fmt_enter(&fs, parent.fd)?
+    let before = lock_bytes(tea_lock_open(leaf), &leaf)?
+    let src = txt_of(&before)
+    let out = fmt_source(&src)?
+    if src.same(&out):
+        return True
+    if check:
+        say(f"{file}\n")
+        return False
+    if tea_replace(leaf, before, src.n, command_text(&out), out.n) == 0:
+        raise Error(1, "cannot safely replace file (changed, linked or not writable)")
+    return True
+
+# Keep one literal UTF-8 path per output line. Reject controls before
+# txt_str can replace a byte and thereby select a different file.
+def fmt_name(name: &str) -> bool:
+    let i = 0
+    while i < len(name):
+        if name[i] < 32 or name[i] == 127:
+            return False
+        if name[i] < 128:
+            i += 1
+        else:
+            let width = test_utf8_width(name, i)
+            if width == 0:
+                return False
+            i += width
+    return True
+
+def fmt_path(path: &Txt) -> bool:
+    return fmt_name(&command_text(path))
+
+def fmt_names(fs: &StdFs, fd: int, path: &str) -> StrBuf raises Error:
+    let cwd = fmt_enter(fs, fd)?
+    let names = StrBuf.new()
+    # sorted_names returns ./LEAF in this mode, including non-ASCII names.
+    if not sorted_names(&mut names, ".", -1):
+        raise Error(1, f"cannot list {path}")
+    return names
+
+def fmt_walk(fs: &StdFs, files: &mut StrBuf, fd: int, path: &str, depth: int) -> void raises Error:
+    if fd < 0 or depth > 64:
+        raise Error(1, f"cannot descend into {path}")
+    let names = fmt_names(fs, fd, path)?
+    # Only an explicitly requested root may itself be a package.
+    if depth > 0:
+        for i in 0..names.len:
+            if names.items[i] == "./coffee.toml":
+                return
+    for i in 0..names.len:
+        let leaf = basename(&names.items[i])
+        if leaf[0] == '.' or leaf == "target" or leaf == "node_modules" or leaf == "build" or leaf == "dist":
+            continue
+        let info = fs.info(fd, &leaf)?
+        if info.kind != 16384 and (info.kind != 32768 or not ends_with(&leaf, ".cf")):
+            continue
+        if not fmt_name(&leaf):
+            raise Error(1, f"invalid UTF-8 or control byte in a path under {path}")
+        let child = path_join(path, &leaf)
+        if info.kind == 16384:
+            let dir = fs.anchor(fd, &leaf)
+            fmt_walk(fs, files, dir.fd, &child, depth + 1)?
+        else:
+            files.push(child)
+
+def fmt_default(fs: &StdFs, files: &mut StrBuf, root: int, name: &str) -> void raises Error:
+    let dir = fs.anchor(root, name)
+    if dir.fd == -2:
+        return
+    if dir.fd < 0 and fs.info(root, name)?.kind == 40960:
+        return
+    fmt_walk(fs, files, dir.fd, name, 1)?
+
+def fmt_collect(files: &mut StrBuf, a: &Args, first: int) -> void raises Error:
+    let fs = std_fs()?
+    if first == a.n:
+        let root = fs.anchor(-100, ".")
+        if root.fd < 0:
+            raise Error(1, "cannot open current directory")
+        fmt_default(&fs, files, root.fd, "src")?
+        fmt_default(&fs, files, root.fd, "tests")?
+        if files.len == 0:
+            raise Error(1, "no .cf files found in src/ or tests/")
+        return
+    for i in first..a.n:
+        let path = command_text(&a.get(i))
+        let parent = fmt_parent(&fs, &path)?
+        let leaf = basename(&path)
+        let dir = fs.anchor(parent.fd, &leaf)
+        if dir.fd >= 0:
+            let before = files.len
+            fmt_walk(&fs, files, dir.fd, &path, 0)?
+            if files.len == before:
+                raise Error(1, f"no .cf files found in {path}")
+        elif ends_with(&path, ".cf"):
+            files.push(path)
+        elif dir.fd == -2 or fs.info(parent.fd, &leaf)?.kind == 32768:
+            raise Error(2, f"expected a .cf file or directory: {path}")
+        else:
+            raise Error(1, f"cannot open directory {path} (links are not allowed)")

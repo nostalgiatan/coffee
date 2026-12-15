@@ -501,7 +501,9 @@ panic("无法继续")  # Write the string to standard error and terminate the pr
 ```
 
 `len` and `sizeof` are reserved built-in names. A user-defined function with the same name takes
-precedence. Inside a generic function, `sizeof` cannot yet compute the size of a type parameter.
+precedence. In a generic function or method, `sizeof(T)` uses the concrete type at
+specialization. It reports a class instance's block size and includes padding in tuples.
+The argument must be a single type name.
 
 <a id="字符串借用"></a>
 
@@ -781,7 +783,24 @@ match e:
     _ -> return 0
 ```
 
-`match` is a statement. You cannot use it on the right-hand side of `let`. When `match` is the
+In a synchronous function, `match` can supply the whole right side of a local
+declaration or plain assignment. It evaluates the subject once. Each arm produces
+one expression of the result type, and the patterns must cover every input.
+A guard alone cannot establish coverage.
+
+```coffee
+def describe(ok: bool) -> str:
+    let label = match ok:
+        True -> "ready"
+        False -> "pending"
+    return label
+```
+
+The result must be a concrete, non-void value. Borrowed views, `object` and
+direct moves out of fields or indexed places are rejected. Use `clone` for
+a copyable field. This form cannot appear in an argument or after `return`.
+
+When a standalone `match` is the
 **last statement of a non-void function or method**, a bare expression in an arm supplies the
 return value, just like `return <expression>`. Elsewhere, `match` discards arm values.
 
@@ -860,8 +879,9 @@ parameter. Use `&mut buf<T>` to write elements through a reference. Slices such 
 Currently, you can use a subslice directly in contexts such as a function argument or `len(...)`,
 but you cannot save one with `let s = b[1..3]`.
 
-You cannot `clone` a `buf<T>` directly. Cloning a class that supports copying makes independent
-copies of its buffer fields and their resource elements. `buf_resize` leaves the original buffer
+`clone samples` creates an independent `buf<T>` and copies its owned elements recursively.
+A raw `buf` has no element count. Raw buffers and resources with a destructor also
+prevent cloning an aggregate that owns them. `buf_resize` leaves the original buffer
 intact and copies the elements. It produces E104 if an element or a field it owns has a
 destructor.
 
@@ -1394,7 +1414,8 @@ fields in declaration order and propagates the reader's `Error` on failure.
 
 The root type can be an ordinary top-level class with fields, a concrete generic class, a
 variable-length array `buf<T>` or a fixed-size array `[T; N]`. Fields and elements can also use
-`str`, `int`, `float` or `bool`.
+`str`, `int`, `float`, `bool`, `i8`, `u8`, `i16`, `u16`, `i32` or `u32`. An integer
+outside the destination range raises `JsonCode.Range` before conversion.
 
 For a fixed-size array, N must be a positive decimal integer literal. The storage size in bytes
 must fit in a signed 64-bit integer. The decoder checks the input length before decoding and
@@ -1455,7 +1476,9 @@ return type and error declaration. Put constraints on the function's type parame
 constrain several parameters at once. An interface remains a generic constraint.
 
 A requirement with read-only `self` can also be satisfied by a function
-field of the same name. The field takes just the explicit arguments.
+field of the same name. The field takes just the explicit arguments. When its type is a
+[type parameter](coffee/ir/tests/test_interface_callback_param.cf), the compiler
+checks the instantiated function signature.
 Parameter ownership, types, return type and error declaration must match.
 The compiler generates an indirect call that reads the field each time.
 Changing the field changes the next call. A field cannot implement a
@@ -1526,7 +1549,7 @@ copy.
 
 For a class that supports cloning, `clone` makes deep copies of nested strings, class instances,
 arrays of resources, tuples and typed buffer fields. For `object`, references and slices, it
-copies only the handle or view. Neither bare `buf` nor `buf<T>` supports direct cloning. The
+copies only the handle or view. A typed `buf<T>` supports direct cloning if its elements can be cloned. The
 compiler rejects `clone` with E104 for classes that define `__drop__` and for aggregates that own
 such resources directly or indirectly.
 

@@ -1,0 +1,53 @@
+# Tea launches bare tool names through execvp, even in a split Mac kit.
+from libc import access, getenv of c
+from tea_host import tea_input, realpath of c
+from std.strings import split
+from std.path import basename, dirname, path_join
+from std.mem import StrBuf
+
+def doctor_file(path: &str, mode: int) -> bool:
+    return tea_input(*path) == 1 and access(*path, mode) == 0
+
+def doctor_tool(dirs: &StrBuf, name: &str, role: &str) -> str:
+    for i in 0..dirs.len:
+        let path = path_join(&dirs.items[i], name)
+        if doctor_file(&path, 1):
+            say(f"{name}: {path}\n")
+            return path
+    say(f"{name}: missing ({role})\n")
+    return ""
+
+def run_doctor(a: &Args) -> int:
+    if a.n != 2:
+        say("usage: tea doctor\n")
+        return 2
+    let env = getenv("PATH")
+    let search = "/usr/bin:/bin"
+    if int(env) != 0:
+        search = env as str
+    let dirs = split(&search, ":")
+    let compiler = doctor_tool(&dirs, "coffee2", "required")
+    let optional = ["tea", "cflsp", "cfjit", "cfprof", "cfld"]
+    for i in 0..len(optional):
+        doctor_tool(&dirs, &optional[i], "optional")
+
+    # As in the driver, a local library takes precedence over the SDK.
+    let entry = "library/std/src/std.cf"
+    if compiler != "" and not doctor_file(&entry, 4):
+        let data = new_buf(u8, 4096)
+        if int(realpath(compiler, buf_ptr(data))) == 0:
+            say(f"tea doctor: cannot resolve {compiler}\n")
+            return 1
+        # Match sdk_library_at for flat and PREFIX/bin kits. Importing
+        # the driver module would require its separate mac_image bridge.
+        let root = dirname(&(buf_ptr(data) as str))
+        if basename(&root) == "bin":
+            root = dirname(&root)
+        entry = path_join(&root, &entry)
+    if not doctor_file(&entry, 4):
+        say(f"std: missing (required) {entry}\n")
+        return 1
+    say(f"std: {entry}\n")
+    if compiler == "":
+        return 1
+    return 0

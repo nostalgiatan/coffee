@@ -1,0 +1,70 @@
+from drive import *
+
+def expect_ownership(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"FAIL: expected {want}, got {got}\n{src}\n")
+    return 1
+
+# Run the same arms with a new binding and with a live destination.
+def check_moves(dst: str) -> int:
+    let start = "def f(b: bool) -> int:\n    let s = \"s\"\n" + dst + "match b:\n"
+    let implicit = start + "        True -> s\n        _ -> \"other\"\n"
+    let explicit = start + "        True -> take s\n        _ -> \"other\"\n"
+    let bad = expect_ownership(implicit + "    return len(s)\n", 302)
+    bad += expect_ownership(explicit + "    return len(s)\n", 300)
+    bad += expect_ownership(explicit + "    s = \"new\"\n    return len(x) + len(s)\n", -1)
+    bad += expect_ownership(start + "        True -> s\n        _ -> take s\n    return len(x)\n", -1)
+    bad += expect_ownership(start + "        True -> clone s\n        _ -> \"other\"\n    return len(s) + len(x)\n", -1)
+    let body = dst + "match b:\n        True -> s\n        _ -> \"other\"\n    return len(x)\n"
+    bad += expect_ownership("def f(b: bool, s: str) -> int:\n" + body, 302)
+    bad += expect_ownership("def f(b: bool, take s: str) -> int:\n" + body, -1)
+    let pat = "enum E:\n    V(str)\n    Z\ndef f(e: &E) -> int:\n" + dst + "match e:\n        E.V(s) -> take s\n        E.Z -> \"z\"\n"
+    bad += expect_ownership(pat + "    return len(x)\n", -1)
+    bad += expect_ownership(pat + "    return len(s)\n", 200)
+    return bad
+
+def check_errors(dst: str) -> int:
+    let fail = "def risk(take v: str) -> str raises Error:\n    raise Error(7, v)\n"
+    let head = fail + "def f(b: bool) -> int:\n    let s = \"s\"\n"
+    let body = head + "    try:\n" + dst + "match b:\n            True -> "
+    let tail = "\n            _ -> \"ok\"\n        return len(x)\n    except Error as e:\n        return len(s)\n"
+    # A move on the successful sibling has no effect on the error edge.
+    let bad = expect_ownership(body + "s\n            _ -> risk(\"t\")?\n        return len(x)\n    except Error as e:\n        return len(s)\n", -1)
+    bad += expect_ownership(body + "risk(take s)?" + tail, 300)
+    bad += expect_ownership(body + "risk(s)?" + tail, 302)
+    bad += expect_ownership(body + "risk(clone s)?" + tail, -1)
+    return bad
+
+def main() -> int:
+    let bad = check_moves("    let x = ")
+    bad += check_moves("    let x = \"old\"\n    x = ")
+    bad += check_errors("        let x = ")
+    bad += check_errors("        let x = \"old\"\n        x = ")
+    let fail = "def risk(take v: str) -> str raises Error:\n    raise Error(7, v)\n"
+    let try_x = fail + "def f(b: bool) -> int:\n    let x = \"old\"\n    try:\n        x = match b:\n            True -> "
+    let tail = "\n            _ -> x\n    except Error as e:\n        return len(x)\n    return len(x)\n"
+    bad += expect_ownership(try_x + "risk(take x)?" + tail, 300)
+    bad += expect_ownership(try_x + "risk(clone x)?" + tail, -1)
+    bad += expect_ownership(fail + "def f():\n    let x = match True:\n        _ -> risk(\"s\")?\n", 113)
+    bad += expect_ownership(fail + "def f() -> str raises Error:\n    x = \"old\"\n    x = match True:\n        _ -> risk(\"s\")\n    return x\n", 113)
+    let loan = "class Loan:\n    p: &int\ndef f(n: int):\n"
+    bad += expect_ownership(loan + "    let x = match n:\n        k -> (Loan(p=&k), 1)\n", 110)
+    bad += expect_ownership(loan + "    let x = Loan(p=&n)\n    x = match n:\n        k -> Loan(p=&k)\n", 110)
+    let loop = "def f(b: bool):\n    let s = \"s\"\n    for i in 0..2:\n        let x = match b:\n            True -> s\n            _ -> \"other\"\n"
+    bad += expect_ownership(loop, 302)
+    bad += expect_ownership(loop + "        s = x\n", -1)
+    let g = "class G:\n    id: int\n    def __drop__(self):\n        return\n"
+    let start = g + "def f():\n    let g = G(id=1)\n"
+    bad += expect_ownership(start + "    let x = match g:\n        alias -> alias\n", 104)
+    bad += expect_ownership(start + "    del g\n    let x = match True:\n        _ -> g\n", 301)
+    bad += expect_ownership(start + "    with G(id=2) as w:\n        g = match True:\n            _ -> w\n", 302)
+    bad += expect_ownership(start + "    let x = match True:\n        _ -> take g\n    del x\n", -1)
+    bad += expect_ownership(start + "    let x = match True:\n        _ -> g as G\n    del g\n", 300)
+    let test = "def test(take s: str) -> bool raises Error:\n    raise Error(1)\n"
+    let guard = test + "def f() -> int:\n    let x = \"s\"\n    try:\n        x = match True:\n            _ if test("
+    let rescue = ")? -> \"yes\"\n            _ -> \"no\"\n    except Error as e:\n        return len(x)\n    return len(x)\n"
+    bad += expect_ownership(guard + "take x" + rescue, 300)
+    bad += expect_ownership(guard + "clone x" + rescue, -1)
+    return bad

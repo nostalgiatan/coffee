@@ -211,6 +211,73 @@ class ReferenceSearch:
             self.out.append(&("{\"uri\":" + self.uri + ",\"range\":" + span + "}"))
         self.count += 1
 
+    # Match only the explicit "as" token's successor and visible receivers.
+    # Repeated identical imports share one binding and must change together.
+    def module_alias(mut self, file: &ReferenceFile, doc: &Document, point: int, opened: &StrMap, empty: &str) -> str:
+        let tk = &file.tk
+        let src = &file.src
+        let orig = file.id(point)
+        let rename = self.query == LspQuery.Rename
+        let next = -1
+        let conflict = False
+        if rename:
+            if not lsp_valid_name(&self.replacement):
+                return clone *empty
+            next = file.scope.names.find(&txt_of(&self.replacement))
+            conflict = file.scope.bound.lookup(0, next) >= 0 or file.scope.target_for(0, &self.replacement) >= 0
+        let visible = LspVisibility.new(file.scope.names.cnt)
+        let import_line = -1
+        let decl = -1
+        let found = False
+        for q in 0..tk.count:
+            visible.step(tk, q)
+            if tk.kind[q] == int(Tk.Error):
+                conflict = True
+            if import_start(src, tk, q):
+                import_line = tk.line[q]
+                let module = new_txt()
+                let end = -1
+                let first = import_members(src, tk, q, &mut module, &mut end)
+                if first >= 0 and tk.kind[first] == int(Tk.KwAs):
+                    decl = first + 1
+                if rename and file.native_conflict(q, next):
+                    conflict = True
+            if not module_ident(tk.kind[q]):
+                continue
+            let id = file.id(q)
+            if tk.line[q] == import_line:
+                if q != decl or id != orig:
+                    continue
+                self.declaration = True
+            else:
+                if id < 0 or (id != orig and id != next) or module_member(tk, q):
+                    continue
+                if lsp_local(&mut visible.locals, src, tk, q, id) or id != orig:
+                    continue
+                if tk.kind_at(q + 1) != int(Tk.Dot) or not module_ident(tk.kind_at(q + 2)) or visible.hidden(src, tk, q, &self.name, orig):
+                    continue
+                if rename and visible.hidden(src, tk, q, &self.replacement, next):
+                    conflict = True
+            if q == point:
+                found = True
+            if self.query != LspQuery.PrepareRename and (q != decl or self.query != LspQuery.References):
+                self.emit(doc, file, q)
+                if self.out.size >= wire_body_limit - 256:
+                    return "overflow"
+        if not found or not self.declaration:
+            return clone *empty
+        if self.query == LspQuery.PrepareRename:
+            return location_range(&doc.text, tk.start[point] + file.shift(point), tk.end[point] + file.shift(point))
+        if not rename:
+            return "[" + self.out.build() + "]"
+        if next == orig:
+            return "{\"changes\":{}}"
+        if conflict:
+            return "conflict"
+        if not disk_index.unchanged(&workspace.roots, &doc.path, opened):
+            return "incomplete"
+        return "{\"changes\":{" + self.out.build() + "]}}"
+
     # A selected import contributes its remote token, even when the local
     # spelling is different. Only an explicit alias rename edits the alias.
     def imported(mut self, file: &ReferenceFile, doc: &Document, unit: int, first: int, q: int) -> void:
@@ -410,11 +477,14 @@ def search_references(args: &Args, doc: &Document, query: LspQuery, offset: int,
     if q < 0 or entry.fl.errs > 0:
         return empty
     let tk = &entry.tk
-    # Definition navigation also accepts the receiver in m.value. Only
-    # the member token denotes an occurrence for references and edits.
+    # Module aliases belong to the importing document. A member after
+    # the dot still follows the ordinary cross-file declaration path.
     let binding = entry.scope.bound.lookup(0, entry.id(q))
-    if binding >= 0 and entry.scope.bound.remote[binding] < 0 and not module_member(tk, q) and tk.kind_at(q + 1) == int(Tk.Dot):
-        return empty
+    let receiver = tk.kind_at(q + 1) == int(Tk.Dot) and not module_member(tk, q)
+    if binding >= 0 and entry.scope.bound.remote[binding] < 0 and (receiver or tk.kind_at(q - 1) == int(Tk.KwAs)):
+        let name = entry.scope.spelling(entry.id(q))
+        let search = ReferenceSearch(path=clone doc.path, name=name, line=line, alias="", replacement=clone *replacement, query=query, out=StringBuilder.new(), count=0, declaration=False, cursor=WireCursor(offset=0, line=0, character=0), uri=json_quote(&doc.uri))
+        return search.module_alias(&entry, doc, q, opened, &empty)
     let target = lsp_reference(&entry.fl, &entry.scope, &entry.src, tk, q)
     let id = entry.scope.names.find(&target.name)
     if target.unit < 0 or not entry.unique(target.unit, id):

@@ -511,8 +511,128 @@ def strip_release_contracts(a: &mut Ast, bindings: &buf<int>) -> void:
             prev = it
         it = after
 
+# CFL2 shared slots denote integer pointers. A private read-only bool
+# needs no pointer if every caller supplies a named bool and every use
+# reads its value. Check the original program (including ownership) first,
+# then run the ordinary producer again on the scalar signatures.
+def portable_named_borrow(a: &Ast, n: int) -> bool:
+    if a.kind[n] != int(Nk.Unary) or a.pc[n] != int(Tk.Amp) or a.pd[n] == 1:
+        return False
+    return a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name)
+
+def portable_bool_candidate(a: &Ast) -> bool:
+    # Existing integer templates forward a reference by name. Avoid a
+    # second front-end pass unless there is an explicit shared borrow.
+    let found = False
+    for n in 0..a.count:
+        if portable_named_borrow(a, n):
+            found = True
+            break
+    if not found:
+        return False
+    let fn = a.child[a.root]
+    while fn >= 0:
+        if a.kind[fn] == int(Nk.Fn) and a.pd[fn] != 1 and type_param_count(a, fn) > 0:
+            let p = a.child[fn]
+            while p >= 0:
+                if a.kind[p] == int(Nk.Param) and portable_bool_slot(a, fn, p):
+                    return True
+                p = a.next[p]
+        fn = a.next[fn]
+    return False
+
+def portable_bool_slot(a: &Ast, fn: int, p: int) -> bool:
+    let u = a.pa[p]
+    if u < 0 or a.pd[p] > 0 or a.end[u] != a.tok[u] + 2 or a.toks.kind[a.tok[u]] != int(Tk.Amp):
+        return False
+    let q = a.tok[u] + 1
+    let index = portable_param_index(a, fn, q)
+    return a.toks.kind[q] == int(Tk.KwBool) or (index >= 0 and index < 16)
+
+def portable_unwrap_name(a: &mut Ast, n: int) -> void:
+    let name = a.pa[n]
+    a.kind[n] = int(Nk.Name)
+    a.tok[n] = a.tok[name]
+    a.end[n] = a.end[name]
+    a.pa[n] = -1
+    a.pc[n] = -1
+    a.pd[n] = -1
+
+def portable_bool_reads(a: &mut Ast, fn: int, p: int) -> bool:
+    # Count every spelling, including shadow declarations. Only direct
+    # dereferences may account for these tokens.
+    let uses = 0
+    let body = a.pc[fn]
+    if body < 0:
+        return False
+    for q in a.tok[body]..a.end[fn]:
+        if a.toks.kind[q] == int(Tk.Ident) and same_tok(a, q, a.tok[p]):
+            uses += 1
+    for n in 0..a.count:
+        if a.kind[n] != int(Nk.Unary) or a.pc[n] != int(Tk.Star):
+            continue
+        let name = a.pa[n]
+        if name < 0 or a.kind[name] != int(Nk.Name):
+            continue
+        let q = a.tok[name]
+        if q >= a.tok[body] and q < a.end[fn] and same_tok(a, q, a.tok[p]):
+            portable_unwrap_name(a, n)
+            uses -= 1
+    return uses == 0
+
+def portable_bool_args(a: &mut Ast) -> bool:
+    let t = new_tys()
+    let g = new_globals()
+    let checked = prepare_ast(clone *a, "", &mut t, &mut g)
+    if not checked.ok:
+        return False
+    let boolean = t.simple(int(Ty.Bool))
+    let shared = t.ref_to(boolean, False)
+    # Per declaration slot: unseen (0), original reference (1), bool
+    # value (2). A single rewrite cannot serve both calling conventions.
+    let slots = new_buf(int, a.count)
+    for n in 0..a.count:
+        if a.kind[n] != int(Nk.Call) or a.pa[n] < 0 or a.kind[a.pa[n]] != int(Nk.Name):
+            continue
+        let fn = checked.ty.fn_decl(&g, &checked.a, a.tok[a.pa[n]])
+        if fn < 0 or fn >= a.count or a.pd[fn] == 1 or type_param_count(a, fn) == 0:
+            continue
+        let arg = a.child[n]
+        let p = a.child[fn]
+        while p >= 0 and arg >= 0:
+            if a.kind[p] == int(Nk.Param):
+                if portable_bool_slot(a, fn, p):
+                    let mode = 1
+                    let name = a.pa[arg]
+                    if portable_named_borrow(a, arg) and checked.ty.node[arg] == shared and checked.ty.node[name] == boolean:
+                        mode = 2
+                        portable_unwrap_name(a, arg)
+                    if slots[p] != 0 and slots[p] != mode:
+                        return False
+                    slots[p] = mode
+                arg = a.next[arg]
+            p = a.next[p]
+    let fn = a.child[a.root]
+    while fn >= 0:
+        if a.kind[fn] == int(Nk.Fn):
+            let p = a.child[fn]
+            while p >= 0:
+                if slots[p] == 2:
+                    if not portable_bool_reads(a, fn, p):
+                        return False
+                    a.tok[a.pa[p]] += 1
+                    # A generic by-value return needs take T. The actual
+                    # argument is a checked, copyable bool in every call.
+                    if a.toks.kind[a.tok[a.pa[p]]] == int(Tk.Ident):
+                        a.pd[p] = 2
+                p = a.next[p]
+        fn = a.next[fn]
+    return True
+
 def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if a.err_count > 0:
+        return new_txt()
+    if portable_bool_candidate(&a) and not portable_bool_args(&mut a):
         return new_txt()
     let records = portable_records(&a)
     let borrowed = new_names()

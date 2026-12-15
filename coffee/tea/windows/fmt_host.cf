@@ -1,15 +1,153 @@
 from tea_platform import *
+from tea_win import FindFirstFileW, FindNextFileW, FindClose, GetLastError, GetFileAttributesW, WideCharToMultiByte of c
+from tea_win import CreateFileW, GetFileInformationByHandle, CloseHandle of c
+from win_lock import leaf_order, lock_bytes
+from std.platform.wide import wide_text
+from std.mem import StrBuf, IntBuf
+from std.path import path_join
+from std.strings import ends_with, str_slice
+
+# Pin each ancestor without write/delete sharing, including components
+# before "..". Archive pins require ASCII names, but fmt accepts UTF-8.
+class FmtPins:
+    handles: IntBuf
+
+    def __drop__(self) -> void:
+        for i in 0..self.handles.len:
+            CloseHandle(self.handles.items[i])
+
+    def pin(mut self, path: &str) -> void raises Error:
+        let wide = wide_text(path)
+        if len(wide) == 0:
+            raise Error(1, f"invalid directory {path}")
+        # FILE_READ_ATTRIBUTES, OPEN_REPARSE_POINT | BACKUP_SEMANTICS.
+        let handle = CreateFileW(buf_ptr(wide), 128, 1, 0, 3, 0x02200000, 0)
+        if handle == -1:
+            raise Error(1, f"cannot descend into {path}")
+        self.handles.push(handle)
+        let info = new_buf(u32, 13)
+        if GetFileInformationByHandle(handle, buf_ptr(info)) == 0 or (info[0] & 0x450) != 16:
+            raise Error(1, f"expected directory {path} (links are not allowed)")
+
+    def parents(mut self, path: &str) -> void raises Error:
+        for i in 1..len(path):
+            if path[i] == '/' and path[i - 1] != '/' and path[i - 1] != ':':
+                self.pin(&str_slice(path, 0, i))?
 
 def fmt_file(path: &Txt, check: bool) -> bool raises Error:
-    let src = read_file(path)
-    if src.n < 0:
-        raise Error(1, "cannot read file")
+    let file = txt_str(path)
+    if tea_lock_kind(file) != 1:
+        raise Error(1, "expected a regular file (links are not allowed)")
+    let pins = FmtPins(handles=IntBuf.new())
+    pins.parents(&file)?
+    let src = txt_of(&lock_bytes(tea_lock_open(file), &file)?)
     let out = fmt_source(&src)?
     if src.same(&out):
         return True
     if check:
-        say(f"{txt_str(path)}\n")
+        say(f"{file}\n")
         return False
-    if tea_replace(txt_str(path), command_text(&src), src.n, command_text(&out), out.n) == 0:
+    if tea_replace(file, command_text(&src), src.n, command_text(&out), out.n) == 0:
         raise Error(1, "cannot safely replace file (changed, linked or not writable)")
     return True
+
+# tea_names deliberately rejects a whole lock or archive on the first
+# reparse point. Formatting must instead skip just that entry.
+class FmtSearch:
+    handle: int
+
+    def __drop__(self) -> void:
+        if self.handle != -1:
+            FindClose(self.handle)
+
+def fmt_names(path: &str, nested: bool) -> StrBuf raises Error:
+    let names = StrBuf.new()
+    let pattern = wide_text(&path_join(path, "*"))
+    if len(pattern) == 0:
+        raise Error(1, f"invalid directory {path}")
+    # WIN32_FIND_DATAW is 592 bytes, with cFileName at byte 44.
+    let data = new_buf(u32, 148)
+    let it = FmtSearch(handle=FindFirstFileW(buf_ptr(pattern), buf_ptr(data)))
+    if it.handle == -1:
+        if GetLastError() == 2:
+            return names
+        raise Error(1, f"cannot list {path}")
+    let first = True
+    while True:
+        if not first and FindNextFileW(it.handle, buf_ptr(data)) == 0:
+            if GetLastError() != 18:
+                raise Error(1, f"cannot finish listing {path}")
+            break
+        first = False
+        let raw = (int(buf_ptr(data)) + 44) as object
+        let n = WideCharToMultiByte(65001, 128, raw, -1, 0 as object, 0, 0 as object, 0 as object)
+        if n <= 1:
+            raise Error(1, f"invalid filename under {path}")
+        let leaf = str_alloc(n - 1)
+        if WideCharToMultiByte(65001, 128, raw, -1, leaf as object, n, 0 as object, 0 as object) != n:
+            raise Error(1, f"cannot convert filename under {path}")
+        if nested and leaf == "coffee.toml":
+            return StrBuf.new()
+        if leaf[0] == '.' or leaf == "target" or leaf == "node_modules" or leaf == "build" or leaf == "dist":
+            continue
+        # Ignore reparse points (including junctions) and devices.
+        if (data[0] & 0x440) != 0 or ((data[0] & 16) == 0 and not ends_with(&leaf, ".cf")):
+            continue
+        for j in 0..len(leaf):
+            if leaf[j] < 32 or leaf[j] == 127:
+                raise Error(1, f"control byte in a path under {path}")
+        names.push(leaf)
+    return names
+
+def fmt_walk(files: &mut StrBuf, path: &str, depth: int) -> void raises Error:
+    if depth > 64:
+        raise Error(1, f"cannot descend into {path}")
+    let pins = FmtPins(handles=IntBuf.new())
+    if depth == 0:
+        pins.parents(path)?
+    pins.pin(path)?
+    let names = fmt_names(path, depth > 0)?
+    let order = leaf_order(&names)
+    for i in 0..names.len:
+        let child = path_join(path, &names.items[order[i]])
+        let kind = tea_lock_kind(child)
+        if kind == 2:
+            fmt_walk(files, &child, depth + 1)?
+        elif kind == 1 and ends_with(&child, ".cf"):
+            files.push(child)
+        else:
+            raise Error(1, f"cannot inspect {child}")
+
+def fmt_default(files: &mut StrBuf, name: &str) -> void raises Error:
+    let kind = tea_lock_kind(*name)
+    if kind == -2:
+        return
+    if kind != 2:
+        let wide = wide_text(name)
+        let attrs = int(GetFileAttributesW(buf_ptr(wide)))
+        if (attrs & 0xffffffff) != 0xffffffff and (attrs & 0x400) != 0:
+            return
+        raise Error(1, f"cannot descend into {name}")
+    fmt_walk(files, name, 1)?
+
+def fmt_collect(files: &mut StrBuf, a: &Args, first: int) -> void raises Error:
+    if first == a.n:
+        fmt_default(files, "src")?
+        fmt_default(files, "tests")?
+        if files.len == 0:
+            raise Error(1, "no .cf files found in src/ or tests/")
+        return
+    for i in first..a.n:
+        let path = command_text(&a.get(i))
+        let kind = tea_lock_kind(path)
+        if kind == 2:
+            let before = files.len
+            fmt_walk(files, &path, 0)?
+            if files.len == before:
+                raise Error(1, f"no .cf files found in {path}")
+        elif kind == 1 and ends_with(&path, ".cf"):
+            files.push(path)
+        elif (kind == -2 or kind == 1) and not ends_with(&path, ".cf"):
+            raise Error(2, f"expected a .cf file or directory: {path}")
+        else:
+            raise Error(1, f"cannot open {path} (links are not allowed)")

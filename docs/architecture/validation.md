@@ -8,6 +8,50 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+<a id="sdk-0120"></a>
+
+## Coffee 0.12.0 SDK · 2026-12-15
+
+The full Linux x86-64 compiler is 2,161,680 bytes. Both whole-program
+generations and the unpacked x86-64 seed match SHA-256
+`7ee48815e1c1eb0377e43b304d1d8bf6cf3f2e9bc1953c692b53b449ac432633`.
+The native profile reproduced itself at 1,816,376 bytes. From 165 source
+units and two runtime units, the [modular bootstrap](modular-bootstrap.md)
+relinked a compiler with only 167 libraries and a manifest. The modular
+generations matched each other and reproduced the whole-program binary.
+
+* The local Linux run passed 652 test files across the 14 compiler and
+  tool packages and the standard library. Six more files passed across
+  cfquery, cfrules and cfserver. The [differential suite](../../coffee/driver/tools/differential.cf)
+  ran 32 cases in two modes and checked eight diagnostics. Lexer fuzzing
+  found zero differences in 10,000 cases. Both used seed 20261212.
+* Twelve native fixtures ran at `-O0` through `-O3` with IR verification.
+  They included [match cleanup](../../coffee/ir/tests/test_match_rhs_lifetime_run.cf),
+  [sparse buffers](../../coffee/ir/tests/test_clone_buf_slots.cf),
+  [loop temporaries](../../coffee/ir/tests/test_for_temps.cf) and
+  [conditional owner replacement](../../library/std/tests/test_async_owner_branches.cf).
+  Eight objects linked against the Clang address and leak sanitizer runtime
+  completed without reports. This checks allocator use and leaks. Coffee
+  loads and stores were not instrumented by Clang.
+* A 30-edit session reported 29 local edits. Clean comparisons, dependency
+  invalidation, repair after errors, import diagnostics and EOF coordinates
+  passed. The combined AST and final type table are still build-local.
+* The six Linux executables total 4,130,952 bytes. The [installation check](../../coffee/driver/tools/check-installed.sh)
+  verified their versions and the extracted SDK outside the checkout.
+  The [sensor example](../../library/std/examples/sensor_preview.cf) ran
+  from the packaged sources. The VS Code command and syntax suites passed.
+* QEMU ran four static and two sandbox configurations of 191 cases each.
+  AArch64 and RV64 also passed self-compilation, session, cache and automatic
+  JIT target checks. Linux produced the Win64 kit and ARM64 Windows and both
+  macOS architectures' objects. Native runs are separate CI checks. The
+  [formatter fixture](../../coffee/tea/tests/check-host-fmt.sh) is shared
+  across Linux, Windows x64 and both Mac runners.
+
+An assignment can use a complete synchronous `match` as its right side.
+Nested expression positions and borrowed results remain unsupported.
+Owner replacement accepts non-suspending branches between direct waits.
+An untyped buffer or an owned destructor still prevents deep cloning.
+
 ## Installed SDK and editor diagnostics · 2026-12-15
 
 The `0.11.0-dev` Linux x86-64 compiler is 2,143,024 bytes. Its first and

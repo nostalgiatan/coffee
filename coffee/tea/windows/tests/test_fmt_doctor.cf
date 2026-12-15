@@ -1,0 +1,65 @@
+# Run the Win64 test in a fresh directory containing tea.exe and coffee2.exe.
+# The private kit intentionally has no optional tools.
+from std import eprintln
+from std.fs import create_dir, create_dir_all, copy_file, read_file, write_file
+from std.process import Command
+
+def expect_exit(want: int, command: str, first: str, second: str) -> void raises Error:
+    let cmd = Command.new("kit/bin/tea.exe")
+    cmd.arg(command)
+    if len(first) > 0:
+        cmd.arg(first)
+    if len(second) > 0:
+        cmd.arg(second)
+    let rc = cmd.run()?
+    if rc != want:
+        raise Error(1, f"{command} {first} {second} returned {rc}, expected {want}")
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(fail)
+def main() -> int:
+    if not create_dir("kit") or not create_dir_all("kit/bin") or not copy_file("tea.exe", "kit/bin/tea.exe"):
+        raise Error(1, "expected a fresh test directory with tea.exe")
+    if not create_dir_all("kit/library/std/src"):
+        return 1
+    write_file("kit/library/std/src/std.cf", "# kit\n")?
+    expect_exit(2, "doctor", "unexpected", "")?
+    # A compiler in the working directory cannot substitute for the sibling.
+    expect_exit(1, "doctor", "", "")?
+    if not copy_file("coffee2.exe", "kit/bin/coffee2.exe"):
+        return 1
+    expect_exit(0, "doctor", "", "")?
+
+    expect_exit(1, "fmt", "", "")?
+    let dirs = ["src/子 目录", "src/.hidden", "src/target", "src/node_modules", "src/dist", "src/build", "tests/pkg", "empty"]
+    for i in 0..len(dirs):
+        if not create_dir_all(&dirs[i]):
+            return 1
+    let dirty = "let x=1\r\n"
+    let clean = "let x = 1\r\n"
+    let file = "src/子 目录/示例.cf"
+    let skipped = ["src/.hidden/x.cf", "src/target/x.cf", "src/node_modules/x.cf", "src/dist/x.cf", "src/build/x.cf", "tests/pkg/x.cf", "src/.x.cf", "src/api.cfc"]
+    for i in 0..len(skipped):
+        write_file(&skipped[i], &dirty)?
+    write_file("tests/pkg/coffee.toml", "")?
+    write_file(&file, &dirty)?
+    write_file("tests/test.cf", &dirty)?
+    expect_exit(1, "fmt", "--check", "")?
+    expect_exit(1, "fmt", "src", "empty")?
+    expect_exit(2, "fmt", "src", "other.txt")?
+    if read_file(&file)? != dirty:
+        raise Error(1, "discovery or --check edited a file")
+    expect_exit(0, "fmt", "", "")?
+    expect_exit(0, "fmt", "--check", "")?
+    if read_file(&file)? != clean or read_file("tests/test.cf")? != clean:
+        raise Error(1, "default scan missed sources")
+    for i in 0..len(skipped):
+        if read_file(&skipped[i])? != dirty:
+            raise Error(1, f"changed excluded file {skipped[i]}")
+    expect_exit(0, "fmt", "tests\\pkg", "src/")?
+    if read_file("tests/pkg/x.cf")? != clean:
+        raise Error(1, "explicit package root was skipped")
+    return 0

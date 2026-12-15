@@ -215,7 +215,7 @@ class ModuleScope:
                 first = ln
                 ln = self.bound.line[i]
             let file = fl.unit_name(u)
-            say(f"{fl.source_prefix(u, ln)}error: conflicting binding '{self.spelling(name)}' (also at {txt_str(&file)}:{first}), use distinct aliases\n")
+            fl.report_import(u, ln, f"conflicting binding '{self.spelling(name)}' (also at {txt_str(&file)}:{first}), use distinct aliases")
 
     def collect(mut self, fl: &mut Flat, tk: &Tokens, offset: int) -> void:
         let word = new_txt()
@@ -239,7 +239,7 @@ class ModuleScope:
                 self.abi = buf_resize(self.abi, (id + 1) * 2)
             if self.abi[id] != 0 and self.abi[id] != u + 1:
                 fl.count_error()
-                say(f"{fl.source_prefix(u, ln)}error: conflicting C export '{self.spelling(id)}'\n")
+                fl.report_import(u, ln, f"conflicting C export '{self.spelling(id)}'")
             self.abi[id] = u + 1
         self.defs.add(u, ln, id, u, id)
         self.bind(fl, u, ln, id, u, id, self.defs.n - 1)
@@ -256,7 +256,7 @@ class ModuleScope:
                 simple = False
             if self.defs.owner[j] == 0 and id < len(self.abi) and self.abi[id] > 1:
                 fl.count_error()
-                say(f"{fl.source_prefix(0, self.defs.line[j])}error: name '{self.spelling(id)}' conflicts with a C export\n")
+                fl.report_import(0, self.defs.line[j], f"name '{self.spelling(id)}' conflicts with a C export")
         # Without aliases or cross-file homonyms an open edge can neither
         # conflict nor change a spelling. Keep the edge for target_for.
         for i in 0..self.uses.n:
@@ -306,7 +306,7 @@ class ModuleScope:
     def missing(self, fl: &mut Flat, u: int, ln: int, dest: int, word: str) -> void:
         let file = fl.unit_name(dest)
         fl.count_error()
-        say(f"{fl.source_prefix(u, ln)}error: module '{txt_str(&file)}' has no declaration '{word}'\n")
+        fl.report_import(u, ln, f"module '{txt_str(&file)}' has no declaration '{word}'")
 
     def private_name(self, dest: int, id: int) -> bool:
         if dest <= 0 or id < 0 or (id < len(self.abi) and self.abi[id] == dest + 1):
@@ -501,7 +501,7 @@ class ModuleScope:
             if i < 0:
                 if self.clash[id] != 0 and tk.kind_at(q + 1) == int(Tk.LParen):
                     fl.count_error()
-                    say(f"{fl.source_prefix(u, fl.src_of_line(tk.line[q]))}error: ambiguous name '{self.spelling(id)}', use a module alias\n")
+                    fl.report_import(u, fl.src_of_line(tk.line[q]), f"ambiguous name '{self.spelling(id)}', use a module alias")
                 continue
             let row = self.declaration[i]
             let dest = -1
