@@ -1,0 +1,215 @@
+# Warm builds, independent modules and IR scheduling
+
+[简体中文](compilation-sessions.zh-CN.md) · [Roadmap](roadmap.md) · [Measurements](performance-paths.md#component-edits)
+
+**Design for review, 2026-12-15.** The reference implementation is
+`4dbdf4e`. The names below describe proposed internal interfaces. There
+are no new commands or dependencies in this proposal.
+
+The first demonstration should be a running compiler that rebuilds a real
+program twice. Start removing global source expansion at the same time.
+A separate optimizer experiment can use the existing function IR immediately.
+
+## One edit to explain the design
+
+Change the arithmetic in a private, non-inlined function. Keep its
+declaration, callees, return origins and effects unchanged.
+
+1. Take a consistent input snapshot and discover the changed module.
+2. Parse the changed file in its own coordinate system. Match its declarations
+   to the previous revision and compare the changed function's dependencies.
+3. Check and lower the function. Retain callers whose consumed facts still
+   match. Optimize this function and regenerate its containing code unit.
+4. Reuse the link layout when valid. Check the output and publish the new
+   revision. A second edit starts from the last successful revision.
+
+Now change a borrowed return from parameter one to parameter two without
+changing the type. Recompute the summary and its dependent callers, including
+recursive groups. A caller returning a local must fail. When an affected
+caller is pinned offline, reject the edit. This second case is as important
+as the fast first case.
+
+## What the existing timers establish
+
+The [paired runs](performance-paths.md#component-edits) used the same
+`4bec440` sources and a single pinned CPU. The current compiler took
+103.9 ms for a split entry edit and 25.2 ms for an unchanged invocation.
+The corresponding full build took 1,733.5 ms, including 435 ms in optimization.
+
+| Existing split edit timer | Median | What the interval includes |
+| --- | ---: | --- |
+| `flatten` | 33 ms | Early driver work, cache probes, import replay, source assembly and scope resolution |
+| `rename` | 13 ms | Diagnostic setup, suite parsing and call specialization |
+| `hashes` and `keys` | 3 and 7 ms | Body fingerprints and dependency keys |
+| `front end` | 19 ms | Reuse decisions and remaining semantic, type and ownership work |
+| `link` | 24 ms | Object checks, layout replay, output and applicable cache publication |
+
+These are separate medians. Their sum cannot predict a new design. In the
+[driver](../../coffee/driver/src/main.cf), `parse_suites` runs before
+`phase("rename")`. The later [parse marker](../../coffee/driver/src/incr.cf)
+cannot measure that work. The first experiment must time the operations
+above individually, including IPC, validation and publication. Record
+bytes read, copied, hashed and written, functions checked and reasons
+for invalidation. Avoid counting nested intervals twice.
+
+## A. Keep a compiler session alive
+
+Start with one parent-owned Coffee worker per active project configuration.
+Tea or a benchmark harness starts it on demand, sends length-delimited
+requests over standard streams and closes it at EOF. Separate protocol
+output from diagnostics. Keep the ordinary one-shot driver. Both hosts use
+the same compilation entry point. No background service installation,
+network listener or file watcher is required.
+
+| Owner | Retained data | Release or invalidation |
+| --- | --- | --- |
+| Session | Interned names, import graph, compact declaration tables, dependency edges and verified artifact identities | Close, incompatible configuration or bounded eviction |
+| Committed revision | Immutable file snapshots, bindings, checked summaries, code unit keys and optional link layout | Retire after replacement and last reader |
+| Request | Changed inputs, mutable syntax and type work, IR, diagnostics, staged output | Drop after commit, cancellation, failure or retry |
+
+Use a single writer initially. A request carries a sequence number, base
+revision, requested product and input policy. A stale base forces a new
+snapshot. The response gives the revision, diagnostics, output status,
+reuse counts and timings. A failed check can report diagnostics for the
+proposed revision but cannot update the successful executable or summaries.
+Stage changes privately, revalidate before commit and publish a manifest
+last. On restart reject incomplete generations. Keep only bounded hot
+data and measure retained memory after eviction and close.
+
+**Isolate state first.** Extract the retry policy from
+[`compile_request`](../../coffee/driver/src/main.cf). Type checking rewrites
+syntax in place. Retry from immutable input with a fresh working tree.
+Move [target selection](../../coffee/ir/src/target.cf), ABI, PIC and
+[timing](../../coffee/driver/src/timing.cf) into request context or isolate
+incompatible configurations in separate workers until that is possible.
+Include compiler identity, host and target, features, ordered import
+roots, working directory, flags and output mode in the compatibility key.
+
+**Two explicit input contracts**
+
+* A disk build validates live files, failed search candidates, binary
+  dependencies and reused outputs. A watcher can suggest work. It cannot
+  prove that no input changed. Preserve [pinned imports](modular-bootstrap.md#checked-imports)
+  as an explicit separate policy.
+* An editor request can supply a versioned overlay on that snapshot.
+  Unsaved text belongs to that request or editor revision. It cannot
+  publish into a disk build. Reuse the [LSP snapshot boundaries](../../coffee/lsp/src/frontend.cf).
+  Report diagnostics latency separately from time to a runnable file.
+
+Keep the last verified result when a worker dies. Restart from verified
+disk artifacts. A request to replace code in a running application remains
+a separate JIT operation.
+
+## B. Give each source its own declarations and bindings
+
+This is the highest-priority structural change. Both one-shot and resident
+compilation should benefit. Build it first on a two-module program and
+compare its decisions with [the existing resolver](../../coffee/driver/src/module_scope.cf).
+
+| Data | Producer | Consumers |
+| --- | --- | --- |
+| File identity, text version, local spans and selected tokens | Import discovery and conditional selection | Parser, diagnostics, LSP |
+| Module exports, ordered imports, aliases and lookup probes | Module declaration pass | Name resolution and dependency tracking |
+| Resolved declaration per reference, with source spelling intact | Scope resolver | Type checker, ownership, lowering and editor queries |
+| Typed layout, parameter modes, release bindings, return origins and effects | Semantic and ownership checks | Callers, code unit planner and CFL2 writer |
+| Body dependencies, specialization inputs and generated symbols | Lowering and optimization | Inline callers, native cache and linker |
+
+Identify a declaration by its module and stable local declaration key.
+Derive that key from the enclosing declaration, namespace, kind and
+declared name with any required disambiguator. Keep the content version
+separate. Reordering files or inserting a line must not redirect a reference.
+Ambiguous matches invalidate affected bindings. Never persist a token offset,
+AST index, address or session-local integer as a public identity. Translate
+internal IDs to the existing deterministic ABI symbols at emission.
+
+Discover files with the current [probe rules](../../coffee/driver/src/module_frontier.cf).
+Collect declarations before resolving bodies. Process strongly connected
+components of the import graph together and allow independent components
+to run in parallel. Within a cycle iterate inferred contracts to a fixed
+point or issue the existing diagnostic. Track the actual dependencies
+used by each consumer. The package [fingerprint](../../coffee/driver/tools/module_graph.md#component-input-fingerprint)
+is useful for inspection. It cannot authorize code reuse by itself.
+
+| Change | Work to revisit |
+| --- | --- |
+| Private body with unchanged published facts | Changed body, containing code unit, dependent inline or generic expansions and final image |
+| Parameter mode, inferred return origin, layout, effect or release change | Consumers of each changed fact, transitively until summaries stabilize |
+| Alias, shadowing file, wildcard import, missing candidate now present or selected `when` branch | Resolve affected lookup sets again, including formerly unsuccessful probes |
+| Comments or shifted lines | Refresh source locations and position-dependent products. Recheck lexical context before retaining tokens |
+| Unknown dependency, incompatible compiler or damaged record | Expand the live check conservatively. Reject if required inputs are pinned and unavailable |
+
+Migration proceeds from comparing binding tables to consuming IDs in the
+checker and lowerer. Keep the existing flattened route as a temporary
+oracle. Count fallback reasons. Graduate only when a clean compiler build
+and the offline lexer and parser edits use **zero global source concatenations
+and zero textual name rewrites**. Test aliases, interpolation, implicit
+prelude imports, C declarations, generics, cycles and diagnostics in original
+file coordinates. Keep `--emit-flat` as an explicit debugging product
+outside the ordinary build. No second library format is needed.
+
+## C. Schedule IR work from changes
+
+Keep the module dependency graph and the instruction worklist separate.
+The first selects functions. The second lives for one mutable
+[`Fun`](../../coffee/ir/src/fun.cf). Do not retain instruction IDs across
+restores, inlining or unrelated builds.
+
+The [current optimizer](../../coffee/ir/src/opt.cf) already shares dominator
+information, skips inapplicable transforms and caps value rounds at three.
+[Module transforms](../../coffee/ir/src/modopt.cf) can enter it again.
+Count instruction visits, useful rewrites, reentries, dominator rebuilds
+and the cost of building reverse uses before changing scheduling.
+
+1. Prototype integer folding and forwarding using the existing width and
+   trap checks. Build reverse use lists only where profitable. A count of
+   uses cannot locate the affected instructions. Include block arguments
+   and pooled operands. Deduplicate queued users in deterministic order.
+2. When a predicate folds, schedule branch cleanup. An edge redirect
+   invalidates dominance, loops and affected ranges even if block and
+   edge counts stay equal. Rebuild at the next consumer. A pure value
+   substitution can preserve topology while invalidating dependent values.
+3. Treat unknown calls, writes, escaping addresses, drops and exceptional
+   exits conservatively. Preserve effects and cleanup order. Keep global
+   loop transforms and final dead-code cleanup at explicit boundaries.
+4. Bound revisits. On exhaustion, unsupported mutation or unknown effects,
+   rebuild the required facts and finish with the verified ordinary passes.
+   Verify use counts and IR. Keep the simpler scan on small functions if
+   maintaining a queue costs more.
+
+## Integration and acceptance
+
+| Checkpoint | Demonstration | Decision |
+| --- | --- | --- |
+| 0. Measurement | Attribute the existing time intervals and reproduce the entry, helper and restore cases | Record the cold and warm costs before retaining state |
+| 1. First warm build | Same worker handles build, edit, error, repair, cancellation and restart. Compare a two-module binding table in parallel | Require observable reuse, correct diagnostics, no stale output and bounded retention |
+| 2. Module isolation | Both hosts use local module spans and bindings. Repeat with the real lexer and parser offline | Require correct invalidation and clean equivalence before removing the ordinary flatten path |
+| 3. IR adoption | Apply the worklist independently, then combine it with both hosts | Require lower end-to-end cost on representative builds, valid IR and no change to observable behavior |
+
+Checkpoints 1 and 2 share the input and declaration model. Start C at
+checkpoint 0. Its adoption does not block B. Leave persistent link layout
+redesign for a separate decision after measuring validation and output costs.
+
+Run four configurations on the same input and options. Compare a fresh
+process with a resident worker, each with the existing and module-local
+front ends. Toggle C separately. Hold optimization level, cache contents,
+target and verification policy fixed. Separate the first request, unchanged
+build, body edit, API change, rejected edit, restoration and eviction.
+Time from the client request to a usable output. Record the median, p95,
+peak and retained memory, worker restarts and fallback counts. Use at least
+30 timed edits per configuration for a first distribution and a longer
+1,000-edit run for memory growth. Report variability.
+
+**Proposed targets.** First beat 100 ms consistently on the existing
+split edit. Then test 50 ms for a warm executable build on the same machine.
+Keep 10–30 ms as an open research question. A diagnostics-only result
+cannot satisfy an executable target. Assess C separately on the full
+compiler, generated program speed and code size.
+
+Use the [paired harness](../../coffee/driver/tools/measure_modules.md),
+[component edits](../../coffee/driver/tools/check-component-edits.md),
+[loan changes](../../coffee/driver/tests/test_component_origins.cf) and
+[cross-target optimizer checks](../../coffee/driver/tools/check-optimizer.sh).
+Compare warm and clean bytes for each deterministic configuration.
+Across optimizer variants compare execution, diagnostics, cleanup, ABI
+and each compiler's own bootstrap fixed point. Record isolated and
+integrated measurements separately in [validation](validation.md).

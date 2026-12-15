@@ -45,6 +45,16 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
+### Proposed next phase
+
+The [session design](compilation-sessions.md) proposes a warm rebuild
+as the first demonstration. Removing global source assembly is the
+highest-priority front-end change. Test a local IR worklist in parallel.
+Measure the existing driver boundaries first and compare all four
+combinations of process lifetime and front end. These are design goals.
+
+### Integrated work
+
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
 152 runtime libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay

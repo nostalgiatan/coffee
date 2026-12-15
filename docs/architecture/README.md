@@ -31,6 +31,7 @@ passes, documents twenty experiments and explains when cached facts expire.
 
 | Question | Suggested reading |
 | --- | --- |
+| How should the compiler reuse work across edits? | [Proposed sessions, module-local bindings and IR scheduling](compilation-sessions.md) |
 | Can the compiler rebuild itself from binary modules? | [Modular bootstrap and source-free linking](modular-bootstrap.md) |
 | How do I distribute a binary library? | [`.cflib` format, consumers and ABI experiment](cflib.md) |
 | Can I ship just one backend? | [Linux compiler profiles](../reference/profiles.md) |
