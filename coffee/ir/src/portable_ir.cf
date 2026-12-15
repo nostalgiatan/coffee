@@ -243,6 +243,8 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int, layouts: &buf
         let i = f.bfirst[b]
         while i >= 0:
             if refs != 0:
+                if f.op[i] == int(Op.Store) and f.rep[f.follow(f.b[i])] == int(Rp.I8):
+                    typed = True
                 for k in 0..f.nval(i):
                     let v = f.follow(f.val_at(i, k))
                     if f.op[i] == int(Op.Ret) and cfl_result(refs) != 0:
@@ -279,7 +281,8 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int, layouts: &buf
         let i = f.bfirst[b]
         while i >= 0:
             let op = f.op[i]
-            valid[i] = op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.Cmp) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor)
+            # portable_accesses has checked that any i8 load is a bool field.
+            valid[i] = op == int(Op.Load) or op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.Cmp) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor)
             i = f.nx[i]
     for i in 0..f.ni:
         if f.op[i] == int(Op.Const) and (f.aux[i] == 0 or f.aux[i] == 1):
@@ -323,8 +326,8 @@ def portable_drop_class(f: &mut Fun, p: int, records: &buf<CflRecord>, id: int) 
     while j > 0:
         j -= 1
         let kind = records[id].kinds[j]
-        if kind > 0:
-            let value = f.load(int(Rp.Ptr), -1, f.field(p, j * 8))
+        if kind > 0 and kind != cfl_bool_kind():
+            let value = f.load(int(Rp.Ptr), -1, f.field(p, records[id].offsets[j]))
             if kind == 1:
                 portable_drop_string(f, value)
             else:

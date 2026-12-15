@@ -1,0 +1,27 @@
+from std.fs import remove_file, read_file, write_file, is_file
+from std.sys import sys_open, sys_close
+
+def remove_error(err: Error) -> int:
+    return 10 + err.code
+
+@catch(remove_error)
+def main() -> int:
+    let path = "remove file.bin"
+    # Create exclusively so a pre-existing file is never overwritten.
+    let fd = sys_open(&path, 1 | 64 | 128)
+    if fd < 0 or not sys_close(fd):
+        return 1
+    write_file(&path, "preserved")
+    if remove_file("") or remove_file(".") or remove_file("remove file.bin\0suffix"):
+        return 2
+    if read_file(&path) != "preserved":
+        return 3
+    if not remove_file(&path) or is_file(&path) or remove_file(&path):
+        return 4
+    let unicode = "remove-咖啡.bin"
+    let other = sys_open(&unicode, 1 | 64 | 128)
+    if other < 0 or not sys_close(other):
+        return 5
+    if not remove_file(&unicode) or is_file(&unicode):
+        return 6
+    return 0

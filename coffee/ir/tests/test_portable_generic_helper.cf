@@ -1,0 +1,52 @@
+from cflib_emit import *
+
+def helper_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def check_helpers(opt: int) -> int:
+    let pick = "def pick<T>(flag: bool, take a: T, take b: T) -> T:\n    if flag:\n        return a\n    return b\n"
+    let src = pick + "def combine(take x: int, take flag: bool, take y: int) -> int:\n    return pick(flag, x, y)\n"
+    src += "c def answer(flag: bool, x: int, y: int) -> int:\n    return combine(x, pick(flag, True, False), y)\n"
+    let data = helper_lib(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 4 or not x.declarations().is("c def answer(p0: bool, p1: int, p2: int) -> int:\n"):
+        return 1
+    let seen = 0
+    for i in 0..x.count:
+        if x.arity[i] != 3 or x.refs[i] != 0:
+            return 2
+        if x.names[i].n == 0:
+            if x.bools[i] == 2:
+                seen = seen | 1
+            elif x.bools[i] == 1:
+                seen = seen | 2
+            elif x.bools[i] == 263:
+                seen = seen | 4
+    if seen != 7:
+        return 3
+    let lw = new_lower()
+    if load_portable(&data, &mut lw, &txt_word("answer")) != 0 or (opt == 0 and lw.lib.nf != 4):
+        return 4
+    let hidden = new_lower()
+    if load_portable(&data, &mut hidden, &txt_word("combine")) == 0:
+        return 5
+    let valid = pick + "c def entry() -> int:\n    return pick(True, 1, 0)\n"
+    if helper_lib(valid + "c def exposed(take x: int) -> int:\n    return x\n", opt).n != 0:
+        return 6
+    if helper_lib(valid + "def narrow(take x: u8) -> int:\n    return 0\n", opt).n != 0:
+        return 7
+    if helper_lib(valid + "def change(mut x: int, take y: int) -> int:\n    return y\n", opt).n != 0:
+        return 8
+    if helper_lib(valid + "def resource(take x: str, take y: int) -> int:\n    return y\n", opt).n != 0:
+        return 9
+    if helper_lib(valid + "def pointer(take x: &int) -> int:\n    return *x\n", opt).n != 0:
+        return 10
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = check_helpers(opt)
+        if rc != 0:
+            say(f"portable concrete helper check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

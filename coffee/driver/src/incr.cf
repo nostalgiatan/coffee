@@ -730,7 +730,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # Unit names are sanitized, but a newline in the directory would break
     # the one-to-one mapping to the first n lines of plain.
     let verified = new_buf(Txt, 0)
-    if not modular and cached_link and allow_reuse and not debug and find_in(dir, 0, dir.n, "\n") < 0:
+    if cached_link and allow_reuse and not debug and find_in(dir, 0, dir.n, "\n") < 0:
         let layout = cache_path(dir, &txt_of("build"), ".relink")
         if not out.same(&layout) and access(txt_str(out), 1) == 0 and access(txt_str(&layout), 4) == 0:
             verified = new_buf(Txt, n)
@@ -738,7 +738,10 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         let want = slice(&kk.text, u * 33, u * 33 + 32)
         let current = False
         if modular:
-            current = unit_library_current(dir, &kk.names[u], &want)
+            let digest = unit_library_digest(dir, &kk.names[u], &want, u < len(verified))
+            current = digest.n == 32
+            if u < len(verified):
+                verified[u] = digest
         elif u < len(verified):
             # Missing objects need their complete function bodies now.
             if access(txt_str(&cache_path(dir, &kk.names[u], ".o")), 4) == 0:
@@ -842,11 +845,12 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     no_lines()
     # the objects, and the number-printing runtime when some file calls it and none defines it
     let index = new_txt()
+    let unit_probes = new_txt()
     if modular:
         index = unit_header()
     let uses = False
     for u in 0..n:
-        if modular and not append_unit_manifest(&mut index, dir, &kk.names[u], &slice(&kk.text, u * 33, u * 33 + 32)):
+        if modular and not append_unit_manifest(&mut index, &mut unit_probes, dir, &kk.names[u], &slice(&kk.text, u * 33, u * 33 + 32)):
             return 1
         let path = cache_path(dir, &kk.names[u], ".o")
         objs.put(" '")
@@ -869,7 +873,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         let kt = rk.hex()
         let rn = txt_of("runtime")
         let built = ensure_runtime_unit(dir, &rn, &kt, &rts, opt, modular)
-        if built < 0 or (modular and not append_unit_manifest(&mut index, dir, &rn, &kt)):
+        if built < 0 or (modular and not append_unit_manifest(&mut index, &mut unit_probes, dir, &rn, &kt)):
             return 1
         compiled += built
         reused += 1 - built
@@ -887,7 +891,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         mk.add_txt(&txt_of(&ms))
         let mkt = mk.hex()
         let mn = txt_of("minrt")
-        if ensure_runtime_unit(dir, &mn, &mkt, &ms, opt, modular) < 0 or (modular and not append_unit_manifest(&mut index, dir, &mn, &mkt)):
+        if ensure_runtime_unit(dir, &mn, &mkt, &ms, opt, modular) < 0 or (modular and not append_unit_manifest(&mut index, &mut unit_probes, dir, &mn, &mkt)):
             return 1
         plain.put_all(&cache_path(dir, &mn, ".o"))
         plain.put_byte(10)
@@ -907,19 +911,22 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     fl.link_flags(&mut flags)
     let rc = -1
     if modular:
+        seal_record(&mut index)
+        let path = unit_manifest_path(dir)
         if cached_link:
-            rc = link_for_cache(fl, &plain, out, False, compiled + reused, &verified)
+            # Publish the file only after linking. If the write fails,
+            # the next probe will miss on its expected sealed bytes.
+            record_artifact(&mut unit_probes, &path, &cache_digest(&index))
+            rc = link_for_cache(fl, &plain, out, False, compiled + reused, &verified, &unit_probes)
         else:
             rc = link_static(&plain, out, False)
-        if rc == 0:
-            seal_record(&mut index)
-            let path = unit_manifest_path(dir)
+        if rc == 0 and not file_matches(&path, &index):
             if not write_complete(&path, &index) or not file_matches(&path, &index):
                 return 1
     elif fl.portable_keys.n > 0:
         rc = link_portable(&plain, out, &fl.portable_keys, dir, &ch)
     elif cached_link:
-        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused, &verified)
+        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused, &verified, &unit_probes)
         static_link = False
     if rc < 0:
         rc = link_objects(&plain, &objs, &flags, &fl.dirs, out, static_link, auto_static)

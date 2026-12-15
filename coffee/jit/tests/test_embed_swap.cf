@@ -9,7 +9,10 @@ def emit(dir: str, name: str) -> bool:
 
 def main() -> int:
     let api = txt_of("c def compute(x: int) -> int:\nc def run(x: int) -> int:\nc def offset(x: int) -> int:\n")
-    let src = txt_of("from api import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
+    api.put("c def host_scale(x: int) -> int:\n")
+    let src = txt_of("from api import compute, host_scale of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
+    # A shared entry can keep this importer mapped without calling compute.
+    src.put("\nc def hold(x: int) -> int:\n    return host_scale(x)\n")
     if not write_complete(&txt_of("api.cfc"), &api) or not write_complete(&txt_of("caller.cf"), &src):
         return 1
     # Two calls across the same slots, with a back edge in the second bridge.

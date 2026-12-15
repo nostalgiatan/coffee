@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到对应的系统目录，缺少实现时会报导入错误。[Linux](src/platform/linux/) 和 [Windows](src/platform/windows/) 提供上述接口。[macOS](src/platform/macos/) 和 [FreeBSD](src/platform/freebsd/) 对象编译可使用时钟和环境变量适配器。它们共用 POSIX 的 `clock_gettime` 和 `getenv` 调用，各自选择时钟编号，环境变量会复制为独立字符串。FreeBSD 和 macOS 还提供文件打开模式转换，可用 `std.fs` 读写和追加文件。Apple Silicon 上的 `open` 由编译器直接按 Darwin 变参约定生成。内置 Mach-O 链接器可直接解析 `open`、`close`、`read`、`write` 和 `getattrlist`。所有平台共用[时间换算与溢出检查](src/time.cf)。[打开标志转换](src/core/files.cf)和[分块逐行解析](src/core/lines.cf)不依赖文件描述符。解析器跨分块保留 CRLF 和超长行状态，仍需运行时提供内存分配。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到对应的系统目录，缺少实现时会报导入错误。[Linux](src/platform/linux/) 和 [Windows](src/platform/windows/) 提供上述接口。[macOS](src/platform/macos/) 和 [FreeBSD](src/platform/freebsd/) 对象编译可使用时钟和环境变量适配器。它们共用 POSIX 的 `clock_gettime` 和 `getenv` 调用，各自选择时钟编号，环境变量会复制为独立字符串。FreeBSD 和 macOS 还提供文件打开模式转换，可用 `std.fs` 读写和追加文件。Apple Silicon 上的 `open` 由编译器直接按 Darwin 变参约定生成。内置 Mach-O 链接器可直接解析 `open`、`close`、`read`、`write`、`unlink` 和 `getattrlist`。[`std.fs.remove_file(&path)`](remove-file.md) 在 Linux、Windows、macOS 与 FreeBSD 上删除单个文件并返回布尔值，不递归删除目录。所有平台共用[时间换算与溢出检查](src/time.cf)。[打开标志转换](src/core/files.cf)和[分块逐行解析](src/core/lines.cf)不依赖文件描述符。解析器跨分块保留 CRLF 和超长行状态，仍需运行时提供内存分配。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
 
 ## TCP 和 HTTP
 

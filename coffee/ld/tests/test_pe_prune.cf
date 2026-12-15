@@ -1,0 +1,108 @@
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+# A direct data reference must keep the provider, but must not activate
+# its unrelated function. Taking the function's address does activate it.
+def prune_input(arm: bool, part: int, address: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let cell = o.sym(&txt_of("global_cell"))
+    let callback = o.sym(&txt_of("callback"))
+    if part == 0:
+        let start = o.sym(&txt_of("main"))
+        let target = cell
+        if address:
+            target = callback
+        if arm:
+            a64_adr_sym(&mut a, 0, target, 0)
+            a64_ret(&mut a)
+        else:
+            a.lea_rip(0, target, 0)
+            a.ret()
+        o.define(start, 0, a.pos())
+    elif part == 3:
+        let dep = o.sym(&txt_of("missing_dependency"))
+        if arm:
+            a64_ret(&mut a)
+        else:
+            a.ret()
+        o.define(dep, 0, a.pos())
+    else:
+        let fn = callback
+        let data = cell
+        if part == 2:
+            fn = o.sym(&txt_of("unused_fn"))
+            data = o.sym(&txt_of("unused_data"))
+            put_zeros(&mut o.ro, 4097)
+        o.define_data(data, 8)
+        o.data.b[0] = 73
+        let missing = o.sym(&txt_of("missing_dependency"))
+        if arm:
+            a64_bl_sym(&mut a, missing)
+        else:
+            a.call_sym(missing)
+        o.define(fn, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+# Read the entry pointer at the end of .rdata and decode main's LEA or ADRP/ADD.
+def check_address(e: &Txt, arm: bool, callback: bool) -> bool:
+    if e.n < 1024 or rd32(e, 392 + 48) < 8:
+        return False
+    let ro = rd32(e, 392 + 60) + rd32(e, 392 + 48) - 8
+    if ro + 8 > e.n:
+        return False
+    let main_rva = rd64(e, ro) - pe_base()
+    let at = main_rva - 4096 + 1024
+    if at < 1024 or at + 8 > e.n:
+        return False
+    let expected = rd32(e, 392 + 92)
+    if callback:
+        # The provider follows main at the next 16-byte function boundary.
+        expected = main_rva + 16
+    if arm:
+        let hi = rd32(e, at)
+        let pages = ((hi >> 29) & 3) | (((hi >> 5) & 0x7ffff) << 2)
+        let low = (rd32(e, at + 4) >> 10) & 4095
+        return (main_rva & ~4095) + pages * 4096 + low == expected
+    return main_rva + 7 + rd32(e, at + 3) == expected
+
+def check_prune(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let pair = new_buf(Txt, 2)
+    pair[0] = prune_input(arm, 0, False)
+    pair[1] = prune_input(arm, 1, False)
+    let base = pe_link_objects(&pair, 1, machine)
+    if not check_address(&base, arm, False) or rd16(&base, 132) != machine:
+        return 1
+    let data = rd32(&base, 392 + 100)
+    if rd32(&base, 392 + 88) != 8 or data + 8 > base.n or rd64(&base, data) != 73:
+        return 2
+    let inputs = new_buf(Txt, 3)
+    inputs[0] = prune_input(arm, 2, False)
+    inputs[1] = prune_input(arm, 0, False)
+    inputs[2] = prune_input(arm, 1, False)
+    if not base.same(&pe_link_objects(&inputs, 1, machine)):
+        return 3
+    inputs[1] = prune_input(arm, 0, True)
+    if pe_link_objects(&inputs, 1, machine).n != 0:
+        return 4
+    inputs[0] = prune_input(arm, 3, False)
+    if not check_address(&pe_link_objects(&inputs, 1, machine), arm, True):
+        return 5
+    # Duplicate strong definitions are errors even in wholly unused inputs.
+    let duplicate = new_buf(Txt, 4)
+    for i in 0..3:
+        duplicate[i] = prune_input(arm, i, False)
+    duplicate[3] = prune_input(arm, 2, False)
+    if pe_link_objects(&duplicate, 1, machine).n != 0:
+        return 6
+    return 0
+
+def main() -> int:
+    let x = check_prune(0x8664)
+    let a = check_prune(0xaa64)
+    say(f"PE object pruning AMD64={x} ARM64={a}\n")
+    return x + a

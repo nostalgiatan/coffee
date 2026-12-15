@@ -39,6 +39,8 @@ jobs:
         run: coffee/driver/tools/readme-example.sh "$RUNNER_TEMP/w/coffee2"
       - name: Compile and consume a source-free Coffee library
         run: coffee/driver/tools/check-cflib.sh "$RUNNER_TEMP/w" "$RUNNER_TEMP/cflib"
+      - name: Exercise shared string operations
+        run: PATH="$RUNNER_TEMP/w:$PATH" bash coffee/ld/tests/shared_strings/run.sh "$RUNNER_TEMP/strings"
       - name: Sample CFL2 decode and machine code generation
         run: |
           inc=()
@@ -108,6 +110,8 @@ jobs:
         run: coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
       - name: Cross gates with required QEMU execution
         run: coffee/driver/tools/cross-gates.sh "$RUNNER_TEMP/w"
+      - name: Link source-free compiler distributions under QEMU
+        run: coffee/driver/tools/cross-modular-bootstrap.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/cross-units"
       - name: Link and run Coffee DSOs with both guest loaders
         run: |
           COFFEE2="$RUNNER_TEMP/w/coffee2" GUEST_USR=/usr TMPDIR="$RUNNER_TEMP/elf-check" \
@@ -204,6 +208,8 @@ jobs:
           ./check
           cc objects/file-modes.o -o file-modes
           ./file-modes
+          cc objects/remove-file.o -o remove-file
+          ./remove-file
           cc objects/path-kind.o -o path-kind
           ./path-kind
 
@@ -234,7 +240,7 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
-          for app in objects/{direct,binary,boxes,parcels,calls}.${{ matrix.cpu }}-macos; do
+          for app in objects/{direct,binary,boxes,parcels,switches,calls}.${{ matrix.cpu }}-macos; do
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
             rc=0
@@ -244,7 +250,7 @@ jobs:
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
           done
-          for test in kind modes; do
+          for test in kind modes remove; do
             app="objects/$test-${{ matrix.cpu }}-macos"
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
@@ -284,7 +290,7 @@ jobs:
         shell: pwsh
         working-directory: objects
         run: |
-          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './three.exe') {
+          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './three.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
           }
@@ -292,6 +298,8 @@ jobs:
           if ($LASTEXITCODE) { throw "ARM64 path type check failed ($LASTEXITCODE)" }
           & ./file-modes.exe
           if ($LASTEXITCODE) { throw "ARM64 file modes failed ($LASTEXITCODE)" }
+          & ./remove-file.exe
+          if ($LASTEXITCODE) { throw "ARM64 file removal failed ($LASTEXITCODE)" }
           $hello = & ./hello.exe
           if ($LASTEXITCODE -or "$hello" -cne 'Hello from Coffee on Windows! 42') { throw 'ARM64 PE failed' }
       - name: Build and run the compiler, Tea, LSP and embedded JIT

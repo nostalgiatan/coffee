@@ -1,0 +1,26 @@
+from own_probe import *
+
+def main() -> int:
+    let m = 0
+    let item = "class Item:\n    n: int\n    other: int\n    text: str\n\n"
+    let view = item + "class View:\n    item: &Item\n\n"
+    let edit = "    let r = &mut v.item.n\n    *r = 2\n"
+    m += origins(view + "def change(mut v: View) -> void:\n    v.item.n = 2\n", 303)
+    let box = item + "class Box:\n    item: Item\n\n"
+    m += origins(box + "def change(mut v: Box) -> void:\n" + edit, 0)
+    let start = box + "def run(flag: bool) -> int:\n    let v = Box(item=Item(n=1, other=2, text=\"abc\"))\n"
+    m += origins(start + "    let moved = take v\n    return v.item.n\n", 300)
+    m += origins(start + "    if flag:\n        let moved = take v\n        return moved.item.n\n    return v.item.n\n", 0)
+    let loan = start + "    let r = &mut v.item.n\n"
+    m += origins(loan + "    let q = &mut v.item.n\n    return *r\n", 401)
+    m += origins(loan + "    let q = &mut v.item.other\n    return *r + *q\n", 0)
+    let methods = item + "    def bump(mut self) -> void:\n        self.n += 1\n"
+    let aliases = methods + "def run(r: &mut Item) -> int:\n    let q = r\n"
+    m += origins(aliases + "    q.bump()\n    return r.n\n", 303)
+    m += origins(aliases + "    let old = r.n\n    q.bump()\n    return old\n", 0)
+    m += origins(aliases + "    q.n = 3\n    return r.n\n", 303)
+    let nested = methods + "class Box:\n    item: Item\n\ndef run(r: &mut Box, flag: bool) -> int:\n    let q = r\n"
+    m += origins(nested + "    q.item.bump()\n    return r.item.n\n", 303)
+    m += origins(nested + "    if flag:\n        q.item.bump()\n        return q.item.n\n    return r.item.n\n", 0)
+    m += origins(nested + "    if flag:\n        q.item.bump()\n    return r.item.n\n", 303)
+    return m

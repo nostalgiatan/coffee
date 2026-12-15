@@ -219,14 +219,16 @@ enum CoroutineClass:
     Plain
     Owner
 
-# Check the entire field type. A typed buffer inherits the cleanup
-# requirements of its element, but only the outer class enters the frame.
+# Typed buffers and fixed arrays inherit the cleanup
+# requirements of their elements. A slice field has no owned backing.
 def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
     if ty < 0:
         return int(CoroutineClass.Unsupported)
     let q = a.tok[ty]
     if coroutine_buffer_element(a, ty) >= 0:
         q += 2
+    elif coroutine_fixed_array(a, ty):
+        q += 1
     elif a.end[ty] != q + 1:
         return int(CoroutineClass.Unsupported)
     return coroutine_element_storage(a, known, q)

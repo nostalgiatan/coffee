@@ -440,14 +440,24 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
     let r = Rd(at=29, end=reps, bad=0)
     let nnames = r.count(t, 1)
     lw.names = new_names()
+    # Each name needs at least one length byte. Reserve only the possible payload.
+    let capacity = r.left() - nnames
+    if capacity > len(lw.names.b):
+        lw.names.b = new_buf(int, capacity)
+    if nnames + 1 > len(lw.names.off):
+        lw.names.off = new_buf(int, nnames + 1)
     for q in 0..nnames:
         let nl = r.count(t, 1)
-        let w = new_txt()
-        for k in 0..nl:
-            w.put_byte(r.byte(t))
-        if r.bad != 0:
+        # count bounds the source span. Check the destination independently
+        # before copying, even when later length prefixes are missing.
+        if r.bad != 0 or nl > capacity - lw.names.n:
             return cfl_bad_section()
-        lw.names.add_bytes(&w)
+        cp_ints(int(buf_ptr(lw.names.b)), lw.names.n, int(buf_ptr(t.b)), r.at, nl)
+        r.at += nl
+        lw.names.n += nl
+        lw.names.off[q + 1] = lw.names.n
+        lw.names.cnt += 1
+        lw.names.reg()
     if r.bad != 0 or r.at != r.end:
         return cfl_bad_section()
     if cfl_forbidden_syscall(lw):

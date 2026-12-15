@@ -23,26 +23,35 @@ def unit_receipt(dir: &Txt, name: &Txt, key: &Txt) -> Txt:
         return new_txt()
     return rec
 
-def unit_library_current(dir: &Txt, name: &Txt, key: &Txt) -> bool:
+# A replay candidate can carry the receipt to the final verification pass.
+# The library itself is always checked before deferring the native read.
+def unit_library_digest(dir: &Txt, name: &Txt, key: &Txt, defer_native: bool) -> Txt:
     let rec = unit_receipt(dir, name, key)
     if rec.n == 0:
-        return False
+        return new_txt()
     let path = cache_path(dir, name, ".cflib")
     let digest = slice(&rec, 32, 64)
     if not file_digest(&path).same(&digest):
-        return False
+        return new_txt()
     let native_key = cache_digest(&rec)
-    if key_current(dir, name, &native_key):
-        return True
+    let expected = receipt_digest(dir, name, &native_key)
+    if expected.n == 32:
+        let obj_path = cache_path(dir, name, ".o")
+        if defer_native and access(txt_str(&obj_path), 4) == 0:
+            return expected
+        if file_digest(&obj_path).same(&expected):
+            return expected
     let data = read_file(&path)
     if data.n <= 0 or not cache_digest(&data).same(&digest):
-        return False
+        return new_txt()
     let obj = unit_object(&data)
     if obj.n == 0:
-        return False
+        return new_txt()
     if t_on:
         say(f"modules: regenerated {txt_str(name)}.o from CFL2\n")
-    return store_object(dir, name, &native_key, &obj, rec.b[64] == '1')
+    if not store_object(dir, name, &native_key, &obj, rec.b[64] == '1'):
+        return new_txt()
+    return cache_digest(&obj)
 
 def store_unit_library(dir: &Txt, name: &Txt, key: &Txt, lw: &Lower) -> bool:
     let data = write_runtime_lib(lw, lw.opt)
@@ -68,7 +77,7 @@ def store_unit_library(dir: &Txt, name: &Txt, key: &Txt, lw: &Lower) -> bool:
 
 def ensure_runtime_unit(dir: &Txt, name: &Txt, key: &Txt, src: &str, opt: int, modular: bool) -> int:
     if modular:
-        if unit_library_current(dir, name, key):
+        if unit_library_digest(dir, name, key, False).n == 32:
             return 0
         let t = new_tys()
         let g = new_globals()
@@ -96,14 +105,22 @@ def unit_header() -> Txt:
 def unit_manifest_path(dir: &Txt) -> Txt:
     return cache_path(dir, &txt_of("modules"), ".manifest")
 
-def append_unit_manifest(index: &mut Txt, dir: &Txt, name: &Txt, key: &Txt) -> bool:
+def append_unit_manifest(index: &mut Txt, probes: &mut Txt, dir: &Txt, name: &Txt, key: &Txt) -> bool:
     let rec = unit_receipt(dir, name, key)
     if rec.n == 0:
         return False
+    let digest = slice(&rec, 32, 64)
     put_u32(index, name.n)
     index.put_all(name)
-    index.put_all(&slice(&rec, 32, 64))
-    return True
+    index.put_all(&digest)
+    # The local build receipt must cover the distribution as well as the
+    # executable. Keep paths and local keys out of the relocatable index.
+    return unit_artifacts(probes, dir, name, &digest, &mut rec)
+
+# The input comes from read_record. Include the verified 32-byte seal.
+def unit_artifacts(probes: &mut Txt, dir: &Txt, name: &Txt, digest: &Txt, rec: &mut Txt) -> bool:
+    rec.n += 32
+    return record_artifact(probes, &cache_path(dir, name, ".cflib"), digest) and record_artifact(probes, &cache_path(dir, name, ".cflib.key"), &cache_digest(rec))
 
 # Restrict manifest entries to the same single component produced by
 # object_name. A moved directory needs only this index and its .cflib files.
@@ -264,27 +281,30 @@ def replay_units(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: 
         say(f"modules: {generated} generated, {count - generated} reused, replayed static link ({edits})\n")
     return 0
 
-def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
+# The source-free graph and linker must agree on the header, order and
+# uniqueness of the same closed set. No path is read from a receipt.
+def unit_members(dir: &Txt, cache: &Txt, order: &mut Hash) -> buf<LinkUnit>:
     let index = read_record(&unit_manifest_path(dir))
     let h = unit_header()
     if index.n <= h.n or not slice(&index, 0, h.n).same(&h):
         say("modules: missing, invalid or incompatible modules.manifest\n")
-        return 1
+        return new_buf(LinkUnit, 0)
     let seen = new_names()
     let units = new_buf(LinkUnit, (index.n - h.n) // 37)
-    let order = new_hash()
-    order.add_txt(context)
     let at = h.n
     while at < index.n:
         if index.n - at < 37:
-            return 1
+            say("modules: truncated modules.manifest row\n")
+            return new_buf(LinkUnit, 0)
         let n = cfl_word(&index, at)
         at += 4
         if n < 1 or n > index.n - at - 32:
-            return 1
+            say("modules: invalid modules.manifest name length\n")
+            return new_buf(LinkUnit, 0)
         let name = slice(&index, at, at + n)
         if not valid_unit_name(&name) or seen.find(&name) >= 0:
-            return 1
+            say("modules: invalid or duplicate modules.manifest member\n")
+            return new_buf(LinkUnit, 0)
         let i = seen.add_bytes(&name)
         order.add_txt(&name)
         at += n
@@ -294,7 +314,17 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
         units[i] = LinkUnit(path=cache_path(dir, &name, ".cflib"), slot=slot, digest=slice(&index, at, at + 32), generated=False, row=new_txt())
         at += 32
 
-    let count = seen.cnt
+    if seen.cnt < len(units):
+        units = buf_resize(units, seen.cnt)
+    return units
+
+def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
+    let order = new_hash()
+    order.add_txt(context)
+    let units = unit_members(dir, cache, &mut order)
+    let count = len(units)
+    if count == 0:
+        return 1
     let receipt = cache_path(cache, &txt_of("units"), ".link")
     let backup = cache_path(cache, &txt_of("units"), ".image")
     let key = order.hex()

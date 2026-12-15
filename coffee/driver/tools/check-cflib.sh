@@ -364,3 +364,21 @@ sed 's/p: \&mut Parcel/p: Parcel/' "$portable/parcels.cf" > producer/readonly.cf
 reject 1 readonly.cflib "$bin/coffee2" producer/readonly.cf --emit-lib -o readonly.cflib
 grep -q E303 readonly.cflib.log
 echo 'PASS nested class layouts, read-only paths, mutation, move and recursive cleanup'
+
+# Mixed-width fields cross nested object boundaries in both link modes.
+cp "$portable/switch_client.cf" consumer/
+for opt in -O0 -O1; do
+    "$bin/coffee2" "$portable/switches.cf" "$opt" --verify --emit-lib -o lib/switches.cflib
+    "$bin/coffee2" consumer/switch_client.cf "$opt" -I lib/switches.cflib --verify --static -o switches
+    check_client ./switches
+done
+"$bin/coffee2" -c lib/switches.cflib -o shared/switches.cfc
+"$bin/coffee2" lib/switches.cflib --shared --verify -o shared/libswitches.so
+"$bin/coffee2" consumer/switch_client.cf -I "$work/shared" --verify --no-cc -o switches-shared
+rc=0
+env -u LD_LIBRARY_PATH ./switches-shared || rc=$?
+[[ $rc == 42 ]]
+sed 's/mut d: Device/d: Device/' "$portable/switches.cf" > producer/readonly-bool.cf
+reject 1 readonly-bool.cflib "$bin/coffee2" producer/readonly-bool.cf --emit-lib -o readonly-bool.cflib
+grep -q E303 readonly-bool.cflib.log
+echo 'PASS mixed-width boolean fields, nested offsets and read-only paths'

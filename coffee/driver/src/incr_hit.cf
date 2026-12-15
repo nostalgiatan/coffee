@@ -76,6 +76,7 @@ def output_file_digest(path: &Txt) -> Txt:
 def valid_probes(data: &Txt, start: int) -> bool:
     let lo = start
     let sources = 0
+    let chunk = new_buf(u8, 16384)
     for i in start..data.n:
         if data.b[i] != 10:
             continue
@@ -84,7 +85,7 @@ def valid_probes(data: &Txt, start: int) -> bool:
                 return False
         elif i > lo + 33 and data.b[lo] == '+':
             let path = span_str(data, lo + 33, i)
-            if not digest_filename(&path).same(&slice(data, lo + 1, lo + 33)):
+            if not digest_stream(&path, &mut chunk).same(&slice(data, lo + 1, lo + 33)):
                 return False
             sources += 1
         else:
@@ -127,9 +128,6 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     let ctx = build_context(&compiler, &fl.cwd, &args)
     fl.modules.context = copy_txt(&ctx)
-    # The executable receipt alone cannot certify the exported set of units.
-    if cli.modular:
-        return False
     let data = read_record(&manifest_path(&cli.cache))
     # context, output digest, reuse count, then the file and miss records
     if data.n <= 68 or not slice(&data, 0, 32).same(&ctx):
@@ -190,14 +188,15 @@ def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void
 # A nonempty layout has just been constructed or checked against every
 # input. Publish the digests of the bytes that actually went into the
 # result. A subsequent manifest hit always re-reads every file.
-def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt) -> void:
+def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt, unit_probes: &Txt) -> void:
     # Reserve the three path records per object plus probes and fixed fields.
-    let capacity = fl.modules.probes.n + 3 * plain.n + 104 * (reused + 1) + fl.modules.dir.n + 140
+    let capacity = fl.modules.probes.n + unit_probes.n + 3 * plain.n + 104 * (reused + 1) + fl.modules.dir.n + 140
     let data = Txt(b=new_buf(int, capacity), n=0)
     data.put_all(&fl.modules.context)
     data.put_all(output_digest)
     put_offset(&mut data, reused)
     data.put_all(&fl.modules.probes)
+    data.put_all(unit_probes)
     let state = cache_path(&fl.modules.dir, &txt_of("state"), "")
     if not record_artifact(&mut data, &state, &file_digest(&state)):
         return
@@ -388,7 +387,7 @@ def replay_source_rows(plan: &mut Txt, count: int, edits: &buf<SourceEdit>, chan
 # Like link_static, but retain the exact bytes produced by the built-in
 # linker. A successful cc fallback or a partial output must never be
 # certified as a successful built-in link. -1 asks for the host fallback.
-def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, verified: &buf<Txt>) -> int:
+def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, verified: &buf<Txt>, unit_probes: &Txt) -> int:
     # Sealed record: context + ordered path digest, executable digest,
     # one digest per input (before pool GC), then the function positions.
     let path = cache_path(&fl.modules.dir, &txt_of("build"), ".relink")
@@ -437,7 +436,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
                 if changed == 0:
                     if t_on:
                         say("incremental: reused static output (identical objects)\n")
-                    publish_manifest(fl, &previous_digest, plain, reused, &plan)
+                    publish_manifest(fl, &previous_digest, plain, reused, &plan, unit_probes)
                     return 0
                 digest = write_replay(out, &prev, &span, &mut blocks, False, batch)
                 if digest.n != 32:
@@ -482,5 +481,5 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
         for k in 0..32:
             plan.b[32 + k] = digest.b[k]
         publish_link_record(&path, &mut plan, &digest)
-    publish_manifest(fl, &digest, plain, reused, &plan)
+    publish_manifest(fl, &digest, plain, reused, &plan, unit_probes)
     return 0

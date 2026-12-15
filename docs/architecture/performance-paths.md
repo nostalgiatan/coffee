@@ -2,10 +2,51 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
-On this Linux x86-64 host, changing the compiler entry point took **158.3 ms**
-with ordinary incremental compilation. An edit to a small helper took **275.6 ms**.
-Both rebuilt one object. Only the first could reuse the executable layout.
-The 100 ms goal applies to source changes, including all validation and linking.
+## Modular validation and small discarded functions · 2026-12-15
+
+One previously slow compiler edit now takes **147.6 ms** on Linux x86-64.
+The **100 ms** goal applies to edits including validation and linking.
+The 48.1 ms modular hit below requires unchanged inputs.
+
+A is the `a4315cd` compiler (`bcaa0de032d1`). B is the integrated compiler
+(`2af93e1e0f1a`). Each compiled the same `a4315cd` sources. Each mode
+had its own copy, cache and executable. After a cold build per tool,
+alternate A/B order across seven pairs on CPU 7, with warm OS caches.
+Use the [edit sequence below](#paired-measurements) for both
+`--incremental cache` and `--modules cache` with the same include order,
+`--static --verify --time -j 1` and output path. Each row is the median
+process wall time in milliseconds, excluding the subsequent executable
+check. All edits and restores recompiled one unit and reused 147. Repeats
+of each edit and all restored executables matched their own tool's output
+byte for byte.
+
+| Source operation | Incremental A | Incremental B | Modules A | Modules B |
+|---|---:|---:|---:|---:|
+| Unchanged | 26.6 | 26.2 | 146.2 | 48.1 |
+| Edit `usage` | 163.6 | 161.4 | 210.8 | 205.6 |
+| Restore `usage` | 163.4 | 162.5 | 211.9 | 204.8 |
+| Edit `hg_digit` | 278.2 | 147.6 | 311.0 | 181.4 |
+| Edit `hg_trim` | 146.6 | 148.2 | 181.6 | 180.3 |
+
+* [Static replay](../../coffee/ld/src/relink.cf) retains the original bytes
+  of discarded functions of at most 64 bytes with no relocations. These
+  stay in the local layout receipt. Restoring the previous object from the
+  prior executable and receipt must reproduce its full digest. A mismatched
+  layout, modified relocation or failed reconstruction forces a full link.
+  `hg_digit` previously forced that fallback in all seven pairs. All seven
+  now replay. Median link time was 153 → 24 ms for ordinary edits and
+  155 → 26 ms for modular edits. The ordinary `hg_trim` median **rose 1.6 ms**.
+  Its ranges overlap (146.1–148.8 and 147.3–149.7 ms).
+* [Module manifests](modular-bootstrap.md) now validate the distribution as
+  well as the local build. Reusing an unchanged build skips source expansion.
+  After an edit, carry the object receipt to the final validation pass.
+  Five additional pairs comparing the two candidate implementations measured
+  188.6 → 179.8 ms for a modular `hg_trim` edit after removing a duplicate
+  object read. Failed validation triggers fresh checks and regeneration.
+* A separate nine-pair experiment retained source bytes from manifest probes.
+  It moved unchanged builds from 26.6 to 27.9 ms, entry edits from 164.0 to
+  166.7 ms and `hg_trim` from 148.8 to 146.2 ms. The implementation was
+  dropped. Only scratch space for the streaming digest is shared across files.
 
 The [full-build optimizer study](optimizer.md) uses a separate baseline
 and isolates the optimizer changes from the earlier binding work.
@@ -114,12 +155,10 @@ from the source-free measurements. Report these separately.
    probe inside the same invocation. Preserve failed lookups, search order,
    file identity, conditional imports, source diagnostics and changes of
    equal length. Compare cold and warm outputs and rejection diagnostics.
-2. **Separate discarded code from layout.** The `hg_digit` case spent
-   150 ms in link against 23 ms for `hg_trim`. A byte in discarded text
-   could not be reconstructed from the old executable. Keep the current
-   full-link fallback until a separate proof covers all layout, relocation,
-   data and live code changes. Include dead-to-live transitions, last-row
-   failure and damaged receipts. Never accept a mismatched object digest.
+2. **Bound layout costs.** Measure receipt growth, hits and misses on
+   applications with many unused helpers. Keep the full-link fallback for
+   larger functions and relocation-bearing discarded sections. Compare
+   with a clean link before expanding eligibility.
 3. **Profile checked bodies and native slots.** Measure reusable dependency
    summaries and native code regeneration independently. Compare both
    successful and rejected edits with a clean build. Track peak memory

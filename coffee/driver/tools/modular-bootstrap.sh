@@ -23,6 +23,8 @@ for gen in 1 2; do
     image="$work/gen$gen"
     PATH=/nonexistent "$compiler" "$entry" "${inc[@]}" --modules "$cache" -j 2 --verify -o "$image"
     if [[ $gen = 1 ]]; then
+        PATH=/nonexistent "$compiler" "$entry" "${inc[@]}" --modules "$cache" -j 2 --verify -o "$image" > "$work/warm.log" 2>&1
+        grep -Fq 'manifest hit' "$work/warm.log"
         mkdir "$work/dist"
         cp "$cache"/*.cflib "$cache/modules.manifest" "$work/dist/"
         (
@@ -50,6 +52,14 @@ cmp "$1" "$work/whole"
 # catch a lower layer that refers back to storage in the entry object.
 "$1" coffee/driver/tools/module_graph.cf "${inc[@]}" -j 1 --static --verify -o "$work/module-graph"
 "$work/module-graph" "$entry" "${inc[@]}" --modules "$work/units1" > "$work/graph.tsv"
+# The distribution includes runtime units. Compare the source-to-source
+# symbol edges in the same order, excluding both ends of a runtime edge.
+(cd "$work/dist" && PATH=/nonexistent "$work/module-graph" --link-modules . > "$work/dist.tsv")
+n=$(awk -F '\t' '$1=="unit"{++n}END{print n+0}' "$work/graph.tsv")
+grep $'^symbol\t' "$work/graph.tsv" > "$work/regular.symbols"
+awk -v n="$n" -F '\t' '$1=="symbol" && $2<n && $3<n' "$work/dist.tsv" > "$work/dist.symbols"
+test -s "$work/regular.symbols"
+cmp "$work/regular.symbols" "$work/dist.symbols"
 awk -F '\t' '
     $1 == "storage" { if ($2 != $3) exit 1; ++globals }
     $1 == "summary" && $2 == "owner" && $3 ~ /^(import|object|live|code)$/ {

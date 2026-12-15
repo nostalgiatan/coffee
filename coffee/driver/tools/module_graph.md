@@ -60,7 +60,8 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
 * `--modules DIR` checks a full modular build directory, including the native
   receipts, ordered unit manifest and every library digest. A distribution
   stripped of its source cache is sufficient for linking but cannot supply
-  the reference graph.
+  the reference graph. Use [`--link-modules DIR`](module_graph_distribution.md)
+  for its object, live and code edges without source or local receipts.
 * Source mode uses `Flat.flatten_with_scope`, the parser and driver
   specialization. It follows selected imports, including implicit ones,
   without type checking or compiling the program. Native bindings have no

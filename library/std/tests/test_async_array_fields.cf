@@ -1,0 +1,84 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+
+let made = 0
+let drops = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+# The only drop hooks belong to the fixed array elements.
+class Batch:
+    tickets: [Ticket; 2]
+
+def acquire(first: int) -> Batch:
+    made += 1
+    return Batch(tickets=[Ticket(id=first), Ticket(id=first + 1)])
+
+async def job(mut task: Task) -> int:
+    let outer = Ticket(id=7)
+    let total = 0
+    for i in 0..2:
+        with acquire(i * 3 + 1) as batch:
+            await yield_now()
+            batch.tickets[1].id += 1
+            if task.value == 1:
+                return batch.tickets[1].id
+            await yield_now()
+            total += batch.tickets[0].id + batch.tickets[1].id
+    return total + outer.id
+
+def check(steps: int, mode: int, want: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, mode)?
+    for i in 0..steps:
+        if s.tick(0)? != 1 or s.active != 1:
+            return 1
+        if i < 2:
+            if made != 1 or drops != 0:
+                return 2
+        elif made != 2 or drops != 13:
+            return 3
+    let acquired = made
+    if mode == 1:
+        if s.tick(0)? != 1 or s.result(id)? != 3:
+            return 4
+    elif mode == 0:
+        if s.tick(0)? != 1 or s.result(id)? != 21:
+            return 5
+    else:
+        s.cancel(id)?
+    if s.active != 0 or drops != want:
+        return 6
+    s.cancel(id)?
+    s.close()?
+    if drops != want or made != acquired:
+        return 7
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    # Cancel before and after mutation in each iteration. The outer
+    # ticket must drop last, including when the loop reuses the slot.
+    let expected: [int] = [127, 137, 13457, 13467]
+    for i in 0..4:
+        let code = check(i + 1, 2, expected[i])?
+        if code != 0:
+            eprintln(f"cancel at {i + 1}, case {code}, made {made}, drops {drops}")
+            return code
+    let early = check(1, 1, 137)?
+    if early != 0:
+        return 10 + early
+    let done = check(4, 0, 13467)?
+    if done != 0:
+        return 20 + done
+    return 0

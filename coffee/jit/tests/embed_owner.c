@@ -307,6 +307,30 @@ static void exclusive(void) {
     CHECK(!cfjit_close(ctx));
 }
 
+/* Two shared calls pin the same importer. Only its other entry uses
+ * compute. A busy unload alone would not prove the import still counts. */
+static void last_importer(struct image caller, struct image missing) {
+    ctx = cfjit_owner_new();
+    CHECK(ctx > 0 && !cfjit_register_parallel(ctx, "host_scale", (void *)host_scale));
+    int64_t provider = cfjit_load(ctx, first.data, first.size, NULL, 0);
+    int64_t importer = cfjit_load(ctx, caller.data, caller.size, NULL, 0);
+    CHECK(provider > 0 && importer > 0);
+    struct worker a, b;
+    park(&a, "hold", 30);
+    park(&b, "hold", 30);
+    CHECK(replace(importer, missing) > 0);
+    CHECK(replace(provider, missing) == -5);
+    release(&a);
+    CHECK(cfjit_owner_drain(ctx) == -6 && cfjit_unload(ctx, provider) == -2);
+    CHECK(replace(provider, missing) == -5);
+    call("compute", 0, 31);
+    release(&b);
+    CHECK(!cfjit_owner_drain(ctx) && cfjit_unload(ctx, importer) == -1);
+    CHECK(!cfjit_unload(ctx, provider));
+    CHECK(!cfjit_close(ctx));
+    puts("ok: draining importer protects its provider until the last shared return");
+}
+
 /* outer -> run -> compute -> host. Return through both old frames, then
  * traverse the same slots again before the exclusive pin is released. */
 static void dependencies(struct image caller, struct image missing,
@@ -351,12 +375,19 @@ static void dependencies(struct image caller, struct image missing,
     /* The new graph contains outer -> run -> offset in the root image.
      * Replacing every member must neither recurse nor leak a cycle. */
     park(&w, "outer", 817);
-    CHECK(replace(root, chain) > 0);
+    /* Only the draining bridge still needs offset. Its physical slot stays
+     * frozen, but validation must follow the new provider on the next edit. */
     CHECK(replace(cycle, caller) > 0);
+    CHECK(replace(root, missing) == -5);
+    int64_t updated = replace(root, chain);
+    CHECK(updated > 0 && replace(updated, missing) == -5);
     CHECK(replace(next, first) > 0 && cfjit_owner_drain(ctx) == -6);
     release(&w);
     CHECK(!cfjit_owner_drain(ctx) && executable_bytes() == live);
     call("outer", 0, 144);
+    CHECK(cfjit_unload(ctx, cycle) == -1 && cfjit_unload(ctx, root) == -1);
+    CHECK(!cfjit_unload(ctx, updated));
+    call("run", 0, 62);
     CHECK(!cfjit_close(ctx) && executable_bytes() == start);
     puts("ok: frozen transitive imports, repeated publication, rollback and cycle reclamation");
 }
@@ -373,6 +404,7 @@ int main(int argc, char **argv) {
     CHECK(id > 0 && replace(id, second) == -1 && !cfjit_close(ctx));
     concurrent(caller, missing);
     exclusive();
+    last_importer(caller, missing);
     struct image chain = read_image(argv[5]), bridge = read_image(argv[6]);
     dependencies(caller, missing, chain, bridge);
     free(chain.data); free(bridge.data);

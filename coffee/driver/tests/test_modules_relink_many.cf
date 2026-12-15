@@ -89,10 +89,17 @@ def main() -> int:
     # detect accidental in-place publication of the first batch.
     if system("ln app old && cp app original") != 0 or not sources(2, 2, 4, False) or not check(&two, 13) or system("cmp old original") != 0:
         return 3
-    if not sources(3, 3, 5, False) or not check(&three, 16) or not check(&zero, 16):
+    if not sources(3, 3, 5, False) or not check(&three, 16):
+        return 4
+    # Exercise the linker below the fast path even on an unchanged set.
+    # The optional layout is only consulted after a build manifest miss.
+    let manifest = txt_of("build/build.manifest")
+    remove_file(&manifest)
+    if not check(&zero, 16):
         return 4
     let saved = read_file(&plan)
     remove_file(&plan)
+    remove_file(&manifest)
     if saved.n <= 32 or not check("full", 16) or not file_matches(&plan, &saved):
         return 5
     # A later object grows after the first swap. The new layout must

@@ -17,6 +17,23 @@ def main() -> int:
     m += check_field("", "buf<int>", True)
     m += check_field("", "buf<u8>", True)
     m += check_field("", "buf<str>", True)
+    m += check_field(item + wrapper, "[Payload; 2]", True)
+    m += check_field("", "[int; 0]", True)
+    m += check_field(item, "[Item; N]", False)
+    m += check_field(item, "[&Item; 2]", False)
+    m += check_field(item, "[&mut Item; 2]", False)
+    m += check_field(item, "[[Item]; 2]", False)
+    m += check_field("", "[object; 0]", False)
+    m += check_field("class Item:\n    view: [int]\n", "[Item; 2]", False)
+
+    # The element hook alone makes the enclosing class an owner. Its
+    # elements still cannot be borrowed across another suspension.
+    let batch = "class Batch:\n    items: [Item; 2]\n"
+    let start = item + batch + "async def job(mut task: Task) -> int:\n    let b = Batch(items=make())\n    await wait()\n"
+    m += miss_error(start + "    return len(b.items)\n", 0, 0)
+    m += miss_error(start + "    let p = &mut b.items[0]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(start + "    let p = &b.items[0]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(start + "    let view = b.items[0..1]\n    await wait()\n    return len(view)\n", int(Ec.AsyncLocal), 1)
 
     # A class with no hook of its own needs a reachable hook. An unsafe
     # sibling must still disqualify it after a valid owner was found.

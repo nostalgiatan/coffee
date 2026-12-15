@@ -51,6 +51,8 @@ def main() -> int:
     if exe.n == 0 or l.sc_size.b[2] != 10 or not record_layout(&l, &ends, &mut plan):
         return 1
     let next = sample(3)
+    # Edit both the discarded leaf and a live function in the same row.
+    next.b[l.sc_off.b[9]] = next.b[l.sc_off.b[9]] ^ 1
     let full = new_linker()
     add_obj(&mut full, &next, "b.o")
     let expected = link_exe(&mut full)
@@ -67,10 +69,82 @@ def main() -> int:
     if replay_layout(&plan, 0, 1, -1, &mut next, &mut output):
         return 10
     let off = &l.sc_off.b
-    # Dead text, a live relocation site, RELA addend, symbol size, data
+    # Padding after dead text, a live relocation site, RELA addend, symbol size, data
     # discarded by GC, and a section size (without changing file length).
-    let offsets = [off[9], off[11] + l.r_off.b[0], off[12] + 16, off[5] + 3 * 24 + 16, off[2] + 264, rd64(&orig, 40) + 11 * 64 + 32]
+    let offsets = [off[9] + l.sc_size.b[9], off[11] + l.r_off.b[0], off[12] + 16, off[5] + 3 * 24 + 16, off[2] + 264, rd64(&orig, 40) + 11 * 64 + 32]
     for i in 0..6:
         if accepted(&plan, &exe, &orig, offsets[i]):
             return 4 + i
+    if rd16(&plan, 10) != 1 or plan.n != 32 + l.sc_size.b[9]:
+        return 11
+    # A stale saved instruction must fail the old-object comparison.
+    let bad = copy_txt(&plan)
+    bad.b[32] = bad.b[32] ^ 1
+    if accepted(&bad, &exe, &orig, off[9]):
+        return 12
+    # Bad index, changed coordinates and a truncated last row.
+    for i in 0..4:
+        bad = copy_txt(&plan)
+        if i == 3:
+            bad.n -= 1
+        else:
+            let at = 20 + 4 * i
+            bad.b[at] = bad.b[at] ^ 1
+        let candidate = sample(3)
+        let image = packed_copy(&exe)
+        if replay_layout(&bad, 0, 1, 0, &mut candidate, &mut image):
+            return 13 + i
+    # Redirect the live RIP-relative reference to the discarded function.
+    let reach = sample(3)
+    let target = 0
+    for i in 0..l.y_sec.n:
+        if l.y_sec.b[i] == 9:
+            target = i
+    if target == 0:
+        return 17
+    wr32(&mut reach, off[12] + 12, target)
+    wr32(&mut reach, off[12] + 16, 0)
+    let linked = new_linker()
+    add_obj(&mut linked, &reach, "reach.o")
+    if link_exe(&mut linked).n == 0 or linked.sc_rva.b[9] == 0:
+        return 18
+    let image = packed_copy(&exe)
+    if replay_layout(&plan, 0, 1, 0, &mut reach, &mut image) and reach.same(&orig):
+        return 19
+    # Legacy rows have positions only. A live edit can still replay,
+    # but a discarded edit must fail the old-object comparison.
+    let legacy = copy_txt(&plan)
+    legacy.n = 20
+    wr32(&mut legacy, 8, 2)
+    if accepted(&legacy, &exe, &orig, off[9]):
+        return 20
+    let current = sample(3)
+    image = packed_copy(&exe)
+    if not replay_layout(&legacy, 0, 1, 0, &mut current, &mut image) or not current.same(&orig):
+        return 21
+    # Replay two successive edits using the driver's mutable row API.
+    # Restoring the original must reconstruct the intermediate object.
+    let receipt = copy_txt(&plan)
+    let intermediate = sample(3)
+    intermediate.b[off[9]] = intermediate.b[off[9]] ^ 1
+    image = packed_copy(&exe)
+    for i in 0..2:
+        let cursor = ReplayCursor(at=0, prev=0, last=0)
+        let span = ReplaySpan(lo=0, hi=0)
+        current = copy_txt(&intermediate)
+        if i == 1:
+            current = copy_txt(&orig)
+        if not begin_replay(&receipt, 0, 1, &image, &mut cursor):
+            return 22
+        if not replay_row(&mut receipt, &mut cursor, True, &mut current, &mut image, &mut span) or cursor.at != receipt.n:
+            return 23
+        if i == 0 and not current.same(&orig):
+            return 24
+        if i == 1 and not current.same(&intermediate):
+            return 25
+    if not receipt.same(&plan):
+        return 26
+    for i in 0..exe.n:
+        if int(image.b[i]) != exe.b[i]:
+            return 27
     return 0

@@ -209,9 +209,20 @@ def graph_passes(f: &mut Fun) -> bool:
             changed = True
     return changed
 
+enum ExtractWork:
+    Unchanged
+    NoExtract
+    Hoist
+    FoldAndHoist
+
 def optimize_rs(f: &mut Fun, rs: &Reps, split: bool) -> void:
-    fold_extracts(f)
-    hoist_extracts(f)
+    optimize_entry(f, rs, split, ExtractWork.FoldAndHoist)
+
+def optimize_entry(f: &mut Fun, rs: &Reps, split: bool, work: ExtractWork) -> void:
+    if work == ExtractWork.FoldAndHoist:
+        fold_extracts(f)
+    if work == ExtractWork.Hoist or work == ExtractWork.FoldAndHoist:
+        hoist_extracts(f)
     # the control flow is put in order before each look at the values, so the passes that look at
     # them are run again only when one of them changed something
     let round = 0

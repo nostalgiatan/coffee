@@ -7,6 +7,20 @@ A Linux compiler can now rebuild itself from a directory containing
 link step reads the libraries and generates the native objects in memory.
 It needs no Coffee sources, cache receipts, C compiler or external linker.
 
+The same source build can now return a manifest hit. Before skipping
+the front end, the driver checks the compiler and invocation, input bytes,
+unsuccessful lookups, ordered distribution, each library and its receipt,
+native objects and sidecars, build state and the executable. Editing a
+source invalidates this shortcut. During replay each reused object is
+read once for validation before linking. If a digest fails, the driver
+starts a fresh pass and can regenerate that object from its verified library.
+The optional replay layout is unnecessary for an unchanged executable.
+
+The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
+recreates object, live and code edges with only the ordered library set.
+The bootstrap compares every non-runtime symbol edge with a source build.
+Source imports and type references still require compiler inputs.
+
 ## Reproduce it
 
 Run in the repository root with a full Linux toolchain built from the same
@@ -36,6 +50,13 @@ cmp target/app target/restored
 coffee2 --link-modules target/units --incremental target/native -o target/replay
 cmp target/app target/replay
 ```
+
+On Linux x86-64 with QEMU user mode installed, run
+[`coffee/driver/tools/cross-modular-bootstrap.sh`](../../coffee/driver/tools/cross-modular-bootstrap.sh)
+with the same compiler path and a work directory. It creates independent
+AArch64 and RV64 distributions. For each target the guest compiler
+relinks its own distribution and the test compares it with the host link.
+It also exercises wrong-target and missing-library errors.
 
 Use a fresh directory for a distribution. Copy `modules.manifest` and its
 `.cflib` files. A build directory may contain old, unreferenced units after a

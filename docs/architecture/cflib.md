@@ -85,8 +85,8 @@ the manifest and the binary's SHA-256. Deploy the generated shared files
 next to the client. The compiler can also emit a shared library directly.
 The ELF linker handles one Linux PIC object for x86-64, AArch64 or RV64,
 binds internal calls locally and exports `c def` functions. It can resolve
-a [limited set of memory operations](../../coffee/ld/src/shared_elf.cf)
-through libc. Other external imports and unsupported relocations fail. A deployed shared
+[memory operations, `strcmp` and `exit`](../../coffee/ld/src/shared_elf.cf)
+through libc. A failed bounds check in a trusted library can terminate the host. Other external imports and unsupported relocations fail. A deployed shared
 dependency still needs the operating system loader.
 
 The full compiler also accepts `-I host.cflib --no-cc` for PE and Mach-O
@@ -94,7 +94,7 @@ on x86-64 and ARM64. Both paths recheck each library digest and decode the
 functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
 combines a writable global with a call into the same portable library on
 all four targets. PE can import cleanup from the CRT. The built-in Mac linker resolves
-[20 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
+[28 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
 With `--emit-obj`, both targets read the binary declarations and leave
 client references unresolved for the final link.
 
@@ -159,11 +159,14 @@ Both sides must use the same Coffee allocator and layout.
 
 The [binary directory](../reference/ir-object.md#portable-directory) carries
 up to 254 named classes with 1–32 ordered fields each. Fields may be
-`int`, `str` or another owned class. Forward references are allowed.
+`int`, `bool`, `str` or another owned class. Forward references are allowed.
+[Boolean fields](../../coffee/driver/tests/portable/switches.cf) use one byte.
+The reader computes aligned offsets once and reuses them for field access
+and recursive cleanup. Padding is inaccessible.
 Every root must expand to at most 512 fields, counting repeated children.
 Cycles are rejected before code generation. A
 read-only parameter may use `T` or `&T`. Use `mut p: T` or `p: &mut T` to
-update integers and `take p: T` to transfer ownership. The portable body
+update integers or booleans and `take p: T` to transfer ownership. The portable body
 can read string lengths. In [the parcel library](../../coffee/driver/tests/portable/parcels.cf),
 `raise_cost` writes `p.item.cost` through the exclusive root. `select_parcel`
 returns one whole owner and destroys the other from the inside out. The

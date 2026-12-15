@@ -800,8 +800,8 @@ def param_summary(f: &Fun, lib: &mut Lib) -> int:
 # An `alloc` whose pointer does not escape (see `escape_scan`) lives in the frame: it becomes a `slot` and
 # its `free`s go. A `drop` of it by a glue that only releases it is made a call and inlined first, so
 # the glue's `free` goes too. Any block of the function may hold the alloc and the release.
-def escape_alloc(f: &mut Fun, lib: &mut Lib) -> bool:
-    let any = False
+def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
+    let result = ExtractWork.Unchanged
     let budget = 8
     let again = True
     while again:
@@ -814,7 +814,7 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> bool:
                     cands = cands + 1
                 i = f.nx[i]
         if cands == 0:
-            return any
+            return result
         let base: buf<int> = new_buf(int, f.ni + 1)
         let bad: buf<int> = new_buf(int, f.ni + 1)
         let total = 0
@@ -841,10 +841,18 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> bool:
                             again = True
                     i = f.nx[i]
         if not again:
+            # Sample after the last glue inline. Only Free deletion and
+            # Alloc -> Slot follow, so neither candidate can appear later.
+            let extract = False
+            let insert = False
             # a drop that could not be inlined keeps its alloc on the heap
             for b in 0..f.nb:
                 let i = f.bfirst[b]
                 while i >= 0:
+                    if f.op[i] == int(Op.Extract):
+                        extract = True
+                    elif f.op[i] == int(Op.Insert):
+                        insert = True
                     if f.op[i] == int(Op.Drop) and base[f.follow(f.a[i])] >= 0:
                         bad[base[f.follow(f.a[i])]] = 1
                     i = f.nx[i]
@@ -858,8 +866,12 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> bool:
                                 delete_inst(f, i)
                             i = nxt
                     f.op[c] = int(Op.Slot)
-                    any = True
-    return any
+                    result = ExtractWork.NoExtract
+            if result != ExtractWork.Unchanged and extract:
+                result = ExtractWork.Hoist
+                if insert:
+                    result = ExtractWork.FoldAndHoist
+    return result
 
 # ---- recursion ---------------------------------------------------------------
 
@@ -1045,8 +1057,9 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
             optimize_rs(f, rs, True)
         if optimize_clones(f, lib, debug_slots):
             optimize_rs(f, rs, True)
-        if escape_alloc(f, lib):
-            optimize_rs(f, rs, True)
+        let work = escape_alloc(f, lib)
+        if work != ExtractWork.Unchanged:
+            optimize_entry(f, rs, True, work)
         if self_inline(f, lib, n):
             optimize_rs(f, rs, True)
         # A debugger reads local slots even when no instruction does.

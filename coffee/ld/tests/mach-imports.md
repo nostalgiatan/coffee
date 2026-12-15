@@ -4,7 +4,8 @@ The built-in macOS executable linker accepts Coffee objects and resolves
 local definitions first. Its [function list](../src/mach_imports.cf) covers
 `puts`, `putchar`, `strlen`, `strcmp`, `strncmp`, `malloc`, `calloc`, `realloc`,
 `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `exit`, `abort`, `open`, `close`,
-`read`, `write` and `getattrlist`. On Apple Silicon, `open` passes its
+`read`, `write`, `getattrlist`, `unlink`, `getenv`, `clock_gettime`, `getcwd`,
+`access`, `mkdir`, `rename` and `remove`. On Apple Silicon, `open` passes its
 optional creation mode on the stack. See the [Darwin ABI tests](../../ir/tests/darwin_varargs.md).
 The caller
 must use the correct C ABI. Objects carry no function signatures.

@@ -9,7 +9,7 @@ executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is 
 ## Linux shared libraries
 
 The [shared linker](src/shared_elf.cf) behind `coffee2 --shared` takes one
-Coffee `--pic` object and writes a self-contained ELF64 DSO. Its
+Coffee `--pic` object and writes an ELF64 DSO. Its
 `link_shared_elf` entry point selects the machine and ABI from the object
 without changing `ld_arch`. [Portable libraries](../../docs/architecture/cflib.md)
 use the same writer after code generation.
@@ -22,9 +22,16 @@ use the same writer after code generation.
 
 The writer checks both instructions and matching RELA records before
 patching an address pair. AArch64 load segments use 64 KiB alignment,
-while ADRP uses 4 KiB pages. Only public `c def` functions appear in
-`.dynsym`. Calls bind locally even for exports. Imports and runtime
-relocations are unsupported. The [dynamic client](src/dynlink.cf) supports all three
+while ADRP uses 4 KiB pages. Only public `c def` functions are exported in
+`.dynsym`. Calls bind locally even for exports. The host loader resolves
+calls to `malloc`, `calloc`, `realloc`, `free`, `memcpy`, `memset`, `memmove`,
+`strcmp` and `exit` eagerly through writable slots. String equality uses
+`strcmp`. A failed bounds check can call `exit` and terminate the host.
+The writer adds no DT_NEEDED entry and rejects other undefined names.
+Run `bash coffee/ld/tests/shared_strings/run.sh "$TMPDIR/strings"` from the
+repository root with a fresh output directory and coffee2 on PATH.
+
+The [dynamic client](src/dynlink.cf) supports all three
 Linux architectures. It supplies a glibc entry point, resolves imported
 functions at startup and supports copy relocations for imported variables.
 Cross builds need target libraries at link time and the matching loader at
@@ -50,8 +57,22 @@ layout replay.
 and direct call objects into one relocatable object for the Mac SDK.
 It preserves unresolved symbols. The [final writer](src/mach_exe.cf)
 accepts one main, read-only literals, writable globals and calls to
-[20 libSystem functions](tests/mach-imports.md). dyld binds the pointer
+[28 libSystem functions](src/mach_imports.cf). dyld binds the pointer
 slots at startup.
+
+The macOS standard library uses `getenv` and `clock_gettime` for environment
+and clock access. Darwin Tea uses `getcwd`, `access`, `mkdir`, `rename` and
+`remove` for paths and staged output. Directory iteration still requires
+the separate `tea_host` adapter. These imports alone cannot link all of Tea.
+
+The [cross-host regression](tests/mach-imports.md#cross-host-regression)
+checks these seven functions plus `malloc` and `free` in the tools fixture.
+Two calls to `access` share one slot. Renaming that import to `accesX` must
+reject the link. For a native check, add `tools` to the sample loop in the
+[macOS instructions](tests/mach-imports.md#native-macos-ci) in a fresh writable
+directory with PATH set and a working path shorter than 1024 bytes.
+Expect exit 42 and no output.
+
 Use `--no-cc` for a direct executable with an ad hoc signature. See [examples and limits](../../docs/reference/portable-targets.md#choose-the-linker).
 
 ## Win64 console executables
@@ -97,7 +118,7 @@ a shared library instead. `-g` retains a symbol table for static executables.
 | `src/exe.cf` | `link_exe`: the ELF64 executable around the image (headers, segments, entry) |
 | `src/relink.cf` | Static incremental links, recorded function positions and relocation-safe text replacement |
 | `src/dynlink.cf` | Dynamic loader tables, import stubs and eager binding on Linux x86-64, AArch64 and RV64 |
-| `src/shared_elf.cf` | Self-contained Linux ELF shared libraries for x86-64, AArch64 and RV64 |
+| `src/shared_elf.cf` | Linux ELF shared libraries for x86-64, AArch64 and RV64 |
 | `src/dwarf.cf`, `src/dwcore.cf`, `src/addwarf.cf` | DWARF generation and post-link debug information |
 | `src/main.cf`, `src/args.cf` | the `cfld` command |
 | `src/col.cf` | growable integer columns, little-endian reads/writes |
@@ -130,7 +151,12 @@ can reuse the last successful self-contained static link. The optional
 and command context, ordered object paths, output path, executable bytes
 and each original input's bytes to the layout. The linker records each
 object's size, the end of its code area and one file offset per function
-after GC (zero for a discarded function). The existing cache checksum
+after GC (zero for a discarded function). For each discarded function of
+1–64 bytes with an empty relocation table, the row also saves its index,
+object offset, length and original bytes. The upper 16 bits of the function
+count hold the number of these snapshots following the position table.
+Older rows have no snapshots. Older readers reject extended rows because
+the combined count exceeds the ELF section limit. The existing cache checksum
 protects the record against accidental damage. This assumes the same
 trusted local cache and single writer as the [build manifest](../driver/INCREMENTAL.md).
 
@@ -149,7 +175,12 @@ checks the previous executable's contents and execute permission. With
 - `replayed static link (one object)` or `replayed static link (N objects)`
   means only the changed objects were parsed. The linker swaps live code bytes between private copies of the
   new object and the previous executable. It skips entire relocation
-  fields, including both instructions of an RV64 call. The reconstructed
+  fields, including both instructions of an RV64 call. For a saved function,
+  replay checks the zero destination, section offset, size and empty RELA
+  table before swapping bytes between the object and the private record.
+  This leaves the image untouched for that function and prepares the next
+  snapshot. Changes to other discarded code still force a full link.
+  The reconstructed
   object must match the old object's digest. This also checks headers,
   symbols, relocation records and sites, section sizes, dead code and all
   data. The old object file can already have been overwritten. Identical

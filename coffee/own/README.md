@@ -74,3 +74,13 @@ still uses block number order after all pending work has settled.
   The [ported tests](../compat/README.md) exercise the former Rust cases in Coffee.
 
 Run `tea test -j 1` from `coffee/own`.
+
+## Mutable receiver aliases
+
+For a method with a mutable receiver and a non-reference result, the checker
+tests exclusive access after evaluating the arguments. If `q` copies an
+`&mut Box` named `r`, calling `q.item.bump()` while `r` is still live on
+that path reports E303, just like a direct field write. The call is legal
+after the last use of `r`, including on a branch that returns before the
+next use. See [nested paths](tests/test_nested_paths.cf) and the detached
+method case in [summary reuse](tests/test_reuse.cf).

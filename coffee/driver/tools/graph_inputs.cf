@@ -49,6 +49,7 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
     if not record_artifact(&mut tail, &state, &file_digest(&state)):
         return False
     let units = new_txt()
+    let unit_probes = new_txt()
     if modular:
         units = read_record(&unit_manifest_path(dir))
         if units.n < 25 or not slice(&units, 0, 13).is("CFL2-units-1\n") or cfl_word(&units, 13) != ld_arch:
@@ -89,6 +90,8 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
                 return False
             at += 32
             src = slice(&rec, 0, 32)
+            if not unit_artifacts(&mut unit_probes, dir, &name, &digest, &mut rec):
+                return False
         if u < fl.nunit:
             sizes[u] = obj.n
             keys.put_all(&src)
@@ -101,9 +104,15 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
         ld.add_object(off, &path)
         if ld.errs != 0 or ld.nin != u + 1:
             return False
-    if modular and at != units.n:
-        return False
-    if not tail.same(&slice(data, start, data.n)) or not read_file(&state).same(&cache_digest(&keys)):
+    if modular:
+        if at != units.n:
+            return False
+        seal_record(&mut units)
+        record_artifact(&mut unit_probes, &unit_manifest_path(dir), &cache_digest(&units))
+        if unit_probes.n > data.n - start or not unit_probes.same(&slice(data, start, start + unit_probes.n)):
+            return False
+    let object_at = start + unit_probes.n
+    if not tail.same(&slice(data, object_at, data.n)) or not read_file(&state).same(&cache_digest(&keys)):
         return False
     ld.add_start()
     ld.add_syscall()

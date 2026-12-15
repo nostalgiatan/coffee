@@ -471,6 +471,14 @@ class Flow:
                 self.nf += 1
             f = g.member_next(f) - 1
 
+    # Method calls and stores through a mutable reference need the same alias check.
+    def write_place(mut self, t: &Tys, node: int, rhs: int) -> void:
+        let root_ty = self.v_ty[self.pvar]
+        let exclusive = 0
+        if self.is_ref(t, root_ty) and t.b[root_ty] == 1:
+            exclusive = 1
+        self.ev_add(int(Ev.Write), self.pvar, node, self.keep_path(), self.plen, exclusive, rhs)
+
     def through(self, t: &Tys, a: &Ast, v: int, place: int) -> bool:
         return self.v_param[v] == 2 or (self.is_ref(t, self.v_ty[v]) and a.kind[place] != int(Nk.Name))
 
@@ -668,7 +676,7 @@ class Flow:
         # A mutating call also needs exclusive access at that point.
         if offset == 1 and not ref_result and self.place(a, a.pa[callee]):
             if sig >= 0 and t.marked(sig, 0):
-                self.ev_add(int(Ev.Write), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
+                self.write_place(t, callee, 0)
             elif i > offset:
                 self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
         # Check aliases live after argument evaluation separately from
@@ -850,16 +858,13 @@ class Flow:
                 self.diags.add(a.tok[n], int(Oe.BorrowViolation))
             elif self.place(a, target):
                 let root_ty = self.v_ty[self.pvar]
-                let exclusive = 0
-                if self.is_ref(t, root_ty) and t.b[root_ty] == 1:
-                    exclusive = 1
                 let rhs = 0
                 if self.carrier(t, ty.node[target]):
                     if self.is_ref(t, root_ty) or self.v_param[self.pvar] == 2:
                         self.ev_add(int(Ev.Escape), -1, n, a.pb[n], 0, 0, 0)
                     else:
                         rhs = a.pb[n] + 1
-                self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, exclusive, rhs)
+                self.write_place(t, n, rhs)
             elif target >= 0 and self.carrier(t, ty.node[target]) and self.global_root(g, ty, a, target):
                 self.ev_add(int(Ev.Escape), -1, n, a.pb[n], 0, 0, 0)
         self.stmt_end()

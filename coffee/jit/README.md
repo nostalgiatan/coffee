@@ -401,9 +401,14 @@ Run `tea test -j 1 tests/test_embed_swap.cf` from `coffee/jit` for the
 library with parked calls, competing writers, rollback, callback reentry,
 module table compaction and executable mapping sizes from `/proc/self/maps`.
 A three-module call traverses its imports twice across repeated replacements,
-then exercises a cycle between two images. Four readers also race 32
-replacements and check the new result after each publication. The archive
-test delays batch worker creation across replacement.
+then exercises a cycle between two images. While the old bridge is the
+only importer of `offset`, a replacement that omits it fails with -5 both
+before and after a compatible update. A separate test retires an importer
+with two shared calls in progress. Its provider must still export `compute`
+after the first return and can be unloaded after the last return.
+Four readers also race 32 replacements and check the new result after
+each publication. The archive test delays batch worker creation across
+replacement.
 
 ### Native parallel batches
 

@@ -3,6 +3,7 @@ from graph_inputs import *
 
 def graph_usage() -> int:
     say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners]\n")
+    say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners]\n")
     return 2
 
 # Machine-readable output uses the driver's printable path vocabulary.
@@ -18,6 +19,7 @@ class GraphOptions:
     entry: Txt
     cache: Txt
     modular: bool
+    distribution: bool
     roots: buf<Txt>
     names: buf<Txt>
     rules: int
@@ -32,11 +34,13 @@ class GraphOptions:
         elif machine == 243:
             fl.cfg.host(os_linux(), "riscv64")
         let target = False
+        let align = False
         let i = 1
         while i < args.n:
             let w = args.get(i)
             i += 1
-            if w.is("-I") or w.is("--incremental") or w.is("--modules") or w.is("--changed") or w.is("--changed-owner") or w.is("--owner"):
+            let build_dir = w.is("--incremental") or w.is("--modules") or w.is("--link-modules")
+            if w.is("-I") or build_dir or w.is("--changed") or w.is("--changed-owner") or w.is("--owner"):
                 if i >= args.n:
                     return False
                 let val = args.get(i)
@@ -46,8 +50,9 @@ class GraphOptions:
                     if is_cflib_path(&val) or is_cfc_input(&val):
                         return False
                     fl.add_dir(&val)
-                elif w.is("--incremental") or w.is("--modules"):
+                elif build_dir:
                     self.modular = w.is("--modules")
+                    self.distribution = w.is("--link-modules")
                     if self.cache.n > 0:
                         return False
                     self.cache = val
@@ -67,6 +72,8 @@ class GraphOptions:
                     self.names[self.rules] = slice(&val, 0, eq)
                     self.rules += 1
                 i += 1
+            elif w.is("--align"):
+                align = True
             elif w.is("--owners"):
                 self.detail = False
             elif w.is("--test"):
@@ -95,10 +102,18 @@ class GraphOptions:
             elif fl.cfg.cpu != "x86_64":
                 return False
             set_ld_win64(fl.cfg.ms)
+            if self.distribution:
+                if fl.cfg.ms or fl.cfg.debug or fl.cfg.test or fl.cfg.features.n > 0 or fl.dirs.n > 0 or self.entry.n > 0:
+                    return False
+                select_machine(ld_arch, fl.cfg.system, False, fl.cfg.extensions)
+                if align:
+                    set_fn_align()
+                set_verify(True)
+                return True
             # Enable negative probes only. Leave dir empty and disk off:
             # even a failed check must never change the examined cache.
             fl.modules.context = txt_of("report")
-        return self.entry.n > 0
+        return self.entry.n > 0 and not align
 
     def label(self, path: &Txt, cwd: &Txt) -> Txt:
         let key = module_path(path, cwd)
@@ -153,6 +168,9 @@ class Inventory:
             let path = args.get(opts.files.b[i])
             let u = fl.paths.find(&module_path(&path, &fl.cwd))
             if u < 0:
+                if opts.distribution:
+                    say(f"error: library not in graph: {txt_str(&path)}\n")
+                    return False
                 say(f"error: source not in graph: {txt_str(&path)}\n")
                 return False
             self.changed[u] = 1
@@ -165,7 +183,7 @@ class Inventory:
         if opts.detail:
             for u in 0..len(self.paths):
                 let obj = txt_of("-")
-                if opts.cache.n > 0:
+                if opts.cache.n > 0 and not opts.distribution:
                     obj = cache_path(&opts.cache, &object_name(&self.paths[u]), ".o")
                 say(f"unit\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&obj)}\t{sizes[u]}\n")
 
@@ -174,12 +192,58 @@ class Inventory:
         let grouped = g.project(&self.owner, self.index.cnt)
         report_graph(&grouped, &self.owners, &self.dirty, "owner", layer, True)
 
+def new_inventory(n: int) -> Inventory:
+    return Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
+
+def report_native(ld: &Linker, fl: &Flat, tree: &Ast, inv: &Inventory, detail: bool) -> void:
+    let objects = dependency_graph(fl.nunit)
+    let live = dependency_graph(fl.nunit)
+    let code = dependency_graph(fl.nunit)
+    symbol_graph(ld, fl, tree, &mut objects, &mut live, &mut code, detail)
+    inv.report(&objects, "object", detail)
+    inv.report(&live, "live", detail)
+    inv.report(&code, "code", detail)
+
+# Share the driver's manifest reader. No slot means every object is rebuilt.
+def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
+    let order = new_hash()
+    let units = unit_members(&opts.cache, &new_txt(), &mut order)
+    if len(units) == 0:
+        return 1
+    let ld = new_linker()
+    let sizes = new_col()
+    for i in 0..len(units):
+        let key = module_path(&units[i].path, &fl.cwd)
+        fl.paths.add_bytes(&key)
+        fl.begin_unit(&units[i].path)
+        let obj = units[i].native(&new_txt())
+        if obj.n == 0:
+            return 1
+        sizes.push(obj.n)
+        ld.add_file(&obj, &units[i].path)
+        if ld.errs != 0 or ld.nin != fl.nunit:
+            return 1
+    # Complete the same static link, including resolution and GC, before
+    # emitting any rows. Synthetic linker inputs have no manifest vertex.
+    if link_exe(&mut ld).n == 0:
+        say("error: cannot link module set\n")
+        return 1
+    let inv = new_inventory(fl.nunit)
+    if not inv.collect(fl, opts, args, &sizes.b):
+        return 1
+    inv.show(opts, &sizes.b)
+    # An empty program has no source declarations for storage evidence.
+    report_native(&ld, fl, &parse_flat(""), &inv, opts.detail)
+    return 0
+
 def main() -> int:
     let args = read_args()
     let fl = new_flat()
-    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True)
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True)
     if not opts.read(&mut fl, &args):
         return graph_usage()
+    if opts.distribution:
+        return distribution_graph(&mut fl, &opts, &args)
     let src = read_file(&opts.entry)
     if src.n <= 0:
         say(f"error: empty or unreadable entry {txt_str(&opts.entry)}\n")
@@ -201,7 +265,7 @@ def main() -> int:
         hoist_classes(&mut tree)
         if not cache_graph(&fl, &tree, &opts.cache, opts.modular, &mut cache):
             return 1
-    let inv = Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
+    let inv = new_inventory(n)
     if not inv.collect(&fl, &opts, &args, &cache.sizes):
         return 1
     inv.show(&opts, &cache.sizes)
@@ -212,11 +276,5 @@ def main() -> int:
             say(txt_str(&cache.evidence))
         inv.report(&cache.refs, "reference", opts.detail)
         inv.report(&cache.keys, "key", opts.detail)
-        let objects = dependency_graph(n)
-        let live = dependency_graph(n)
-        let code = dependency_graph(n)
-        symbol_graph(&cache.ld, &fl, &tree, &mut objects, &mut live, &mut code, opts.detail)
-        inv.report(&objects, "object", opts.detail)
-        inv.report(&live, "live", opts.detail)
-        inv.report(&code, "code", opts.detail)
+        report_native(&cache.ld, &fl, &tree, &inv, opts.detail)
     return 0

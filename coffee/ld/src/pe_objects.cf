@@ -79,6 +79,7 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
                 if dst == units[owner].ds:
                     if branch:
                         return pe_fail("ARM64 branch to data")
+                    units[owner].live[dst] = 1
                 elif units[owner].live[dst] == 0:
                     units[owner].live[dst] = 1
                     queue.push(slot)
@@ -95,6 +96,14 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
                 g.thunk.b[slot] = 4096 + code.n
                 imp.add(dll, &spelling, code)
     return True
+
+# Coffee objects have no relocations outside code. A unit with neither
+# reachable code nor referenced data cannot contribute to the image.
+def pe_unit_live(sec: &PeSections) -> bool:
+    for s in 1..len(sec.live):
+        if sec.live[s] != 0:
+            return True
+    return False
 
 def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:
     if len(objects) == 0 or libraries < 0 or (machine != 0x8664 and machine != 0xaa64):
@@ -122,11 +131,15 @@ def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:
     let ro = new_txt()
     let data = new_txt()
     for i in 0..len(objects):
+        if not pe_unit_live(&units[i]):
+            continue
         if not pe_place(&objects[i], &mut units[i], arm64, &mut code, &mut ro, &mut data):
             return new_txt()
     # Include the aligned main pointer appended by pe_complete.
     let data_at = pe_data_rva(code.n, ro.n)
     for i in 0..len(objects):
+        if not pe_unit_live(&units[i]):
+            continue
         for id in 2..len(units[i].used):
             let slot = units[i].used[id]
             let owner = g.owner.b[slot]

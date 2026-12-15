@@ -112,12 +112,17 @@ def cfl_read_name(t: &Txt, at: int) -> Txt:
         name.put_byte(t.b[at + 1 + k])
     return name
 
-# A field is one 64-bit word. No producer addresses or local type IDs.
+# All 256 wire tags are occupied. A bit in the optional scalar bitmap
+# refines tag zero to bool. This internal kind never appears as a byte.
+def cfl_bool_kind() -> int:
+    return 256
+
 class CflRecord:
     name: Txt
     fields: buf<Txt>
     # Wire tags 0 and 1 mean int and str. A child uses its class ID + 1.
     kinds: buf<int>
+    offsets: buf<int>
     layout: int
     weight: int
 
@@ -135,11 +140,33 @@ class CflRecord:
     def write(self, out: &mut Txt) -> void:
         out.put_byte(self.name.n)
         out.put_all(&self.name)
-        out.put_byte(len(self.fields))
+        let flags = 0
         for j in 0..len(self.fields):
-            out.put_byte(self.kinds[j])
+            if self.kinds[j] == cfl_bool_kind():
+                flags = flags | (1 << j)
+        let n = len(self.fields)
+        if flags == 0:
+            out.put_byte(n)
+        else:
+            out.put_byte(n | 128)
+            for j in 0..((n + 7) // 8):
+                out.put_byte((flags >> (8 * j)) & 255)
+        for j in 0..len(self.fields):
+            out.put_byte(self.kinds[j] & 255)
             out.put_byte(self.fields[j].n)
             out.put_all(&self.fields[j])
+
+    # Every field occupies at most one word. Start at the earliest
+    # possible ordinal and accept only the exact start of a field.
+    def kind_at(self, off: int) -> int:
+        if off < 0:
+            return -1
+        for j in (off >> 3)..len(self.fields):
+            if self.offsets[j] == off:
+                return self.kinds[j]
+            if self.offsets[j] > off:
+                break
+        return -1
 
     # Bind the body to the parameter mode and layout even when optimization
     # removes every field access. -1 and -2 are reserved for scalars and str.
@@ -161,25 +188,35 @@ def cfl_layout(records: &mut buf<CflRecord>, id: int) -> bool:
     let n = len(records[id].fields)
     let weight = n
     let mask = 0
-    let nested = False
+    let extended = False
     let stamp = n
+    let off = 0
     for j in 0..n:
         let kind = records[id].kinds[j]
         stamp = ((stamp ^ kind) * 1099511628211) & 2251799813685247
+        # Match the ordinary class layout. Child handles stay word-sized.
+        if kind == cfl_bool_kind():
+            extended = True
+            records[id].offsets[j] = off
+            off += 1
+            continue
+        off = (off + 7) & (0 - 8)
+        records[id].offsets[j] = off
+        off += 8
         if kind == 1:
             mask = mask | (1 << j)
         elif kind >= 2:
             let child = kind - 2
             if child >= len(records) or not cfl_layout(records, child):
                 return False
-            nested = True
+            extended = True
             weight += records[child].weight
             if weight > 512:
                 return False
             stamp = ((stamp ^ records[child].layout) * 1099511628211) & 2251799813685247
-    # Flat layouts have an exact bitmap. The high bit separates nested
+    # All-word flat layouts have an exact bitmap. The high bit separates extended
     # layout fingerprints from those bitmaps. Neither authenticates input.
-    if nested:
+    if extended:
         records[id].layout = stamp | (1 << 51)
     else:
         records[id].layout = n | (mask << 6)
@@ -211,21 +248,39 @@ class CflIndex:
         for i in 0..len(self.records):
             let name = cfl_read_name(t, at)
             at += 1 + name.n
-            if at >= t.n or t.b[at] > 32:
+            if at >= t.n:
                 return -1
             for j in 0..i:
                 if self.records[j].name.same(&name):
                     return -1
-            let fields = new_buf(Txt, t.b[at])
+            let n = t.b[at] & 127
+            if n < 1 or n > 32:
+                return -1
+            let extended = t.b[at] >= 128
             at += 1
+            let flags = 0
+            if extended:
+                let bytes = (n + 7) // 8
+                if at + bytes > t.n:
+                    return -1
+                for q in 0..bytes:
+                    flags = flags | (t.b[at + q] << (8 * q))
+                if flags == 0 or (flags >> n) != 0:
+                    return -1
+                at += bytes
+            let fields = new_buf(Txt, n)
             let kinds = new_buf(int, len(fields))
             for j in 0..len(fields):
                 if at >= t.n or t.b[at] > len(self.records) + 1:
                     return -1
                 kinds[j] = t.b[at]
+                if (flags & (1 << j)) != 0:
+                    if kinds[j] != 0:
+                        return -1
+                    kinds[j] = cfl_bool_kind()
                 fields[j] = cfl_read_name(t, at + 1)
                 at += 2 + fields[j].n
-            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, layout=0, weight=0)
+            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0)
             if not self.records[i].valid():
                 return -1
         if not cfl_layouts(&mut self.records):
@@ -244,7 +299,9 @@ class CflIndex:
                 out.put("    ")
                 out.put_all(&self.records[i].fields[j])
                 let kind = self.records[i].kinds[j]
-                if kind >= 2:
+                if kind == cfl_bool_kind():
+                    out.put(": bool\n")
+                elif kind >= 2:
                     out.put(": ")
                     out.put_all(&self.records[kind - 2].name)
                     out.put_byte(10)

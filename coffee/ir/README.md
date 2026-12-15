@@ -2,7 +2,10 @@
 
 The [portable library reader](src/portable_ir.cf) and [runtime library reader](src/cflib.cf) use
 the same function records. [The index](src/cflib_index.cf) exposes the
-scalar types and integer borrow modes without decoding any function. See [format and limits](../../docs/architecture/cflib.md).
+parameter types, ownership modes and aligned class fields without decoding
+any function. [Specialized helpers](tests/portable-generic-helper.md) can
+consume scalar values inside the library. [Optimizer re-entry](OPT_REENTRY.md)
+documents the passes needed after escape analysis. See [format and limits](../../docs/architecture/cflib.md).
 
 [Mach-O output](src/macho.cf) includes writable globals and function
 addresses on both Mac architectures. [CFL2](src/cflib.cf) records the runtime

@@ -106,10 +106,12 @@ def portable_member(f: &Fun, field: int, roots: &buf<int>, records: int, layouts
             return 0
         id = kind - 2
         owner = parent & 255
-    let off = f.aux[field]
-    if id < 0 or id >= len(layouts) or off < 0 or (off & 7) != 0 or off >= len(layouts[id].fields) * 8:
+    if id < 0 or id >= len(layouts):
         return -1
-    return (layouts[id].kinds[off >> 3] << 8) | owner
+    let field_kind = layouts[id].kind_at(f.aux[field])
+    if field_kind < 0:
+        return -1
+    return (field_kind << 8) | owner
 
 # Shared by producer and reader. Only a real entry parameter can provide
 # a base. The type selects the offset, never the other way round.
@@ -173,7 +175,9 @@ def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>) -> bool:
                 let member = portable_member(f, base, &bits, records, layouts, 0)
                 if member < 0:
                     return False
-                if (member >> 8) != 0:
+                if (member >> 8) == cfl_bool_kind():
+                    expected = int(Rp.I8)
+                elif (member >> 8) != 0:
                     expected = int(Rp.Ptr)
                 writable = ((cfl_takes(refs) | (refs >> 8)) & member & 255) != 0
         elif (records & bit) != 0 or (refs & (bit | (bit << 8))) == 0:
@@ -183,6 +187,6 @@ def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>) -> bool:
                 return False
             if f.op[base] == int(Op.Field) and (not live[i] or f.ty[i] != -1 or f.b[i] != -1 or f.c[i] != -1):
                 return False
-        elif not writable or expected != int(Rp.I64) or f.rep[i] != int(Rp.Void) or f.b[i] < 0 or f.b[i] >= f.ni or f.rep[f.follow(f.b[i])] != int(Rp.I64):
+        elif not writable or expected == int(Rp.Ptr) or f.rep[i] != int(Rp.Void) or f.b[i] < 0 or f.b[i] >= f.ni or f.rep[f.follow(f.b[i])] != expected:
             return False
     return True

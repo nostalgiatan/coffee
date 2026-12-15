@@ -18,7 +18,9 @@ The [FreeBSD](src/platform/freebsd/files.cf) and [macOS](src/platform/macos/file
 `std.fs` and `std.io` into objects for linking against libc on the target host.
 On Apple Silicon the compiler passes the optional creation mode to `open`
 on the stack. The built-in Mach-O linker resolves `open`, `close`, `read`,
-`write` and `getattrlist` directly from libSystem.
+`write`, `unlink` and `getattrlist` directly from libSystem.
+[`std.fs.remove_file(&path)`](remove-file.md) removes one file and returns
+a boolean on Linux, Windows, macOS and FreeBSD. It never walks directories.
 Missing adapters fail at import time. Keep the subdirectories intact when
 copying the library. The Windows notes apply to executables built with
 the built-in PE linker. The JIT exposes fewer host functions.

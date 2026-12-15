@@ -67,7 +67,7 @@ def check_graph(out: &Txt) -> bool:
 def fails(command: &str, needle: &str) -> bool:
     let rc = system(f"../module-graph {command} > failure.txt")
     let log = read_file(&txt_of("failure.txt"))
-    if rc == 256 and find_in(&log, 0, log.n, needle) >= 0 and find_in(&log, 0, log.n, "summary\t") < 0:
+    if rc == 256 and find_in(&log, 0, log.n, needle) >= 0 and find_in(&log, 0, log.n, "summary\t") < 0 and find_in(&log, 0, log.n, "owner\t") < 0:
         return True
     say(f"unexpected status {rc} for {command}\n{txt_str(&log)}")
     return False
@@ -84,9 +84,78 @@ def corrupt_and_check(path: &str, command: &str, needle: &str) -> bool:
     write_file(&p, &original)
     return ok
 
+# Keep the outer seal valid so the graph has to inspect the member rows.
+def reject_manifest(take data: Txt, reason: &str) -> bool:
+    let path = txt_of("dist/modules.manifest")
+    let saved = read_file(&path)
+    seal_record(&mut data)
+    write_file(&path, &data)
+    let ok = fails("--link-modules dist --align", reason) and file_matches(&path, &data)
+    write_file(&path, &saved)
+    return ok
+
+def check_distribution() -> bool:
+    if system("coffee2 entry.cf --features=on -I first -I second -O0 --modules units --align --verify -j 1 -o direct > modular.log 2>&1") != 0:
+        return False
+    if system("mkdir dist && cp units/*.cflib units/modules.manifest dist/ && cd dist && coffee2 --link-modules . --align --verify -j 1 -o ../linked && cmp ../direct ../linked") != 0:
+        return False
+    let command = "cd dist && set -- a_*.cflib b_*.cflib && ../../module-graph --link-modules . --align --owner app=. --owner pair=$1 --owner pair=$2 --changed $2 > ../dist.tsv"
+    if system(command) != 0:
+        return False
+    let out = read_file(&txt_of("dist.tsv"))
+    # minrt is the seventh member. The dead call has no live site.
+    if not check_row(&out, "summary\tunit\tobject\t7\t6\t6\t1\t3") or not check_row(&out, "summary\tunit\tlive\t7\t5\t6\t1\t3"):
+        return False
+    if not check_row(&out, "summary\tunit\tcode\t7\t5\t6\t1\t3") or not check_row(&out, "edge\towner\tcode\tapp\tpair\t1"):
+        return False
+    if find_in(&out, 0, out.n, "unit\t6\t./minrt.cflib\tapp\t-\t") < 0 or find_in(&out, 0, out.n, "\t0\tcode\t__cfm4_get\n") < 0 or find_in(&out, 0, out.n, "\tdata\tcoffee_g___cfm3_start\n") < 0:
+        return False
+    if find_in(&out, 0, out.n, "summary\tunit\timport") >= 0 or find_in(&out, 0, out.n, "storage\t") >= 0:
+        return False
+    # An unrelated library cannot affect the graph or serve as a seed.
+    if system("cd dist && set -- * && test $# = 8 && cp minrt.cflib orphan.cflib") != 0 or system(command) != 0 or not file_matches(&txt_of("dist.tsv"), &out):
+        return False
+    let flags = "--link-modules dist --align"
+    if not fails(&f"{flags} --changed dist/orphan.cflib", "library not in graph") or not fails("--link-modules dist", "incompatible"):
+        return False
+    if system(f"../module-graph {flags} entry.cf > invalid.txt") != 512 or system(f"../module-graph {flags} --modules units > invalid.txt") != 512:
+        return False
+    if not corrupt_and_check("dist/modules.manifest", &flags, "modules.manifest") or not corrupt_and_check("dist/minrt.cflib", &flags, "changed or missing library"):
+        return False
+    let data = read_record(&txt_of("dist/modules.manifest"))
+    # Supply a matching digest for a bad final library to reach the codec.
+    let last = txt_of("dist/minrt.cflib")
+    let original = read_file(&last)
+    let broken = txt_of("bad")
+    let updated = slice(&data, 0, data.n - 32)
+    updated.put_all(&cache_digest(&broken))
+    write_file(&last, &broken)
+    let rejected = reject_manifest(updated, "invalid library") and file_matches(&last, &broken)
+    write_file(&last, &original)
+    if not rejected:
+        return False
+    let start = 25  # CFL2-units-1 header, architecture, extensions and alignment
+    let end = start + 36 + cfl_word(&data, start)
+    let duplicate = copy_txt(&data)
+    binding_append(&mut duplicate, &data, start, end)
+    if not reject_manifest(duplicate, "duplicate") or not reject_manifest(slice(&data, 0, data.n - 1), "modules.manifest"):
+        return False
+    # Omit the entry but leave its file on disk. Every remaining digest
+    # still matches. Only the actual static link can detect the missing main.
+    let omitted = slice(&data, 0, start)
+    binding_append(&mut omitted, &data, end, data.n)
+    if not reject_manifest(omitted, "cannot link module set"):
+        return False
+    data.b[start + 4] = '/'
+    if not reject_manifest(data, "invalid or duplicate"):
+        return False
+    return system("mv dist/minrt.cflib missing.cflib") == 0 and fails(&flags, "changed or missing library") and access("dist/minrt.cflib", 0) != 0
+
 def main() -> int:
     if not fixture():
         return 1
+    if not check_distribution():
+        return 19
     let common = "entry.cf --features=on -I first -I second --incremental cache"
     let owners = "--owner app=. --owner pair=cycle --owner L=left --owner R=right --owner chosen=first"
     let command = f"../module-graph {common} {owners} --changed cycle//./b.cf > out.tsv"
@@ -150,5 +219,5 @@ def main() -> int:
     let src = read_file(&txt_of("source.tsv"))
     if not check_row(&src, "binding\t0\t1\t3\tprint\tprint") or not check_row(&src, "summary\tunit\timport\t2\t2\t2\t1\t0"):
         return 18
-    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection\n")
+    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection, source-free modules\n")
     return 0

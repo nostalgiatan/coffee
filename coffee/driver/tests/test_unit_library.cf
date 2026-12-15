@@ -27,6 +27,26 @@ def main() -> int:
     write_file(&txt_of("calc.cf"), &txt_of(&(provider + "2\n")))
     if not compile_units(2, 42) or not compile_units(0, 42):
         return 2
+    if system("grep -q 'manifest hit' build.log && cp 'unit cache/sub/modules.manifest' saved") != 0:
+        return 19
+    # A valid output alone must not hide damage to the public distribution
+    # or the local key. Each repair must be followed by a real warm hit.
+    for i in 0..3:
+        let count = 0
+        if i == 0:
+            if system("printf 'bad' > 'unit cache/sub/modules.manifest'") != 0:
+                return 20
+        else:
+            count = 1
+            let suffix = ".cflib"
+            if i == 2:
+                suffix = ".cflib.key"
+            if system(f"set -- 'unit cache/sub/'calc_*{suffix} && printf 'bad' > \"$1\"") != 0:
+                return 21
+        if not compile_units(count, 42) or system("grep -q 'manifest hit' build.log") == 0:
+            return 22
+        if system("cmp saved 'unit cache/sub/modules.manifest'") != 0 or not compile_units(0, 42) or system("grep -q 'manifest hit' build.log") != 0:
+            return 23
     if system("mkdir dist && cp 'unit cache/sub/'*.cflib 'unit cache/sub/modules.manifest' dist && cd dist && coffee2 --link-modules . --verify -o linked && cmp linked ../compiled") != 0:
         return 3
     if not replay(3, 0) or not replay(0, 3):
@@ -39,6 +59,12 @@ def main() -> int:
         return 14
     if system("set -- 'native cache/'*.native && cp \"$1\" \"$2\"") != 0 or not replay(1, 2):
         return 15
+    # A valid receipt with damaged bytes must fail late verification.
+    # A fresh pass regenerates the object from the original library.
+    if system("set -- 'unit cache/sub/'calc_*.o && cp \"$1\" before.o && printf x >> \"$1\"") != 0 or not compile_units(0, 42):
+        return 24
+    if system("grep -q 'object verification failed' build.log && grep -q 'regenerated .* from CFL2' build.log && cmp before.o 'unit cache/sub/'calc_*.o && cmp compiled dist/linked") != 0:
+        return 25
     # Dropping the native cache must not force the front end to lower again.
     if system("rm -f 'unit cache/sub/'*.o") != 0 or not compile_units(0, 42):
         return 4

@@ -12,6 +12,7 @@ src=coffee/driver/tests/portable
 "$cc" "$src/host.cf" --emit-lib -O0 -o "$out/host.cflib"
 "$cc" "$src/boxes.cf" --emit-lib --verify -o "$out/boxes.cflib"
 "$cc" "$src/parcels.cf" --emit-lib --verify -o "$out/parcels.cflib"
+"$cc" "$src/switches.cf" --emit-lib --verify -o "$out/switches.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
@@ -28,9 +29,11 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
         *-macos)
             "$cc" library/std/tests/test_path_kind.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/kind-$target"
             "$cc" library/std/tests/test_file_modes.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modes-$target"
+            "$cc" library/std/tests/test_remove_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/remove-$target"
             "$cc" "$src/mac_calls.cf" --target="$target" --no-cc --verify -j 1 -o "$out/calls.$target"
             "$cc" "$src/box_client.cf" -I "$out/boxes.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/boxes.$target"
             "$cc" "$src/parcel_client.cf" -I "$out/parcels.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/parcels.$target"
+            "$cc" "$src/switch_client.cf" -I "$out/switches.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/switches.$target"
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
@@ -54,6 +57,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.exe"
             "$cc" "$src/box_client.cf" -I "$out/boxes.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/boxes.exe"
             "$cc" "$src/parcel_client.cf" -I "$out/parcels.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/parcels.exe"
+            "$cc" "$src/switch_client.cf" -I "$out/switches.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/switches.exe"
             "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
@@ -76,8 +80,12 @@ cp "$src/check.c" "$out/"
 # A standalone main, kept separate from the object interop harness.
 "$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
     --target=x86_64-freebsd --emit-obj -o "$out/file-modes.o"
+"$cc" library/std/tests/test_remove_file.cf -I library -j 1 --verify \
+    --target=x86_64-freebsd --emit-obj -o "$out/remove-file.o"
 "$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
     --target=aarch64-windows --no-cc -o "$out/file-modes.exe"
+"$cc" library/std/tests/test_remove_file.cf -I library -j 1 --verify \
+    --target=aarch64-windows --no-cc -o "$out/remove-file.exe"
 "$cc" coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o "$out/hello.exe"
 export PATH="$(dirname "$cc"):$PATH"
 coffee/platform/windows/arm64/build.sh "$out/windows"

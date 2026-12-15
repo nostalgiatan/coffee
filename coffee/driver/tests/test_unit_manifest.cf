@@ -1,0 +1,78 @@
+# Linux x86-64 or AArch64. Run with the candidate coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from cflib_index import cfl_word
+from libc import system, mkdir, chdir, getpid of c
+
+def accept(dir: &str, mode: &str) -> bool:
+    let cold = f"cd {dir} && coffee2 --link-modules . -j 1 --verify -o ../cold"
+    let hot = f"cd {dir} && coffee2 --link-modules . -j 1 --verify --incremental ../cache --time -o ../hot > ../hot.log 2>&1"
+    if system(cold) != 0 or system(hot) != 0:
+        return False
+    let log = read_file(&txt_of("hot.log"))
+    say(txt_str(&log))
+    return find_in(&log, 0, log.n, mode) >= 0 and system("cmp cold hot") == 0 and system("./hot") == 42 * 256
+
+# Test both an existing output and a missing output with a restorable image.
+def reject(edit: &str, flags: &str) -> bool:
+    let cmd = f"cd b && coffee2 --link-modules . -j 1 --verify {flags}"
+    if system(edit) != 0 or system("mv cold previous") != 0:
+        return False
+    if system(f"{cmd} -o ../cold") != 256 or system("test ! -e cold") != 0:
+        return False
+    let warm = f"{cmd} --incremental ../cache --time -o ../hot"
+    if system(warm) != 256 or system("cmp previous hot && mv hot saved") != 0:
+        return False
+    if system(warm) != 256 or system("test ! -e hot && cp a/* b/") != 0:
+        return False
+    return accept("b", "image restored")
+
+def main() -> int:
+    let dir = f"unit-manifest-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    if not write_complete(&txt_of("base.cf"), &txt_of("def base() -> int: return 41\n")):
+        return 2
+    if not write_complete(&txt_of("entry.cf"), &txt_of("from base import base\ndef main() -> int: return base() + 1\n")):
+        return 3
+    if system("coffee2 entry.cf -O0 --modules build --verify -j 1 -o direct && mkdir a b && cp build/*.cflib build/modules.manifest a/ && cp a/* b/") != 0:
+        return 4
+    if not accept("a", "3 generated") or not accept("b", "image hit"):
+        return 5
+    if not reject("mv b/modules.manifest missing", "") or not reject("mv b/base_*.cflib absent", ""):
+        return 6
+    if not reject("cp b/minrt.cflib b/entry_*.cflib", ""):
+        return 7
+    let other = "--target=aarch64-linux --static"
+    when target.arch == "aarch64":
+        other = "--target=x86_64-linux --static"
+    if not reject("true", &other):
+        return 8
+    # CFL2-units-1 header plus three u32 settings. Preserve the runtime row.
+    let path = txt_of("b/modules.manifest")
+    let index = read_record(&path)
+    let start = 13 + 12
+    if index.n < start + 37:
+        return 9
+    let mid = start + 36 + cfl_word(&index, start)
+    if mid + 37 > index.n:
+        return 10
+    let end = mid + 36 + cfl_word(&index, mid)
+    if end + 37 > index.n:
+        return 11
+    let duplicate = copy_txt(&index)
+    duplicate.put_all(&slice(&index, start, mid))
+    seal_record(&mut duplicate)
+    if not write_complete(&path, &duplicate) or not reject("true", ""):
+        return 12
+    let swapped = slice(&index, 0, start)
+    swapped.put_all(&slice(&index, mid, end))
+    swapped.put_all(&slice(&index, start, mid))
+    swapped.put_all(&slice(&index, end, index.n))
+    seal_record(&mut swapped)
+    if not write_complete(&path, &swapped) or not accept("b", "full static link"):
+        return 13
+    if not accept("b", "image hit") or not accept("a", "full static link"):
+        return 14
+    return 0

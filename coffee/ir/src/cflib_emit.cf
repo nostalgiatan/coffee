@@ -103,7 +103,7 @@ def portable_template_scalar(a: &Ast, fn: int, ty: int) -> bool:
         p = a.next[p]
     return False
 
-def portable_template(a: &Ast, fn: int) -> bool:
+def portable_scalar_helper(a: &Ast, fn: int) -> bool:
     if a.pd[fn] == 1 or not portable_template_scalar(a, fn, a.pb[fn]):
         return False
     let argc = 0
@@ -192,14 +192,17 @@ def portable_records(a: &Ast) -> buf<CflRecord>:
                 return new_buf(CflRecord, 0)
             n += 1
             field = a.next[field]
-        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), layout=0, weight=0)
+        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), offsets=new_buf(int, n), layout=0, weight=0)
     for i in 0..count:
         let field = a.child[nodes[i]]
         for j in 0..len(records[i].fields):
             let kind = 0
             if portable_str(a, a.pa[field]):
                 kind = 1
-            elif not portable_int(a, a.pa[field]):
+            elif portable_scalar(a, a.pa[field]):
+                if not portable_int(a, a.pa[field]):
+                    kind = cfl_bool_kind()
+            else:
                 let id = portable_record_id(a, &records, a.pa[field], False)
                 if id == 0:
                     return new_buf(CflRecord, 0)
@@ -263,11 +266,13 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         let name = a.pa[it]
         if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall") or tok_is(&a, name, "free"):
             return new_txt()
-        if type_param_count(&a, it) > 0:
-            if not portable_template(&a, it):
-                return new_txt()
+        # Concrete helpers and private instances share the scalar call ABI.
+        # Keep take on the AST for ownership checking, with no wire mask.
+        if portable_scalar_helper(&a, it):
             it = a.next[it]
             continue
+        if type_param_count(&a, it) > 0:
+            return new_txt()
         let returns_text = portable_str(&a, a.pb[it])
         let result = portable_record_id(&a, &records, a.pb[it], False)
         let forwarded = False

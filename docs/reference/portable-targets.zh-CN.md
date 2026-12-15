@@ -48,7 +48,7 @@ cc coffee/driver/tests/portable/check.c host.o score.o check.o -o check
 ./check
 ```
 
-Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。内置链接器支持[20 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。其他外部导入或函数地址交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
+Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。内置链接器支持[28 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。其他外部导入或函数地址交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
 
 ```bash
 coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combined.o

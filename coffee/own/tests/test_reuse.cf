@@ -252,11 +252,32 @@ def layout_change(test: &mut Trials) -> void:
     test.summary(&retry, n, 1, True, False)
     test.expect(retry.diags.n == 0, "new layout")
 
+# A detached method still carries its mutable receiver in the signature.
+def detached_write(test: &mut Trials) -> void:
+    let lib = "class Item:\n    n: int\n    def bump(mut self) -> void:\n        self.n += 1\n"
+    let old = parse(clone lib)
+    let saved = test.full(&mut old)
+    test.expect(saved.diags.n == 0, "mutable method")
+    let src = lib + "class Box:\n    item: Item\ndef run(r: &mut Box) -> int:\n    let q = r\n    q.item.bump()\n    return r.item.n\n"
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let a = parse(src)
+    let bump = a.next[a.child[a.child[a.root]]]
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    known[bump] = 1
+    masks[bump] = own_result(&saved, bump)
+    a.pc[bump] = -1
+    let hot = test.run(&mut a, &known, &masks)
+    test.summary(&hot, bump, -1, False, True)
+    test.findings(&cold, &hot, 303)
+
 def main() -> int:
     let test = Trials(failures=0)
     chain(&mut test, False, False)
     chain(&mut test, True, True)
     methods(&mut test)
+    detached_write(&mut test)
     words(&mut test)
     recursive(&mut test)
     fallback(&mut test)

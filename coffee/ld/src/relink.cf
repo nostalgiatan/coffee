@@ -13,6 +13,11 @@ def relink_sections(l: &Linker, first: int, base: int, end: int, limit: int, n: 
     let sh = rd64(&l.blob, base + 40)
     if n < 10 or n % 2 != 0 or first + n > l.sc_type.n or limit < 64 or sh < limit or sh != end - base - 64 * n:
         return False
+    # No prefix section may alias a discarded function or its RELA table.
+    if l.sc_size.b[first] != 0 or l.sc_size.b[first + 1] != 0:
+        return False
+    if rd32(&l.blob, base + sh + 64 * 5 + 40) != 6:
+        return False
     let prev = 64
     for k in 2..n:
         let s = first + k
@@ -52,9 +57,27 @@ def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
         let count = (n - 10) // 2
         put32(plan, ends.b[i] - base)
         put32(plan, limit)
+        let header = plan.n
         put32(plan, count)
         for j in 0..count:
             put32(plan, l.sc_rva.b[first + 9 + 2 * j])
+        # High half of count: ordered snapshots after the position table.
+        # Old readers reject the larger count. Old rows have zero snapshots.
+        let saved = 0
+        for j in 0..count:
+            let s = first + 9 + 2 * j
+            let size = l.sc_size.b[s]
+            if l.sc_rva.b[s] != 0 or not l.gc_on or l.live[s] != 0:
+                continue
+            if size < 1 or size > 64 or l.sc_size.b[s + 1] != 0:
+                continue
+            put32(plan, j)
+            put32(plan, l.sc_off.b[s] - base)
+            put32(plan, size)
+            for k in 0..size:
+                plan.put_byte(l.blob.b[l.sc_off.b[s] + k])
+            saved += 1
+        wr32(plan, header, count + saved * 65536)
         base = ends.b[i]
     return True
 
@@ -99,7 +122,7 @@ def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int,
 # in the old input's certified code interval can be touched. The caller
 # then checks the reconstructed *entire* old object, including all headers,
 # symbols, RELAs, relocation sites, data, padding and even discarded code.
-def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     if limit < 64 or obj.n < limit or obj.n > len(obj.b) or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2:
         return False
     let l = new_linker()
@@ -138,6 +161,22 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, tex
             lo = end
             r += 1
         swap_text(obj, exe, src, dst, lo, size)
+    # Restore discarded bytes only at the original section coordinates.
+    # Neither image nor span is touched. Update the private receipt for
+    # the next edit. The caller still verifies the complete old object.
+    let pos = at + count * 4
+    for i in 0..saved:
+        let s = 9 + 2 * rd32(plan, pos)
+        let src = rd32(plan, pos + 4)
+        let size = rd32(plan, pos + 8)
+        if l.sc_off.b[s] != src or l.sc_size.b[s] != size or l.sc_size.b[s + 1] != 0:
+            return False
+        pos += 12
+        for k in 0..size:
+            let old = plan.b[pos + k]
+            plan.b[pos + k] = obj.b[src + k]
+            obj.b[src + k] = old
+        pos += size
     return True
 
 # One forward pass over the whole plan, including unchanged rows. Carry
@@ -167,18 +206,36 @@ def begin_replay(plan: &Txt, start: int, n: int, exe: &ReplayImage, cursor: &mut
     cursor.last = rd64(&head, 96)
     return cursor.prev >= 176 and cursor.last >= cursor.prev and cursor.last <= exe.n
 
-def replay_row(plan: &Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     let at = cursor.at
     if not ld_span(at, 12, plan.n):
         return False
     let size = rd32(plan, at)
     let limit = rd32(plan, at + 4)
-    let count = rd32(plan, at + 8)
+    let saved = rd16(plan, at + 10)
+    let count = rd16(plan, at + 8)
     at += 12
     if limit < 64 or 10 + 2 * count > 65535 or limit + 64 * (10 + 2 * count) > size or not ld_span(at, count * 4, plan.n):
         return False
+    let end = at + 4 * count
+    let previous = -1
+    let lower = 64
+    for i in 0..saved:
+        if not ld_span(end, 12, plan.n):
+            return False
+        let j = rd32(plan, end)
+        let src = rd32(plan, end + 4)
+        let length = rd32(plan, end + 8)
+        end += 12
+        if j <= previous or j >= count or rd32(plan, at + 4 * j) != 0:
+            return False
+        if src < lower or length < 1 or length > 64 or not ld_span(src, length, limit) or not ld_span(end, length, plan.n):
+            return False
+        lower = src + length
+        previous = j
+        end += length
     if changed:
-        if size != obj.n or not replay_object(plan, at, count, limit, cursor.prev, cursor.last, obj, exe, span):
+        if size != obj.n or not replay_object(plan, saved, at, count, limit, cursor.prev, cursor.last, obj, exe, span):
             return False
         if span.hi > cursor.prev:
             cursor.prev = span.hi
@@ -189,7 +246,7 @@ def replay_row(plan: &Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut T
                 if dst < cursor.prev or dst > cursor.last:
                     return False
                 cursor.prev = dst
-    cursor.at = at + 4 * count
+    cursor.at = end
     return True
 
 # With changed == -1 the output is already current. Still validate the
@@ -200,8 +257,9 @@ def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut T
     let cursor = ReplayCursor(at=0, prev=0, last=0)
     if changed < -1 or changed >= n or not begin_replay(plan, start, n, exe, &mut cursor):
         return False
+    let local = copy_txt(plan)
     for i in 0..n:
-        if not replay_row(plan, &mut cursor, i == changed, obj, exe, span):
+        if not replay_row(&mut local, &mut cursor, i == changed, obj, exe, span):
             return False
     return cursor.at == plan.n
 

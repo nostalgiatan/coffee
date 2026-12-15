@@ -312,8 +312,60 @@ def standalone_case() -> int:
     m = m + check_count(&f, int(Op.Store), 1)
     return m + check_count(&f, int(Op.Clone), 1) + check_count(&f, int(Op.Drop), 1)
 
+# A successful escape rewrite must still run value optimization. Two
+# identical extracts need hoisting/CSE even without an insert.
+def escape_entry_case(kind: int) -> int:
+    let lib = new_lib()
+    let rs = new_reps()
+    let r = int(Rp.I64)
+    let fields = new_buf(int, 2)
+    fields[0] = r
+    fields[1] = r
+    let pair = rs.agg(&fields, 2)
+    let f = new_fun("escape_entry", r)
+    f.set_block(f.new_block())
+    let x = f.param(0, r, -1)
+    let value = f.param(0, pair, -1)
+    let size = 8
+    if kind == 0:
+        size = 1024
+    let p = f.alloc(size)
+    f.store(p, x)
+    f.load(r, -1, p)
+    let out = x
+    f.free_n(p, size)
+    let expected = ExtractWork.NoExtract
+    if kind == 0:
+        expected = ExtractWork.Unchanged
+    if kind >= 2:
+        expected = ExtractWork.Hoist
+        if kind == 3:
+            expected = ExtractWork.FoldAndHoist
+            value = f.insert(value, x, 0)
+        # Bypass builder folding and local value numbering.
+        let a = f.raw(int(Op.Extract), r, -1, value, -1, -1, 0)
+        let b = f.raw(int(Op.Extract), r, -1, value, -1, -1, 0)
+        out = f.bin(int(Op.Add), a, b)
+    f.ret_v(out)
+    let work = escape_alloc(&mut f, &mut lib)
+    if work != expected:
+        return 1
+    if work == ExtractWork.Unchanged:
+        return check_count(&f, int(Op.Alloc), 1)
+    optimize_entry(&mut f, &rs, True, work)
+    let d = verify(&f)
+    if d.n != 0:
+        return 1
+    if kind == 2:
+        return check_count(&f, int(Op.Extract), 1)
+    if check_count(&f, int(Op.Load), 0) != 0:
+        return 1
+    return check_count(&f, int(Op.Extract), 0)
+
 def main() -> int:
     let m = source_cases() + standalone_case()
+    for k in 0..4:
+        m += escape_entry_case(k)
     for k in 0..8:
         m = m + copy_case(k)
     for k in 0..6:

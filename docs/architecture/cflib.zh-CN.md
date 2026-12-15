@@ -9,8 +9,8 @@
 在 Linux x86-64 用完整工具链执行[英文页的命令](cflib.md#build-once-and-choose-a-consumer)，或运行 `coffee/driver/tools/check-cflib.sh "$PWD/target/bin" target/check`，其中 `target/bin` 是已构建工具的目录。
 
 - `coffee2 scale.cf --emit-lib` 生成 `scale.cflib`。Linux、Windows 和 macOS 上的 `tea build --lib` 写入 `target/build/<包名>.cflib`。
-- `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。Windows 和 macOS 的 x86-64 与 ARM64 可用 `-I host.cflib --no-cc` 生成[带可写全局变量的程序](../../coffee/driver/tests/portable/binary.cf)。Windows 可从 CRT 导入清理函数，macOS 内置链接器可解析[20 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。两者均可用 `--emit-obj` 读取声明，把符号解析留到最终链接。
-- `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。`-c scale.cflib` 导出配套的 `.cfc`。
+- `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。Windows 和 macOS 的 x86-64 与 ARM64 可用 `-I host.cflib --no-cc` 生成[带可写全局变量的程序](../../coffee/driver/tests/portable/binary.cf)。Windows 可从 CRT 导入清理函数，macOS 内置链接器可解析[28 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。两者均可用 `--emit-obj` 读取声明，把符号解析留到最终链接。
+- `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成允许部分 libc 内存操作、`strcmp` 和 `exit` 的 Linux 共享库（x86-64、AArch64 或 RV64）。共享库中的越界检查失败可能终止宿主。`-c scale.cflib` 导出配套的 `.cfc`。
 - `cfjit --worker` 可直接调用指定导出。常驻 JIT 加载所有导出。示例中 `scale(11)` 为 40，原生客户端另加 2。
 
 `coffee.toml` 的库依赖默认静态链接。Linux x86-64、AArch64 和 RV64 宿主可选 [`link = "shared"`](../reference/tea.zh-CN.md#可移植库)。Tea 锁定清单和库文件的 SHA-256。部署时把生成的共享库和程序放在同一目录。
@@ -28,7 +28,7 @@ scale = { path = "vendor/scale.cflib", link = "static" }
 
 [库端](../../coffee/driver/tests/portable/boxes.cf)可声明带有整数和字符串字段的类。[调用端](../../coffee/driver/tests/portable/box_client.cf)用 `from boxes import Box, change, choose, finish of c` 同时导入类型和函数。读取用 `T` 或 `&T`，修改整数字段用 `mut p: T` 或 `p: &mut T`。`choose` 接管两个对象，返回其中一个，另一个在返回前依次释放字符串字段和对象本身。字段相同的其他类不能替代 `Box`。
 
-每库最多 254 个命名类，每类 1 到 32 个按声明排序的八字节字段。库与客户端须共用分配器和布局。字段可为 `int`、`str` 或同库的子类对象。允许向前引用，禁止递归环。每个根展开后最多 512 个字段，同一类型的多个子对象分别计数。[嵌套示例](../../coffee/driver/tests/portable/parcels.cf)可通过独占根修改整数字段 `p.item.cost`，返回整个所有者并按逆序递归释放未返回的对象。字符串只支持读取长度。暂不支持返回子对象、替换指针、继承、压缩布局、方法和自定义析构。详见[二进制格式](../reference/ir-object.md#portable-directory)。
+每库最多 254 个命名类，每类 1 到 32 个按声明排序的字段。库与客户端须共用分配器和布局。字段可为 `int`、`bool`、`str` 或同库的子类对象。[布尔字段](../../coffee/driver/tests/portable/switches.cf)占一字节，整数与指针按八字节对齐。索引读取时计算字段偏移，访问和析构共用同一份布局。禁止访问填充区。独占借用可修改整数与布尔字段。允许向前引用，禁止递归环。每个根展开后最多 512 个字段，同一类型的多个子对象分别计数。[嵌套示例](../../coffee/driver/tests/portable/parcels.cf)可通过独占根修改整数字段 `p.item.cost`，返回整个所有者并按逆序递归释放未返回的对象。字符串只支持读取长度。暂不支持返回子对象、替换指针、继承、压缩布局、方法和自定义析构。详见[二进制格式](../reference/ir-object.md#portable-directory)。
 
 Linux 的 `cfjit_owner_replace` 在独占调用执行期间保留原有的传递依赖。调用结束后，存活调用方改用最新提供方，旧映像随后回收。裸地址不享受该保证。
 

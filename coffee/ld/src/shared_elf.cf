@@ -1,6 +1,6 @@
 # A Linux ELF64 DSO from one Coffee --pic object.
 # Calls bind inside this image, including calls to exported functions.
-# Memory calls bind eagerly to the host. No injected allocator.
+# Runtime calls bind eagerly to the host. No injected allocator.
 from exe import *
 
 # The caller's ld_arch may refer to a completely different link.
@@ -99,7 +99,10 @@ def shared_sections(b: &Txt, arch: int) -> bool:
     let names = rd64(b, sh + 7 * 64 + 32)
     return align_to(cursor, 8) == sh and rd32(b, sh + (n - 1) * 64) + len(".cf_gc1") + 1 == names
 
-def shared_memory_fn(name: &Txt) -> bool:
+def shared_runtime_fn(name: &Txt) -> bool:
+    # String equality and the bounds trap emitted by Lower.trap.
+    if name.is("strcmp") or name.is("exit"):
+        return True
     return name.is("free") or name.is("malloc") or name.is("calloc") or name.is("realloc") or name.is("memcpy") or name.is("memset") or name.is("memmove")
 
 # Linker retains symbol binding and type. Read st_other from the original
@@ -123,7 +126,7 @@ def shared_exports(l: &mut Linker, ids: &mut Col) -> bool:
             return False
         if sec == no_sec():
             let name = l.name_of(l.y_nm.b[id])
-            if not shared_memory_fn(&name):
+            if not shared_runtime_fn(&name):
                 l.err("shared library cannot import", &name)
                 return False
             if rd32(&l.blob, pos + 4) != 16 or l.y_val.b[id] != 0 or l.y_size.b[id] != 0 or l.g_def.b[l.y_nm.b[id]] >= 0:

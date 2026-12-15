@@ -1,0 +1,42 @@
+from cflib import *
+
+def main() -> int:
+    let src = reader_lower()
+    let word = txt_word("duplicate")
+    src.names.add_bytes(&new_txt())
+    src.names.add_bytes(&word)
+    let long_name = new_txt()
+    for k in 0..200:
+        long_name.put_byte(k)
+    src.names.add_bytes(&long_name)
+    src.names.add_bytes(&word)
+    let t = write_runtime_lib(&src, 1)
+    let dst = reader_lower()
+    if read_cflib(&t, &mut dst) != 0 or dst.names.cnt != 4:
+        return 1
+    if dst.names.find(&new_txt()) != 0 or dst.names.find(&word) != 3 or dst.names.find(&long_name) != 2:
+        return 2
+    let again = write_runtime_lib(&dst, dst.opt)
+    if again.n != t.n:
+        return 3
+    for k in 0..t.n:
+        if again.b[k] != t.b[k]:
+            return 4
+    # The final length must consume exactly the remaining NAME bytes.
+    let at = cfl_word(&t, 13) - word.n - 1
+    for i in 0..2:
+        t.b[at] = 2 * (word.n - 1 + 2 * i)
+        cfl_finish(&mut t)
+        let bad = reader_lower()
+        if read_cflib(&t, &mut bad) != cfl_bad_section():
+            return 5
+    # Two names claimed, but the first consumes the entire remaining span.
+    let short = reader_lower()
+    short.names.add_bytes(&word)
+    let missing = write_runtime_lib(&short, 0)
+    missing.b[29] = 4
+    cfl_finish(&mut missing)
+    let target = reader_lower()
+    if read_cflib(&missing, &mut target) != cfl_bad_section():
+        return 6
+    return 0
