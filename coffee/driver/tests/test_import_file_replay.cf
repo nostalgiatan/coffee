@@ -1,0 +1,108 @@
+# Compare a live plan with independent cold discovery at each edit.
+from flat import *
+from files import *
+from cstr import *
+from libc import mkdir, chdir, getpid of c
+
+def expand_file(entry: &Txt, cache: &str) -> Flat:
+    let fl = new_flat()
+    fl.modules.disk = True
+    fl.modules.compiler = cache_digest(&txt_of("file-replay"))
+    fl.modules.context = cache_digest(&txt_of("ordered-roots"))
+    fl.modules.dir = txt_of(cache)
+    fl.dirs.put("early///\nearly///\nlate/\n")
+    fl.flatten(entry, &txt_of("."), &txt_of("entry.cf"))
+    return fl
+
+def compare_file(entry: &Txt, step: int, changed: int) -> bool:
+    let fresh = f"cold-{step}"
+    if mkdir(fresh, 448) != 0:
+        return False
+    let disk = expand_file(entry, "cache")
+    let cold = expand_file(entry, &fresh)
+    if disk.errs != 0 or cold.errs != 0 or (disk.frontier.n == 0) != (changed >= 0):
+        return False
+    if changed >= 0 and (disk.modules.parsed != changed or disk.modules.reused != disk.nunit - changed):
+        return False
+    if not disk.out.same(&cold.out) or not disk.units.same(&cold.units) or disk.lines != cold.lines or disk.nseg != cold.nseg:
+        return False
+    if not disk.modules.sources.same(&cold.modules.sources) or not disk.modules.probes.same(&cold.modules.probes):
+        return False
+    if disk.modules.edges.a != cold.modules.edges.a or disk.modules.edges.b != cold.modules.edges.b:
+        return False
+    for i in 0..disk.nseg:
+        if disk.seg_line[i] != cold.seg_line[i] or disk.seg_byte[i] != cold.seg_byte[i] or disk.seg_unit[i] != cold.seg_unit[i] or disk.seg_src[i] != cold.seg_src[i]:
+            return False
+    return True
+
+def main() -> int:
+    # Isolated runners can reuse a process ID between invocations.
+    for attempt in 0..64:
+        let dir = f"file-replay-{getpid()}-{attempt}"
+        if mkdir(dir, 448) == 0:
+            if chdir(dir) != 0:
+                return 1
+            break
+        if attempt == 63:
+            return 1
+    if mkdir("cache", 448) != 0 or mkdir("early", 448) != 0 or mkdir("late", 448) != 0 or mkdir("early/pkg", 448) != 0 or mkdir("late/pkg", 448) != 0:
+        return 2
+    let entry = txt_of("from mid import read as run\r\ndef main() -> int: return run()\r\n")
+    let mid = txt_of("from pkg.leaf import value\nfrom pkg.leaf import value\ndef read() -> int: return value()\n")
+    let leaf = txt_of("late/pkg/leaf.cf")
+    let shadow = txt_of("early/pkg/leaf.cf")
+    let body = txt_of("def value() -> int: return 7")
+    write_file(&txt_of("mid.cf"), &mid)
+    write_file(&leaf, &body)
+    if not compare_file(&entry, 0, -1) or not compare_file(&entry, 1, 0):
+        return 3
+    # Equal-length edit, with no newline in the last source.
+    body.b[body.n - 1] = '8'
+    write_file(&leaf, &body)
+    if not compare_file(&entry, 2, 1) or not compare_file(&entry, 3, 0):
+        return 4
+    # Previously negative probes must still run even on repeated edges.
+    write_file(&shadow, &txt_of("def value() -> int: return 9"))
+    if not compare_file(&entry, 4, -1) or not compare_file(&entry, 5, 0):
+        return 5
+    remove_file(&shadow)
+    if not compare_file(&entry, 6, -1):
+        return 6
+    entry.put("# edit\n")
+    if not compare_file(&entry, 7, 1):
+        return 7
+    mid.put("from\tadded import extra\n")
+    write_file(&txt_of("mid.cf"), &mid)
+    write_file(&txt_of("added.cf"), &txt_of("def extra() -> int: return 0\n"))
+    if not compare_file(&entry, 8, -1) or not compare_file(&entry, 9, 0):
+        return 8
+    let file = txt_of("cache/imports.plan")
+    let damaged = read_file(&file)
+    if damaged.n < 32:
+        return 9
+    damaged.b[damaged.n - 1] = damaged.b[damaged.n - 1] ^ 1
+    write_file(&file, &damaged)
+    if not compare_file(&entry, 10, -1):
+        return 10
+    # Cross both initial capacities. Unequal suffix lengths force the
+    # reservation to follow the latest read instead of saved end offsets.
+    let many = new_txt()
+    for i in 0..12:
+        let path = txt_of(&f"lib{i}.cf")
+        write_file(&path, &txt_of(&f"def value{i}() -> int: return {i}\n"))
+        many.put(&f"# segment {i}\r\nfrom lib{i} import *\r\n")
+    many.put("def main() -> int: return value0()")
+    if not compare_file(&many, 11, -1) or not compare_file(&many, 12, 0):
+        return 11
+    let longer = txt_of("def value0() -> int: return 0\n")
+    for i in 0..32:
+        longer.put("# additional source bytes\r\n")
+    write_file(&txt_of("lib0.cf"), &longer)
+    if not compare_file(&many, 13, 1):
+        return 12
+    let warm = expand_file(&many, "cache")
+    if warm.nseg <= 16 or warm.out.n <= 256 or warm.frontier.n != 0:
+        return 13
+    if len(warm.out.b) != warm.out.n or len(warm.seg_line) != warm.nseg:
+        return 14
+    return 0

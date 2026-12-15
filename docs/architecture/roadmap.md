@@ -45,18 +45,19 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
-### Proposed next phase
+### Warm builds and independent modules
 
-The [session design](compilation-sessions.md) proposes a warm rebuild
-as the first demonstration. Removing global source assembly is the
-highest-priority front-end change. Test a local IR worklist in parallel.
-Measure the existing driver boundaries first and compare all four
-combinations of process lifetime and front end. These are design goals.
+[Linux build sessions](compilation-sessions.md) reuse a checked import
+prefix for eligible entry edits. [Paired measurements](performance-paths.md#warm-sessions)
+put that path at 96.4 ms median and 98.1 ms p95. A bounded integer
+worklist now runs inside eligible IR rounds. Next, keep bindings local
+when a provider body changes and separate the costs of process reuse
+and front-end reuse. Cold builds still assemble a global program.
 
 ### Integrated work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-152 runtime libraries and a manifest on Linux. The normal seed path now
+155 libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
@@ -94,7 +95,7 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 put a split entry edit at 103.9 ms with both tools. A helper edit fell
 from 198.7 to 172.1 ms in module mode. The entry edit in the same rotation
 rose from 193.1 to 199.0 ms. Next, separate the cost of sealing the view
-from writing the manifest. The 100 ms target remains open. Keep the
+from writing the manifest. The 100 ms target remains open for one-shot and provider edits. Keep the
 [offline lexer and parser checks](../../coffee/driver/tools/check-component-edits.md)
 and require clean equivalence before reducing any validation work.
 

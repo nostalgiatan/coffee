@@ -1,6 +1,8 @@
 # Fingerprints for a local, trusted build cache. Hash file contents, never timestamps.
 from host_io import tool_open
-from libc import read, close, access of c
+from libc import read, close, access, memcpy of c
+
+let session_active = False
 
 # Two 64-bit FNV lanes.
 class Hash:
@@ -80,6 +82,55 @@ class Hash:
 def new_hash() -> Hash:
     return Hash(a=1469598103934665603, b=7046029254386353131)
 
+# A slot is only a lookup hint. Even after a failed build or a change of
+# import order it proves exactly one fact, the hash of these bytes. Always
+# compare the entire freshly read range, including the final partial word.
+class DigestSlot:
+    bytes: buf<u8>
+    digest: Txt
+
+    def matches(self, src: &buf<u8>, lo: int, size: int) -> bool:
+        if len(self.bytes) != size:
+            return False
+        let a = int(buf_ptr(self.bytes))
+        let b = int(buf_ptr(*src)) + lo
+        let p = 0
+        while p <= size - 8:
+            if peek64((a + p) as object) != peek64((b + p) as object):
+                return False
+            p += 8
+        for i in p..size:
+            if self.bytes[i] != src[lo + i]:
+                return False
+        return True
+
+# 256 sources, 64 executable blocks and 256 object files, at most 36 MiB
+# of payload. Larger inputs and one-shot builds use the normal hash.
+let session_slots = new_buf(DigestSlot, 0)
+let session_hits = 0
+let session_bytes = 0
+
+def packed_digest(data: &buf<u8>, lo: int, hi: int, slot: int) -> Txt:
+    let size = hi - lo
+    let keep = session_active and slot >= 0 and slot < 576 and size >= 256 and size <= 65536
+    if keep:
+        if len(session_slots) == 0:
+            session_slots = new_buf(DigestSlot, 576)
+            for i in 0..576:
+                session_slots[i] = DigestSlot(bytes=new_buf(u8, 0), digest=new_txt())
+        if session_slots[slot].matches(data, lo, size):
+            session_hits += 1
+            session_bytes += size
+            return copy_txt(&session_slots[slot].digest)
+    let h = new_hash()
+    h.add_packed(data, lo, hi)
+    let digest = h.prefix_digest()
+    if keep:
+        let snapshot = new_buf(u8, size)
+        memcpy(buf_ptr(snapshot), (int(buf_ptr(*data)) + lo) as object, size)
+        session_slots[slot] = DigestSlot(bytes=snapshot, digest=copy_txt(&digest))
+    return digest
+
 def cache_path(dir: &Txt, name: &Txt, ext: &str) -> Txt:
     let p = copy_txt(dir)
     p.put_byte(47)
@@ -103,6 +154,9 @@ def digest_filename(path: &str) -> Txt:
 
 # A batch can share storage, never hash state or the previous read length.
 def digest_stream(path: &str, chunk: &mut buf<u8>) -> Txt:
+    return digest_slot(path, chunk, -1)
+
+def digest_slot(path: &str, chunk: &mut buf<u8>, slot: int) -> Txt:
     if len(*chunk) == 0:
         return new_txt()
     let fd = tool_open(*path, 0, 0 as object)
@@ -110,6 +164,15 @@ def digest_stream(path: &str, chunk: &mut buf<u8>) -> Txt:
         return new_txt()
     let h = new_hash()
     let got = read(fd, buf_ptr(*chunk), len(*chunk))
+    if slot >= 0 and got > 0 and got < len(*chunk):
+        # Short reads are legal. Prove EOF before using a single-block
+        # digest, otherwise feed both pieces into the streaming hash.
+        let next = read(fd, (int(buf_ptr(*chunk)) + got) as object, len(*chunk) - got)
+        if next <= 0:
+            if close(fd) != 0 or next < 0:
+                return new_txt()
+            return packed_digest(chunk, 0, got, slot)
+        got += next
     while got > 0:
         h.add_packed(chunk, 0, got)
         got = read(fd, buf_ptr(*chunk), len(*chunk))

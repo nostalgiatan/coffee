@@ -14,7 +14,7 @@
 
 | 想解决的问题 | 入口 |
 |---|---|
-| 连续修改时应该复用哪些编译结果？ | [热编译、独立模块与 IR 调度设计草案](compilation-sessions.zh-CN.md) |
+| 连续修改时应该复用哪些编译结果？ | [常驻编译、模块绑定与 IR 调度](compilation-sessions.zh-CN.md) |
 | 如何仅用二进制模块重新链接编译器？ | [模块化自举与无源码链接](modular-bootstrap.md) |
 | 如何组合原生库与可选 JIT？ | [`.cflib` 格式、使用方法与调用约定实验](cflib.zh-CN.md) |
 | 可以只构建一个后端吗？ | [Linux 编译器预设](../reference/profiles.zh-CN.md) |

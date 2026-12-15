@@ -133,6 +133,8 @@ Linux 上使用[共享库的测试](../../coffee/tea/README.md#cache-a-shared-te
 
 ## tea build 和 tea run
 
+Linux 上可通过 [`tea build --session`](../../coffee/tea/README.md#linux-build-sessions)保持编译器进程，依赖与特性只解析一次。收到 `R` 后每次发送 `B` 请求构建，逐次检查 `0` 成功或 `1` 失败。发 `Q` 退出。每条消息为单字节，不带换行。修改项目配置后重启会话。
+
 ```
 tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
 tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- 程序参数...]

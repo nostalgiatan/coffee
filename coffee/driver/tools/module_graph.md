@@ -108,6 +108,21 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
 
 ## Component build plan
 
+Add `--declarations` to a source `--build-plan` to include one TSV row per
+top-level declaration. It requires source paths and cannot be combined
+with `--link-modules`.
+
+```text
+declaration  module-path  kind  source-name  unit  source-line  bound-name
+```
+
+Compare the first three fields after the tag for identity within a fixed
+source path convention. Unit numbers, lines and rewritten names may
+change across edits. The tool checks the original table against the
+rewritten tokens and rejects ambiguous or inconsistent records.
+The compiler's two source plans each reported 1,963 declarations.
+See [the regression](test_module_graph_declarations.cf).
+
 Use the entry and include array from the compiler check. The first two
 commands only read sources. The third requires the matching build cache.
 

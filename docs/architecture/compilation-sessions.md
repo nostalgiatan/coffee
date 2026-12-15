@@ -1,14 +1,45 @@
 # Warm builds, independent modules and IR scheduling
 
-[简体中文](compilation-sessions.zh-CN.md) · [Roadmap](roadmap.md) · [Measurements](performance-paths.md#component-edits)
+[简体中文](compilation-sessions.zh-CN.md) · [Roadmap](roadmap.md) · [Measurements](performance-paths.md#warm-sessions)
 
-**Design for review, 2026-12-15.** The reference implementation is
-`4dbdf4e`. The names below describe proposed internal interfaces. There
-are no new commands or dependencies in this proposal.
+## What runs today
 
-The first demonstration should be a running compiler that rebuilds a real
-program twice. Start removing global source expansion at the same time.
-A separate optimizer experiment can use the existing function IR immediately.
+On Linux, [Tea](../../coffee/tea/README.md#linux-build-sessions) and
+the [driver](../../coffee/driver/README.md#linux-build-sessions) can
+keep a single worker alive across builds. It holds one configuration,
+one bound import prefix and a bounded table of file digests. No watcher
+or installed service is required.
+
+```sh
+printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units -j 1 --verify -o app
+```
+
+For a valid input the worker writes `R00`, then exits. Use a pipe in
+each direction for edits. Wait for readiness (`R`), send `B`, drain
+stderr and read `0` or `1` from stdout. Edit only between replies and
+the next request. Send `Q` or close stdin when finished. A failed build
+drops the prefix and leaves the last published program in place. Restart
+to change the configuration. Keep one writer per cache and output.
+
+| Scope | What the implementation reuses |
+| --- | --- |
+| Process | The compiler identity and 576 digest slots with up to 36 MiB of cached byte payload. A hit requires fresh matching bytes, including the tail. |
+| Imports | [Discovery](../../coffee/driver/src/module_frontier.cf) rechecks both selected paths and earlier misses. A validated [prefix](../../coffee/driver/src/session_front.cf) retains the bound scope, packed bytes, tokens and source offsets for unchanged imports. |
+| Edit | For a matching final entry segment the driver lexes and binds that segment locally. It copies the retained tokens and bytes into a fresh syntax tree. Mutable tree, type and IR state stay private to the request. |
+| Function | A [bounded worklist](optimizer.md#propagating-constants-to-earlier-users) propagates integer constants to users missed by the initial scan. |
+
+Cold builds, changed providers, incompatible declaration or alias changes,
+a failed check and unsupported forms still use the full path. The local
+path conservatively rejects entry text containing `print` or `__cfm`.
+It still reads the inputs and copies the packed prefix. The [source plan](../../coffee/driver/tools/module_graph.md#component-build-plan)
+can print top-level identities with `--declarations`.
+
+[Paired runs](performance-paths.md#warm-sessions) put the entry edit at
+96.4 ms median and 98.1 ms p95. A [1,000-edit test](validation.md)
+checks repeated publication. Independent per-file syntax trees, revisioned
+messages, cancellation and concurrent writers remain design work.
+The following design notes describe those longer-term goals and the
+original baseline from `4dbdf4e`.
 
 ## One edit to explain the design
 
@@ -32,7 +63,7 @@ as the fast first case.
 ## What the existing timers establish
 
 The [paired runs](performance-paths.md#component-edits) used the same
-`4bec440` sources and a single pinned CPU. The current compiler took
+`4bec440` sources and a single pinned CPU. That compiler took
 103.9 ms for a split entry edit and 25.2 ms for an unchanged invocation.
 The corresponding full build took 1,733.5 ms, including 435 ms in optimization.
 
@@ -44,15 +75,13 @@ The corresponding full build took 1,733.5 ms, including 435 ms in optimization.
 | `front end` | 19 ms | Reuse decisions and remaining semantic, type and ownership work |
 | `link` | 24 ms | Object checks, layout replay, output and applicable cache publication |
 
-These are separate medians. Their sum cannot predict a new design. In the
-[driver](../../coffee/driver/src/main.cf), `parse_suites` runs before
-`phase("rename")`. The later [parse marker](../../coffee/driver/src/incr.cf)
-cannot measure that work. The first experiment must time the operations
-above individually, including IPC, validation and publication. Record
-bytes read, copied, hashed and written, functions checked and reasons
-for invalidation. Avoid counting nested intervals twice.
+These historical medians cannot be added to predict a new design.
+The [driver](../../coffee/driver/src/main.cf) now separates cache probes,
+suite-cache loading, imports, diagnostic setup, parsing, renaming,
+specialization and incremental setup. Attribute bytes read and reasons
+for invalidation separately from wall time.
 
-## A. Keep a compiler session alive
+## A. Extending the worker to revisioned requests
 
 Start with one parent-owned Coffee worker per active project configuration.
 Tea or a benchmark harness starts it on demand, sends length-delimited
@@ -160,7 +189,7 @@ information, skips inapplicable transforms and caps value rounds at three.
 Count instruction visits, useful rewrites, reentries, dominator rebuilds
 and the cost of building reverse uses before changing scheduling.
 
-1. Prototype integer folding and forwarding using the existing width and
+1. The first implementation handles integer folding and forwarding using the existing width and
    trap checks. Build reverse use lists only where profitable. A count of
    uses cannot locate the affected instructions. Include block arguments
    and pooled operands. Deduplicate queued users in deterministic order.

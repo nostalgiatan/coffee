@@ -1,0 +1,88 @@
+# Suite gaps affect source ordinals even for functions that stay live.
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def unit(fl: &mut Flat, name: &str, source: str) -> void:
+    let text = txt_of(&source)
+    fl.enter(fl.begin_unit(&txt_of(name)))
+    fl.copy_lines(&text, 0, text.n)
+    fl.modules.sources.put_all(&cache_digest(&text))
+
+def same_nodes(a: &Ast, full: &Ast) -> bool:
+    for i in 0..a.count:
+        let j = a.source_id(i)
+        if j >= full.count or a.kind[i] != full.kind[j] or a.tok[i] != full.tok[j] or a.end[i] != full.end[j]:
+            return False
+    return True
+
+def main() -> int:
+    let fl = new_flat()
+    fl.modules.context = cache_digest(&txt_of("compiler"))
+    let pad = "    let z = 1"
+    for i in 1..30:
+        pad += "+1"
+    pad += "\n"
+    unit(&mut fl, "entry", "def main() -> int: return 1\n")
+    let src = "def one() -> int:\n" + pad + "    return z\n"
+    src += "def two() -> int:\n" + pad + "    return z + 2\n"
+    src += "def text() -> str:\n" + pad + "    return f\"{z}\"\n"
+    src += "def special() -> int:\n" + pad + "    return obj.parse(z)\n"
+    src += "def tail() -> int:\n" + pad + "    let cb = def() -> int:\n        return 7\n    return cb()\n"
+    unit(&mut fl, "lib", src)
+    fl.view.enabled = True
+    capture_inputs(&mut fl)
+    let cold = new_suite_cache()
+    let full = parse_suites(&fl, new_tokens(), &mut cold, &new_txt(), True)
+    let row = 68 + 32 * fl.nunit
+    if full.err_count != 0 or cold.data.n != row + 56 or cold.ranges.n != 12:
+        say(f"cold errors {full.err_count}, bytes {cold.data.n}, range fields {cold.ranges.n}\n")
+        return 1
+    # An incorrect positive descendant count must invalidate only its row.
+    let bad = copy_txt(&cold.data)
+    bad.b[row + 8] = bad.b[row + 8] ^ 1
+    let repair = new_suite_cache()
+    let a = parse_suites(&fl, new_tokens(), &mut repair, &bad, True)
+    if a.err_count != 0 or repair.omitted.n != 1 or not a.is_word(a.pa[repair.omitted.b[0]], "two"):
+        say(f"skipped {repair.omitted.n} after stale node count\n")
+        return 2
+    if not repair.data.same(&cold.data) or not same_nodes(&a, &full):
+        return 3
+    let hot = new_suite_cache()
+    let b = parse_suites(&fl, new_tokens(), &mut hot, &repair.data, True)
+    if b.err_count != 0 or hot.omitted.n != 2 or not same_nodes(&b, &full):
+        return 4
+    # A live provider in a projected input only refreshes projection ranges.
+    fl.view.active = True
+    fl.view.pending = txt_of("refresh")
+    fl.view.live = new_buf(u8, 2)
+    fl.view.live[1] = 1
+    let view = new_suite_cache()
+    let c = parse_suites(&fl, new_tokens(), &mut view, &cold.data, True)
+    if c.err_count != 0 or view.omitted.n != 0 or c.count != full.count or not same_nodes(&c, &full):
+        return 5
+    if view.data.n != 0 or view.ranges.n != cold.ranges.n:
+        say(f"projected bytes {view.data.n}, range fields {view.ranges.n}\n")
+        return 6
+    for i in 0..cold.ranges.n:
+        if view.ranges.b[i] != cold.ranges.b[i]:
+            return 7
+    # Change the last definition after fingerprinting, preserving line breaks.
+    fl.view.active = False
+    let at = find_in(&fl.out, 0, fl.out.n, "let cb =")
+    if at < 0:
+        return 8
+    fl.out.b[at + 7] = '!'
+    let errors = new_suite_cache()
+    let short = parse_suites(&fl, new_tokens(), &mut errors, &bad, True)
+    let fresh = fl.parse_resolved(new_tokens())
+    if errors.omitted.n != 1 or short.err_count == 0 or short.err_count != fresh.err_count:
+        return 9
+    for i in 0..short.err_count:
+        let x = short.err_tok[i]
+        let y = fresh.err_tok[i]
+        if short.err_code[i] != fresh.err_code[i] or short.toks.line[x] != fresh.toks.line[y] or short.toks.col[x] != fresh.toks.col[y]:
+            return 10
+    return 0

@@ -33,6 +33,10 @@ jobs:
           cmp seed coffee2
           cmp committed-aarch64 seed-aarch64
           sha256sum seed gen1 gen2 coffee2 seed-aarch64
+      - name: Check warm builds, import invalidation and error recovery
+        env:
+          SESSION_EDITS: ${{ github.event_name == 'workflow_dispatch' && '1000' || '30' }}
+        run: bash coffee/driver/tools/check-session.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/sessions"
       - name: Reuse and relink the stage-zero compiler
         run: |
           w="$RUNNER_TEMP/w"
@@ -83,10 +87,10 @@ jobs:
           done
           export PATH="$TMPDIR:$PATH"
           mkdir "$TMPDIR/plans"
-          for tool in module_graph test_module_graph test_module_graph_cycles test_module_graph_contract test_module_graph_fingerprint; do
+          for tool in module_graph test_module_graph test_module_graph_cycles test_module_graph_contract test_module_graph_fingerprint test_module_graph_declarations; do
             "$TMPDIR/coffee2" "coffee/driver/tools/$tool.cf" "${inc[@]}" -j 1 --verify -o "$TMPDIR/plans/${tool//_/-}"
           done
-          (cd "$TMPDIR/plans" && ./test-module-graph && ./test-module-graph-cycles && ./test-module-graph-contract && ./test-module-graph-fingerprint)
+          (cd "$TMPDIR/plans" && ./test-module-graph && ./test-module-graph-cycles && ./test-module-graph-contract && ./test-module-graph-fingerprint && ./test-module-graph-declarations)
       - name: Verify modular timing and replay assertions
         run: |
           export TMPDIR="$RUNNER_TEMP/w"

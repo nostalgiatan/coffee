@@ -91,6 +91,22 @@ for t in riscv64:qemu-riscv64 aarch64:qemu-aarch64; do
   "$W/coffee2" driver/src/main.cf $I --target=$a-linux --static -j 1 -o "$T/c2.$a"
   "$q" "$T/c2.$a" driver/src/main.cf $I --target=$a-linux --static -j 1 -o "$T/c2b.$a"
   cmp "$T/c2.$a" "$T/c2b.$a" || bad=1
+  # Exercise the guest filesystem and publication path as well as codegen.
+  # The first B must write an executable. The second B must reuse it.
+  resident=$(mktemp -d "$T/resident-$a.XXXXXXXX")
+  (
+    cd "$resident"
+    printf 'def main() -> int: return 36\n' > entry.cf
+    printf BBQ | "$q" "$T/c2.$a" --session entry.cf --incremental cache \
+      --function-units -j 1 --verify -o app >reply 2>diagnostics
+    printf R00 | cmp - reply
+    grep -q '^incremental: 1 compiled, 0 reused' diagnostics
+    test "$(grep -c 'manifest hit' diagnostics)" = 1
+    rc=0
+    "$q" ./app || rc=$?
+    test "$rc" = 36
+  )
+  echo "PASS $a compiler session, executable and cache hit"
   # Switching from a fixed-width guest to x86 must restore the x86
   # default unless --align explicitly requested a larger alignment.
   for alignment in default --align; do

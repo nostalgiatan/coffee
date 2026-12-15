@@ -4,7 +4,7 @@ from module_graph_plan import *
 from prof_flags import prof_decimal
 
 def graph_usage() -> int:
-    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles] [--contract-owner NAME | --contract-component ID]]\n")
+    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan [--declarations] [--explain-cycles] [--contract-owner NAME | --contract-component ID]]\n")
     say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles]]\n")
     return 2
 
@@ -30,6 +30,7 @@ class GraphOptions:
     packages: Col
     detail: bool
     build_plan: bool
+    declarations: bool
     explain: bool
     contract_owner: Txt
     contract_component: int
@@ -97,6 +98,10 @@ class GraphOptions:
                 self.detail = False
             elif w.is("--build-plan"):
                 self.build_plan = True
+            elif w.is("--declarations"):
+                if self.declarations:
+                    return False
+                self.declarations = True
             elif w.is("--explain-cycles"):
                 self.explain = True
             elif w.is("--test"):
@@ -117,6 +122,8 @@ class GraphOptions:
         if self.contract_owner.n > 0 or self.contract_component > 0:
             if self.detail or not self.build_plan or self.cache.n == 0 or self.distribution:
                 return False
+        if self.declarations and (self.distribution or not self.build_plan):
+            return False
         if self.explain and not self.build_plan:
             return False
         if self.function_units and (self.cache.n == 0 or self.distribution or fl.cfg.debug):
@@ -162,7 +169,64 @@ class GraphOptions:
                 return slice(&key, base.n, slash)
         return dir_of(&key)
 
+# declaration <module path> <kind> <source name> <unit> <line> <bound name>
+# Only the first three fields after the tag form the key. The module scope
+# has one top-level binding per spelling. Refuse ambiguous overloads rather
+# than introducing an order-dependent ordinal. Unit joins the member rows,
+# including in owner plans, and always names the physical source unit.
+def graph_declarations(fl: &Flat, scope: &ModuleScope, tk: &Tokens, rows: &mut Txt) -> bool:
+    let keys = new_names()
+    let key = new_txt()
+    let bound = new_txt()
+    let d = 0
+    for q in 0..tk.count:
+        if tk.kind[q] == int(Tk.Eof):
+            break
+        if tk.col[q] != 1:
+            continue
+        let name = declaration_name(&fl.out, tk, q)
+        if name < 0:
+            continue
+        let u = fl.unit_of_line(tk.line[q])
+        let line = fl.src_of_line(tk.line[q])
+        if u < 0 or u >= fl.paths.cnt or line <= 0:
+            return False
+        key.clear()
+        fl.paths.put(&mut key, u)
+        if not graph_field(&key):
+            return False
+        key.put_byte('\t')
+        if q < name - 1:
+            binding_append(&mut key, &fl.out, tk.start[q], tk.end[q])
+            key.put_byte('-')
+        binding_append(&mut key, &fl.out, tk.start[name - 1], tk.end[name - 1])
+        key.put_byte('\t')
+        let actual = slice(&fl.out, tk.start[name], tk.end[name])
+        if not graph_field(&actual):
+            return False
+        # A standalone file can bypass resolution altogether. Otherwise
+        # check the original declaration table against the rewritten tokens
+        # before publishing any rows. Never infer names by stripping prefixes.
+        if scope.defs.n == 0 and fl.nunit == 1:
+            key.put_all(&actual)
+        else:
+            if d >= scope.defs.n or scope.defs.owner[d] != u or scope.defs.line[d] != line:
+                return False
+            let id = scope.defs.local[d]
+            bound.clear()
+            scope.put_symbol(&mut bound, u, id)
+            if not bound.same(&actual):
+                return False
+            scope.names.put(&mut key, id)
+            d += 1
+        let next = keys.cnt
+        if keys.intern(&key) != next:
+            return False
+        rows.put(&f"declaration\t{txt_str(&key)}\t{u}\t{line}\t{txt_str(&actual)}\n")
+    return d == scope.defs.n
+
 class Inventory:
+    declarations: Txt
     paths: buf<Txt>
     owners: buf<Txt>
     index: Names
@@ -249,6 +313,8 @@ class Inventory:
             if not detail:
                 v = self.owner[u]
             say(f"member\t{jobs.groups.group[v]}\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&units[u].obj)}\n")
+        if self.declarations.n > 0:
+            say(txt_str(&self.declarations))
         explain_cycles(g, &jobs.groups, labels, &facts.cycles, &self.owner, detail)
         if cid > 0:
             facts.show(cid, &jobs.groups, &self.owner, labels, &self.paths)
@@ -256,7 +322,7 @@ class Inventory:
         return 0
 
 def new_inventory(n: int) -> Inventory:
-    return Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
+    return Inventory(declarations=new_txt(), paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
 
 def report_native(ld: &Linker, fl: &Flat, tree: &Ast, inv: &Inventory, detail: bool) -> void:
     let n = len(inv.paths)
@@ -309,7 +375,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
 def main() -> int:
     let args = read_args()
     let fl = new_flat()
-    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False, explain=False, contract_owner=new_txt(), contract_component=0)
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False, declarations=False, explain=False, contract_owner=new_txt(), contract_component=0)
     if not opts.read(&mut fl, &args):
         return graph_usage()
     if opts.distribution:
@@ -326,6 +392,10 @@ def main() -> int:
     if tree.err_count != 0:
         report_parse_errors(&tree)
         return 1
+    let declarations = new_txt()
+    if opts.declarations and not graph_declarations(&fl, &scope, &tree.toks, &mut declarations):
+        say("error: ambiguous or inconsistent module declaration identity\n")
+        return 1
     specialize_calls(&mut tree, &mut fl, &mut scope, False)
     if fl.errs != 0:
         return 1
@@ -335,6 +405,7 @@ def main() -> int:
         if not cache_graph(&fl, &tree, &opts.cache, opts.modular, opts.function_units, &mut cache):
             return 1
     let inv = new_inventory(len(cache.units))
+    inv.declarations = declarations
     if not inv.collect(&fl, &opts, &args, &cache.units):
         return 1
     if opts.build_plan:

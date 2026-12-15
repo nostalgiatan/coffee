@@ -10,6 +10,8 @@ class ImportView:
     modular: bool
     frozen: bool
     active: bool
+    local: bool
+    entry: Tokens
     # A component request reads only these files. A normal live edit
     # checks all inputs and expands just the ones that changed.
     edit: Txt
@@ -27,7 +29,7 @@ class ImportView:
     shape: Txt
 
 def new_import_view() -> ImportView:
-    return ImportView(enabled=False, replay=False, modular=False, frozen=False, active=False, edit=new_txt(), live=new_buf(u8, 0), selected=0, pending=new_txt(), raw=new_buf(u8, 0), starts=new_col(), data=no_module_bytes(), offsets=new_col(), cuts=new_col(), bodies=new_txt(), shape=new_txt())
+    return ImportView(local=False, entry=new_tokens_with_capacity(0), enabled=False, replay=False, modular=False, frozen=False, active=False, edit=new_txt(), live=new_buf(u8, 0), selected=0, pending=new_txt(), raw=new_buf(u8, 0), starts=new_col(), data=no_module_bytes(), offsets=new_col(), cuts=new_col(), bodies=new_txt(), shape=new_txt())
 
 # Compare the resolved spelling, not just a prefix ("lex" vs "lexer").
 # Do not assume that an intervening ".." stays under a directory.
@@ -77,7 +79,12 @@ def view_path(fl: &Flat) -> Txt:
 def capture_inputs(fl: &mut Flat) -> void:
     if not fl.view.enabled or (fl.view.active and fl.view.pending.n == 0) or fl.libs.n > 0 or fl.nunit < 2 or fl.out.n > 16777216:
         return
-    fl.view.raw = new_buf(u8, fl.out.n)
+    # Starts stay in physical expansion coordinates for the sealed size
+    # checks. Only live segments need storage before name rewriting.
+    let size = 0
+    fl.view.starts.n = 0
+    if len(fl.view.starts.b) < fl.nseg + 1:
+        fl.view.starts.b = new_buf(int, fl.nseg + 1)
     for s in 0..fl.nseg:
         let lo = fl.seg_byte[s]
         fl.view.starts.push(lo)
@@ -86,9 +93,18 @@ def capture_inputs(fl: &mut Flat) -> void:
         let hi = fl.out.n
         if s + 1 < fl.nseg:
             hi = fl.seg_byte[s + 1]
-        for i in lo..hi:
-            fl.view.raw[i] = u8(fl.out.b[i])
+        size += hi - lo
     fl.view.starts.push(fl.out.n)
+    fl.view.raw = new_buf(u8, size)
+    let pos = 0
+    for s in 0..fl.nseg:
+        if fl.view.active and fl.view.live[fl.seg_unit[s]] == 0:
+            continue
+        let lo = fl.view.starts.b[s]
+        let hi = fl.view.starts.b[s + 1]
+        for i in lo..hi:
+            fl.view.raw[pos + i - lo] = u8(fl.out.b[i])
+        pos += hi - lo
 
 # The colon and matching dedent must delimit complete physical lines in
 # one dependency segment. Keep the header and the original number of LFs.
@@ -134,30 +150,48 @@ def append_view_text(out: &mut ModuleBytes, src: &Txt, size: int) -> void:
         out.b[base + i] = u8(src.b[i])
     out.n += size
 
+# Stage four little-endian words in the reserved tail of the output.
+def pack_view_cut(dst: &mut buf<u8>, at: int, rows: &Col, row: int) -> void:
+    for j in 0..4:
+        let word = rows.b[row + j]
+        for k in 0..4:
+            dst[at + j * 4 + k] = u8(word >> (8 * k))
+
 # Store the selected fragments before alias rewriting. Inline candidates,
 # generic bodies and contextual syntax remain available to the consumer.
 def publish_view(fl: &Flat, rows: &Col, bodies: &Txt, shape: Hash) -> void:
     let v = &fl.view
     if v.starts.n != fl.nseg + 1 or fl.nunit < 2 or fl.modules.sources.n != fl.nunit * 32:
         return
-    let plan = new_txt()
+    if rows.n % 4 != 0 or v.cuts.n % 4 != 0 or bodies.n < fl.nunit * 33:
+        return
     if v.active:
-        plan = copy_txt(&v.pending)
+        publish_view_plan(fl, rows, bodies, &shape, &v.pending)
     else:
-        plan = read_record(&frontier_path(fl))
-    if plan.n < 74 or rd32(&plan, 32) != fl.nunit or rd32(&plan, 40) != fl.nseg or not binding_equal(&plan, 0, &fl.modules.context, 0):
+        publish_view_plan(fl, rows, bodies, &shape, &read_record(&frontier_path(fl)))
+
+def publish_view_plan(fl: &Flat, rows: &Col, bodies: &Txt, shape: &Hash, plan: &Txt) -> void:
+    let v = &fl.view
+    if plan.n < 74 or rd32(plan, 32) != fl.nunit or rd32(plan, 40) != fl.nseg or not binding_equal(plan, 0, &fl.modules.context, 0):
         return
-    let probes = 74 + 32 * fl.nunit + rd32(&plan, 70)
-    if rd32(&plan, 36) != fl.modules.probes.n or probes + fl.modules.probes.n > plan.n or not slice(&plan, probes, probes + fl.modules.probes.n).same(&fl.modules.probes):
+    let probes = 74 + 32 * fl.nunit + rd32(plan, 70)
+    if rd32(plan, 36) != fl.modules.probes.n or probes + fl.modules.probes.n > plan.n:
         return
-    # The full expansion bounds the retained text. Reserve the directory
-    # and maximum number of cuts once instead of growing a wide text buffer.
-    let bound = len(v.raw) + 96 + fl.nunit * 33 + fl.nseg * 4 + (rows.n + v.cuts.n) * 4
+    for j in 0..fl.modules.probes.n:
+        if plan.b[probes + j] != fl.modules.probes.b[j]:
+            return
+    # Projection never expands a segment. Keep the cut table above the
+    # maximum text end, including sealed bytes absent from the live input.
+    let tail = 64 + fl.nunit * 33 + fl.nseg * 4 + v.starts.b[fl.nseg]
+    let bound = tail + (rows.n + v.cuts.n) * 4 + 32
+    if v.active and bound < plan.n + 32:
+        bound = plan.n + 32
     let data = ModuleBytes(b=new_buf(u8, bound), n=0)
-    append_view_text(&mut data, &cache_digest(&plan), 32)
+    append_view_text(&mut data, &cache_digest(plan), 32)
     append_view_text(&mut data, &shape.hex(), 32)
     append_view_text(&mut data, bodies, fl.nunit * 33)
-    let cuts = new_txt()
+    let cuts = tail
+    let live = 0
     let i = 0
     let old = 0
     for s in 0..fl.nseg:
@@ -170,14 +204,17 @@ def publish_view(fl: &Flat, rows: &Col, bodies: &Txt, shape: Hash) -> void:
                 return
             append_input(&mut data, &v.data.b, at, at + 4 + size)
             while old < v.cuts.n and v.cuts.b[old] == s:
-                for j in old..old + 4:
-                    put_offset(&mut cuts, v.cuts.b[j])
+                pack_view_cut(&mut data.b, cuts, &v.cuts, old)
+                cuts += 16
                 old += 4
             continue
         let base = data.n
         data.n += 4
-        let pos = v.starts.b[s]
-        let limit = v.starts.b[s + 1]
+        let pos = live
+        let limit = pos + v.starts.b[s + 1] - v.starts.b[s]
+        if limit > len(v.raw):
+            return
+        live = limit
         let line = 0
         while i < rows.n and rows.b[i] == s:
             let first = rows.b[i + 1]
@@ -203,8 +240,8 @@ def publish_view(fl: &Flat, rows: &Col, bodies: &Txt, shape: Hash) -> void:
             if keep:
                 append_input(&mut data, &v.raw, lo, end)
             else:
-                for j in i..i + 4:
-                    put_offset(&mut cuts, rows.b[j])
+                pack_view_cut(&mut data.b, cuts, rows, i)
+                cuts += 16
                 append_input(&mut data, &v.raw, lo, at)
                 data.b[data.n] = u8('0')
                 data.n += 1
@@ -218,15 +255,21 @@ def publish_view(fl: &Flat, rows: &Col, bodies: &Txt, shape: Hash) -> void:
         let size = data.n - base - 4
         for j in 0..4:
             data.b[base + j] = u8(size >> (8 * j))
-    if i != rows.n or (v.active and old != v.cuts.n):
+    if live != len(v.raw) or i != rows.n or (v.active and old != v.cuts.n) or data.n > tail:
         return
-    append_view_text(&mut data, &cuts, cuts.n)
+    # The destination is below the staged rows, so a forward move is
+    # safe even when just a few bytes were projected out.
+    if data.n < tail:
+        for j in tail..cuts:
+            data.b[data.n + j - tail] = data.b[j]
+    data.n += cuts - tail
     write_packed_record(&view_path(fl), &mut data.b, data.n)
     if v.active:
-        # The view includes the digest of this exact plan. A torn pair
-        # cannot be accepted even when each half has an intact checksum.
-        seal_record(&mut plan)
-        write_file(&frontier_path(fl), &plan)
+        # Pack the borrowed plan into the same scratch after the view
+        # write. The packed seal is identical to seal_record on its bytes.
+        data.n = 0
+        append_view_text(&mut data, plan, plan.n)
+        write_packed_record(&frontier_path(fl), &mut data.b, data.n)
 
 def view_matches(data: &ModuleBytes, start: int, digest: &Txt) -> bool:
     for i in 0..32:
@@ -237,6 +280,18 @@ def view_matches(data: &ModuleBytes, start: int, digest: &Txt) -> bool:
 # Verify the compact record without widening it. Widen each retained
 # fragment exactly once, directly into the current expansion.
 def load_view(v: &mut ImportView, path: &Txt, plan: &Txt) -> bool:
+    # Never expose a partial directory on failure, including on reload.
+    v.active = False
+    v.local = False
+    v.selected = 0
+    v.pending.clear()
+    v.starts.n = 0
+    v.offsets.n = 0
+    v.cuts.n = 0
+    v.shape.clear()
+    v.bodies.clear()
+    if plan.n < 44:
+        return False
     let data = no_module_bytes()
     if not data.load(path) or data.n < 32:
         return False
@@ -248,18 +303,24 @@ def load_view(v: &mut ImportView, path: &Txt, plan: &Txt) -> bool:
     let n = rd32(plan, 32)
     let count = rd32(plan, 40)
     let p = 64 + 33 * n
-    if p > data.n or not view_matches(&data, 0, &cache_digest(plan)):
+    if n < 2 or p + 4 * count > data.n or not view_matches(&data, 0, &cache_digest(plan)):
         return False
+    if len(v.offsets.b) < count:
+        v.offsets.b = new_buf(int, count)
     for s in 0..count:
         if p + 4 > data.n:
             return False
         let size = import_offset(&data.b, p)
         if p + 4 + size > data.n:
             return False
-        v.offsets.push(p)
+        v.offsets.b[s] = p
         p += 4 + size
     if (data.n - p) % 16 != 0:
         return False
+    let words = (data.n - p) // 4
+    if len(v.cuts.b) < words:
+        v.cuts.b = new_buf(int, words)
+    let at = 0
     while p < data.n:
         let s = import_offset(&data.b, p)
         let first = import_offset(&data.b, p + 4)
@@ -267,11 +328,16 @@ def load_view(v: &mut ImportView, path: &Txt, plan: &Txt) -> bool:
         let nodes = import_offset(&data.b, p + 12)
         if s >= count or first == 0 or end <= first + 1 or nodes == 0 or nodes > 16777216:
             return False
-        v.cuts.push(s)
-        v.cuts.push(first)
-        v.cuts.push(end)
-        v.cuts.push(nodes)
+        v.cuts.b[at] = s
+        v.cuts.b[at + 1] = first
+        v.cuts.b[at + 2] = end
+        v.cuts.b[at + 3] = nodes
+        at += 4
         p += 16
+    v.offsets.n = count
+    v.cuts.n = words
+    if len(v.bodies.b) < n * 33:
+        v.bodies.b = new_buf(int, n * 33)
     for j in 32..64:
         v.shape.put_byte(data.b[j])
     for j in 64..64 + n * 33:

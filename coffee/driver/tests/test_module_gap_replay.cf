@@ -1,0 +1,70 @@
+# Differential checks for layout between cached segments. Run in a private directory.
+from flat import *
+from files import *
+from cstr import *
+
+def part(fl: &mut Flat, src: &Txt) -> void:
+    fl.enter(fl.begin_unit(&txt_of("unit")))
+    fl.copy_lines(src, 0, src.n)
+
+def gaps(fl: &mut Flat, n: int) -> void:
+    fl.enter(fl.begin_unit(&txt_of("blank")))
+    for j in 0..n:
+        fl.nl()
+
+def equal_rows(t: &Tokens, u: &Tokens) -> bool:
+    if t.count != u.count:
+        return False
+    for i in 0..t.count:
+        if t.kind[i] != u.kind[i] or t.start[i] != u.start[i] or t.end[i] != u.end[i] or t.line[i] != u.line[i] or t.col[i] != u.col[i]:
+            return False
+    return True
+
+def scan(src: &Txt, count: int, suffix: &str, want: int) -> int:
+    let fl = new_flat()
+    fl.modules.dir = txt_of(".")
+    fl.modules.compiler = cache_digest(&txt_of("gap-test"))
+    fl.modules.context = cache_digest(&txt_of("context"))
+    gaps(&mut fl, count)
+    part(&mut fl, src)
+    gaps(&mut fl, count + 1)
+    gaps(&mut fl, 1)
+    part(&mut fl, &txt_of(suffix))
+    gaps(&mut fl, 3)
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    let actual = new_tokens()
+    let got = lex_spans(&fl, &mut actual)
+    if got != want or (got >= 0 and not equal_rows(&full, &actual)) or not equal_rows(&full, &lex_modules(&fl)):
+        say(f"mismatch {count} reused {got}, expected {want}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let path = txt_of("tokens-1")
+    remove_file(&path)
+    let src = txt_of("def f(x: int) -> str:\r\n    if x:\r\n")
+    for k in 0..650:
+        src.put("        x = x + (1 +\r\n            2)\r\n")
+    src.put("        return f\"{x}\"\r\n")
+    let errors = scan(&src, 0, "let end = 4\n", 0)
+    errors += scan(&src, 1, "# note\r\nlet next = 1\n", src.n)
+    errors += scan(&src, 1030, "", src.n)
+    errors += scan(&src, 7, "    let invalid = 1\n", -1)
+    let record = read_file(&path)
+    if record.n < 32:
+        return 2
+    record.b[record.n - 3] = record.b[record.n - 3] ^ 7
+    write_file(&path, &record)
+    errors += scan(&src, 3, "let end = 4\n", 0)
+    errors += scan(&src, 5, "let end = 4\n", src.n)
+    src.put("let y = 1 +\n")
+    errors += scan(&src, 4, "2\n", -1)
+    errors += scan(&txt_of("/* start\n"), 4, "*/\n", -1)
+    # A line-count hint alone cannot certify blank text.
+    let bad = new_flat()
+    part(&mut bad, &txt_of("x\n"))
+    bad.lines = 2
+    let tk = new_tokens()
+    if lex_spans(&bad, &mut tk) >= 0:
+        return 3
+    return errors

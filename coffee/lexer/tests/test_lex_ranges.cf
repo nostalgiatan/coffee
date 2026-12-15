@@ -60,5 +60,40 @@ def slices() -> int:
     bad += row(&t, 8, int(Tk.KwClass), 20, 25, 10, 4)
     return bad + row(&t, 10, int(Tk.Eof), 25, 25, 10, 9)
 
+def comment_positions() -> int:
+    # Append an interpolation expression without consuming its closing brace.
+    let b = bytes_of_str("xxa/*\r\n*\n*/+b}")
+    let t = new_tokens()
+    lex_into(&b, 14, 2, 13, &mut t, False, 9, 0)
+    let bad = miss_count(&t, 5)
+    bad += row(&t, 0, int(Tk.Ident), 2, 3, 9, 3)
+    bad += row(&t, 1, int(Tk.Plus), 11, 12, 11, 3)
+    bad += row(&t, 2, int(Tk.Ident), 12, 13, 11, 4)
+    bad += row(&t, 4, int(Tk.Eof), 13, 13, 11, 5)
+    # A failed leading comment probe must not advance the line twice.
+    let u = lex("  /*\r\nx\n")
+    bad += miss_count(&u, 5)
+    bad += row(&u, 0, int(Tk.Indent), 2, 2, 1, 3)
+    bad += row(&u, 1, int(Tk.Error), 2, 8, 1, 3)
+    bad += row(&u, 3, int(Tk.Dedent), 8, 8, 3, 1)
+    return bad + row(&u, 4, int(Tk.Eof), 8, 8, 3, 1)
+
+def indent_limit() -> int:
+    let b = new_buf(int, 8512)
+    let n = 0
+    for depth in 1..129:
+        for j in 0..depth:
+            b[n] = 32
+            n += 1
+        b[n] = 'a'
+        b[n + 1] = '\n'
+        n += 2
+    let t = lex_bytes(&b, n)
+    # 127 pushes plus the base level fill the stack.
+    let bad = miss_count(&t, 512)
+    bad += row(&t, 381, int(Tk.Error), n - 2, n - 2, 128, 129)
+    bad += row(&t, 510, int(Tk.Dedent), n, n, 129, 1)
+    return bad + row(&t, 511, int(Tk.Eof), n, n, 129, 1)
+
 def main() -> int:
-    return numbers() + layout() + slices()
+    return numbers() + layout() + slices() + comment_positions() + indent_limit()

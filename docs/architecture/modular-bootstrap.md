@@ -80,7 +80,7 @@ bodies are live, ordinary builds can use the full suite cache. The local view **
 the manifest and libraries. The cache is trusted, private and disposable.
 
 [Run the real driver check](../../coffee/driver/tools/check-import-view.sh)
-to remove all 149 imported files from the input tree, change the usage
+to remove all 152 imported files from the input tree, change the usage
 return code and compare the edited and restored executables against clean
 outputs. The [negative cases](../../coffee/driver/tests/test_import_view.cf)
 cover broken records, changed flags, a damaged CFL2 provider and stale
@@ -122,10 +122,10 @@ split flag. The manifest already identifies the units. Count source
 `unit` rows before comparing symbol edges. File counts exclude the
 synthetic functions and the distribution includes two runtimes.
 
-The current driver has 150 source units and five separate entry functions
-in the split build. With both runtimes the distribution holds 157
-libraries. All 2,801 source-to-source symbol rows matched the filtered
-distribution. In the default build 152 libraries yielded 2,769 such rows.
+The current driver has 153 source units and seven separate entry functions
+in the split build. With both runtimes the distribution holds 162
+libraries. All 2,879 source-to-source symbol rows matched the filtered
+distribution. In the default build 155 libraries yielded 2,833 such rows.
 Both builds restored their own executable with an empty tool search path
 and the split compiler rebuilt the whole-program fixed point.
 
@@ -133,8 +133,8 @@ and the split compiler rebuilt the whole-program fixed point.
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
 can print a deterministic schedule with `--build-plan`. On the current
-compiler the 150 source files form 134 import components in 24 batches.
-The split distribution, including both runtimes, yields 133 object
+compiler the 153 source files form 137 import components in 24 batches.
+The split distribution, including both runtimes, yields 135 object
 components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
 
@@ -156,15 +156,15 @@ builds. Extra staging and linking outweighed the savings on this sample.
 Use `--contract-owner driver` with a repository-relative graph, or
 `--contract-component ID` from that exact plan. With absolute inputs,
 use the exact owner label, such as the absolute path to the driver source
-directory. In this build the driver imports 66 bindings. It has 1,636
-key witnesses and 652 object witnesses, or 1,722 and 664 with the
+directory. In this build the driver imports 66 bindings. It has 1,693
+key witnesses and 662 object witnesses, or 1,850 and 676 with the
 entry split. A [contract report](../../coffee/driver/tools/module_graph.md)
 includes a sorted fingerprint of incoming requirements. Use it to
 compare plans. Code reuse still needs the compiler's own checks.
 
 [Run the component exercise](../../coffee/driver/tools/check-component-edits.md)
 to edit the lexer and parser independently. With all seven other packages
-offline each edit rebuilt one unit and reused 155. The expression
+offline each edit rebuilt one unit and reused 160. The expression
 `10 | 7 & 6` returned 14 originally, 12 under the lexer change and 6
 under the parser change. Each edited library and compiler matched a
 clean build. A cold build still needs joint checking. The portable

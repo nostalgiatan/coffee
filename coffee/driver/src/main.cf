@@ -15,6 +15,8 @@ from minrt import *
 from cstr import *
 from files import *
 from driver_host import *
+when target.os == "linux":
+    from session_io import *
 from flat import *
 from linemap import *
 from addwarf import *
@@ -155,6 +157,12 @@ def parse_cli(fl: &mut Flat) -> Cli:
         set_target(&backend)
         set_ld_arch(target_arch)
     let raw = cmdline()
+    # Time argument decoding from the first word, even with --time last.
+    # Only option dispatch can enable reporting (e.g. -o --time is a path).
+    t_on = False
+    let cli_start = 0
+    if find_in(&raw, 0, raw.n, "--time") >= 0:
+        cli_start = now_ms()
     let words = new_txt()
     # one word per line
     for i in 0..raw.n:
@@ -284,7 +292,7 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 set_keep_syms()
                 cli.debug = True
             elif w.is("--time"):
-                time_start()
+                time_start(cli_start)
             elif w.is("--pic"):
                 set_elf_hide()
             elif w.is("--link-objects"):
@@ -386,21 +394,63 @@ def usage() -> int:
         say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("usage: coffee2 [--session] input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
     fflush(0)
     return 2
 
 def main() -> int:
     if not driver_setup():
         return 1
+    when target.os == "linux":
+        if session_requested():
+            let fd = session_open()
+            if fd < 0:
+                return 1
+            let status = run_session(fd)
+            session_close(fd)
+            return status
+    return build_request()
+
+# One byte is a complete frame. No request paths, options or mutable trees
+# travel between builds. The driver closes the channel on any transport error.
+when target.os == "linux":
+    def run_session(fd: int) -> int:
+        session_active = True
+        if not session_reply(fd, 82):
+            return 1
+        while True:
+            let cmd = session_next()
+            if cmd < 0 or cmd == 81:
+                return 0
+            let status = 1
+            if cmd == 66:
+                session_hits = 0
+                session_bytes = 0
+                status = build_request()
+                set_diag_source(False)
+                if status != 0:
+                    session_prefix = new_buf(BoundPrefix, 0)
+                if t_on:
+                    say(f"session: {session_hits} reused digests, {session_bytes} bytes compared\n")
+            else:
+                say("error: expected B (build) or Q (quit)\n")
+            fflush(0)
+            if status != 0:
+                status = 1
+            if not session_reply(fd, 48 + status):
+                return 1
+
+def build_request() -> int:
     let result = compile_request(True, True)
     if result == -3:
         # An omitted body is needed after all. Restore the full parse
         # while retaining the normal per-function ownership checks.
+        set_diag_source(False)
         result = compile_request(True, False)
     if result == -2:
         # A restored borrow mask disagreed with the freshly typed signature.
         # Start on a new tree, since checking rewrites expressions in place.
+        set_diag_source(False)
         return compile_request(False, False)
     return result
 
@@ -415,10 +465,14 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
                 while start > 0 and out.b[start - 1] != 47 and out.b[start - 1] != 92:
                     start -= 1
                 let dll = link_shared_pe(obj, &slice(&out, start, out.n), pe_libraries(libs))
+                if t_on:
+                    phase("link")
                 if dll.n == 0:
                     return 1
                 return write_output(&out, &dll)
             let so = link_shared_elf(obj)
+            if t_on:
+                phase("link")
             if so.n == 0:
                 return 1
             return write_output(&cli.out_path(), &so)
@@ -427,11 +481,23 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
 def compile_request(allow_reuse: bool, short: bool) -> int:
     let fl = new_flat()
     let cli = parse_cli(&mut fl)
+    if t_on:
+        phase("cli")
+        if not short:
+            if allow_reuse:
+                say("timing: retry with full parse\n")
+            else:
+                say("timing: retry without ownership reuse\n")
     fl.platform = fl.cfg.system
     if cli.bad > 0 or (cli.input.n == 0 and not cli.link_only):
         return usage()
     if fl.errs > 0:
         return 1
+    if session_active:
+        if not cli.function_units or cli.cache.n == 0 or cli.dynamic or cli.modular or cli.debug or cli.stats or cli.lint or cli.have_c or cli.lines_path.n > 0 or cli.jobs > 1 or target_os != os_linux() or cli.scalar != 0 or cli.wasm or target_sandbox or elf_hide or fl.static_inputs.n > 0 or ir_dump:
+            say("error: --session requires a Linux static source build with --incremental DIR --function-units -j 1\n")
+            return 2
+        cli.jobs = 1
     if cli.edit_at > 0 and cli.frozen_at == 0:
         say("error: --edit-module requires --frozen-imports and --modules\n")
         return 2
@@ -477,7 +543,12 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
                     say("modules: cannot initialize native cache\n")
                     return 1
                 context = build_context(&compiler, &unit_header(), &args)
-            return link_unit_set(&cli.input, &cli.output, &cli.cache, &context)
+            if t_on and cli.cache.n > 0:
+                phase("cache setup")
+            let result = link_unit_set(&cli.input, &cli.output, &cli.cache, &context)
+            if t_on:
+                phase("link")
+            return result
         if cli.cache.n == 0:
             return 2
         cli.static_link = linux
@@ -598,6 +669,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     let src = new_txt()
     if cli.edit.n == 0:
         src = cli.read_input()
+    if t_on:
+        phase("input")
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
         return 1
@@ -618,6 +691,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: invalid or unsupported .cflib\n")
             return 1
         lw.generate()
+        if t_on:
+            phase("compile")
         if lw.ver_err > 0 or lw.mc_err > 0:
             return 1
         return library_object(&cli, &lw.object(), &fl.libs)
@@ -629,14 +704,22 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     # Static inputs always relink, even when all Coffee units are reused.
     if fl.static_inputs.n == 0 and incremental_hit(&mut fl, &cli):
         return 0
+    # A successful probe has already closed its interval as "cache hit".
+    if t_on and fl.static_inputs.n == 0 and cli.cache.n > 0:
+        phase("cache probe")
     fl.view.enabled = not cli.debug and fl.modules.context.n == 32 and (cli.modular or cli.function_units)
     # A full retry can replace an obsolete view, but cannot consume it.
     fl.view.modular = cli.modular
     fl.view.replay = fl.view.enabled and short
     let prior = previous_suites(&mut fl, short and not cli.debug)
+    if t_on and short and not cli.debug and fl.modules.context.n == 32:
+        phase("suite cache")
     let dir = cli.input_dir()
     let scope = new_module_scope()
     let tokens = fl.flatten_with_scope(&src, &dir, &cli.input, &mut scope)
+    if t_on:
+        # Discovery or replay, flattening and import name resolution.
+        phase("imports")
     if fl.view.frozen and not fl.view.active:
         if fl.errs == 0:
             say("error: checked import view unavailable\n")
@@ -645,23 +728,29 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return 1
     if fl.view.active and fl.view.bodies.n != 33 * fl.nunit:
         return -3
-    phase("flatten")
     let diag_reader = def(path: &Txt) -> Txt:
         return read_file(path)
     if not cli.flat_only:
         set_diag_files(src, diag_reader)
     let suites = new_suite_cache()
+    if t_on:
+        phase("diagnostics")
     let tree = parse_suites(&fl, tokens, &mut suites, &prior, not cli.debug)
+    if t_on:
+        phase("parse")
     if fl.view.active and suites.restored != fl.view.cuts.n:
         return -3
     # Flat output stops before the normal front end reports parse failures.
     if cli.flat_only and tree.err_count > 0:
         report_parse_errors(&tree)
         return 1
-    specialize_calls(&mut tree, &mut fl, &mut scope, cli.flat_only)
+    if fl.view.local:
+        let local_scope = clone session_prefix[0].scope
+        specialize_calls(&mut tree, &mut fl, &mut local_scope, False)
+    else:
+        specialize_calls(&mut tree, &mut fl, &mut scope, cli.flat_only)
     if fl.errs > 0:
         return 1
-    phase("rename")
     if cli.flat_only:
         let flat_path = cli.out_path()
         return write_output(&flat_path, &fl.out)
@@ -672,11 +761,15 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     when not build.feature("coffee.single"):
         if cli.wasm:
             let module = wasm_program(tree, cli.level, fl.cfc_str())
+            if t_on:
+                phase("compile")
             if module.n == 0:
                 return 1
             return write_output(&cli.out_path(), &module)
         if cli.scalar != 0:
             let image = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str(), cli.emit_only)
+            if t_on:
+                phase("compile")
             if image.n == 0:
                 return 1
             let path = cli.out_path()
@@ -690,6 +783,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         let lib = new_txt()
         if fl.libs.n == 0 and not fl.conditional and not fl.needs_host:
             lib = build_portable_ast(tree, cli.level)
+            if t_on:
+                phase("compile")
         if lib.n == 0:
             say("error: --emit-lib requires self-contained functions, int, bool or forwarded owner results, acyclic classes with int, bool, u8 and str fields, scalar parameters, take str or supported borrows (&int, &mut int, &str, &[int], &[int; N]), a c def export and no target conditions\n")
             return 1
@@ -703,6 +798,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if cli.debug:
             set_debug_vars()
         let artifact = build_runtime_lib_ast(tree, lib_opt, fl.cfc_str(), &mut vmap)
+        if t_on:
+            phase("compile")
         set_diag_source(False)
         no_lines()
         if artifact.n == 0:
@@ -730,6 +827,11 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         cli.static_link = True
         cli.auto_static = True
     set_host_syscall(target_os == os_linux() and not (cli.emit_only or cli.static_link or use_builtin_dynamic or target_sandbox))
+    if session_active:
+        if not cli.static_link or fl.needs_host or fl.libs.n > 0 or fl.modules.context.n != 32:
+            say("error: --session needs the built-in static linker and a writable incremental cache\n")
+            return 1
+        cli.auto_static = False
     let opt = 0
     if cli.level > 0:
         opt = 1
@@ -754,6 +856,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             jobs = 16
         hoist_classes(&mut tree)
         return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug, allow_reuse, &mut suites, cli.modular, cli.function_units)
+    if t_on:
+        phase("setup")
     time_object(t_on)
     let obj = build_ast(tree, opt, fl.cfc_str())
     if obj.n > 0:
@@ -822,6 +926,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         obj_path.put(".o")
     if write_output(&obj_path, &obj) != 0:
         return 1
+    if t_on:
+        phase("write object")
     if cli.emit_only:
         return 0
     let list = copy_txt(&obj_path)
@@ -840,6 +946,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         write_file(&rt_path, &rt_obj)
         list.put_all(&rt_path)
         list.put_byte(10)
+        if t_on:
+            phase("runtime")
     # the objects and archives of the C libraries the program imports
     let extra = fl.static_objs()
     list.put_all(&extra)

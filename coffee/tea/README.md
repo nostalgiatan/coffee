@@ -129,6 +129,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | [`tea std install --from DIR --to DIR/std`](../../docs/reference/tea-std-install.md) | Copy an offline standard library snapshot to a new package directory and print the dependency entry. |
 | [`tea deps [--test]`](src/deps.cf) | List local package sources in search order and [native libraries](NATIVE_DEPS.md) in static link order. |
 | [`tea build`](src/cmd_build.cf) | Use `-j N` with `build` or `run` to set the compiler worker count. Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
+| [`tea build --session`](src/cmd_session.cf) | Linux host only. Start a foreground compiler with a fixed project and a single worker. The controller owns stdin and stdout. |
 | `tea run` | Builds and runs the entry. Use `--` before program arguments. |
 | [`tea jit`](src/cmd_jit.cf) | Writes a runtime library under `target/jit` and runs `cfjit --cache`. Use `--no-run` to stop after producing the library. |
 | [`tea prof`](src/cmd_prof.cf) | Builds with debug information under `target/prof` and runs `cfprof`. `--jit` profiles generated code using a fresh map under `target/prof`. `--seconds N` bounds the sampling time. |
@@ -145,6 +146,27 @@ Run `tea jit --help` for the Linux runner options. With an AArch64 build of
 `cfjit`, use `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`. Tea
 reads the executable header before looking up the cached library, including
 under `--no-run`. For a wrapper, supply `--target aarch64-linux` explicitly.
+
+## Linux build sessions
+
+Run `tea build --session` with a session-capable `coffee2` on PATH or
+select it with `--compiler /path/to/coffee2`. Tea resolves the project,
+includes, features and optional `--locked` check once. Restart the session
+when these inputs or the compiler options change. Use one writer per
+project output.
+
+Tea starts `coffee2 --session <entry>` with the selected includes and
+optimization level, then `--incremental target/obj-session --function-units
+-j 1 --verify -o target/build/<name>`. Enabled features add a hash suffix
+to the cache directory. Whole builds, debug builds, library outputs,
+shared dependencies, explicit targets and larger worker counts are excluded.
+
+The child inherits stdin and stdout directly. Wait for ASCII `R`, send
+one `B` and read one `0` (success) or `1` (build failed) before sending
+another request. Each message is a single byte without a newline. Read
+diagnostics on stderr. Send `Q` or close stdin to end the session. Tea
+waits and returns the worker exit status. A compiler without session
+support may print usage text on stdout. Only `R` confirms startup.
 
 ## Build a Linux shared library
 

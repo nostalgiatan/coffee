@@ -1,10 +1,23 @@
 # 热编译、独立模块与 IR 调度
 
-[English](compilation-sessions.md) · [架构路线](roadmap.zh-CN.md) · [已有实测](performance-paths.md#component-edits)
+[English](compilation-sessions.md) · [架构路线](roadmap.zh-CN.md) · [已有实测](performance-paths.md#warm-sessions)
 
-**2026-12-15 设计草案，基于 `4dbdf4e`。** 本文描述拟议中的内部接口。当前版本还没有常驻编译命令。
+## 已实现的范围
 
-**先交付一次真实的热编译，同时动手拆除全局源码展开。** 前者让我们测出保留编译状态到底能省多少时间，后者决定修改一个函数后还有多少工作必须重做。IR 调度只依赖现有的函数表示，可以从第一天开始独立验证。
+Linux 上可用 [Tea](../../coffee/tea/README.md#linux-build-sessions) 或[编译器](../../coffee/driver/README.md#linux-build-sessions)启动常驻进程。下面的命令对同一份有效输入构建两次，标准输出为 `R00`。
+
+```sh
+printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units -j 1 --verify -o app
+```
+
+交互使用时，等 `R` 就绪后发 `B`。持续读取标准错误，等标准输出返回 `0` 成功或 `1` 失败。在两次构建之间修改文件。发 `Q` 或关闭输入即可退出。失败会丢弃已绑定的前缀，保留上一次成功发布的程序。每套缓存和输出只允许一个写者，配置变化需重启。
+
+* 会话保留编译器身份和 576 个摘要槽，缓存字节上限为 36 MiB。文件仍会重读，逐字节相同才复用摘要。
+* [导入计划](../../coffee/driver/src/module_frontier.cf)复核已选文件及先前未命中的搜索路径。依赖投影与声明形状匹配时，只对最后一个入口片段分词和绑定。将[已绑定前缀](../../coffee/driver/src/session_front.cf)的紧凑字节、记号复制到新的语法树，避免再次展开和改写全部导入。每次构建独立持有可变语法树、类型工作区和 IR。
+* 冷启动、依赖变化、声明或别名不匹配、校验失败及部分特殊写法仍走完整路径。入口片段含 `print` 或 `__cfm` 时也保守回退。图工具的 `--build-plan --declarations` 可导出模块顶层声明身份。
+* [函数内队列](optimizer.zh-CN.md)沿反向使用关系传播整数常量。[30 组配对测量](performance-paths.md#warm-sessions)中，入口单改中位数 96.4 毫秒，p95 为 98.1 毫秒。[连续修改 1,000 次](validation.md)验证了产物与资源占用。
+
+下文保留基于 `4dbdf4e` 的设计目标和历史对照。独立文件语法树、带版本的请求、取消及并发写入仍待实现。
 
 ## 用两次修改检验整个架构
 
@@ -26,9 +39,9 @@
 | `front end` | 19 ms | 复用判定及剩余语义、类型和所有权工作 |
 | `link` | 24 ms | 对象校验、布局回放、写出和适用的缓存发布 |
 
-在[驱动入口](../../coffee/driver/src/main.cf)中，`parse_suites` 早于 `phase("rename")`。后续的 `parse` 计时无法单独说明解析开销。第一步把这些区间拆开，记录各自读写、复制、哈希的字节数、检查的函数数和失效原因。端到端耗时包含请求传输、验证与产物发布。各阶段中位数不能直接相加当作可节省时间。
+[驱动入口](../../coffee/driver/src/main.cf)已将缓存探测、函数体缓存、导入、诊断、解析、改名、特化和增量准备分开计时。上表为旧计时边界，各阶段的中位数不能直接相加推算收益。
 
-## A. 热编译会话
+## A. 后续设计中的版本化请求
 
 由 Tea 或基准程序按需启动一个 Coffee 工作进程，通过标准输入输出传递带长度的请求和回复。诊断与协议分开，父进程关闭输入后回收工作进程。普通命令行和常驻进程走同一个编译入口。第一版不引入后台安装服务、网络端口或文件监听依赖。
 

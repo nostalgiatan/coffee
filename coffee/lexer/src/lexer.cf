@@ -505,12 +505,22 @@ def skip_line_comment(src: &buf<int>, i: int) -> int:
 
 # End of the `/* ... */` comment at i; negated when it never closes.
 def skip_block_comment(src: &buf<int>, i: int) -> int:
+    let line = 0
+    let start = 0
+    return scan_block_comment(src, i, &mut line, &mut start)
+
+# Track LF positions while searching for the terminator, including on error.
+def scan_block_comment(src: &buf<int>, i: int, mut line: int, mut start: int) -> int:
     let n = lexed_len
     let j = i + 2
     while j < n:
-        if sbyte(src, j) == '*' and sbyte(src, j + 1) == '/':
+        let c = sbyte(src, j)
+        if c == '*' and sbyte(src, j + 1) == '/':
             return j + 2
-        j = j + 1
+        if c == '\n':
+            line += 1
+            start = j + 1
+        j += 1
     return 0 - n
 
 def starts_line_comment(src: &buf<int>, i: int) -> bool:
@@ -624,13 +634,14 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                 j = j + 1
                 c = sbyte(src, j)
             while c == '/' and sbyte(src, j + 1) == '*':
-                let end = skip_block_comment(src, j)
+                # Leave unterminated comments for the normal error path.
+                let next_line = line
+                let next_start = line_start
+                let end = scan_block_comment(src, j, &mut next_line, &mut next_start)
                 if end < 0:
                     break
-                let nl = after_last_newline(src, j, end)
-                if nl >= 0:
-                    line = line + count_newlines(src, j, end)
-                    line_start = nl
+                line = next_line
+                line_start = next_start
                 j = end
                 c = sbyte(src, j)
                 while c == ' ' or c == '\t':
@@ -714,14 +725,11 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
             elif c == '#':
                 i = skip_line_comment(src, i)
             elif c == '/' and sbyte(src, i + 1) == '*':
-                let e = skip_block_comment(src, i)
+                let first_line = line
+                let e = scan_block_comment(src, i, &mut line, &mut line_start)
                 if e < 0:
                     e = 0 - e
-                    t.push(int(Tk.Error), i, e, line, col)
-                let nl = after_last_newline(src, i, e)
-                if nl >= 0:
-                    line = line + count_newlines(src, i, e)
-                    line_start = nl
+                    t.push(int(Tk.Error), i, e, first_line, col)
                 i = e
             elif is_digit(c):
                 let kind = int(Tk.Int)

@@ -61,7 +61,9 @@ def save_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &Tokens, first: in
 
 def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: int, hi: int, line: int, after: int) -> bool:
     rows.replace = False
-    let fd = open_readable(path)
+    # Like the other incremental sidecars, open the cache record once.
+    # A missing or unreadable slot is a miss without a separate access probe.
+    let fd = tool_open(txt_str(path), 0, 0 as object)
     if fd < 0:
         return False
     let got = read(fd, buf_ptr(rows.b), len(rows.b) * 8)
@@ -74,9 +76,13 @@ def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: i
             close(fd)
             return False
         got += rest
-    let extra = new_buf(u8, 1)
-    let eof = read(fd, buf_ptr(extra), 1)
-    if close(fd) != 0 or got < 8 or rows.b[0] != span_magic:
+    if got < 8 or rows.b[0] != span_magic:
+        close(fd)
+        return False
+    # After recognition the magic is scratch. EOF leaves it intact and
+    # any extra byte rejects the record before checksum or row access.
+    let eof = read(fd, buf_ptr(rows.b), 1)
+    if close(fd) != 0:
         return False
     rows.replace = True
     if got < 32 or got % 8 != 0 or eof != 0:
@@ -147,6 +153,15 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
             continue
         if fl.out.b[hi - 1] != 10:
             return -1
+        # Repeated imports can leave a run of synthetic LFs. At this
+        # boundary blank lines emit no tokens and do not close a suite.
+        # Verify the bytes too, rather than trusting line metadata alone.
+        if hi - lo == after - line:
+            let pos = lo
+            while pos < hi and fl.out.b[pos] == 10:
+                pos += 1
+            if pos == hi:
+                continue
         let first = tk.count
         let size = hi - lo
         # A small module body can still contain hundreds of tokens.

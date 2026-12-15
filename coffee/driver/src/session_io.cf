@@ -1,0 +1,56 @@
+# A session owns the process until exit. Keep the protocol on a private
+# descriptor so existing say() calls and child tools write to stderr.
+from libc import write of c
+when target.os == "linux":
+    from libc import read, close of c
+
+def session_open() -> int:
+    when target.os == "linux":
+        when target.arch == "x86_64":
+            let fcntl_nr = 72
+            let dup3_nr = 292
+        else:
+            let fcntl_nr = 25
+            let dup3_nr = 24
+        # F_DUPFD_CLOEXEC, minimum 3 even if stdin or stderr is closed.
+        let fd = syscall(fcntl_nr, 1, 1030, 3)
+        if fd < 0:
+            return -1
+        if syscall(dup3_nr, 2, 1, 0) != 1:
+            close(fd)
+            return -1
+        return fd
+    else:
+        let message = "error: --session is supported only on Linux\n"
+        write(2, message as object, len(message))
+        return -1
+
+def session_next() -> int:
+    when target.os == "linux":
+        let b = new_buf(u8, 1)
+        let n = read(0, buf_ptr(b), 1)
+        while n == -4:  # EINTR in the bundled Linux runtime
+            n = read(0, buf_ptr(b), 1)
+        if n == 1:
+            return int(b[0])
+    return -1
+
+def session_reply(fd: int, value: int) -> bool:
+    when target.os == "linux":
+        if fd < 0 or value < 0 or value > 255:
+            return False
+        let b = new_buf(u8, 1)
+        b[0] = u8(value)
+        let n = write(fd, buf_ptr(b), 1)
+        while n == -4:
+            n = write(fd, buf_ptr(b), 1)
+        return n == 1
+    else:
+        return False
+
+def session_close(fd: int) -> void:
+    # Leave late diagnostics on stderr after the protocol reaches EOF.
+    when target.os == "linux":
+        if fd >= 3:
+            close(fd)
+    return

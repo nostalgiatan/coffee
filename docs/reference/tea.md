@@ -339,6 +339,12 @@ disables reuse. Compilation and execution proceed as usual.
 
 ## tea build and tea run
 
+On Linux, [`tea build --session`](../../coffee/tea/README.md#linux-build-sessions)
+keeps a single compiler worker alive. It resolves dependencies and features
+once. Wait for `R` on stdout, send `B` per build and check each reply
+(`0` success or `1` failure). Send `Q` to quit. These are single bytes
+without newlines. Restart after changing project configuration.
+
 ```
 tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
 tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]

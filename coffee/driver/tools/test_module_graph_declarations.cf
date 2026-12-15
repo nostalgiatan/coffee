@@ -1,0 +1,77 @@
+# Run beside module-graph. The fixtures need no compiler cache.
+from files import *
+from flat import *
+from cstr import *
+from libc import system, chdir, getpid, mkdir of c
+
+def check_rows(args: &str, expected: &str) -> bool:
+    let cmd = f"../module-graph {args} --build-plan"
+    if system(f"{cmd} > plain && {cmd} --declarations > extended") != 0:
+        return False
+    let out = read_file(&txt_of("extended"))
+    let start = find_in(&out, 0, out.n, "declaration\t")
+    let end = find_in(&out, 0, out.n, "batch\t")
+    if start < 0 or end < start or not slice(&out, start, end).is(expected):
+        say(f"unexpected declaration rows\n{txt_str(&out)}")
+        return False
+    let original = slice(&out, 0, start)
+    original.put_all(&slice(&out, end, out.n))
+    return file_matches(&txt_of("plain"), &original)
+
+def check_modules(root: &str) -> bool:
+    write_file(&txt_of("entry.cf"), &txt_of("import left as x\nimport right as y\ndef main() -> int: return x.pick() + y.pick()\n"))
+    write_file(&txt_of("left.cf"), &txt_of("def pick() -> int:\n    let temp = 1\n    return temp\nclass Box:\n    a: int\n    def method(self) -> int: return self.a\n"))
+    write_file(&txt_of("right.cf"), &txt_of("def pick() -> int: return 2\nc def bridge() -> int: return 0\n"))
+    let left = f"declaration\t{root}/left.cf\tdef\tpick"
+    let box = f"declaration\t{root}/left.cf\tclass\tBox"
+    let right = f"declaration\t{root}/right.cf\tdef\tpick"
+    let bridge = f"declaration\t{root}/right.cf\tc-def\tbridge"
+    let entry = f"declaration\t{root}/entry.cf\tdef\tmain\t0\t3\tmain\n"
+    let before = f"{left}\t1\t1\t__cfm1_pick\n{box}\t1\t4\t__cfm1_Box\n{right}\t2\t1\t__cfm2_pick\n{bridge}\t2\t2\tbridge\n{entry}"
+    if not check_rows("entry.cf --owners --changed left.cf", &before):
+        return False
+    # Reorder imports, change a body, insert a blank and move a class.
+    # Source keys survive changes to the printed unit, symbol and line.
+    write_file(&txt_of("entry.cf"), &txt_of("import right as y\nimport left as x\ndef main() -> int: return x.pick() + y.pick()\n"))
+    write_file(&txt_of("left.cf"), &txt_of("class Box:\n    a: int\n\ndef pick() -> int: return 33\n"))
+    let after = f"{right}\t1\t1\t__cfm1_pick\n{bridge}\t1\t2\tbridge\n{box}\t2\t1\t__cfm2_Box\n{left}\t2\t4\t__cfm2_pick\n{entry}"
+    if not check_rows("./entry.cf", &after):
+        return False
+    # A user identifier can force the resolver to choose a fresh prefix.
+    write_file(&txt_of("entry.cf"), &txt_of("import left as x\nlet __cfm1_pick = 3\ndef main() -> int: return x.pick()\n"))
+    return check_rows("entry.cf", &f"{box}\t1\t1\t__cfm_1_Box\n{left}\t1\t4\t__cfm_1_pick\ndeclaration\t{root}/entry.cf\tlet\t__cfm1_pick\t0\t2\t__cfm1_pick\n{entry}")
+
+def check_selected(root: &str) -> bool:
+    # The source generic has one identity, independent of generated bodies.
+    write_file(&txt_of("select.cf"), &txt_of("when build.feature(\"blue\"):\n    def blue() -> int: return 11\nelse:\n    def red() -> int: return 22\ndef same<T>(x: T) -> T: return x\ndef main() -> int: return same(2)\n"))
+    let start = f"declaration\t{root}/select.cf\tdef"
+    let rest = f"{start}\tsame\t0\t5\tsame\n{start}\tmain\t0\t6\tmain\n"
+    return check_rows("select.cf", &f"{start}\tred\t0\t4\tred\n{rest}") and check_rows("select.cf --features=blue", &f"{start}\tblue\t0\t2\tblue\n{rest}")
+
+def rejected(args: &str, status: int, message: &str) -> bool:
+    if system(f"../module-graph {args} --declarations > bad") != status * 256:
+        return False
+    let out = read_file(&txt_of("bad"))
+    return find_in(&out, 0, out.n, message) >= 0 and find_in(&out, 0, out.n, "plan\t") < 0 and find_in(&out, 0, out.n, "declaration\t") < 0
+
+def main() -> int:
+    let dir = f"graph-declarations-{getpid()}"
+    let suffix = 0
+    while access(dir, 0) == 0:
+        suffix += 1
+        dir = f"graph-declarations-{getpid()}-{suffix}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let root = txt_str(&pwd_of())
+    if not check_modules(&root) or not check_selected(&root):
+        return 2
+    write_file(&txt_of("solo.cf"), &txt_of("let count = 1\ndef main() -> int: return count\n"))
+    if not check_rows("solo.cf", &f"declaration\t{root}/solo.cf\tlet\tcount\t0\t1\tcount\ndeclaration\t{root}/solo.cf\tdef\tmain\t0\t2\tmain\n"):
+        return 3
+    if not rejected("solo.cf", 2, "usage") or not rejected("--link-modules dist --build-plan", 2, "usage") or not rejected("solo.cf --build-plan --declarations", 2, "usage"):
+        return 4
+    write_file(&txt_of("solo.cf"), &txt_of("def run() -> int: return 1\ndef run(a: int) -> int: return a\n"))
+    if not rejected("solo.cf --build-plan", 1, "ambiguous"):
+        return 5
+    say("module graph declaration identities passed\n")
+    return 0

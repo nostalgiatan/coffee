@@ -1,0 +1,90 @@
+# Linux only. Re-enter this fixture as coffee2 and check the complete
+# argument vector, stdin, protocol stdout, diagnostics and process status.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.io import write_all_fd
+from test_pack import check, put, enter, setup
+from libc import read, fork, waitpid, _exit of c
+
+def worker(a: &Args) -> int:
+    let words = new_txt()
+    for i in 1..a.n:
+        words.put_all(&a.get(i))
+        words.put_byte(10)
+    if not words.is("--session\nsrc/entry.cf\n-I\nlib dir\n--incremental\ntarget/obj-session\n--function-units\n-j\n1\n--verify\n-o\ntarget/build/answer\n"):
+        write_all_fd(2, &command_text(&words))
+        return 7
+    let byte = new_buf(u8, 1)
+    let builds = 0
+    say("R")
+    while read(0, buf_ptr(byte), 1) == 1:
+        if int(byte[0]) == 'Q':
+            return 0
+        if int(byte[0]) != 'B':
+            return 9
+        builds += 1
+        if builds == 2:
+            write_all_fd(2, "build failed\n")
+            say("1")
+        else:
+            say("0")
+    return 0
+
+def stream(fs: &StdFs, fd: int, name: &str, flags: int) -> void:
+    let dup3 = 24
+    if host_machine() == 62:
+        dup3 = 292
+    let file = StdFd(fd=syscall(fs.open_at, -100, int(name as object), flags, 384))
+    if file.fd < 0 or syscall(dup3, file.fd, fd, 0) != fd:
+        _exit(125)
+
+def session_case(fs: &StdFs, args: &str, input: &str, output: &str, status: int, diagnostics: bool) -> void raises Error:
+    put("input", input)?
+    let pid = fork()
+    if pid == 0:
+        stream(fs, 0, "input", 0)
+        stream(fs, 1, "output", 577)
+        stream(fs, 2, "error", 577)
+        try:
+            check(args, status)
+        except Error as err:
+            _exit(124)
+        _exit(0)
+    let code = new_buf(int, 1)
+    if pid < 0 or waitpid(pid, buf_ptr(code), 0) != pid or code[0] != 0:
+        raise Error(1, f"unexpected status for {args}")
+    let got = read_file(&txt_of("output"))
+    let err = read_file(&txt_of("error"))
+    if not got.is(output) or err.n < 0 or (err.n > 0) != diagnostics:
+        raise Error(1, f"unexpected streams for {args}")
+    if status == 0 and diagnostics and not err.is("build failed\n"):
+        raise Error(1, "extra diagnostics")
+
+def exercise_session() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"session-{fs.pid}"
+    setup(&fs, &base)?
+    enter(&base)?
+    let cmd = f"build --session --compiler /proc/{fs.pid}/exe"
+    put("coffee.toml", "[package]\nname = \"answer\"\n[build]\nmain = \"src/entry.cf\"\ninclude = [\"lib dir\"]\n")?
+    session_case(&fs, &cmd, "BBBQB", "R010", 0, True)?
+    session_case(&fs, &f"build --compiler /proc/{fs.pid}/exe -j 1 --session", "B", "R0", 0, False)?
+    session_case(&fs, &cmd, "X", "R", 9, True)?
+    session_case(&fs, &(cmd + " --whole"), "", "", 2, True)?
+    session_case(&fs, &(cmd + " --bad-option"), "", "", 2, True)?
+    put("coffee.toml", "[package]\nname = \"../bad\"\n")?
+    session_case(&fs, &cmd, "", "", 1, True)?
+
+def main() -> int:
+    let a = read_args()
+    if a.n > 1:
+        return worker(&a)
+    try:
+        exercise_session()
+    except Error as err:
+        say(f"FAIL {err.note}\n")
+        return 1
+    return 0

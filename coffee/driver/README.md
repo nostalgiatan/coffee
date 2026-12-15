@@ -1,5 +1,35 @@
 # coffee/driver
 
+## Linux build sessions
+
+```sh
+printf BBQ | coffee2 --session main.cf --incremental target/objects --function-units -j 1 --verify -o app
+```
+
+This builds twice and quits. For a valid input stdout contains `R00`.
+Pass `--session` first. Use a Linux static source build with the built-in
+linker and a writable private cache. For projects see [Tea](../tea/README.md#linux-build-sessions).
+Each byte is a complete message. Drain diagnostics on stderr throughout.
+
+| Input | Reply on stdout |
+| --- | --- |
+| Start | `R` when the transport is ready. The first build checks the options. |
+| `B` | `0` after success, `1` after failure. Check **each** reply. |
+| `Q` or EOF | EOF after shutdown. Process exit alone does not indicate build success. |
+
+Use one writer per output and cache. Edit inputs between completed
+requests. Restart to change the configuration. Concurrent edits, mid-build
+cancellation, `--modules`, debug output and external linking are outside
+the protocol. A failed build discards the retained import prefix.
+See [how reuse works](../../docs/architecture/compilation-sessions.md).
+
+```sh
+SESSION_EDITS=1000 bash coffee/driver/tools/check-session.sh target/coffee-seed/coffee2 target/check
+bash coffee/driver/tools/measure-session.sh target/coffee-seed/coffee2 target/measure 30
+```
+
+## Driver overview
+
 [Portable libraries](../../docs/architecture/cflib.md) let the full driver
 produce an indexed `.cflib`, extract C declarations and generate native
 objects or a Linux shared library for x86-64, AArch64 or RV64. Read,
@@ -164,7 +194,10 @@ Only `--emit-flat` renders those edits back into text.
 
 Native and CFL2 builds append generated declarations before hoisting local
 classes. Incremental builds keep their separate runtime objects. With
-`--time`, `rename` includes the initial parse and specialization. In ordinary
+`--time`, source builds separate `cache probe`, `suite cache`, `imports`,
+`diagnostics`, `parse`, `rename`, `specialize` and `incr setup` when applicable.
+In a session look for `session: reused` to identify a bound prefix hit.
+A manifest hit can finish before parsing. In ordinary
 native builds the indented rows `sema`, `types`, `own`, `lower`, `optimize`,
 `codegen` and `encode` break down the `object` total. The first includes
 format helper insertion and class hoisting. The last includes final object

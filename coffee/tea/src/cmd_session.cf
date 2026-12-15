@@ -1,0 +1,76 @@
+# One Linux project selection per foreground compiler. Never consume the
+# controller's stdin or write Tea messages to its byte protocol.
+from std.process import Command
+from std.io import write_all_fd
+from std.sha256 import sha256
+from libc import fflush of c
+
+def build_session_at(a: &Args) -> int:
+    if not a.get(1).is("build"):
+        return -1
+    let i = 2
+    while i < a.n:
+        let w = a.get(i)
+        if w.is("--session"):
+            return i
+        if w.is("-I") or w.is("-j") or w.is("--compiler") or w.is("--features") or w.is("--target"):
+            i += 1
+        i += 1
+    return -1
+
+def session_error(err: Error) -> int:
+    write_all_fd(2, &f"tea build --session: {err.note}\n")
+    return 1
+
+@catch(session_error)
+def run_build_session(a: &Args, at: int) -> int:
+    # Option, manifest and lock diagnostics use say(). Reserve the original
+    # stdout until all of these checks have finished, as in tea lsp.
+    let fcntl_nr = 25
+    let dup3 = 24
+    if host_machine() == 62:
+        fcntl_nr = 72
+        dup3 = 292
+    let saved = StdFd(fd=syscall(fcntl_nr, 1, 1030, 3))
+    if saved.fd < 0 or syscall(dup3, 2, 1, 0) != 1:
+        raise Error(1, "cannot reserve session stdout")
+    let b = parse_build_options(a, True, at)
+    if b.bad > 0:
+        return 2
+    if b.whole or b.debug or b.shared or b.selection.target.n > 0 or b.jobs > 1:
+        say("tea build --session requires a host incremental executable and -j 1\n")
+        return 2
+    let pr = selected_project(False, b.mode, &mut b.selection)
+    if pr.bad:
+        return 1
+    if pr.portable.shared:
+        say("tea build --session cannot link shared dependencies\n")
+        return 1
+    let cache = "obj-session"
+    if b.selection.enabled.n > 0:
+        cache += "-" + sha256(&txt_str(&b.selection.enabled))
+    if not target_directory("build") or not target_directory(&cache):
+        return 1
+    let cmd = Command.new(txt_str(&b.compiler))
+    cmd.arg("--session")
+    cmd.arg(txt_str(&pr.main))
+    compiler_includes(&mut cmd, &b.inc)
+    compiler_includes(&mut cmd, &pr.inc)
+    compiler_selection(&mut cmd, &b.selection)
+    if b.level.n > 0:
+        cmd.arg(txt_str(&b.level))
+    cmd.arg("--incremental")
+    cmd.arg(f"target/{cache}")
+    cmd.arg("--function-units")
+    cmd.arg("-j")
+    cmd.arg("1")
+    cmd.arg("--verify")
+    cmd.arg("-o")
+    cmd.arg(f"target/build/{txt_str(&pr.name)}")
+    fflush(0)
+    if syscall(dup3, saved.fd, 1, 0) != 1:
+        raise Error(1, "cannot restore session stdout")
+    let rc = cmd.run()?
+    if rc != 0:
+        write_all_fd(2, &f"tea build --session: {txt_str(&b.compiler)} exited {rc}\n")
+    return rc

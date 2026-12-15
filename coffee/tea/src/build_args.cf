@@ -17,9 +17,16 @@ def parse_build(a: &Args) -> Build:
     return build_options(a, False)
 
 def build_options(a: &Args, selections: bool) -> Build:
+    return parse_build_options(a, selections, -1)
+
+# Linux has already consumed the session switch before project diagnostics.
+def parse_build_options(a: &Args, selections: bool, session_at: int) -> Build:
     let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, shared=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), bad=0)
     let i = 2
     while i < a.n:
+        if i == session_at:
+            i += 1
+            continue
         let w = a.get(i)
         if w.is("--") and a.get(1).is("run"):
             b.rest = i + 1

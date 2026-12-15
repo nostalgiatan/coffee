@@ -1,5 +1,6 @@
 # Include a resolved file once, retaining its import edges for module-local name resolution.
 from module_scope import *
+from session_front import *
 from module_frontier import *
 from module_view import *
 from module_import import *
@@ -175,6 +176,8 @@ class Flat:
                 pos += 1
 
     def resolved_ast(self, take tk: Tokens) -> Ast:
+        if self.view.local:
+            return entry_ast(&self.out, tk)
         if tk.count == 0:
             tk = lex_bytes(&self.out.b, self.out.n)
         let a = packed_ast(&self.out.b, self.out.n, tk)
@@ -431,6 +434,8 @@ class Flat:
         let eligible = len(self.seg_tail) > 0 and self.libs.n == 0 and scope.uses.n == 0 and scope.names.cnt == 0
         if eligible:
             saved = replay_frontier(&mut self, src, name, scope)
+            if saved and self.view.local:
+                return joined_tokens(&self.view.entry)
         if not saved and self.view.frozen and self.errs == 0:
             self.count_error()
             say("error: no matching checked import view. Rebuild with sources and without --frozen-imports\n")

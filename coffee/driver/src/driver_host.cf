@@ -21,7 +21,25 @@ def driver_setup() -> bool:
         set_ld_arch(target_arch)
     return True
 
+# A resident driver has exactly the same cache identity as the corresponding
+# single build. Keep argv[0] and every byte following the transport option.
+let driver_args = new_txt()
+
+def session_requested() -> bool:
+    driver_args = read_file(&txt_of("/proc/self/cmdline"))
+    let i = 0
+    while i < driver_args.n and driver_args.b[i] != 0:
+        i += 1
+    if i + 10 >= driver_args.n or driver_args.b[i + 10] != 0 or not slice(&driver_args, i + 1, i + 10).is("--session"):
+        return False
+    for j in i + 11..driver_args.n:
+        driver_args.b[j - 10] = driver_args.b[j]
+    driver_args.n -= 10
+    return True
+
 def cmdline() -> Txt:
+    if driver_args.n > 0:
+        return copy_txt(&driver_args)
     return read_file(&txt_of("/proc/self/cmdline"))
 
 def driver_image() -> str:

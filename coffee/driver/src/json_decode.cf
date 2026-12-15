@@ -1,3 +1,4 @@
+from timing import *
 # Specialize Json.parse<T> after module resolution. Only the callee changes:
 # the original argument expression, parentheses and optional ? stay in place.
 def json_class(a: &Ast, name: int) -> int:
@@ -373,6 +374,12 @@ def expand_json_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, edits
         first += 1
     if first == a.count:
         return False
+    if fl.view.local:
+        let full = new_txt()
+        for i in 0..len(session_prefix[0].bytes):
+            full.put_byte(session_prefix[0].bytes[i])
+        full.put_all(&fl.out)
+        fl.out = full
     # Import-free files skip module resolution.
     if scope.defs.n == 0:
         scope.collect(fl, &a.toks, 0)
@@ -437,5 +444,7 @@ def expand_json_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, edits
 def specialize_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, emit: bool) -> void:
     let edits = flat_edits(emit)
     rename_classes(a, &mut edits)
+    phase("rename")
     if not expand_json_calls(a, fl, scope, &mut edits) and emit and fl.errs == 0 and len(edits.token) > 0:
         fl.out = edits.render(a, &fl.out)
+    phase("specialize")

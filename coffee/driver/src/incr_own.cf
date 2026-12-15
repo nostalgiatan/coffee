@@ -70,10 +70,17 @@ class OwnPlan:
     # all spellings, including interpolation streams and generic bodies.
     # Homonyms can add extra callers but cannot remove a real dependency.
     # A work list closes over indirect chains and entire recursive groups.
-    def callers(self, a: &Ast, roots: &mut Col) -> buf<u8>:
+    def callers(self, a: &Ast, roots: &mut Col, prev: &Txt, first: int) -> buf<u8>:
         let touched = new_buf(u8, a.count + 1)
         if roots.n == 0:
             return touched
+        # Recheck every direct consumer. Only a result carrying loans can
+        # propagate an origin change to the next caller. Unrecorded nodes
+        # still propagate, as do carriers with unknown or empty masks.
+        let terminal = new_buf(u8, a.count + 1)
+        for i in 0..self.nodes.n:
+            if prev.b[first + i * 25] == 0:
+                terminal[self.nodes.b[i]] = 1
         let cap = 16
         while cap < a.toks.count:
             cap *= 2
@@ -103,7 +110,8 @@ class OwnPlan:
                 let f = users.b[j]
                 if touched[f] == 0 and same_tok(a, name, ids.b[j]):
                     touched[f] = 1
-                    roots.push(f)
+                    if terminal[f] == 0:
+                        roots.push(f)
                 j = links.b[j] - 1
             at += 1
         return touched
@@ -158,7 +166,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
             pinned = suites.restored > 0 and roots.n > 0
             let touched = new_buf(u8, 0)
             if not pinned:
-                touched = plan.callers(&a, &mut roots)
+                touched = plan.callers(&a, &mut roots, prev, 32 + bodies.n)
             # Even unchanged bodies need local types when generating code.
             # Only known entries consume a mask. Use the other slots to mark
             # inline bodies until the decision for each function is made.
@@ -193,9 +201,11 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     let flow = check_module_own(t, g, &a, &ty, &known, &masks, &mut addr, True)
     for i in 0..plan.nodes.n:
         let f = plan.nodes.b[i]
-        if f < len(known) and known[f] == 1:
+        if f < len(known):
             let p = 32 + bodies.n + i * 25
-            if not own_restored(&flow, f) or own_carrier(&flow, f) != (prev.b[p] == 1):
+            # The carrier bit also authorized stopping at a checked caller
+            # or omitting a changed function from the initial roots.
+            if (known[f] == 1 and not own_restored(&flow, f)) or own_carrier(&flow, f) != (prev.b[p] == 1) or own_result(&flow, f) < -1:
                 plan.retry = True
                 return Prep(a=a, ty=ty, ok=False, addr=addr)
     if t_on:

@@ -1,0 +1,83 @@
+# Replay a conditional component only when its recorded selection still
+# produces the current text. Run from a private directory.
+from flat import *
+from files import *
+from cstr import *
+from libc import mkdir, chdir, getpid of c
+
+def inspect(entry: &Txt, step: int, replay: bool, changed: int, modular: bool) -> int:
+    let disk = new_flat()
+    disk.add_dir(&txt_of("deps"))
+    disk.modules.disk = True
+    disk.modules.context = cache_digest(&txt_of("fixed selection test"))
+    disk.modules.compiler = cache_digest(&txt_of("test compiler"))
+    disk.modules.dir = txt_of("cache")
+    # A full modular retry cannot consume a projected view.
+    disk.view.modular = modular
+    let scope = new_module_scope()
+    disk.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let fresh = new_flat()
+    fresh.add_dir(&txt_of("deps"))
+    fresh.modules.context = copy_txt(&disk.modules.context)
+    let actual = new_module_scope()
+    fresh.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut actual)
+    if disk.errs != 0 or fresh.errs != 0 or disk.nunit != 3 or not disk.out.same(&fresh.out) or not disk.units.same(&fresh.units):
+        say(f"stale expansion at {step}\n")
+        return 1
+    if not disk.modules.edges.hex().same(&fresh.modules.edges.hex()) or scope.target_for(1, "pick") != 2 or scope.uses.n != actual.uses.n:
+        say(f"stale edge at {step}\n")
+        return 1
+    if (disk.frontier.n == 0) != replay or (replay and (disk.modules.parsed != changed or disk.modules.reused != 3 - changed)):
+        say(f"unexpected discovery at {step}, parsed {disk.modules.parsed}, reused {disk.modules.reused}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let dir = f"frontier-selection-{getpid()}"
+    if mkdir(dir, 448) != 0 or chdir(dir) != 0 or mkdir("cache", 448) != 0 or mkdir("deps", 448) != 0:
+        return 1
+    let entry = txt_of("from middle import result\ndef main() -> int: return result()\n")
+    let mid = txt_of("middle.cf")
+    let head = "when target.os == \"linux\":\n    from leaf import value as pick\n"
+    let body = "    def inner() -> int: return pick() + 1\nelse:\n    from missing import value as pick\n"
+    let tail = "def result() -> int: return inner() + "
+    write_file(&txt_of("deps/leaf.cf"), &txt_of("def value() -> int: return 40\n"))
+    write_file(&mid, &txt_of(&(head + body + tail + "1\n")))
+    let errors = inspect(&entry, 0, False, 0, False)
+    errors += inspect(&entry, 1, True, 0, False)
+    # Ordinary replay should publish the new digest, not rediscover this
+    # same changed dependency again on the next unrelated entry edit.
+    write_file(&mid, &txt_of(&(head + body + tail + "12\n")))
+    errors += inspect(&entry, 2, True, 1, False)
+    entry.put("# caller edit\n")
+    errors += inspect(&entry, 3, True, 1, False)
+    write_file(&mid, &txt_of(&(head + body + tail + "3\n")))
+    errors += inspect(&entry, 4, True, 1, True)
+    errors += inspect(&entry, 5, True, 0, True)
+    # Same size and same imports, but the old shifted bytes are wrong.
+    let revised = "    def inner() -> int: return pick() + 9\nelse:\n    from missing import value as pick\n"
+    write_file(&mid, &txt_of(&(head + revised + tail + "3\n")))
+    errors += inspect(&entry, 6, False, 0, True)
+    errors += inspect(&entry, 7, True, 0, True)
+    # A new higher-priority file and a changed target must invalidate.
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 7\n"))
+    errors += inspect(&entry, 8, False, 0, True)
+    write_file(&txt_of("next.cf"), &txt_of("def value() -> int: return 8\n"))
+    let other = "when target.os == \"linux\":\n    from next import value as pick\n"
+    write_file(&mid, &txt_of(&(other + revised + tail + "3\n")))
+    errors += inspect(&entry, 9, False, 0, True)
+    errors += inspect(&entry, 10, True, 0, True)
+    # A torn final run may already have overwritten the packed scratch.
+    # Require fresh selection even with a valid outer record checksum.
+    let path = txt_of("cache/imports.plan")
+    let record = read_record(&path)
+    let pos = 74 + 32 * 3
+    if record.n < pos + 4 or rd32(&record, 32) != 3 or rd32(&record, 74 + 32 + 12) != 2 or rd32(&record, pos) < 10:
+        return 1
+    let size = rd32(&record, pos)
+    wr32(&mut record, pos, size - 1)
+    seal_record(&mut record)
+    write_file(&path, &record)
+    write_file(&mid, &txt_of(&(other + revised + tail + "42\n")))
+    errors += inspect(&entry, 11, False, 0, True)
+    return errors + inspect(&entry, 12, True, 0, True)

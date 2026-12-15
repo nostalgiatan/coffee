@@ -23,7 +23,7 @@ def record_frontier(fl: &mut Flat, src: &Txt, tail: int, header: int, wide: bool
     wr64(&mut fl.frontier, p + 24, h.b)
 
 # Conditional selection shifts or blanks lines without changing file size.
-# Encode differing runs only. Never apply them to a changed source digest.
+# Encode differing runs only. Changed inputs must revalidate every byte.
 def save_selection(fl: &mut Flat, u: int, src: &Txt, selected: &Txt) -> void:
     wr32(&mut fl.frontier, u * 32 + 12, 1)
     if u == 0:
@@ -73,6 +73,17 @@ def restore_selection(data: &Txt, pos: int, raw: &mut ModuleBytes) -> bool:
         floor = at + size
         pos += size
     return pos == stop
+
+# On an edit the source has already been selected from scratch. Test
+# the old runs on the disposable packed input, never on the authority
+# for this build. A mismatch requires repacking from the fresh result.
+def selection_matches(data: &Txt, pos: int, raw: &mut ModuleBytes, fresh: &Txt) -> bool:
+    if raw.n != fresh.n or not restore_selection(data, pos, raw):
+        return False
+    for i in 0..raw.n:
+        if raw.b[i] != fresh.b[i]:
+            return False
+    return True
 
 def frontier_path(fl: &Flat) -> Txt:
     return cache_path(&fl.modules.dir, &txt_of("imports"), ".plan")
@@ -175,14 +186,13 @@ class ImportPlan:
         else:
             if not raw.load(&file):
                 return False
-            let h = new_hash()
-            h.add_packed(&raw.b, 0, raw.n)
-            digest = h.prefix_digest()
+            digest = packed_digest(&raw.b, 0, raw.n, u % 256)
         let p = 74 + 32 * u
         let changed = not binding_equal(&self.data, at + 1, &digest, 0)
         let runs = rd32(&self.data, p + 12)
+        let patches = 74 + 32 * len(self.files) + runs - 2
         if u > 0 and not changed and runs >= 2:
-            if not restore_selection(&self.data, 74 + 32 * len(self.files) + runs - 2, &mut raw):
+            if not restore_selection(&self.data, patches, &mut raw):
                 return False
         elif u == 0 or runs > 0 or changed:
             let src = new_txt()
@@ -200,14 +210,18 @@ class ImportPlan:
                     # discovery would report the same bad branch twice.
                     fl.count_error()
                     return False
+            let verified = False
             if changed:
                 if fl.view.active:
                     fl.view.live[u] = 1
                 if not same_import_header(&self.data, p, &src):
                     return False
                 self.changed += 1
-                # Never publish stale selection patches under a new digest.
+                # A body edit outside a conditional suite can preserve
+                # the patch even when the source digest and size change.
                 if runs >= 2:
+                    verified = selection_matches(&self.data, patches, &mut raw, &src)
+                if runs >= 2 and not verified:
                     if fl.view.active:
                         # Leave the old runs unreachable. Select this file
                         # again on a live read until full discovery.
@@ -216,7 +230,7 @@ class ImportPlan:
                         self.refresh = False
                 for k in 0..32:
                     self.data.b[at + 1 + k] = digest.b[k]
-            if selected or u == 0:
+            if (selected or u == 0) and not verified:
                 raw.b = new_buf(u8, src.n)
                 raw.n = src.n
                 for i in 0..src.n:
@@ -288,6 +302,35 @@ class ImportPlan:
             pos += 20
         return True
 
+    # After validation, size the expansion from segment metadata alone.
+    # A projected segment already includes its tail and synthetic LF.
+    # Live suffix lengths come from this read, never the previous build.
+    def reserve_expansion(self, fl: &mut Flat, pos: int, count: int) -> void:
+        let size = fl.out.n
+        let n = len(self.files)
+        for s in 0..count:
+            let tag = rd32(&self.data, pos)
+            let u = tag % n
+            let prefix = rd32(&self.data, pos + 8)
+            pos += 12 + prefix
+            if fl.view.active and fl.view.live[u] == 0:
+                size += import_offset(&fl.view.data.b, fl.view.offsets.b[s])
+            else:
+                size += prefix
+                if tag >= n:
+                    size += self.files[u].n - rd32(&self.data, 74 + 32 * u) + 1
+        if size > len(fl.out.b):
+            if fl.out.n == 0:
+                fl.out.b = new_buf(int, size)
+            else:
+                fl.out.b = buf_resize(fl.out.b, size)
+        let needed = fl.nseg + count
+        if needed > len(fl.seg_line):
+            fl.seg_line = buf_resize(fl.seg_line, needed)
+            fl.seg_src = buf_resize(fl.seg_src, needed)
+            fl.seg_byte = buf_resize(fl.seg_byte, needed)
+            fl.seg_unit = buf_resize(fl.seg_unit, needed)
+
     def apply(self, fl: &mut Flat, scope: &mut ModuleScope, lo: int, hi: int) -> void:
         let n = len(self.files)
         let d = &self.data
@@ -304,8 +347,12 @@ class ImportPlan:
             fl.begin_unit(&path)
             fl.paths.add_bytes(&module_path(&path, &fl.cwd))
         let pos = hi
-        fl.seg_tail = new_buf(int, rd32(d, 40))
-        for s in 0..rd32(d, 40):
+        if session_active and try_entry(fl, &self, pos):
+            return
+        let count = rd32(d, 40)
+        self.reserve_expansion(fl, pos, count)
+        fl.seg_tail = new_buf(int, count)
+        for s in 0..count:
             let tag = rd32(d, pos)
             let u = tag % n
             fl.src_line = rd32(d, pos + 4)
@@ -319,7 +366,8 @@ class ImportPlan:
                 fl.src_line += nl
                 pos = stop
                 continue
-            fl.copy_lines(d, pos + 12, stop)
+            if stop > pos + 12:
+                fl.copy_lines(d, pos + 12, stop)
             if tag >= n:
                 let p = 74 + u * 32
                 if u > 0 and rd32(d, p + 12) == 0:

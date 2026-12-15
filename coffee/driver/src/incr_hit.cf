@@ -7,6 +7,10 @@ when target.os == "linux":
     from host_io import tool_mkdir_component, tool_process_id, tool_replace_path
 from libc import read, write, close, chmod of c
 
+# /proc/self/exe identifies the loaded executable even after the path is
+# upgraded. A new process will compute its own identity before any reuse.
+let session_compiler = new_txt()
+
 def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
     let h = new_hash()
     h.add_txt(compiler)
@@ -69,7 +73,11 @@ def output_file_digest(path: &Txt) -> Txt:
         let second = 0
         if first == output_block_size():
             second = read_output_block(fd, &mut bytes, first)
-        if second > 0:
+        if session_active and first > 0:
+            blocks.put_all(&packed_digest(&bytes, 0, first, 256 + blocks.n // 32))
+            if second > 0:
+                blocks.put_all(&packed_digest(&bytes, first, first + second, 256 + blocks.n // 32))
+        elif second > 0:
             let x = new_hash()
             let y = new_hash()
             hash_pair(&mut x, &mut y, &bytes, &bytes, 0, first, second)
@@ -91,6 +99,40 @@ class ProbeStream:
     hash: Hash
     pos: int
     end: int
+
+    # Unroll hash_pair by two to amortize the loop and index arithmetic.
+    # The streams can meet at an odd byte count even with even chunk sizes.
+    def consume_pair(mut self, right: &mut ProbeStream, x: &buf<u8>, y: &buf<u8>, n: int) -> void:
+        let i = self.pos
+        let j = right.pos
+        let a = self.hash.a
+        let b = self.hash.b
+        let c = right.hash.a
+        let d = right.hash.b
+        let k = 0
+        while k <= n - 2:
+            let u0 = int(x[i + k])
+            let v0 = int(y[j + k])
+            let u1 = int(x[i + k + 1])
+            let v1 = int(y[j + k + 1])
+            a = wrapping_mul(a ^ u0, 1099511628211)
+            b = wrapping_mul(b ^ (u0 + 977), 6364136223846793005)
+            c = wrapping_mul(c ^ v0, 1099511628211)
+            d = wrapping_mul(d ^ (v0 + 977), 6364136223846793005)
+            a = wrapping_mul(a ^ u1, 1099511628211)
+            b = wrapping_mul(b ^ (u1 + 977), 6364136223846793005)
+            c = wrapping_mul(c ^ v1, 1099511628211)
+            d = wrapping_mul(d ^ (v1 + 977), 6364136223846793005)
+            k += 2
+        self.hash.a = a
+        self.hash.b = b
+        right.hash.a = c
+        right.hash.b = d
+        if k < n:
+            self.hash.add(int(x[i + k]))
+            right.hash.add(int(y[j + k]))
+        self.pos += n
+        right.pos += n
 
     def finish(mut self) -> bool:
         if self.fd < 0:
@@ -164,9 +206,7 @@ def valid_probes(data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
             let n = x.end - x.pos
             if n > y.end - y.pos:
                 n = y.end - y.pos
-            hash_pair(&mut x.hash, &mut y.hash, chunk, &other, x.pos, y.pos, n)
-            x.pos += n
-            y.pos += n
+            x.consume_pair(&mut y, chunk, &other, n)
 
 # Do not require a shell or mkdir executable in an otherwise native build.
 # The directory belongs to the compiler host, including during a cross build.
@@ -194,7 +234,11 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     # Reuse the compiler read buffer for the first probe stream.
     # Each digest still starts fresh and reads through EOF.
     let chunk = new_buf(u8, 65536)
-    let compiler = digest_stream(&driver_image(), &mut chunk)
+    let compiler = copy_txt(&session_compiler)
+    if compiler.n == 0:
+        compiler = digest_stream(&driver_image(), &mut chunk)
+        if session_active and compiler.n == 32:
+            session_compiler = copy_txt(&compiler)
     let args = cmdline()
     if compiler.n != 32 or args.n <= 0 or fl.cwd.n == 0:
         return False
@@ -326,7 +370,7 @@ def read_replay(out: &Txt, expected: &Txt, blocks: &mut Txt) -> ReplayImage:
             image.b = buf_resize(image.b, capacity)
         let got = read_output_block(fd, &mut image.b, pos)
         if got > 0:
-            blocks.put_all(&output_block(&image.b, pos, pos + got))
+            blocks.put_all(&packed_digest(&image.b, pos, pos + got, 256 + pos // output_block_size()))
             image.n += got
         if got < output_block_size():
             if close(fd) != 0 or got < 0 or not expected.same(&cache_digest(blocks)):
@@ -388,7 +432,7 @@ def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut
         return new_txt()
     if blocks.n != (image.n + output_block_size() - 1) // output_block_size() * 32:
         return new_txt()
-    if batch:
+    if batch or session_active:
         if not replace_replay(out, image):
             return new_txt()
     else:
@@ -428,7 +472,7 @@ def verify_replay(out: &Txt, image: &ReplayImage) -> bool:
 # A late rejection of a batch must preserve the same publication guarantee
 # as a successful replay, including when the full link changes image size.
 def write_link_result(out: &Txt, exe: &Txt, batch: bool) -> int:
-    if not batch:
+    if not batch and not session_active:
         return write_executable(out, exe)
     let image = ReplayImage(b=new_buf(u8, exe.n), n=exe.n)
     for i in 0..exe.n:

@@ -8,6 +8,42 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Warm compilation and IR scheduling · 2026-12-15
+
+* Linux x86-64 passed **433 tests** across lexer (11), parser (23),
+  sema (7), types (11), own (17), IR (171), linker (37), driver (105),
+  Tea (32) and LSP (19). The optimizer program passed at two levels on
+  x86-64, AArch64 and RV64. [Timings](performance-paths.md#warm-sessions)
+  include a separate fixed-source comparison.
+* [Session tests](../../coffee/driver/tools/check-session.sh) exercised
+  same-length edits, damaged cache records, failed builds, repair,
+  restart, projected imports, declaration changes and diagnostics.
+  A separate 25-request run produced 19 expected successes and six
+  expected failures with the previous executable preserved. Tea
+  completed success, failure and repair in one worker.
+* With `SESSION_EDITS=1000` on a two-file fixture, every edited
+  executable returned its expected value. 999 builds reused the bound
+  prefix. Sampled file descriptor count stayed at four. RSS was 5,528 KiB
+  at edit one and 5,988 KiB at every hundred from 200 through 1,000.
+  Peak RSS was 6,260 KiB.
+* Default and split [module builds](modular-bootstrap.md) reproduced
+  their respective binaries from 155 and 162 libraries. With 152
+  imports unavailable, the private view projected 1,671 bodies. Lexer
+  and parser edits separately compiled one unit and reused 160. Clean
+  comparisons and restorations passed with both live and offline sources.
+* Six QEMU configurations passed 191 cases each. A guest session
+  exposed an unavailable RV64 `renameat` call. After switching to
+  `renameat2` with zero flags, both guests reproduced the compiler,
+  built and executed a program in a session and hit its cache.
+  Linux cross-builds covered PE and Mach-O. This local run used no
+  native Windows, macOS or ARM hardware.
+
+| Linux self-build | SHA-256 |
+| --- | --- |
+| x86-64 | `2a79f5a84375bd522148f87e44f283fd6fd012cd3ad856801846287b3e764919` |
+| AArch64 under QEMU | `76d2cebce3e62d45a763f910ed27d6b505fc39c3c8c223bd5ef9d130ef9fbfaf` |
+| RV64 under QEMU | `5a5e443021f71e1281255e8661dcc09354cc1742da5f83331dcf1bf427a23337` |
+
 ## Component edits and native DLLs · 2026-12-15
 
 Starting from `4bec440`, 20 isolated studies and six additional agents

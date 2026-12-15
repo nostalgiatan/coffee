@@ -149,15 +149,40 @@ def shift_bindings(src: &mut Txt, values: &Txt, moves: &Col) -> void:
             src.b[j] = values.b[off + j - start]
         end = lo
 
+# A shortened qualification can pay for a later, longer name. If every
+# edited prefix fits in the corresponding input prefix, writing from the
+# left never reaches the next unread byte. Leave aligned runs untouched.
+def compact_bindings(src: &mut Txt, values: &Txt, moves: &Col) -> void:
+    let read_at = 0
+    let write_at = 0
+    let off = 0
+    for j in 0..moves.n // 3:
+        let row = j * 3
+        let lo = moves.b[row]
+        if write_at != read_at:
+            for k in read_at..lo:
+                src.b[write_at + k - read_at] = src.b[k]
+        write_at += lo - read_at
+        let after = moves.b[row + 2]
+        for k in write_at..after:
+            src.b[k] = values.b[off + k - write_at]
+        off += after - write_at
+        write_at = after
+        read_at = moves.b[row + 1]
+    if write_at != read_at:
+        for k in read_at..src.n:
+            src.b[write_at + k - read_at] = src.b[k]
+
 # Rewrites collect only replacement bytes. Translate their cumulative ends
 # to positions in the final source before handing the table to the lexer.
 # If no prefix shrinks, a backward pass can never overwrite unread input.
-# Negative shifts or insufficient capacity take the forward copy path.
+# If no prefix grows, compact in place. Mixed shifts still need a copy.
 def apply_bindings(fl: &mut Flat, values: &Txt, moves: &mut Col) -> void:
     if moves.n == 0:
         return
     let removed = 0
     let reverse = True
+    let forward = True
     let i = 0
     while i < moves.n:
         let hi = moves.b[i + 1]
@@ -165,11 +190,16 @@ def apply_bindings(fl: &mut Flat, values: &Txt, moves: &mut Col) -> void:
         let delta = moves.b[i + 2] - removed
         if delta < 0:
             reverse = False
+        elif delta > 0:
+            forward = False
         moves.b[i + 2] = hi + delta
         i += 3
     let size = fl.out.n - removed + values.n
     if reverse and size <= len(fl.out.b):
         shift_bindings(&mut fl.out, values, moves)
+        fl.out.n = size
+    elif forward:
+        compact_bindings(&mut fl.out, values, moves)
         fl.out.n = size
     else:
         fl.out = copy_bindings(&fl.out, values, moves, size)
@@ -382,13 +412,17 @@ class BindingIndex:
     # count, declaration count and increasing relative token positions.
     # Validate every span before making any observable scope changes.
     def prepare(mut self, fl: &Flat, tk: &Tokens, prelude: bool, old: &Txt, graph: &Txt) -> bool:
-        # Separate projected spans from full source without invalidating
-        # unrelated declarations when a different component becomes live.
-        let sources = copy_txt(&fl.modules.sources)
-        if fl.view.active:
-            for u in 0..fl.nunit:
-                if fl.view.live[u] == 0:
-                    sources.b[u * 32] = sources.b[u * 32] ^ 128
+        # Compare full sources in place. Only a projected view needs a
+        # private digest table with the per-unit tag applied.
+        if not fl.view.active:
+            return self.prepare_sources(fl, tk, prelude, old, graph, &fl.modules.sources)
+        let projected = copy_txt(&fl.modules.sources)
+        for u in 0..fl.nunit:
+            if fl.view.live[u] == 0:
+                projected.b[u * 32] = projected.b[u * 32] ^ 128
+        return self.prepare_sources(fl, tk, prelude, old, graph, &projected)
+
+    def prepare_sources(mut self, fl: &Flat, tk: &Tokens, prelude: bool, old: &Txt, graph: &Txt, sources: &Txt) -> bool:
         let p = 32 + sources.n
         let hit = old.n >= p and binding_equal(old, 0, graph, 0)
         self.rows = new_col()
@@ -397,7 +431,7 @@ class BindingIndex:
         self.reused = 0
         for u in 0..fl.nunit:
             self.changed[u] = 1
-            if hit and binding_equal(old, 32 + u * 32, &sources, u * 32):
+            if hit and binding_equal(old, 32 + u * 32, sources, u * 32):
                 self.changed[u] = 0
                 self.reused += 1
         # A complete hit is never published. Validate its declarations and
@@ -408,7 +442,7 @@ class BindingIndex:
             if hit:
                 self.data.b = new_buf(int, old.n + 32)
             self.data.put_all(graph)
-            self.data.put_all(&sources)
+            self.data.put_all(sources)
         for s in 0..fl.nseg:
             let first = self.cuts[s]
             let size = self.cuts[s + 1] - first
@@ -460,6 +494,7 @@ class BindingIndex:
         let expected = rd32(old, p)
         p += 4
         let largest = 0
+        let edits = 0
         for s in 0..fl.nseg:
             if p + 8 > old.n:
                 return False
@@ -477,7 +512,8 @@ class BindingIndex:
             let stop = fl.out.n
             if s + 1 < fl.nseg:
                 stop = fl.seg_byte[s + 1]
-            if self.changed[fl.seg_unit[s]] == 0 and padding > stop - fl.seg_byte[s]:
+            let unchanged = self.changed[fl.seg_unit[s]] == 0
+            if unchanged and padding > stop - fl.seg_byte[s]:
                 return False
             while p < limit:
                 if p + 12 > limit:
@@ -485,13 +521,21 @@ class BindingIndex:
                 let lo = rd32(old, p)
                 let hi = rd32(old, p + 4)
                 let nbytes = rd32(old, p + 8)
-                if lo < last or hi <= lo or nbytes == 0 or (self.changed[fl.seg_unit[s]] == 0 and fl.seg_byte[s] + hi > stop):
+                if lo < last or hi <= lo or nbytes == 0 or (unchanged and fl.seg_byte[s] + hi > stop):
                     return False
+                edits += 1
                 last = hi
                 p += 12 + nbytes
             if p != limit:
                 return False
-        return p == old.n and largest == expected
+        if p != old.n or largest != expected:
+            return False
+        # All spans passed validation. The previous edit count is exact
+        # for a full hit and a capacity hint for a body edit. Never use
+        # cached moves themselves until the prefix has been checked.
+        if self.reused > 0 and 3 * edits > len(self.moves.b):
+            self.moves.b = new_buf(int, 3 * edits)
+        return True
 
     # The graph and source checks in prepare also cover the prefix search.
     # Recompute the maximum even when an edit removes the last collision.
@@ -555,7 +599,7 @@ class BindingIndex:
             write_file(&self.path, &self.data)
 
 def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
-    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), names=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), padding=new_buf(int, 0), replayable=False, offsets=new_col(), moves=new_col())
+    let idx = empty_binding_index()
     if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
         return idx
     idx.cuts = binding_cuts(fl, tk)
@@ -580,3 +624,6 @@ def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) ->
     elif not idx.valid and old.n > 0:
         idx.valid = idx.prepare(fl, tk, prelude, &new_txt(), &graph)
     return idx
+
+def empty_binding_index() -> BindingIndex:
+    return BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), names=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), padding=new_buf(int, 0), replayable=False, offsets=new_col(), moves=new_col())

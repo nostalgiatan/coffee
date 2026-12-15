@@ -1,0 +1,89 @@
+# Run with the candidate coffee2 on PATH. Set COFFEE_BINDING_ORACLE to an
+# absolute path to pin the old front end. By default compare a fresh whole
+# build with successive function-unit builds of the same two files.
+from test_api_frontier import require, put
+from cstr import *
+from files import *
+from flat import *
+from libc import system, mkdir, chdir, getpid of c
+
+def compare_binding_edit(label: str, entry: str, leaf: str, status: int, expected: &str) -> void:
+    say(f"{label}\n")
+    if not read_file(&txt_of("entry.cf")).is(&entry):
+        put("entry.cf", entry)
+    if not read_file(&txt_of("leaf.cf")).is(&leaf):
+        put("leaf.cf", leaf)
+    let clean = system("\"${COFFEE_BINDING_ORACLE:-coffee2}\" entry.cf -j 1 --verify -o ref >ref.log 2>&1")
+    let oracle = read_file(&txt_of("ref.log"))
+    let inc = system("coffee2 entry.cf --incremental cache --function-units -j 1 --verify -o app >app.log 2>&1")
+    let log = read_file(&txt_of("app.log"))
+    # Successful incremental builds print reuse counts. On rejection the
+    # complete diagnostic, including its source excerpt and caret, must agree.
+    if status < 0:
+        require(clean == 256 and find_in(&oracle, 0, oracle.n, expected) >= 0, f"oracle expected {expected}, got {clean}\n{txt_str(&oracle)}")
+        require(inc == clean and log.same(&oracle), f"diagnostic mismatch {inc}\n{txt_str(&oracle)}vs\n{txt_str(&log)}")
+        return
+    require(clean == 0 and inc == 0, f"build status {clean}/{inc}\n{txt_str(&oracle)}{txt_str(&log)}")
+    let ref_status = system("./ref >ref.out")
+    let app_status = system("./app >app.out")
+    let ref_out = read_file(&txt_of("ref.out"))
+    let app_out = read_file(&txt_of("app.out"))
+    require(ref_status == status * 256 and ref_out.is(expected), f"oracle expected {status} [{expected}], got wait status {ref_status} [{txt_str(&ref_out)}]")
+    require(app_status == ref_status and app_out.same(&ref_out), f"expected {status} [{expected}], got wait status {app_status} [{txt_str(&app_out)}]")
+
+def main() -> int:
+    for i in 0..1000:
+        let dir = f"local-binding-{getpid()}-{i}"
+        if mkdir(dir, 448) == 0:
+            require(chdir(dir) == 0, "entering fixture directory")
+            break
+        require(i < 999, "creating fixture directory")
+
+    # Both modules use the very same body and aliases. From right to left
+    # walk(2) encodes this module's tone, its peer's tone and this module's
+    # pick. Swapping the owners or using the wrong alias changes a digit.
+    let walk = "def walk(n: int) -> int:\n    if n == 0: return pick()\n    return tone() + 10 * peer.walk(n - 1)"
+    let body = walk + "\n"
+    let run = "def main() -> int:\n    if True:\n"
+    run += "        let pick = pick() + 40\n        let peer = peer.walk(0) + 60\n"
+    run += "        let inner = f\"pick()={pick}/{peer}/{tone()}|\"\n        write(1, inner, len(inner))\n"
+    run += "    let outer = f\"{pick()}/{peer.tone()}/{tone()}/{walk(2)}/{peer.walk(2)}\"\n"
+    run += "    write(1, outer, len(outer))\n    return pick() + tone()\n"
+    let head = "from libc import write of c\nimport leaf as peer\n"
+    let local = "def tone() -> int: return 2\n"
+    let tail = "def tint() -> int: return 3\n" + body + run
+    let first = head + "from leaf import tone as pick\n" + local + tail
+    let select = head + "from leaf import tint as pick\n"
+    let entry = select + local + tail
+    let back = "import entry as peer\nfrom entry import tone as pick\n"
+    let other = "import entry as peer\nfrom entry import tint as pick\n"
+    let seven = "def tone() -> int: return 7\n"
+    let eight = "def tint() -> int: return 8\n"
+    let moved = "\n\n" + eight + seven
+    let start = back + seven + eight + body
+    let leaf = other + moved + body
+    compare_binding_edit("cycle", first, start, 9, "pick()=47/62/2|7/7/2/772/227")
+    compare_binding_edit("move and reorder declarations", first, back + moved + body, 9, "pick()=47/62/2|7/7/2/772/227")
+    compare_binding_edit("retarget entry pick", entry, back + moved + body, 10, "pick()=48/62/2|8/7/2/872/227")
+    compare_binding_edit("retarget leaf pick", entry, leaf, 10, "pick()=48/63/2|8/7/2/872/327")
+
+    # Replace the definition with an equal-width import. All uses keep their
+    # spelling and byte offsets. Imports do not declare new exports.
+    let imported = select + "from leaf import tone # now\n" + tail
+    require(len(imported) == len(entry), "same-width replacement")
+    compare_binding_edit("rebind tone to leaf", imported, leaf, 15, "pick()=48/63/7|8/7/7/877/377")
+    compare_binding_edit("back edge needs a declaration", imported, back + moved + body, -1, "./leaf.cf:2: error: module 'entry.cf' has no declaration 'tone'")
+    compare_binding_edit("restore local owner", entry, leaf, 10, "pick()=48/63/2|8/7/2/872/327")
+
+    # Only the interpolation names peer.tone. The entry's own tone must
+    # never satisfy that lookup, even after a successful build of the cycle.
+    let missing = other + eight + "def walk(n: int) -> int: return pick()\n"
+    compare_binding_edit("missing interpolated member", entry, missing, -1, "entry.cf:15: error: module './leaf.cf' has no declaration 'tone'")
+    let bad = walk + " + lost\n"
+    let source = ": scope error E200\n  |     return tone() + 10 * peer.walk(n - 1) + lost\n  |                                             ^ column 45"
+    compare_binding_edit("original column after qualified call", entry, other + eight + seven + bad, -1, &("./leaf.cf:7" + source))
+    compare_binding_edit("move the same error", entry, other + moved + bad, -1, &("./leaf.cf:9" + source))
+    let changed = other + "\n\n" + eight + "def tone() -> int: return 9\n" + body
+    compare_binding_edit("repair with new body", entry, changed, 10, "pick()=48/63/2|8/9/2/892/329")
+    compare_binding_edit("restore both modules", first, start, 9, "pick()=47/62/2|7/7/2/772/227")
+    return 0

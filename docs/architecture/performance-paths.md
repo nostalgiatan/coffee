@@ -2,6 +2,54 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="warm-sessions"></a>
+
+## Warm Linux builds · 2026-12-15
+
+How much does it cost to change one return value and get a verified
+executable? We ran the [session benchmark](../../coffee/driver/tools/measure-session.sh)
+on Linux x86-64, pinned to CPU 7, with compiler `2a79f5a84375`.
+Both modes use `--incremental DIR --function-units -j 1 --verify`.
+Each has a separate cache and output. The test copies the compiler
+sources once, changes the final `return 2` in `usage()` to `return 3`,
+checks the exit status and compares executables byte for byte. It warms
+each path once, alternates order and measures 30 pairs per row.
+Session times include the request, validation and publication. Worker
+startup and the cold build are outside the timed interval.
+
+| Compiler sources | Request | One-shot p50 / p95 (ms) | Session p50 / p95 (ms) |
+| --- | --- | ---: | ---: |
+| This change | Unchanged | 25.669 / 25.928 | 18.375 / 18.630 |
+| This change | Edit | 120.506 / 122.319 | **96.416 / 98.110** |
+| This change | Restore | 120.118 / 122.335 | 96.568 / 97.442 |
+| `62406a2` | Unchanged | 25.165 / 25.394 | 17.902 / 18.082 |
+| `62406a2` | Edit | 106.232 / 108.301 | 82.972 / 84.787 |
+| `62406a2` | Restore | 106.332 / 107.433 | 83.094 / 84.304 |
+
+The first three rows predate the RV64-only publication fix. Rebuilding
+the Linux x86-64 compiler after that fix gave identical bytes. Peak RSS
+over the entire session including startup was 132,804 KiB. Last RSS after
+restoration was 19,200 KiB. The one-shot edit alone peaked at 32,484 KiB
+in warm-up. These peaks cover different lifetimes.
+
+On the larger input, keeping the worker and its caches reduced median
+edit time by 20%. This experiment measures their combined effect. It
+does not isolate prefix reuse, guarantee a sub-100 ms provider edit or
+cover changes during a request. For reproducibility use Bash 5, procfs
+and GNU time, and choose a CPU available on the host.
+
+```bash
+taskset -c 7 bash coffee/driver/tools/measure-session.sh target/coffee-seed/coffee2 target/session-bench 30
+```
+
+A separate seven-pair one-shot comparison used fixed `62406a2` sources,
+`--verify --time -j 1` and the same CPU. From `eada5edc13ff` to
+`2a79f5a84375`, median full time moved from 1,737.5 to 1,734.8 ms,
+including 437 to 433 ms in optimization. Hit, edit and restore moved
+from 25.4, 106.4 and 105.1 ms to 25.0, 105.5 and 105.7 ms. Both
+compilers produced identical outputs for like builds. These small
+changes do not establish an overall one-shot speedup.
+
 <a id="component-edits"></a>
 
 ## Entry and provider edits · 2026-12-15

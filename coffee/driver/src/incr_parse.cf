@@ -50,7 +50,7 @@ def previous_suites(fl: &mut Flat, enabled: bool) -> Txt:
     if data.n < 68 or not slice(&data, 0, 32).same(&fl.modules.context):
         return new_txt()
     let size = get_offset(&data, 64)
-    if size > 4096:
+    if size > 4096 and not session_active:
         size += 4096
         if size > 2621440:
             size = 2621440
@@ -143,6 +143,17 @@ def suite_candidate(t: &Tokens, start: int, block: int, stop: int, eof: int) -> 
         return False
     return t.kind[block] == int(Tk.Colon) and t.kind[block + 1] == int(Tk.Newline) and t.kind[block + 2] == int(Tk.Indent) and t.kind[stop - 1] == int(Tk.Dedent)
 
+# A refreshed import view needs only projection ranges. Check the actual
+# parsed body, including interpolation bounds and JSON specialization.
+def note_parsed_suite(rows: &mut Col, fl: &Flat, a: &Ast, f: int) -> void:
+    if not can_defer(a, f):
+        return
+    let body = a.pc[f]
+    for child in body..a.count:
+        if a.kind[child] == int(Nk.Member) and a.is_word(a.tok[child], "parse"):
+            return
+    note_view_suite(rows, fl, a, a.tok[body], a.end[f], a.count - body - 1)
+
 # Top-level functions and direct methods share a single source-order cursor.
 class SuiteCursor:
     index: int
@@ -195,11 +206,17 @@ class SuiteCursor:
                     cache.gaps.push((*cuts)[r + 3])
                     cache.restored += 4
                     return a.fin(f)
-        if fl.view.active and (fl.view.pending.n == 0 or fl.view.live[fl.unit_of_line(a.toks.line[start])] == 0):
-            # Only live segments need fresh projection ranges. Earlier
-            # records remain attached to the untouched segments.
+        if fl.view.active:
+            # Projected inputs never read or publish ordinary suite rows.
+            # Only live segments need new ranges when refreshing the view.
+            let refresh = fl.view.pending.n > 0 and len(fl.view.raw) > 0 and clean_cursor(a)
             a.pc[f] = a.parse_block()
-            return a.fin(f)
+            a.fin(f)
+            if refresh and a.pos - start > 60 and clean_cursor(a):
+                let u = fl.unit_of_line(a.toks.line[start])
+                if u > 0 and fl.view.live[u] != 0:
+                    note_parsed_suite(&mut cache.ranges, fl, a, f)
+            return f
         let after = -1
         let nodes = 0
         let h = Hash(a=0, b=0)
@@ -214,9 +231,15 @@ class SuiteCursor:
                 if suite_candidate(&a.toks, start, block, stop, self.eof):
                     h = suite_hash(a, start, stop)
                     hashed_stop = stop
-                    if (h.a != 0 or h.b != 0) and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
-                        nodes = get_offset(prev, p + 8)
-                        after = stop
+                    # A stale gap would shift the source ids of later items.
+                    # Keep h unchanged for a possible repair after parsing.
+                    let saved = get_offset(prev, p + 8)
+                    if saved > 0 and (h.a != 0 or h.b != 0):
+                        let digest = Hash(a=h.a, b=h.b)
+                        digest.add(saved)
+                        if rd64(prev, p + 12) == digest.a and rd64(prev, p + 20) == digest.b:
+                            nodes = saved
+                            after = stop
             if after < 0:
                 after = suite_end(&a.toks, block, self.eof)
                 # A mismatched receipt cannot authorize a skip. Reuse only
@@ -248,21 +271,13 @@ class SuiteCursor:
             put_offset(&mut cache.data, index)
             put_offset(&mut cache.data, after - block)
             put_offset(&mut cache.data, nodes)
+            h.add(nodes)
             put64(&mut cache.data, h.a)
             put64(&mut cache.data, h.b)
         elif len(fl.view.raw) > 0 and clean_cursor(a) and a.pos == after and after - start > 60:
-            # Interpolations have extra token streams. Whole-source receipts
-            # certify them only when every part is bounded, no nested item is
-            # lost and no call can request a generated JSON declaration.
             a.fin(f)
-            if can_defer(a, f):
-                let eligible = True
-                for child in a.pc[f]..a.count:
-                    if a.kind[child] == int(Nk.Member) and a.is_word(a.tok[child], "parse"):
-                        eligible = False
-                        break
-                if eligible:
-                    note_view_suite(&mut cache.ranges, fl, a, block, after, nodes)
+            note_parsed_suite(&mut cache.ranges, fl, a, f)
+            return f
         return a.fin(f)
 
 # The suite parser must normalize contextual c tokens before hashing.
@@ -296,7 +311,8 @@ def suite_demote_c(a: &mut Ast) -> void:
 def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt, enabled: bool) -> Ast:
     if not enabled or fl.modules.context.n != 32 or fl.nunit < 2 or fl.modules.sources.n != 32 * fl.nunit:
         return fl.parse_resolved(tk)
-    cache.data = suite_header(fl)
+    if not fl.view.active:
+        cache.data = suite_header(fl)
     let p = cache.data.n
     let same = new_buf(u8, fl.nunit)
     if not fl.view.active and prev.n >= p and (prev.n - p) % 28 == 0 and binding_equal(prev, 0, &cache.data, 0) and binding_equal(prev, 32, &cache.data, 32):

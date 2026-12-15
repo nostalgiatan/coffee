@@ -1,0 +1,106 @@
+# Run in a private directory. Handle numbers are compared only within one scope.
+from files import *
+from cstr import *
+from flat import *
+
+def ids(s: &ModuleScope, word: &str) -> int:
+    return s.names.find(&txt_of(word))
+
+def check_cycle(cached: bool, warm: bool, flipped: bool) -> int:
+    let fl = new_flat()
+    if cached:
+        fl.modules.dir = txt_of(".")
+        fl.modules.compiler = cache_digest(&txt_of("scope"))
+        fl.modules.context = cache_digest(&txt_of("identity"))
+    let src = txt_of("import left as a\nimport right as b\nfrom left import value as pick\nfrom left import *\n")
+    if flipped:
+        src = txt_of("import right as a\nimport left as b\nfrom right import value as pick\nfrom right import *\n")
+    src.put("def shadow(a: int) -> int:\n    let pick = pick()\n    return a + pick\ndef run() -> int: return a.value() + b.value() + value()\n")
+    let s = new_module_scope()
+    fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut s)
+    if fl.errs != 0 or fl.nunit != 3 or (warm and fl.modules.declarations_reused != 3):
+        return 1
+    let a = ids(&s, "a")
+    let b = ids(&s, "b")
+    let v = ids(&s, "value")
+    let pick = ids(&s, "pick")
+    let dep = ids(&s, "dep")
+    let x = s.member_for(0, a, v)
+    let y = s.member_for(0, b, v)
+    if x < 0 or y < 0 or x == y or s.defs.owner[x] != 1 or s.defs.owner[y] != 2:
+        return 2
+    if s.declaration_for(0, a) != -1 or s.member_for(0, pick, v) != -1 or s.member_for(0, a, ids(&s, "run")) != -1:
+        return 3
+    for i in 0..64:
+        if s.declaration_for(0, pick) != x or s.declaration_for(0, v) != x or s.declaration_for(1, v) != x:
+            return 4
+        if s.member_for(1, dep, v) != y or s.member_for(2, dep, v) != x:
+            return 5
+    let path = fl.unit_name(s.defs.owner[x])
+    if (flipped and not path.is("./right.cf")) or (not flipped and not path.is("./left.cf")):
+        say(f"wrong owner {txt_str(&path)}\n")
+        return 6
+    if find_in(&fl.out, 0, fl.out.n, "let pick = __cfm1_value()") < 0 or find_in(&fl.out, 0, fl.out.n, "return a + pick") < 0:
+        return 7
+    if find_in(&fl.out, 0, fl.out.n, "return __cfm1_value() + __cfm2_value() + __cfm1_value()") < 0:
+        return 8
+    return 0
+
+def direct_only() -> int:
+    write_file(&txt_of("inner.cf"), &txt_of("def leaf() -> int: return 3\n"))
+    write_file(&txt_of("middle.cf"), &txt_of("from inner import *\ndef middle() -> int: return leaf()\n"))
+    let fl = new_flat()
+    let s = new_module_scope()
+    fl.flatten_with_scope(&txt_of("from middle import *\nfrom middle import *\n"), &txt_of("."), &txt_of("entry.cf"), &mut s)
+    let leaf = ids(&s, "leaf")
+    let mid = ids(&s, "middle")
+    if fl.errs != 0 or s.bound.n != s.defs.n or s.declaration_for(0, leaf) != -1 or s.target_for(0, "leaf") != -1:
+        return 9
+    if s.declaration_for(1, leaf) < 0 or s.declaration_for(0, mid) < 0 or s.declaration_for(0, -1) != -1:
+        return 10
+    return 0
+
+def check_growth() -> int:
+    let rows = module_rows()
+    for i in 0..128:
+        rows.add(i, 1, i, i, i)
+    if len(rows.bucket) != 0:
+        return 11
+    for i in 0..128:
+        rows.add(i, 2, 128, i, 128)
+        rows.add(i, 3, -1, 128, -1)
+    for i in 0..128:
+        if rows.lookup(i, i) != i or rows.lookup(i, 128) != 128 + 2 * i or not rows.opens(i, 128) or rows.opens(i, i):
+            return 12
+    rows.add(5, 4, 128, 5, 128)
+    if rows.lookup(5, 128) != rows.n - 1 or rows.unique_row(138) != -1 or rows.unique_row(rows.n - 1) != -1 or rows.unique_row(140) != 140:
+        return 13
+    return 0
+
+# The scope layer alone cannot choose between same-file declarations.
+# Keep their spelling for the legacy path without handing out either row.
+def unresolved_identity() -> int:
+    write_file(&txt_of("twice.cf"), &txt_of("def item() -> int: return 1\ndef item() -> int: return 2\n"))
+    let fl = new_flat()
+    let s = new_module_scope()
+    let src = txt_of("import twice as t\nfrom twice import item as pick\nfrom libc import write as emit of c\n")
+    fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut s)
+    let item = ids(&s, "item")
+    if fl.errs != 0 or s.defs.n != 2 or s.target_for(0, "pick") != 1 or ids(&s, "emit") < 0:
+        return 14
+    if s.member_for(0, ids(&s, "t"), item) >= 0 or s.declaration_for(0, ids(&s, "pick")) >= 0:
+        return 15
+    if s.declaration_for(1, item) >= 0 or s.declaration_for(0, ids(&s, "emit")) >= 0:
+        return 16
+    return 0
+
+def main() -> int:
+    remove_file(&txt_of("bindings"))
+    write_file(&txt_of("left.cf"), &txt_of("import right as dep\ndef value() -> int: return dep.value()\n"))
+    write_file(&txt_of("right.cf"), &txt_of("import left as dep\ndef value() -> int: return 7\n"))
+    let m = check_growth() + direct_only() + unresolved_identity()
+    m += check_cycle(False, False, False)
+    m += check_cycle(True, False, False)
+    m += check_cycle(True, True, False)
+    m += check_cycle(True, False, True)
+    return m

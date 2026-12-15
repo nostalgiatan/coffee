@@ -38,6 +38,7 @@ from cmd_lsp import *
 from cmd_test import *
 from test_cache import *
 from cmd_build import *
+from cmd_session import *
 from cmd_jit import *
 from jit_inputs import *
 from cmd_prof import *
@@ -51,7 +52,7 @@ def printable(w: &Txt) -> bool:
     return printable_argument(w)
 
 def usage() -> int:
-    say("usage: tea <command> [options]\n\ncommands:\n  init    [NAME] create a project here\n  lock    snapshot local dependencies (--check verifies coffee.lock)\n  pack    [--deps] --to FILE archive local sources\n  unpack  FILE --to DIR extract a source archive\n  deploy  EXE --to DIR [--with-manifest] [[--providers DIR] --manifest FILE] publish a Linux shared client\n  deploy  --verify DIR [--manifest FILE] check a deployment with coffee.deploy\n  deploy  --pack DIR --to FILE [--manifest FILE] archive a verified deployment\n  deploy  --unpack FILE --to DIR [--manifest FILE] restore a deployment\n  deploy  EXE --check [[--providers DIR] --manifest FILE] verify a Linux shared client\n  deploy  EXE --write-manifest FILE record the executable and shared libraries\n  update  NAME --path PATH [--test] [--sha256 HEX] change a local dependency and refresh coffee.lock\n  lsp     [--test] [--locked] [-I DIR]... [--server PATH] start cflsp\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  fmt     [--check] FILE.cf... format Coffee sources\n  check   verify the entry without linking or writing project outputs\n  build   [--lib [--shared]] build an executable, .cflib or Linux .cflib + .cfc + .so\n  run     build, then run the program\n  jit     run through cfjit [--jit PATH] [--runner CMD] [--target NAME] [--no-run]\n  prof    profile the program (hot functions and lines)\n\nUse [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock.\nUse --locked with build, check, run, test or lsp to verify coffee.lock first.\n")
+    say("usage: tea <command> [options]\n\ncommands:\n  init    [NAME] create a project here\n  lock    snapshot local dependencies (--check verifies coffee.lock)\n  pack    [--deps] --to FILE archive local sources\n  unpack  FILE --to DIR extract a source archive\n  deploy  EXE --to DIR [--with-manifest] [[--providers DIR] --manifest FILE] publish a Linux shared client\n  deploy  --verify DIR [--manifest FILE] check a deployment with coffee.deploy\n  deploy  --pack DIR --to FILE [--manifest FILE] archive a verified deployment\n  deploy  --unpack FILE --to DIR [--manifest FILE] restore a deployment\n  deploy  EXE --check [[--providers DIR] --manifest FILE] verify a Linux shared client\n  deploy  EXE --write-manifest FILE record the executable and shared libraries\n  update  NAME --path PATH [--test] [--sha256 HEX] change a local dependency and refresh coffee.lock\n  lsp     [--test] [--locked] [-I DIR]... [--server PATH] start cflsp\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  fmt     [--check] FILE.cf... format Coffee sources\n  check   verify the entry without linking or writing project outputs\n  build   --session start a Linux host compiler session (stdin/stdout)\n  build   [--lib [--shared]] build an executable, .cflib or Linux .cflib + .cfc + .so\n  run     build, then run the program\n  jit     run through cfjit [--jit PATH] [--runner CMD] [--target NAME] [--no-run]\n  prof    profile the program (hot functions and lines)\n\nUse [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock.\nUse --locked with build, check, run, test or lsp to verify coffee.lock first.\n")
     fflush(0)
     return 2
 
@@ -60,16 +61,21 @@ def main() -> int:
     if a.n < 2:
         return usage()
     let command = a.get(1)
+    let session_at = build_session_at(&a)
     # coffee2 uses newline-separated words and printable ASCII paths.
     for i in 2..a.n:
         if a.get(i).is("--"):
             break
         if not printable(&a.get(i)):
-            if command.is("lsp"):
+            if session_at >= 0:
+                write_all_fd(2, "tea build: expected printable ASCII arguments\n")
+            elif command.is("lsp"):
                 write_all_fd(2, "tea lsp: expected printable ASCII arguments\n")
             else:
                 say("tea: expected printable ASCII before --\n")
             return 2
+    if session_at >= 0:
+        return run_build_session(&a, session_at)
     if command.is("init"):
         return run_init(&a)
     if command.is("fmt"):

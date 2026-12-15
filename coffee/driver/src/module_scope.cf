@@ -12,9 +12,11 @@ class ModuleRows:
     target: buf<int>
     remote: buf<int>
     n: int
-    # Chains by interned local spelling, with zero as the empty head.
+    # Latest row by spelling, plus lazy chains by (owner, name) or
+    # (owner, wildcard destination). All heads encode row + 1.
     head: buf<int>
     link: buf<int>
+    bucket: buf<int>
 
     # Indexed collection already knows the number of declarations.
     def reserve(mut self, cap: int) -> void:
@@ -39,21 +41,74 @@ class ModuleRows:
         if name >= 0:
             if name >= len(self.head):
                 self.head = buf_resize(self.head, (name + 1) * 2)
-            self.link[i] = self.head[name]
+            let repeated = self.head[name] != 0
             self.head[name] = i + 1
+            if not repeated and len(self.bucket) == 0:
+                return
+        # Unique names need only head. Build the pair index on the first
+        # homonym or wildcard, preserving newest-first lookup across growth.
+        if self.n > len(self.bucket):
+            let cap = 16
+            while cap < self.n:
+                cap = cap * 2
+            self.bucket = new_buf(int, cap)
+            for j in 0..i:
+                self.index_row(j)
+        self.index_row(i)
+
+    def slot(self, u: int, key: int) -> int:
+        return ((u * 1000003) ^ key) & (len(self.bucket) - 1)
+
+    def index_row(mut self, i: int) -> void:
+        let key = self.local[i]
+        if key < 0:
+            key = self.target[i]
+        let pos = self.slot(self.owner[i], key)
+        self.link[i] = self.bucket[pos]
+        self.bucket[pos] = i + 1
 
     def lookup(self, u: int, name: int) -> int:
         if name < 0 or name >= len(self.head):
             return -1
         let i = self.head[name] - 1
+        if i < 0 or self.owner[i] == u:
+            return i
+        if len(self.bucket) == 0:
+            return -1
+        i = self.bucket[self.slot(u, name)] - 1
         while i >= 0:
-            if self.owner[i] == u:
+            if self.owner[i] == u and self.local[i] == name:
                 return i
             i = self.link[i] - 1
         return -1
 
+    # A spelling can represent several declarations even inside one file.
+    # The legacy rewriter only needs their common spelling. Identity clients
+    # must defer disambiguation to the parser in that case.
+    def unique_row(self, row: int) -> int:
+        if row < 0 or len(self.bucket) == 0:
+            return row
+        let u = self.owner[row]
+        let name = self.local[row]
+        let i = self.bucket[self.slot(u, name)] - 1
+        while i >= 0:
+            if i != row and self.owner[i] == u and self.local[i] == name:
+                return -1
+            i = self.link[i] - 1
+        return row
+
+    def opens(self, u: int, dest: int) -> bool:
+        if len(self.bucket) == 0:
+            return False
+        let i = self.bucket[self.slot(u, dest)] - 1
+        while i >= 0:
+            if self.owner[i] == u and self.local[i] < 0 and self.target[i] == dest:
+                return True
+            i = self.link[i] - 1
+        return False
+
 def module_rows() -> ModuleRows:
-    return ModuleRows(owner=new_buf(int, 16), line=new_buf(int, 16), local=new_buf(int, 16), target=new_buf(int, 16), remote=new_buf(int, 16), n=0, head=new_buf(int, 16), link=new_buf(int, 16))
+    return ModuleRows(owner=new_buf(int, 16), line=new_buf(int, 16), local=new_buf(int, 16), target=new_buf(int, 16), remote=new_buf(int, 16), n=0, head=new_buf(int, 16), link=new_buf(int, 16), bucket=new_buf(int, 0))
 
 def module_ident(k: int) -> bool:
     return k == int(Tk.Ident) or k == int(Tk.KwC)
@@ -110,6 +165,9 @@ class ModuleScope:
     uses: ModuleRows
     defs: ModuleRows
     bound: ModuleRows
+    # Parallel to bound. Selected aliases and wildcard bindings reuse the
+    # defining row rather than allocating a new declaration identity.
+    declaration: buf<int>
     # Only unaliased whole-file imports keep unique spellings in the shared
     # namespace. An alias wins even when another edge opens the same file.
     opened: buf<int>
@@ -143,10 +201,13 @@ class ModuleScope:
         self.names.put(&mut word, id)
         return txt_str(&word)
 
-    def bind(mut self, fl: &mut Flat, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+    def bind(mut self, fl: &mut Flat, u: int, ln: int, name: int, dest: int, orig: int, row: int) -> void:
         let i = self.bound.lookup(u, name)
         if i < 0:
             self.bound.add(u, ln, name, dest, orig)
+            if self.bound.n > len(self.declaration):
+                self.declaration = buf_resize(self.declaration, len(self.bound.owner))
+            self.declaration[self.bound.n - 1] = row
         elif self.bound.target[i] != dest or self.bound.remote[i] != orig:
             fl.count_error()
             let first = self.bound.line[i]
@@ -178,7 +239,7 @@ class ModuleScope:
                 say(f"{fl.source_prefix(u, ln)}error: conflicting C export '{self.spelling(id)}'\n")
             self.abi[id] = u + 1
         self.defs.add(u, ln, id, u, id)
-        self.bind(fl, u, ln, id, u, id)
+        self.bind(fl, u, ln, id, u, id, self.defs.n - 1)
 
     def imports(mut self, fl: &mut Flat) -> void:
         self.opened = new_buf(int, fl.nunit)
@@ -199,6 +260,8 @@ class ModuleScope:
             if self.uses.target[i] < 0 or self.uses.local[i] != self.uses.remote[i]:
                 simple = False
                 break
+        let first = new_buf(int, 0)
+        let following = new_buf(int, 0)
         for i in 0..self.uses.n:
             let u = self.uses.owner[i]
             let ln = self.uses.line[i]
@@ -210,16 +273,32 @@ class ModuleScope:
                     self.opened[dest] = 1
                 if simple:
                     continue
-                for j in 0..self.defs.n:
-                    if self.defs.owner[j] == dest:
-                        let id = self.defs.local[j]
-                        self.bind(fl, u, ln, id, dest, id)
-            elif dest >= 0 and orig >= 0 and self.defs.lookup(dest, orig) < 0:
-                self.missing(fl, u, ln, dest, self.spelling(orig))
+                # A file can contribute several disjoint spans. Chain its
+                # declarations in source order once, after prelude discovery.
+                if len(first) == 0:
+                    first = new_buf(int, fl.nunit)
+                    following = new_buf(int, self.defs.n)
+                    let row = self.defs.n
+                    while row > 0:
+                        row -= 1
+                        let owner = self.defs.owner[row]
+                        following[row] = first[owner]
+                        first[owner] = row + 1
+                let j = first[dest] - 1
+                while j >= 0:
+                    let id = self.defs.local[j]
+                    self.bind(fl, u, ln, id, dest, id, j)
+                    j = following[j] - 1
             else:
+                let row = -1
+                if dest >= 0 and orig >= 0:
+                    row = self.defs.lookup(dest, orig)
+                    if row < 0:
+                        self.missing(fl, u, ln, dest, self.spelling(orig))
+                        continue
                 if dest >= 0 and local != orig:
                     self.opened[dest] = -1
-                self.bind(fl, u, ln, local, dest, orig)
+                self.bind(fl, u, ln, local, dest, orig, row)
 
     def missing(self, fl: &mut Flat, u: int, ln: int, dest: int, word: str) -> void:
         let file = fl.unit_name(dest)
@@ -238,18 +317,39 @@ class ModuleScope:
             out.put_byte('_')
         self.names.put(out, id)
 
+    # Only the simple graph leaves wildcard names unexpanded. Each spelling
+    # then has one defining file. Check the direct edge, never its imports.
+    def open_declaration(self, u: int, id: int) -> int:
+        if id < 0 or id >= len(self.defs.head):
+            return -1
+        let row = self.defs.head[id] - 1
+        if row >= 0 and self.uses.opens(u, self.defs.owner[row]):
+            return row
+        return -1
+
+    # Query after imports, with interned spellings from this scope. A defs
+    # row is a handle for this resolution only, never a persisted symbol.
+    # A module alias alone, a native import or an unknown name has no row.
+    def declaration_for(self, u: int, id: int) -> int:
+        let i = self.bound.lookup(u, id)
+        if i >= 0:
+            return self.defs.unique_row(self.declaration[i])
+        return self.defs.unique_row(self.open_declaration(u, id))
+
+    def member_for(self, u: int, alias: int, member: int) -> int:
+        let i = self.bound.lookup(u, alias)
+        if i < 0 or self.bound.remote[i] >= 0 or self.bound.target[i] < 0:
+            return -1
+        return self.defs.unique_row(self.defs.lookup(self.bound.target[i], member))
+
     def target_for(self, u: int, local: &str) -> int:
         let id = self.names.find(&txt_of(local))
         let i = self.bound.lookup(u, id)
         if i >= 0:
             return self.bound.target[i]
-        # Only direct wildcard edges expose a declaration to this file.
-        if id >= 0:
-            for j in 0..self.uses.n:
-                if self.uses.owner[j] == u and self.uses.local[j] < 0:
-                    let dest = self.uses.target[j]
-                    if self.defs.lookup(dest, id) >= 0:
-                        return dest
+        let row = self.open_declaration(u, id)
+        if row >= 0:
+            return self.defs.owner[row]
         return -1
 
     # The defining file may also have open imports or C exports. Always
@@ -313,7 +413,12 @@ class ModuleScope:
             let orig = self.bound.remote[i]
             if orig != self.bound.local[i] or self.private_name(self.bound.target[i], orig):
                 change = True
+        let shape = new_txt()
+        if session_active:
+            shape = entry_signature(fl, &tk, &mut index)
         if not change:
+            if session_active:
+                retain_prefix(fl, &self, &tk, &index, &shape, False)
             index.publish(fl)
             return tk
         # The prefix cannot occur anywhere in the input, even as a local.
@@ -334,6 +439,8 @@ class ModuleScope:
             index.publish(fl)
         apply_bindings(fl, &out, &mut index.moves)
         if fl.errs == 0 and move_identifiers(&mut tk, &fl.out, &index.moves):
+            if session_active:
+                retain_prefix(fl, &self, &tk, &index, &shape, True)
             lexed_len = fl.out.n
             return tk
         return new_tokens()
@@ -353,7 +460,7 @@ class ModuleScope:
                 # The cuts include closing Dedents in the preceding span.
                 # Expand interpolations only in the spans we actually walk.
                 let parts = module_window(&fl.out, tk, index.cuts[s], index.cuts[s + 1])
-                self.rewrite_range(fl, &parts, out, &mut locals, fl.seg_byte[s], &mut index.data, &mut index.moves)
+                self.rewrite_range(fl, &parts, out, &mut locals, s, &mut index.data, &mut index.moves)
                 let bytes = index.data.n - start - 4
                 wr32(&mut index.data, start, bytes)
                 # Never skip over live local state. On a non-neutral
@@ -363,7 +470,15 @@ class ModuleScope:
             if index.replayable and index.valid:
                 fl.modules.rewrites_reused = index.reused
 
-    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, base: int, edits: &mut Txt, moves: &mut Col) -> void:
+    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, segment: int, edits: &mut Txt, moves: &mut Col) -> void:
+        # Indexed cuts already identify the unit. In the full token walk
+        # follow the last segment starting at or before the reference line.
+        let base = -1
+        let u = 0
+        let s = -1
+        if segment >= 0:
+            base = fl.seg_byte[segment]
+            u = fl.seg_unit[segment]
         let import_line = -1
         let q = -1
         while q + 1 < tk.count:
@@ -377,17 +492,27 @@ class ModuleScope:
             let id = self.names.find_span(&fl.out, tk.start[q], tk.end[q])
             if id < 0:
                 continue
-            let u = fl.unit_of_line(tk.line[q])
-            let i = self.bound.lookup(u, id)
             if locals.skip(tk, q, id):
                 continue
+            if segment < 0:
+                while s + 1 < fl.nseg and fl.seg_line[s + 1] < tk.line[q]:
+                    s += 1
+                    u = fl.seg_unit[s]
+            let i = self.bound.lookup(u, id)
             if i < 0:
                 if self.clash[id] != 0 and tk.kind_at(q + 1) == int(Tk.LParen):
                     fl.count_error()
                     say(f"{fl.source_prefix(u, fl.src_of_line(tk.line[q]))}error: ambiguous name '{self.spelling(id)}', use a module alias\n")
                 continue
-            let dest = self.bound.target[i]
-            let orig = self.bound.remote[i]
+            let row = self.declaration[i]
+            let dest = -1
+            let orig = -1
+            if row >= 0:
+                dest = self.defs.owner[row]
+                orig = self.defs.local[row]
+            else:
+                dest = self.bound.target[i]
+                orig = self.bound.remote[i]
             let first = q
             if orig < 0:
                 if tk.kind_at(q + 1) != int(Tk.Dot) or not module_ident(tk.kind_at(q + 2)):
@@ -418,4 +543,4 @@ class ModuleScope:
                 binding_append(edits, out, before, out.n)
 
 def new_module_scope() -> ModuleScope:
-    return ModuleScope(names=new_names(), uses=module_rows(), defs=module_rows(), bound=module_rows(), opened=new_buf(int, 1), clash=new_buf(int, 1), abi=new_buf(int, 16), prefix=txt_of("__cfm"))
+    return ModuleScope(names=new_names(), uses=module_rows(), defs=module_rows(), bound=module_rows(), declaration=new_buf(int, 16), opened=new_buf(int, 1), clash=new_buf(int, 1), abi=new_buf(int, 16), prefix=txt_of("__cfm"))
