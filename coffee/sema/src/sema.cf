@@ -9,6 +9,11 @@ from sema_diag import *
 from sym_table import *
 from c_names import *
 
+# Class rows from a binary library require an explicit import. Field rows
+# retain their defining module and the nominal owner used by the typer.
+def cfc_class_module() -> int:
+    return -2
+
 # Names every module sees: the primitive types, the casts and the intrinsics.
 def builtin_names() -> str:
     return "int float bool str void nil buf object len new_buf buf_resize buf_ptr subslice sizeof range wrapping_add wrapping_sub wrapping_mul peek8 peek64 poke8 poke64 str_alloc str_put syscall call_addr i8 i16 i32 i64 u8 u16 u32 u64 f32 f64"
@@ -924,6 +929,14 @@ class Checker:
             let s = a.child[u]
             while s >= 0:
                 if a.kind[s] == int(Nk.Name):
+                    let ci = g.find_in_module(a, a.tok[s], cfc_class_module())
+                    if ci >= 0:
+                        if self.loc.find_tok(a, a.tok[s], 0) >= 0:
+                            self.diag(a.tok[s], int(Sc.DuplicateName))
+                        else:
+                            self.loc.copy_row(g, ci)
+                        s = a.next[s]
+                        continue
                     let r = self.loc.add_tok(a, a.tok[s], int(Sk.Extern), -1, -1)
                     self.bundled_sig(a, g, r, a.tok[s])
                     if self.loc.ty[r] < 0 and not tok_is(a, a.pa[u], "libc") and not tok_is(a, a.pa[u], "libm"):

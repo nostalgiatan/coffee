@@ -12,27 +12,27 @@
 
 ## 当前工作
 
-Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从整套运行时库与清单重新链接并复现普通编译器。下一步让独立模块依据公开接口检查类型、返回值所有权和析构责任。
+Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 148 份运行时库与清单重新链接，布局匹配时支持多对象回放。公开库已支持平坦类的类型和所有权检查。编译器各模块仍需联合检查。
 
-本轮编译性能对照以 `87b07fc` 为共同输入。平台和用例范围见[验收记录](validation.md)。
+本轮编译性能对照以 `27467e3` 为共同输入。平台和用例范围见[验收记录](validation.md)。
 
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
-| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 外部导入，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
+| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接及 15 个 libSystem 导入、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 外部导入，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
-| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值、字符串和直接构造或由工厂函数返回的嵌套资源及带类型缓冲区的资源。[父任务](../reference/async.zh-CN.md#父任务管理子任务组)退出时会取消未完成的后代。 | 先验证通用资源的析构和错误路径，再支持在 `with`、`try` 中挂起。 |
+| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值、字符串和直接构造或由工厂函数返回的嵌套资源及带类型缓冲区的资源。[父任务](../reference/async.zh-CN.md#父任务管理子任务组)退出时会取消未完成的后代。 | `with` 内已支持限定的资源类跨挂起点。继续验证通用资源和 `try` 错误路径。 |
 | 网络 | [HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
 | 更新恢复 | Windows [tea recover](../reference/tea.zh-CN.md#tea-recover) 在恢复前校验两份文件。 | 分开验证存储故障和进程中断。 |
-| LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用编辑器快照，Linux、macOS 和 Windows 可索引工作区未打开的源码。 | 支持多工作区，测量大型重命名耗时。 |
+| LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用编辑器快照，Linux、macOS 和 Windows 可索引工作区未打开的源码。 | 已支持最多 64 个根。继续验证动态增删根和大型重命名。 |
 | 规则服务 | Linux 上的 [cfrules](../../apps/cfrules/README.zh-CN.md) 先验证本地可信规则，失败时继续使用旧版。 | 测量并发调用和热更新延迟。 |
 
-[本轮同源交替测量](../explanation/performance.md#transfer-measurements)用 `90e7990` 作为输入，七组单改中位数为 156.6 毫秒。用 147 个模块的有效缓存恢复缺失的编译器中位数为 41 毫秒。两者分开计时。
+[本轮同源交替测量](../explanation/performance.md#class-measurements)使用 `27467e3` 输入，八组单改中位数从 165.0 变为 165.3 毫秒，100 毫秒目标仍未达成。用 148 个模块的有效缓存恢复缺失的编译器中位数为 42.2 毫秒。两者分开计时。
 
 [`55015cf` 的四组同源交替测量](../explanation/performance.md#cfl2)中，单改中位数为 162.5 毫秒，整编 1.556 秒，空缓存 2.099 秒。[先前的裁剪实验](../explanation/performance.md#profile-builds)使用另一版输入。调整缓存前需要用同一份源码复测展开开销，目标仍为单改 100 毫秒、整编 1 秒。
 
 Linux 下，[Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 从来宾 JIT 可执行文件推断编译目标，JIT 启动时独立检测架构。[跨平台测试](../../coffee/driver/tools/cross-gates.sh)在同一项目上切换 AArch64 和 RV64，省略目标参数。
 
-[条件裁剪预设](../reference/profiles.zh-CN.md)先覆盖 Linux。[CFL2](cflib.zh-CN.md) 统一了运行时库和可移植库，后者支持布尔值、整数借用、只读长度、定长数组和字符串所有权转移，私有泛型可特化为整数和布尔值。只读接口可通过函数字段动态分派。Linux 线程宿主支持在旧调用结束前切换到新模块。Tea 在 Linux x86-64、AArch64 和 RV64 支持混合静态与共享依赖。接下来定义聚合类型布局与跨模块析构约定，并用编译器自身的库验证。macOS 已支持合并可写数据，继续推进直接导入。PE 和 Mach-O 增量回放需对照完整链接。子进程资源限制与宿主访问权限单独验收。
+[条件裁剪预设](../reference/profiles.zh-CN.md)先覆盖 Linux。[CFL2](cflib.zh-CN.md) 统一了运行时库和可移植库，后者支持布尔值、整数借用、只读长度、定长数组、字符串和平坦类所有权转移，私有泛型可特化为整数和布尔值。只读接口可通过函数字段动态分派。Linux 线程宿主支持在旧调用结束前切换到新模块。Tea 在 Linux x86-64、AArch64 和 RV64 支持混合静态与共享依赖。接下来扩展到嵌套类和自定义析构，并用编译器自身的库验证。macOS 已支持合并可写数据，继续推进直接导入。PE 和 Mach-O 增量回放需对照完整链接。子进程资源限制与宿主访问权限单独验收。
 
 **编译器优先级。** 以下测量均来自上一轮或更早的记录。基线 `dc27ead` 的[单进程测量](../explanation/performance.md)为完整自举 1.90 s、整程序峰值约 406 MiB、空增量缓存 4.83 s、无修改 430 ms、修改入口函数 500 ms。**先保证行为一致，分别观察时间、内存和产物体积。** 任何一项变快都不能替代正确性验收。
 

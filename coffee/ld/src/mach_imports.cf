@@ -1,0 +1,82 @@
+# Non-lazy libSystem function imports for a two-level, position-independent
+# Mach-O executable. The SDK and a dyld_stub_binder trampoline are unnecessary.
+from mach_link import *
+
+# Only fixed-argument C functions. Do not infer a library for arbitrary
+# undefined symbols or assume that an unknown name denotes a function.
+def mach_system_function(name: &Txt) -> bool:
+    if name.is("puts") or name.is("putchar") or name.is("strlen") or name.is("strcmp") or name.is("strncmp"):
+        return True
+    if name.is("memcpy") or name.is("memmove") or name.is("memset") or name.is("memcmp"):
+        return True
+    if name.is("malloc") or name.is("calloc") or name.is("realloc") or name.is("free"):
+        return True
+    return name.is("exit") or name.is("abort")
+
+# mach_add reads one (possibly merged) object in nlist order. Its last n
+# symbols are distinct imports. Use this order for stubs, pointers, binds
+# and both runs in the indirect symbol table. DO_BIND advances one pointer.
+def mach_bind_stream(o: &Obj, n: int) -> Txt:
+    let binds = new_txt()
+    if n == 0:
+        return binds
+    binds.put_byte(0x11)  # SET_DYLIB_ORDINAL_IMM, libSystem is dependency 1
+    binds.put_byte(0x51)  # SET_TYPE_IMM, BIND_TYPE_POINTER
+    binds.put_byte(0x72)  # SET_SEGMENT_AND_OFFSET_ULEB, __DATA after __PAGEZERO and __TEXT
+    binds.put_byte(0)     # __got starts at segment offset zero
+    for i in o.ns - n..o.ns:
+        let name = cstr_at(&o.names, o.s_name[i])
+        if not mach_system_function(&name):
+            say(f"macho: unsupported import _{txt_str(&name)}\n")
+            return new_txt()
+        binds.put_byte(0x40)  # SET_SYMBOL_TRAILING_FLAGS_IMM
+        binds.put_byte('_')
+        binds.put_all(&name)
+        binds.put_byte(0)
+        binds.put_byte(0x90)  # DO_BIND
+    binds.put_byte(0)  # DONE
+    pad_to(&mut binds, 8)
+    return binds
+
+# Both sections start on 16-byte boundaries. reserved1 indexes the
+# indirect symbol table. Only S_SYMBOL_STUBS has a stride in reserved2.
+def mach_indirect_section(out: &mut Txt, seg: &str, name: &str, base: int, off: int,
+                          size: int, flags: int, first: int, stride: int) -> void:
+    out.put(name)
+    put_zeros(out, 16 - len(name))
+    out.put(seg)
+    put_zeros(out, 16 - len(seg))
+    w64(out, base + off)
+    w64(out, size)
+    w32(out, off)
+    w32(out, 4)
+    w64(out, 0)
+    w32(out, flags)
+    w32(out, first)
+    w32(out, stride)
+    w32(out, 0)
+
+def mach_stub_size(arm: bool) -> int:
+    if arm:
+        return 12
+    return 6
+
+# Transfer control without clobbering the incoming return address or
+# arguments. IP0 (x16) is the ARM64 ABI's intra-procedure scratch register.
+def mach_stubs(out: &mut Txt, arm: bool, got: int, n: int) -> bool:
+    for i in 0..n:
+        let slot = got + 8 * i
+        if arm:
+            let page = ld_adrp(0x90000010, (slot >> 12) - (out.n >> 12))
+            if page < 0:
+                return False
+            w32(out, page)                              # adrp x16, slot@PAGE
+            w32(out, 0xf9400210 | ((slot & 4095) << 7))  # ldr x16, [x16, #lo12]
+            w32(out, 0xd61f0200)                        # br x16
+        else:
+            let delta = slot - (out.n + 6)
+            if delta < -2147483648 or delta > 2147483647:
+                return False
+            w16(out, 0x25ff)  # jmpq *disp32(%rip)
+            w32(out, delta)
+    return True

@@ -96,11 +96,11 @@ the new network clients, editor refactoring and Windows update recovery.
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
-| Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks borrows and string ownership without the producer source. Linux also supports shared libraries. |
-| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [nested resources](library/std/tests/test_async_owner_fields.cf). [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
+| Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks [class layouts and ownership transfers](docs/architecture/cflib.md#transfer-a-class-without-shipping-its-source) without the producer source. Linux also supports shared libraries. |
+| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [nested resources](library/std/tests/test_async_owner_fields.cf). [A `with` block](library/std/tests/test_async_with.cf) cleans up on cancellation. [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
-| Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks incremental edits, completes typed members and finds or renames module symbols across a Linux workspace or in open files elsewhere. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies. Windows also supports [interrupted update recovery](docs/reference/tea.md#tea-recover). |
+| Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks incremental edits, completes typed members and finds or renames module symbols across workspace folders on Linux, macOS and Windows. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies. Windows also supports [interrupted update recovery](docs/reference/tea.md#tea-recover). |
 | Add scripting to a host | [cfjit](GUIDE.md#embedding-cfjit) runs compiled modules in process or in a worker. On Linux, managed contexts can replace a module while earlier calls finish. Start with the [C API](coffee/jit/include/cfjit.h) or the [Windows SDK](coffee/platform/windows/README.md). |
 | Embed a computation | [Export a WebAssembly function or a native object](docs/reference/portable-targets.md) for macOS, Windows ARM64, FreeBSD or a host without an OS. |
 | Explore the compiler | Follow [the compilation pipeline](docs/reference/pipeline.md), inspect [machine code](docs/how-to/emit-machine-code.md) or [run a test](docs/how-to/run-the-tests.md). |
@@ -116,7 +116,7 @@ It reads the guest executable before compiling.
 
 **Current limits.** Package dependencies are local. Incremental builds and
 the JIT sandbox are Linux-only. The Windows preview supports selected
-system imports. Windows ARM64 can link EXEs directly. macOS supports direct links for self-contained code and SDK links for host imports. See the [platform details](GUIDE.md#current-limitations).
+system imports. Windows ARM64 can link EXEs directly. The macOS linker handles writable globals and [15 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
 
@@ -128,12 +128,11 @@ The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
 exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,821,184 bytes**.
-The native-only build is **1,523,608 bytes**. Both reproduced themselves byte
-for byte. In [seven paired tests](docs/explanation/performance.md#transfer-measurements)
-on the same compiler sources, a one-file edit went from 168.8 to **156.6 ms**.
-In a separate test, linking the current 147 libraries from scratch took 803 ms.
-With a verified cache, restoring the deleted executable took **41 ms**.
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,847,568 bytes**.
+The native-only build is **1,545,640 bytes**. Both reproduced themselves byte
+for byte. A one-file edit took **165.3 ms** in [eight paired tests](docs/explanation/performance.md#class-measurements)
+on the same compiler sources. A separate source-free build from 148 libraries
+took 811 ms. Restoring the executable from a verified cache took **42.2 ms**.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.
 

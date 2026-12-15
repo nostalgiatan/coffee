@@ -2,7 +2,9 @@
 
 [Portable libraries](../../docs/architecture/cflib.md) let the full driver
 produce an indexed `.cflib`, extract C declarations and generate native
-objects or a self-contained Linux shared library for x86-64, AArch64 or RV64. See
+objects or a Linux shared library for x86-64, AArch64 or RV64. Read,
+modify or transfer [flat class instances](tests/portable/boxes.cf) without
+sharing the producer source. The consuming target inserts cleanup. See
 [the end-to-end check](tools/check-cflib.sh).
 
 [coffee2](src/main.cf) runs the self-hosted compiler on one entry file.

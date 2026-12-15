@@ -65,6 +65,28 @@ def main() -> int:
     m += miss_error("class Guard:\n    n: object\n" + hook + head + decl + wait + end, bad, 1)
     m += miss_error("class Guard of Base:\n    n: int\n" + hook + head + decl + wait + end, bad, 1)
 
+    # Only generated spills may transfer the scoped owner. User code
+    # retains the same restrictions before and after restoration.
+    let consume = "def use_up(take g: Guard):\n    return\n"
+    let scoped = frame + guard + factory + consume + head + "    with acquire() as g:\n"
+    let pause = "        await 0\n"
+    let done = "        return 0\n"
+    m += expect_owner_error(scoped + "        let moved = take g\n" + pause + done, 302)
+    m += expect_owner_error(scoped + "        del g\n" + pause + done, 302)
+    m += expect_owner_error(scoped + pause + "        let moved = take g\n" + done, 302)
+    m += expect_owner_error(scoped + pause + "        use_up(g)\n" + done, 302)
+    m += expect_owner_error(scoped + pause + "        del g\n" + done, 302)
+    m += expect_owner_error(scoped + pause + "        let alias = g\n" + done, 302)
+    m += expect_owner_error(scoped + pause + "        g.n += 1\n" + pause + "        return g.n\n", -1)
+    m += expect_owner_error(scoped + pause + "    return g.n\n", 200)
+    m += miss_error(scoped + "        let p = &g.n\n" + pause + "        return *p\n", bad, 1)
+    let pos = int(Ec.AwaitPosition)
+    m += miss_error(scoped + pause + "        g = acquire()\n" + done, pos, 1)
+    m += miss_error(scoped + "        with acquire() as g:\n            await 0\n" + done, pos, 1)
+    m += miss_error(guard + head + "    with Guard(n=2) as task:\n" + pause + done, bad, 1)
+    m += miss_error(guard + "def acquire() -> &Guard:\n    return &x\n" + head + "    with acquire() as g:\n" + pause + done, pos, 1)
+    m += miss_error(head + "    with 7 as n:\n" + pause + done, pos, 1)
+
     # One completion, one cancellation after the second wait. Both must
     # destroy the mutated instance exactly once, with no reacquisition.
     let log = "let made = 0\nlet drops = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        drops = drops * 10 + self.n\n"
@@ -74,6 +96,12 @@ def main() -> int:
     let finish = clone run
     run += "    f(a)\n    f(b)\n    f(a)\n    f(b)\n    if drops != 0 or made != 2:\n        return 1\n    del b\n    if drops != 3 or f(a) != 2:\n        return 2\n    del a\n    if made != 2:\n        return 3\n    return drops\n"
     m += expect_exit(frame + log + make + step + run, 32)
+
+    # A sibling with the same alias reuses the slot. The first resource
+    # leaves scope before the second is acquired, even on cancellation.
+    let siblings = head + "    with acquire() as g:\n" + pause + "        g.n += 2\n    with acquire() as g:\n" + pause + "        return g.n\n"
+    let cancel = "    f(a)\n    f(a)\n    if made != 2 or drops != 3:\n        return 1\n    del a\n    f(b)\n    f(b)\n    if f(b) != 4:\n        return 2\n    del b\n    if made != 4 or drops != 3254:\n        return 3\n    return 0\n"
+    m += expect_exit(frame + log + make + siblings + finish + cancel, 0)
 
     # The same one-slot frame owns a whole tree. Its callback must reach
     # both the direct field and the buffer elements on cancellation.

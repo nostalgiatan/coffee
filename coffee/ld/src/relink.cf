@@ -138,14 +138,18 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, tex
         swap_text(obj, exe, src, dst, lo, size)
     return True
 
-# With changed == -1 the output is already current. Still validate the
-# complete record before the driver refreshes the build manifest.
-def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
-    span.lo = 0
-    span.hi = 0
-    if plan.n > len(plan.b) or not ld_span(start, 0, plan.n) or n <= 0:
+# One forward pass over the whole plan, including unchanged rows. Carry
+# the end of each replayed section across objects so two swaps cannot
+# consume the same bytes of the original image.
+class ReplayCursor:
+    at: int
+    prev: int
+    last: int
+
+def begin_replay(plan: &Txt, start: int, n: int, exe: &ReplayImage, cursor: &mut ReplayCursor) -> bool:
+    if plan.n > len(plan.b) or n <= 0 or n > plan.n // 12 or not ld_span(start, 12 * n, plan.n):
         return False
-    if changed < -1 or changed >= n or exe.n < 120 or exe.n > len(exe.b):
+    if exe.n < 120 or exe.n > len(exe.b):
         return False
     let head = new_txt()
     for i in 0..120:
@@ -156,34 +160,48 @@ def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut T
         return False
     if rd16(&head, 18) != machine_of(ld_arch) or rd32(&head, 64) != 1 or rd32(&head, 68) != 5:
         return False
-    let first = 64 + 56 * rd16(&head, 56)
-    let prev = first
-    let last = rd64(&head, 96)
-    if prev < 176 or last < prev or last > exe.n:
+    cursor.at = start
+    cursor.prev = 64 + 56 * rd16(&head, 56)
+    cursor.last = rd64(&head, 96)
+    return cursor.prev >= 176 and cursor.last >= cursor.prev and cursor.last <= exe.n
+
+def replay_row(plan: &Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    let at = cursor.at
+    if not ld_span(at, 12, plan.n):
         return False
-    let at = start
-    for i in 0..n:
-        if not ld_span(at, 12, plan.n):
+    let size = rd32(plan, at)
+    let limit = rd32(plan, at + 4)
+    let count = rd32(plan, at + 8)
+    at += 12
+    if limit < 64 or 10 + 2 * count > 65535 or limit + 64 * (10 + 2 * count) > size or not ld_span(at, count * 4, plan.n):
+        return False
+    if changed:
+        if size != obj.n or not replay_object(plan, at, count, limit, cursor.prev, cursor.last, obj, exe, span):
             return False
-        let size = rd32(plan, at)
-        let limit = rd32(plan, at + 4)
-        let count = rd32(plan, at + 8)
-        at += 12
-        if limit < 64 or 10 + 2 * count > 65535 or limit + 64 * (10 + 2 * count) > size or not ld_span(at, count * 4, plan.n):
-            return False
+        if span.hi > cursor.prev:
+            cursor.prev = span.hi
+    else:
         for j in 0..count:
             let dst = rd32(plan, at + j * 4)
             if dst != 0:
-                if dst < prev or dst > last:
+                if dst < cursor.prev or dst > cursor.last:
                     return False
-                prev = dst
-        if i == changed:
-            if size != obj.n or not replay_object(plan, at, count, limit, first, last, obj, exe, span):
-                return False
-            if span.hi > prev:
-                prev = span.hi
-        at += 4 * count
-    return at == plan.n
+                cursor.prev = dst
+    cursor.at = at + 4 * count
+    return True
+
+# With changed == -1 the output is already current. Still validate the
+# complete record before the driver refreshes the build manifest.
+def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    span.lo = 0
+    span.hi = 0
+    let cursor = ReplayCursor(at=0, prev=0, last=0)
+    if changed < -1 or changed >= n or not begin_replay(plan, start, n, exe, &mut cursor):
+        return False
+    for i in 0..n:
+        if not replay_row(plan, &mut cursor, i == changed, obj, exe, span):
+            return False
+    return cursor.at == plan.n
 
 def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
     let span = ReplaySpan(lo=0, hi=0)

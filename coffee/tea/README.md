@@ -1,7 +1,7 @@
 # coffee/tea
 
-On Linux, `tea build --lib` uses `coffee2 --emit-lib` to write a portable
-`.cflib` library with scalar results and optional integer borrows, length views or fixed arrays.
+On Linux, Windows and macOS, `tea build --lib` uses `coffee2 --emit-lib` to write a portable
+`.cflib` library with scalar values, length views, fixed arrays or transferred strings and flat classes.
 [Use a local `.cflib` dependency](../../docs/reference/tea.md#portable-libraries)
 to build and check a client without the library's source. On Linux x86-64, AArch64 or RV64
 you can also [link a portable library at startup](#shared-portable-libraries).
@@ -33,6 +33,25 @@ under the original Windows account in the original project directory.
 rolls back a verified partial one. It leaves untracked files alone.
 Check an existing lock with `tea lock --check` afterwards. Recovery after
 physical power loss is not guaranteed.
+
+### Static portable libraries on Windows and macOS
+
+Use a module identifier such as `scale` for the provider package name.
+Run `tea build --lib -j 1` on a self-contained entry with a `c def` export.
+Copy `target/build/scale.cflib` to the client's `vendor/` directory and add
+`math = "vendor/scale.cflib"` under `[dependencies]`. Import the export with
+`from scale import twice of c` if its name is `twice`. An explicit
+`link = "static"` works too. Both hosts reject `link = "shared"`.
+
+Run `tea lock`, then `tea run --locked -j 1`. Builds and tests pass the
+file to the built-in linker. The executable can run without the library.
+The compiler reads declarations directly from each binary for `tea check`.
+Object-only checks leave imports unresolved and need no temporary sidecar.
+
+Run the [host regression](tests/check-host-cflib.sh) with matching tools
+in one directory. Use `bash check-host-cflib.sh ./tea work` in the linked
+macOS Tea directory or `bash tests/check-host-cflib.sh SDK/tea.exe work`
+from this directory on a Linux host with Wine.
 
 The remaining commands and the test instructions below target Linux.
 

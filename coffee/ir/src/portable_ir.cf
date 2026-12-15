@@ -10,7 +10,7 @@ def portable_scalar_rep(rep: int) -> bool:
 def portable_arity(lib: &Lib, n: int, refs: int) -> int:
     if lib.f_nb[n] < 1:
         return -1
-    if (refs & cfl_result_str()) != 0:
+    if cfl_result(refs) != 0:
         if lib.f_ret[n] != int(Rp.Ptr) or cfl_takes(refs) == 0:
             return -1
     elif not portable_scalar_rep(lib.f_ret[n]):
@@ -53,7 +53,7 @@ def portable_bools(lib: &Lib, n: int, argc: int) -> int:
 # Only entry borrows and their checked fields may be pointers.
 def portable_op(op: int, rep: int, refs: int) -> bool:
     if rep == int(Rp.Ptr):
-        return (refs != 0 and op == int(Op.Param)) or ((refs >> 16) != 0 and op == int(Op.Field))
+        return (cfl_records(refs) != 0 and op == int(Op.Load)) or (refs != 0 and op == int(Op.Param)) or ((refs >> 16) != 0 and op == int(Op.Field))
     if rep < 0 or rep > int(Rp.I64):
         return False
     if op == int(Op.Load) or op == int(Op.Store):
@@ -70,7 +70,7 @@ def portable_op(op: int, rep: int, refs: int) -> bool:
 
 # Replace compiler-local name numbers by function ordinals. Source paths,
 # private spellings and line numbers are intentionally absent.
-def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: &buf<int>) -> Txt:
+def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: &buf<int>, records: &buf<CflRecord>) -> Txt:
     let count = lw.lib.nf
     if count == 0 or lw.gl_n > 0 or lw.sbytes.n > 0:
         return new_txt()
@@ -81,6 +81,11 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
             return new_txt()
         ids[id] = i + 1
     let out = cfl_start(count)
+    if len(records) > 0:
+        cfl_patch(&mut out, 8, count | 2147483648)
+        out.put_byte(len(records))
+        for i in 0..len(records):
+            records[i].write(&mut out)
     let sizes = new_buf(int, count)
     let bools = new_buf(int, count)
     let refs = new_buf(int, count)
@@ -105,6 +110,12 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
         put_u32(&mut out, 0)
         bools[i] = portable_bools(&lw.lib, i, argc)
         cfl_signature(&mut out, argc, name.n, bools[i], refs[i])
+        let classes = cfl_records(refs[i])
+        if classes != 0:
+            out.put_byte(classes)
+            for k in 0..argc:
+                if (classes & (1 << k)) != 0:
+                    out.put_byte(extents[8 * source + k])
         if (refs[i] >> 32) != 0:
             # In the portable record, a positive Param.ty is the extent
             # in elements. Keep the body bound to its directory entry even
@@ -112,7 +123,10 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
             let p = lw.lib.pfirst[lw.lib.f_b0[i]]
             for k in 0..argc:
                 let row = lw.lib.f_i0[i] + p
-                if (cfl_takes(refs[i]) & (1 << k)) != 0:
+                if (classes & (1 << k)) != 0:
+                    let layout = extents[8 * source + k]
+                    lw.lib.ty[row] = records[layout - 1].marker(layout, refs[i], k)
+                elif (cfl_takes(refs[i]) & (1 << k)) != 0:
                     if lw.lib.ty[row] != -1:
                         return new_txt()
                     lw.lib.ty[row] = -2
@@ -231,10 +245,15 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int) -> bool:
             if refs != 0:
                 for k in 0..f.nval(i):
                     let v = f.follow(f.val_at(i, k))
-                    if f.op[i] == int(Op.Ret) and (refs & cfl_result_str()) != 0:
+                    if f.op[i] == int(Op.Ret) and cfl_result(refs) != 0:
                         # Only an original, consumed input can leave with
                         # its owner intact. Never return a view or field.
-                        if f.op[v] != int(Op.Param) or f.blk[v] != 0 or f.rep[v] != int(Rp.Ptr) or f.ty[v] != -2:
+                        if f.op[v] != int(Op.Param) or f.blk[v] != 0 or f.rep[v] != int(Rp.Ptr) or f.aux[v] < 0 or f.aux[v] >= 8 or (cfl_takes(refs) & (1 << f.aux[v])) == 0:
+                            return False
+                        if cfl_result(refs) == 1:
+                            if f.ty[v] != -2:
+                                return False
+                        elif f.ty[v] > -3 or (((-3 - f.ty[v]) >> 2) & 255) + 1 != cfl_result(refs):
                             return False
                     elif f.rep[v] == int(Rp.Ptr) and (k != 0 or (f.op[i] != int(Op.Load) and f.op[i] != int(Op.Store) and f.op[i] != int(Op.Field))):
                         return False
@@ -281,9 +300,25 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int) -> bool:
                     return False
     return True
 
+def portable_nonnull(f: &mut Fun, p: int) -> int:
+    let release = f.new_block()
+    let next = f.new_block()
+    let raw = f.conv(int(Op.PtrToInt), int(Rp.I64), p)
+    let nonnull = f.cmp(int(Pr.Ne), raw, f.cint(int(Rp.I64), 0))
+    f.condbr(nonnull, f.mk_edge(release), f.mk_edge(next))
+    f.set_block(release)
+    return next
+
+def portable_drop_string(f: &mut Fun, p: int) -> void:
+    let next = portable_nonnull(f, p)
+    f.free(f.field(p, -8))
+    f.br(next)
+    f.set_block(next)
+
 # Materialize the callee's ownership obligations only after checking
 # every return value. The stream cannot supply a free instruction.
-def portable_release(f: &mut Fun, mask: int) -> void:
+def portable_release(f: &mut Fun, x: &CflIndex, id: int) -> void:
+    let mask = cfl_takes(x.refs[id])
     let blocks = f.nb
     for b in 0..blocks:
         let term = f.blast[b]
@@ -300,13 +335,18 @@ def portable_release(f: &mut Fun, mask: int) -> void:
             let p = f.param_at(0, k)
             if p == keep:
                 continue
-            let release = f.new_block()
-            let next = f.new_block()
-            let raw = f.conv(int(Op.PtrToInt), int(Rp.I64), p)
-            let nonnull = f.cmp(int(Pr.Ne), raw, f.cint(int(Rp.I64), 0))
-            f.condbr(nonnull, f.mk_edge(release), f.mk_edge(next))
-            f.set_block(release)
-            f.free(f.field(p, -8))
+            if (cfl_records(x.refs[id]) & (1 << k)) == 0:
+                portable_drop_string(f, p)
+                continue
+            let next = portable_nonnull(f, p)
+            let layout = x.extents[8 * id + k] - 1
+            let j = len(x.records[layout].fields)
+            while j > 0:
+                j -= 1
+                if (x.records[layout].strings & (1 << j)) != 0:
+                    let value = f.load(int(Rp.Ptr), -1, f.field(p, j * 8))
+                    portable_drop_string(f, value)
+            f.free(p)
             f.br(next)
             f.set_block(next)
         f.link(term)
@@ -380,7 +420,13 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
         if (x.refs[id] >> 32) != 0:
             let p = lw.f.pfirst[0]
             for k in 0..x.arity[id]:
-                if (x.refs[id] & (cfl_array_ref() << k)) != 0:
+                if (cfl_records(x.refs[id]) & (1 << k)) != 0:
+                    let layout = x.extents[8 * id + k]
+                    if lw.f.ty[p] != x.records[layout - 1].marker(layout, x.refs[id], k):
+                        return cfl_bad_range()
+                    lw.f.ty[p] = -1
+                    lw.lib.ty[first + p] = -1
+                elif (x.refs[id] & (cfl_array_ref() << k)) != 0:
                     if lw.f.ty[p] != x.extents[8 * id + k]:
                         return cfl_bad_range()
                     lw.f.ty[p] = 0
@@ -389,7 +435,7 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
                     lw.f.ty[p] = -1
                 p = lw.f.nx[p]
         if cfl_takes(x.refs[id]) != 0:
-            portable_release(&mut lw.f, cfl_takes(x.refs[id]))
+            portable_release(&mut lw.f, x, id)
             if verify(&lw.f).n != 0:
                 return cfl_bad_range()
             lw.lib.save(&lw.f, n, id)

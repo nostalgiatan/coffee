@@ -101,8 +101,10 @@ with version constraints and builds the entire program in one process.
 - `test` runs `tests/*.cf` or the relative paths you specify, one at a time.
   See `target/test/<name>/` for compile and run logs and exit status. An empty
   selection fails. Each test child has a 600-second timeout. Tea manages only
-  the direct child. Test caching, incremental builds and native static
-  dependencies are unavailable.
+  the direct child. Test caching and incremental builds are unavailable.
+- Use `tea.exe build --lib -j 1` to publish a self-contained `.cflib`.
+  Static [binary dependencies](../../tea/README.md#static-portable-libraries-on-windows-and-macos)
+  work with `check`, `build`, `run` and `test`. Shared binding is unavailable.
 - Local source packages can share `coffee.lock` with Linux. Preserve manifest
   bytes, path spelling, line endings and dependency sources. `lock --check`
   verifies without writing. Use `--locked` with `check`, `build`, `run`, `test`
@@ -159,7 +161,8 @@ including transitive ones, under `vendor/<name>/`. Keep the build entry and
 include directories under `src/` for this mode. The demo has no dependencies.
 Look for its restored source at `demo/restored/src/main.cf`.
 
-Both formats omit the top-level `tests/`, `coffee.lock` and native libraries.
+Source-only bundles omit the top-level `tests/`, `coffee.lock` and native libraries.
+With binary dependencies, the v3 bundle carries the `.cflib` leaves and a rewritten lock.
 Tea detects the format on unpack and checks SHA-256. The digest detects
 corruption but cannot authenticate the publisher.
 
@@ -176,8 +179,8 @@ The Windows server accepts incremental edits and analyzes documents
 sequentially in its own process. It checks for cancellation before and
 after analysis. A cancellation cannot interrupt analysis in progress.
 Opening, editing or closing an import refreshes diagnostics in affected
-documents. Find references and rename work across **open documents** for
-module-level symbols. Open the files you want to include before renaming.
+documents. Find references and rename use [workspace folders](../../lsp/README.md)
+for module-level symbols. Open documents override the files on disk.
 
 Go to definition and name completion are available. Type a module alias and
 `.` to list its top-level declarations. On an instance such as `item.`, the

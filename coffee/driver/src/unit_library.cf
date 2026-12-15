@@ -154,31 +154,37 @@ class LinkUnit:
                 return obj
             obj.put_all(&key)
             seal_record(&mut obj)
-            if not write_complete(&self.slot, &obj):
-                say(f"modules: cannot write native cache '{txt_str(&self.slot)}'\n")
-                return new_txt()
-        self.row.put_all(&self.digest)
-        self.row.put_all(&cache_digest(&obj))
-        obj.n -= key.n + 32
-        self.row.put_all(&cache_digest(&obj))
         return obj
 
+    # Validate every changed library before updating the first native
+    # slot. Keep the complete sealed bytes until this point.
+    def finish_native(mut self, context: &Txt, obj: &mut Txt) -> bool:
+        if self.slot.n == 0:
+            return True
+        if self.generated and not write_complete(&self.slot, obj):
+            say(f"modules: cannot write native cache '{txt_str(&self.slot)}'\n")
+            return False
+        self.row.put_all(&self.digest)
+        self.row.put_all(&cache_digest(obj))
+        obj.n -= context.n + self.digest.n + 32
+        self.row.put_all(&cache_digest(obj))
+        return True
+
 # units.link: context + ordered names (one hash), image digest, count,
-# 96 bytes per unit, then the optional static layout. A miss is -2, an
-# exact match is -1. Never unpack the unchanged native objects on a hit.
-def unit_change(plan: &Txt, key: &Txt, units: &buf<LinkUnit>, count: int) -> int:
+# 96 bytes per unit, then the optional static layout. Collect changed
+# indices in link order. Unchanged objects stay packed on the fast path.
+def unit_changes(plan: &Txt, key: &Txt, units: &buf<LinkUnit>, count: int, changes: &mut Col) -> bool:
     if plan.n < 68 + 96 * count or not slice(plan, 0, 32).same(key) or get_offset(plan, 64) != count:
-        return -2
-    let changed = -1
+        return False
     for i in 0..count:
         let at = 68 + 96 * i
         if not slice(plan, at, at + 32).same(&units[i].digest):
-            if changed >= 0 or plan.n == 68 + 96 * count:
-                return -2
-            changed = i
+            if plan.n == 68 + 96 * count:
+                return False
+            changes.push(i)
         elif not file_digest(&units[i].path).same(&units[i].digest) or not file_digest(&units[i].slot).same(&slice(plan, at + 32, at + 64)):
-            return -2
-    return changed
+            return False
+    return True
 
 # Keep just one replaceable packed image. Its digest lives in the sealed
 # receipt. Neither an ordinary hit nor a restore writes any cache file.
@@ -200,9 +206,9 @@ def reuse_unit_image(out: &Txt, backup: &Txt, expected: &Txt, count: int) -> int
         say(f"modules: 0 generated, {count} reused (image restored)\n")
     return 0
 
-# A failed reconstruction must leave the current object intact for a
-# full link. Only publish the new row after verifying the complete output.
-def replay_unit(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: int, changed: int, unit: &LinkUnit, obj: &Txt) -> int:
+# Swap into one private image and a reusable scratch object. A failure
+# anywhere leaves all current candidates intact for the full linker.
+def replay_units(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: int, changes: &Col, units: &buf<LinkUnit>, candidates: &buf<Txt>) -> int:
     let blocks = new_txt()
     let restore = access(txt_str(out), 0) != 0
     let source = copy_txt(out)
@@ -211,31 +217,48 @@ def replay_unit(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: i
     elif access(txt_str(out), 1) != 0:
         return -1
     let image = read_replay(&source, &slice(plan, 32, 64), &mut blocks)
-    if image.n == 0:
+    let cursor = ReplayCursor(at=0, prev=0, last=0)
+    if not begin_replay(plan, 68 + count * 96, count, &image, &mut cursor):
         return -1
-    let prev = copy_txt(obj)
     let span = ReplaySpan(lo=0, hi=0)
-    let at = 68 + changed * 96
-    if not replay_layout_span(plan, 68 + count * 96, count, changed, &mut prev, &mut image, &mut span):
+    let prev = new_txt()
+    let k = 0
+    for i in 0..count:
+        let changed = k < changes.n and changes.b[k] == i
+        if changed:
+            prev.clear()
+            prev.put_all(&candidates[k])
+        if not replay_row(plan, &mut cursor, changed, &mut prev, &mut image, &mut span):
+            return -1
+        if changed:
+            let at = 68 + i * 96
+            if not cache_digest(&prev).same(&slice(plan, at + 64, at + 96)):
+                return -1
+            k += 1
+    if k != changes.n or cursor.at != plan.n:
         return -1
-    if not cache_digest(&prev).same(&slice(plan, at + 64, at + 96)):
-        return -1
-    let digest = write_replay(out, &image, &span, &mut blocks, restore)
+    let digest = write_replay(out, &image, &span, &mut blocks, restore, changes.n > 1)
     if digest.n != 32:
         say(f"error: cannot write '{txt_str(out)}'\n")
         return 1
     for i in 0..32:
         plan.b[32 + i] = digest.b[i]
-    for i in 0..96:
-        plan.b[at + i] = unit.row.b[i]
+    let generated = 0
+    for j in 0..changes.n:
+        let i = changes.b[j]
+        let at = 68 + i * 96
+        for b in 0..96:
+            plan.b[at + b] = units[i].row.b[b]
+        if units[i].generated:
+            generated += 1
     if can_publish_link(backup, &digest):
         write_packed_image(backup, &image, image.n, True)
     publish_link_record(receipt, plan, &digest)
     if t_on:
-        let generated = 0
-        if unit.generated:
-            generated = 1
-        say(f"modules: {generated} generated, {count - generated} reused, replayed static link (one object)\n")
+        let edits = f"{changes.n} objects"
+        if changes.n == 1:
+            edits = "one object"
+        say(f"modules: {generated} generated, {count - generated} reused, replayed static link ({edits})\n")
     return 0
 
 def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
@@ -272,24 +295,29 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
     let receipt = cache_path(cache, &txt_of("units"), ".link")
     let backup = cache_path(cache, &txt_of("units"), ".image")
     let key = order.hex()
-    let candidate = new_txt()
-    let changed = -2
+    let changes = new_col()
+    let candidates = new_buf(Txt, 0)
     let saved = new_txt()
     let eligible = cache.n > 0 and not out.same(&receipt) and not out.same(&backup)
     if eligible:
         saved = read_record(&receipt)
-        changed = unit_change(&saved, &key, &units, count)
-        if changed == -1:
-            let rc = reuse_unit_image(out, &backup, &slice(&saved, 32, 64), count)
-            if rc >= 0:
-                return rc
-        elif changed >= 0:
-            candidate = units[changed].native(context)
-            if candidate.n == 0:
-                return 1
-            let rc = replay_unit(out, &backup, &receipt, &mut saved, count, changed, &units[changed], &candidate)
-            if rc >= 0:
-                return rc
+        if unit_changes(&saved, &key, &units, count, &mut changes):
+            if changes.n == 0:
+                let rc = reuse_unit_image(out, &backup, &slice(&saved, 32, 64), count)
+                if rc >= 0:
+                    return rc
+            else:
+                candidates = new_buf(Txt, changes.n)
+                for j in 0..changes.n:
+                    candidates[j] = units[changes.b[j]].native(context)
+                    if candidates[j].n == 0:
+                        return 1
+                for j in 0..changes.n:
+                    if not units[changes.b[j]].finish_native(context, &mut candidates[j]):
+                        return 1
+                let rc = replay_units(out, &backup, &receipt, &mut saved, count, &changes, &units, &candidates)
+                if rc >= 0:
+                    return rc
 
     let l = new_linker()
     let ends = new_col()
@@ -297,12 +325,14 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
     put_zeros(&mut plan, 32)
     put_offset(&mut plan, count)
     let generated = 0
+    let k = 0
     for i in 0..count:
-        if i == changed:
-            l.add_file(&candidate, &units[i].path)
+        if k < len(candidates) and changes.b[k] == i:
+            l.add_file(&candidates[k], &units[i].path)
+            k += 1
         else:
             let obj = units[i].native(context)
-            if obj.n == 0:
+            if obj.n == 0 or not units[i].finish_native(context, &mut obj):
                 return 1
             l.add_file(&obj, &units[i].path)
         if units[i].generated:
@@ -313,7 +343,17 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
             ends.push(l.blob.n)
             plan.put_all(&units[i].row)
     let exe = link_exe(&mut l)
-    if exe.n == 0 or write_executable(out, &exe) != 0:
+    if exe.n == 0:
+        return 1
+    if len(candidates) > 1:
+        # Preserve the same publication guarantee after a late rejection.
+        let image = ReplayImage(b=new_buf(u8, exe.n), n=exe.n)
+        for i in 0..exe.n:
+            image.b[i] = u8(exe.b[i])
+        if not replace_replay(out, &image):
+            say(f"error: cannot write '{txt_str(out)}'\n")
+            return 1
+    elif write_executable(out, &exe) != 0:
         return 1
     if eligible:
         let start = plan.n

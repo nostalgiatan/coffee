@@ -31,14 +31,14 @@ coffee2 -c header.h [-o output.cfc]
 | `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；无法映射到源码的指令（包括生成的运行时代码）会跳过。配合 `-g`（符号表）和 `coffee/driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
-| `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组及 `take str` 转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
-| `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 上有外部导入时用原生 SDK。Linux 的 `--incremental` 缓存原生对象。 |
+| `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组、`take str` 和平坦类所有权转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
+| `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 内置链接器支持[部分 libSystem 调用](../../coffee/ld/tests/mach-imports.md)。`--emit-obj` 直接读取库声明，保留未解析符号。Linux 的 `--incremental` 缓存原生对象。 |
 | `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--modules dir` | 构建自包含的 Linux 静态程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。 |
-| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或回放布局兼容的单对象修改。 |
+| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或回放布局兼容的单个或多个对象修改。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |
@@ -61,7 +61,7 @@ coffee2 -c header.h [-o output.cfc]
 | `x86_64-linux-ms` | 在 ELF 中测试 Win64 调用约定。 |
 | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名。默认生成静态 ELF64 可执行文件，`--emit-obj` 生成[受限的 ELF64 对象](../architecture/scalar-objects.md)。 |
 
-用 `--features=fast,trace`、`--test` 和 `-g` 控制 `when` 条件。导入按输出目标选择。仅需单个后端时参见[构建预设](profiles.zh-CN.md)。Intel 与 ARM64 macOS 支持 `--no-cc` 直接链接纯函数和只读常量，也可配合 `--link-objects` 使用。
+用 `--features=fast,trace`、`--test` 和 `-g` 控制 `when` 条件。导入按输出目标选择。仅需单个后端时参见[构建预设](profiles.zh-CN.md)。Intel 与 ARM64 macOS 支持 `--no-cc` 直接链接纯函数、常量、可写全局量和部分系统调用入口，也可配合 `--link-objects` 使用。
 
 [可移植目标](portable-targets.zh-CN.md)包含独立模块 `wasm32-none` 和九个原生对象目标。`--emit-obj` 可选择 `x86_64-macos`、`aarch64-macos`、`aarch64-windows`，或将 `x86_64`、`aarch64`、`riscv64` 之一与 `-freebsd` 或 `-none` 组合。`--target=aarch64-windows --no-cc` 直接生成 EXE。用 `--target=aarch64-macos --link-objects a.o b.o --emit-obj -o combined.o` 合并部分 Mach-O 对象，也可选择 Intel macOS。
 

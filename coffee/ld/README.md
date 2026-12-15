@@ -49,7 +49,9 @@ layout replay.
 [The Mach-O reader](src/mach_link.cf) merges matching Coffee text, literal
 and direct call objects into one relocatable object for the Mac SDK.
 It preserves unresolved symbols. The [final writer](src/mach_exe.cf)
-also accepts a closed set of functions with one main and read-only literals.
+accepts one main, read-only literals, writable globals and calls to
+[15 libSystem functions](tests/mach-imports.md). dyld binds the pointer
+slots at startup.
 Use `--no-cc` for a direct executable with an ad hoc signature. See [examples and limits](../../docs/reference/portable-targets.md#choose-the-linker).
 
 ## Win64 console executables
@@ -127,6 +129,11 @@ object's size, the end of its code area and one file offset per function
 after GC (zero for a discarded function). The existing cache checksum
 protects the record against accidental damage. This assumes the same
 trusted local cache and single writer as the [build manifest](../driver/INCREMENTAL.md).
+
+With `--link-modules`, [several changed libraries](../driver/tests/test_unit_relink_many.md)
+can replay against one image. A single pass validates the rows in order.
+The driver verifies the entire staged executable before publishing it by
+rename. Ordinary source builds still replay one changed object at a time.
 
 The driver hashes every current input, including runtime objects, and
 checks the previous executable's contents and execute permission. With

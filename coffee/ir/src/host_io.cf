@@ -7,3 +7,27 @@ def tool_open(path: str, flags: int, mode: object) -> int:
 
 def tool_clock_id() -> int:
     return 1
+
+# The cache belongs to the running tool, regardless of the output target.
+# Keep Linux numbers and AT_FDCWD out of the replay and manifest formats.
+when target.os == "linux":
+    def tool_mkdir_component(path: str) -> bool:
+        when target.arch == "x86_64":
+            let number = 258
+        else:
+            let number = 34
+        let rc = syscall(number, -100, int(path as object), 511)
+        return rc == 0 or rc == -17
+
+    def tool_process_id() -> int:
+        when target.arch == "x86_64":
+            return syscall(39)
+        else:
+            return syscall(172)
+
+    def tool_replace_path(src: str, dest: str) -> bool:
+        when target.arch == "x86_64":
+            let number = 264
+        else:
+            let number = 38
+        return syscall(number, -100, int(src as object), -100, int(dest as object)) == 0

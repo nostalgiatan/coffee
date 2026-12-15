@@ -1,19 +1,26 @@
 # Final link of a single Coffee MH_OBJECT (possibly from link_macho_files).
-# All references are PC-relative. dyld calls _main and handles its return
-# value via libSystem, without any imported symbols or fixups in the image.
-from mach_link import *
+# dyld binds libSystem functions before calling _main. All instructions
+# use PC-relative references and only writable pointer slots need fixups.
+from mach_imports import *
 from ldcore import ld_adrp, ld_branch26
 
 # mach_add already checked each opcode, addend, symbol and relocation pair.
 # Use file offsets as RVAs: __TEXT starts at file offset zero.
-def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm: bool) -> bool:
+def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm: bool,
+                      stubs: int, imports: int) -> bool:
     for k in 0..a.nrl:
         let at = a.rl_at[k]
         let pc = code + at
         let ty = a.rl_ty[k]
         let id = a.rl_sym[k]
         let target = pool
-        if id != 1 and o.s_sec[id - 2] == 8:
+        if id != 1 and o.s_def[id - 2] < 0:
+            # mach_code allows only zero-addend E8 or B/BL to an import.
+            let slot = id - 2 - (o.ns - imports)
+            if slot < 0 or slot >= imports or not macho_branch(a, k, arm):
+                return False
+            target = stubs + slot * mach_stub_size(arm)
+        elif id != 1 and o.s_sec[id - 2] == 8:
             target = data + o.s_def[id - 2]
         elif id != 1:
             target = code + o.s_def[id - 2]
@@ -200,17 +207,21 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     if not mach_add(obj, arm, &mut o, &mut a, &mut seen):
         say("macho: invalid or unsupported object for executable\n")
         return new_txt()
-    for k in 0..o.ns:
-        if o.s_def[k] < 0:
-            let name = cstr_at(&o.names, o.s_name[k])
-            say(f"macho: unsupported import _{txt_str(&name)}\n")
-            return new_txt()
     let main_id = o.sym(&txt_of("main"))
     let entry = o.s_def[main_id - 2]
     if entry < 0 or o.s_sec[main_id - 2] != 1:
         say("macho: missing entry point _main in __text\n")
         return new_txt()
 
+    let tab = 32 + rd32(obj, 36) + 24
+    let sym = rd32(obj, tab + 8)
+    let count = rd32(obj, tab + 12)
+    let names = rd32(obj, tab + 20)
+    let imports = rd32(obj, tab + 24 + 28)  # LC_DYSYMTAB.nundefsym
+    let locals = count - imports
+    let binds = mach_bind_stream(&o, imports)
+    if imports > 0 and binds.n == 0:
+        return new_txt()
     let page = 4096
     if arm:
         page = 16384
@@ -219,27 +230,35 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let commands = 3 * 72 + ns * 80 + 48 + 24 + 80 + 32 + 24 + 24 + 24 + 56 + 16
     let ncmds = 12
     let ntext = ns
+    let ndata = 0
     if o.data.n > 0:
-        # Keep the object's section ordinals but put __data on RW pages.
+        ntext -= 1
+        ndata += 1
+    if imports > 0:
+        commands += 2 * 80  # __stubs and __got
+        ntext += 1
+        ndata += 1
+    if ndata > 0:
         commands += 72
         ncmds += 1
-        ntext -= 1
     let code = align_to(32 + commands, 16)
-    let pool = align_to(code + a.c.n, 16)
+    let stubs = align_to(code + a.c.n, 16)
+    let stride = mach_stub_size(arm)
+    let pool = align_to(stubs + imports * stride, 16)
     let text = align_to(pool + o.ro.n, page)
-    let data = text
-    let linkedit = data + align_to(o.data.n, page)
-    if not mach_exe_relocate(&o, &mut a, code, pool, data, arm):
+    let got = text
+    let data = align_to(got + 8 * imports, 16)
+    let linkedit = align_to(data + o.data.n, page)
+    if not mach_exe_relocate(&o, &mut a, code, pool, data, arm, stubs, imports):
         say("macho: relocation out of range\n")
         return new_txt()
 
-    # Retain the object's names and symbol order as local debugging symbols.
-    # With no undefined symbols, __LINKEDIT needs only nlists, names and signature.
-    let tab = 32 + rd32(obj, 36) + 24
-    let sym = rd32(obj, tab + 8)
-    let count = rd32(obj, tab + 12)
-    let names = rd32(obj, tab + 20)
-    let sig = align_to(linkedit + 16 * count + names, 16)
+    # __LINKEDIT holds the eager bind stream, original nlist order, two
+    # indirect symbol runs (stubs, pointers), strings and the signature.
+    let nlist = linkedit + binds.n
+    let indirect = nlist + 16 * count
+    let strings = indirect + 8 * imports
+    let sig = align_to(strings + names, 16)
     let slots = (sig + 4095) // 4096
     let sig_size = 128 + slots * 32
     let end = sig + sig_size
@@ -256,29 +275,47 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     mach_exe_segment(&mut out, "__PAGEZERO", 0, base, 0, 0, 0, 0)
     mach_exe_segment(&mut out, "__TEXT", base, text, 0, text, 5, ntext)
     macho_section(&mut out, "__text", base + code, a.c.n, code, 0, 0, rd32(obj, 168))
-    if ntext == 2:
+    if imports > 0:
+        mach_indirect_section(&mut out, "__TEXT", "__stubs", base, stubs, imports * stride, 0x80000408, 0, stride)
+    if o.ro.n > 0:
         macho_section(&mut out, "__const", base + pool, o.ro.n, pool, 0, 0, 0)
+    if ndata > 0:
+        mach_exe_segment(&mut out, "__DATA", base + got, linkedit - got, got, linkedit - got, 3, ndata)
+    if imports > 0:
+        mach_indirect_section(&mut out, "__DATA", "__got", base, got, 8 * imports, 6, imports, 0)
     if o.data.n > 0:
-        mach_exe_segment(&mut out, "__DATA", base + data, linkedit - data, data, linkedit - data, 3, 1)
         macho_section(&mut out, "__data", base + data, o.data.n, data, 0, 0, 0)
     mach_exe_segment(&mut out, "__LINKEDIT", base + linkedit, end - linkedit, linkedit, end - linkedit, 1, 0)
     w32(&mut out, 0x80000022)  # LC_DYLD_INFO_ONLY
     w32(&mut out, 48)
-    put_zeros(&mut out, 40)
+    w64(&mut out, 0)  # no rebases
+    if imports > 0:
+        w32(&mut out, linkedit)
+        w32(&mut out, binds.n)
+    else:
+        w64(&mut out, 0)
+    put_zeros(&mut out, 24)  # no weak binds, lazy binds or exports
     w32(&mut out, 2)  # LC_SYMTAB
     w32(&mut out, 24)
-    w32(&mut out, linkedit)
+    w32(&mut out, nlist)
     w32(&mut out, count)
-    w32(&mut out, linkedit + 16 * count)
+    w32(&mut out, strings)
     w32(&mut out, names)
     w32(&mut out, 11)  # LC_DYSYMTAB
     w32(&mut out, 80)
     w32(&mut out, 0)
-    w32(&mut out, count)
-    w32(&mut out, count)
+    w32(&mut out, locals)
+    w32(&mut out, locals)
     w32(&mut out, 0)
-    w32(&mut out, count)
-    put_zeros(&mut out, 52)
+    w32(&mut out, locals)
+    w32(&mut out, imports)
+    put_zeros(&mut out, 24)
+    if imports > 0:
+        w32(&mut out, indirect)
+        w32(&mut out, 2 * imports)
+    else:
+        w64(&mut out, 0)
+    put_zeros(&mut out, 16)
     w32(&mut out, 14)  # LC_LOAD_DYLINKER
     w32(&mut out, 32)
     w32(&mut out, 12)
@@ -315,24 +352,41 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     pad_to(&mut out, 16)
     out.put_all(&a.c)
     pad_to(&mut out, 16)
+    if not mach_stubs(&mut out, arm, got, imports):
+        say("macho: import pointer out of range\n")
+        return new_txt()
+    pad_to(&mut out, 16)
     out.put_all(&o.ro)
     pad_to(&mut out, page)
+    put_zeros(&mut out, 8 * imports)
+    pad_to(&mut out, 16)
     out.put_all(&o.data)
     pad_to(&mut out, page)
     if out.n != linkedit:
         return new_txt()
-    mach_copy(&mut out, obj, sym, obj.n)
-    for k in 0..count:
-        let pos = linkedit + 16 * k
+    out.put_all(&binds)
+    mach_copy(&mut out, obj, sym, sym + 16 * count)
+    for k in 0..locals:
+        let pos = nlist + 16 * k
         out.b[pos + 4] = 0x0e  # N_SECT, local
         let addr = rd64(&out, pos + 8)
-        # __text and __const retain their relative positions. The object
-        # aligned __data to 16 bytes, whereas the image uses a full page.
-        if o.data.n > 0 and out.b[pos + 5] == ns:
+        let section = out.b[pos + 5]
+        if o.data.n > 0 and section == ns:
             addr = data + addr - rd64(obj, 136 + (ns - 1) * 80)
+            out.b[pos + 5] = ntext + ndata
+        elif section == 2:
+            addr = pool  # l_cf_ro
+            out.b[pos + 5] = ntext
         else:
             addr += code
         wr64(&mut out, pos + 8, base + addr)
+    for k in locals..count:
+        # Keep N_UNDF | N_EXT and n_value=0. n_desc names dependency 1.
+        out.b[nlist + 16 * k + 7] = 1
+    for run in 0..2:
+        for k in locals..count:
+            w32(&mut out, k)
+    mach_copy(&mut out, obj, sym + 16 * count, obj.n)
     pad_to(&mut out, 16)
     if out.n != sig:
         return new_txt()

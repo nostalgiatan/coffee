@@ -499,12 +499,12 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: C header generation is unsupported on Windows\n")
             return 1
     if mac_portable:
-        if cli.emit_only or cli.flat_only or cli.runtime_lib or cli.wasm or cli.scalar != 0 or not (use_builtin_dynamic or native_host_link()):
-            say("error: macOS -I library.cflib requires an executable link (--no-cc or a native host)\n")
+        if cli.flat_only or cli.runtime_lib or cli.wasm or cli.scalar != 0 or not (cli.emit_only or use_builtin_dynamic or native_host_link()):
+            say("error: macOS -I library.cflib requires --emit-obj or an executable link (--no-cc or a native host)\n")
             return 1
     elif win_portable:
-        if (cli.dynamic and not use_builtin_dynamic) or cli.static_link or cli.emit_only or cli.flat_only or cli.runtime_lib or cli.gen_cfc or cli.cache.n > 0 or target_sandbox or cli.scalar != 0 or cli.wasm:
-            say("error: Windows -I library.cflib requires a built-in PE executable link (--no-cc)\n")
+        if (cli.dynamic and not use_builtin_dynamic) or cli.static_link or cli.flat_only or cli.runtime_lib or cli.gen_cfc or cli.cache.n > 0 or target_sandbox or cli.scalar != 0 or cli.wasm:
+            say("error: Windows -I library.cflib requires --emit-obj or a built-in PE executable link (--no-cc)\n")
             return 1
     elif fl.static_inputs.n > 0:
         if fl.portable_keys.n > 0 and (target_os != os_linux() or target_sandbox or cli.dynamic or cli.scalar != 0 or cli.runtime_lib):
@@ -604,7 +604,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if fl.libs.n == 0 and not fl.conditional and not fl.needs_host:
             lib = build_portable_ast(tree, cli.level)
         if lib.n == 0:
-            say("error: --emit-lib requires self-contained functions, int, bool or transferred str results, scalar parameters, take str or supported borrows (&int, &mut int, &str, &[int], &[int; N]), a c def export and no target conditions\n")
+            say("error: --emit-lib requires self-contained functions, int, bool or forwarded owner results, flat int/str classes, scalar parameters, take str or supported borrows (&int, &mut int, &str, &[int], &[int; N]), a c def export and no target conditions\n")
             return 1
         return write_output(&cli.out_path(), &lib)
     if cli.runtime_lib:
@@ -689,7 +689,9 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     no_lines()
     let out = cli.out_path()
     when not build.feature("coffee.single"):
-        if mac_portable:
+        # Object-only clients consume the same declarations as a link.
+        # Leave library symbols unresolved for the eventual linker.
+        if mac_portable and not cli.emit_only:
             obj = join_mach_portable(&obj, &fl, target_arch == arch_aarch64())
             if obj.n == 0:
                 return 1

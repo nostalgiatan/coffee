@@ -48,7 +48,19 @@ def declare_user_cfc(t: &mut Tys, g: &mut Syms, src: str, name: &str) -> void:
 def declare_c_lib(t: &mut Tys, g: &mut Syms, src: str, name: &str, bundled: bool) -> void:
     let a = parse(src)
     let m = declare_module(g, &a, name)
+    if not bundled:
+        # A single sidecar namespace must never reinterpret one library's
+        # objects using another's layout. Reject ambiguous signatures.
+        for ci in m + 1..g.n:
+            if g.kind[ci] == int(Sk.Class):
+                let tok = g.tok[ci]
+                if g.find_in_module(&a, tok, m) != ci or g.find_in_module(&a, tok, cfc_class_module()) >= 0:
+                    return
     declare_module_types(t, g, &a, m)
+    if not bundled:
+        for ci in m + 1..g.n:
+            if g.kind[ci] == int(Sk.Class):
+                g.mod[ci] = cfc_class_module()
     let it = a.child[a.root]
     # a type the `.cfc` declares (`type FILE: object`) is visible to every program
     while it >= 0:

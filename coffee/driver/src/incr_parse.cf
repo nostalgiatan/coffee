@@ -134,6 +134,12 @@ def clean_cursor(a: &Ast) -> bool:
 def plain_suite(a: &Ast) -> bool:
     return a.at(int(Tk.KwDef)) and a.peek_at(1) == int(Tk.Ident) and a.peek_at(2) == int(Tk.LParen) and clean_cursor(a)
 
+# Check both ends before indexing a range proposed by a receipt.
+def suite_candidate(t: &Tokens, start: int, block: int, stop: int, eof: int) -> bool:
+    if stop <= block + 3 or stop > eof or stop - start <= 60:
+        return False
+    return t.kind[block] == int(Tk.Colon) and t.kind[block + 1] == int(Tk.Newline) and t.kind[block + 2] == int(Tk.Indent) and t.kind[stop - 1] == int(Tk.Dedent)
+
 # Top-level functions and direct methods share a single source-order cursor.
 class SuiteCursor:
     index: int
@@ -153,14 +159,24 @@ class SuiteCursor:
         let block = a.pos
         let u = fl.unit_of_line(a.toks.line[start])
         let after = -1
-        if clean_cursor(a):
-            after = suite_end(&a.toks, block, self.eof)
         let nodes = 0
         let h = Hash(a=0, b=0)
-        if after - start > 60:
-            h = suite_hash(a, start, after)
-            if self.same[u] == 1 and p < prev.n and get_offset(prev, p) == index and get_offset(prev, p + 4) == after - block and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
-                nodes = get_offset(prev, p + 8)
+        if clean_cursor(a):
+            # A sealed row was written only after suite_end and parse_block
+            # agreed. Its length is a hint until the current token layout
+            # (including every Indent and Dedent) and bytes match again.
+            if self.same[u] == 1 and p < prev.n and get_offset(prev, p) == index:
+                let stop = block + get_offset(prev, p + 4)
+                if suite_candidate(&a.toks, start, block, stop, self.eof):
+                    h = suite_hash(a, start, stop)
+                    if (h.a != 0 or h.b != 0) and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
+                        nodes = get_offset(prev, p + 8)
+                        after = stop
+            if after < 0:
+                after = suite_end(&a.toks, block, self.eof)
+                h = Hash(a=0, b=0)
+                if after - start > 60:
+                    h = suite_hash(a, start, after)
         if nodes > 0 and (h.a != 0 or h.b != 0):
             let b = a.add(int(Nk.Block), block)
             a.pos = after

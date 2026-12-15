@@ -54,7 +54,9 @@ Set-Location demo
 Set-Location $tools
 ```
 
-预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持测试缓存、增量构建或原生静态依赖。
+预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持测试缓存和增量构建。
+
+用 `tea.exe build --lib -j 1` 发布自包含 `.cflib`。`check`、`build`、`run` 和 `test` 均可直接读取[静态库依赖](../../tea/README.md#static-portable-libraries-on-windows-and-macos)。暂不支持共享库部署。
 
 本地源码包与 Linux 共用 `coffee.lock`。清单、路径拼写、换行和依赖源码字节都要一致。`lock --check` 只检查，`check`、`build`、`run`、`test`、`lsp` 都可加 `--locked`。锁失效时先检查变化，再用 `tea.exe lock` 更新。
 
@@ -81,13 +83,13 @@ Push-Location demo
 Pop-Location
 ```
 
-`demo.pack` 保存原始 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc` 源码。`--deps` 会重写清单，将本地构建依赖及其传递依赖放在 `vendor/<包名>/`，构建入口和搜索目录须位于 `src/` 内。上例的项目没有依赖，解包后可在 `demo/restored/src/main.cf` 查看源码。两种格式均不包含根目录下的 `tests/`、`coffee.lock` 或原生库。解包时自动识别格式并核对 SHA-256。摘要可检测损坏，不能证明来源。
+`demo.pack` 保存原始 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc` 源码。`--deps` 会重写清单，将本地构建依赖及其传递依赖放在 `vendor/<包名>/`，构建入口和搜索目录须位于 `src/` 内。上例的项目没有依赖，解包后可在 `demo/restored/src/main.cf` 查看源码。纯源码包不包含根目录下的 `tests/`、`coffee.lock` 或原生库。含二进制依赖时使用 v3 归档，包含 `.cflib` 和重写后的锁文件。解包时自动识别格式并核对 SHA-256。摘要可检测损坏，不能证明来源。
 
 ### 编辑器设置
 
 在编辑器中把语言服务器命令设置为 `tea.exe` 的完整路径，参数为 `lsp`，工作目录选项目根目录。也可直接启动 `cflsp.exe -I src`。两者用标准输入输出通信。支持本地盘符 URI 与 UTF-16 位置，暂不支持 UNC 路径。
 
-Windows 版支持增量同步，在服务器进程内依次分析文档。服务器在分析前后检查取消请求，无法中途打断正在进行的分析。打开、修改或关闭导入文件时，编辑器会收到受影响文档的最新诊断。模块级符号的查找引用和重命名仅覆盖**已打开的文档**。重命名前请先打开要纳入的文件。
+Windows 版支持增量同步，在服务器进程内依次分析文档。服务器在分析前后检查取消请求，无法中途打断正在进行的分析。打开、修改或关闭导入文件时，编辑器会收到受影响文档的最新诊断。模块级符号的查找引用和重命名支持[多个工作区目录](../../lsp/README.zh-CN.md)。已打开的文档优先于磁盘内容。
 
 支持定义跳转和名称补全。输入模块别名与 `.` 会列出其顶层声明。输入 `item.` 时，服务器按实例类型提示字段和方法，包含继承成员和未保存依赖的变化。
 

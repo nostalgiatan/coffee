@@ -225,19 +225,24 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
-          for app in objects/{direct,binary}.${{ matrix.cpu }}-macos; do
+          for app in objects/{direct,binary,boxes,calls}.${{ matrix.cpu }}-macos; do
             chmod +x "$app"
-            codesign --verify --verbose "$app"
+            codesign --verify --strict --verbose "$app"
             rc=0
-            "$app" || rc=$?
+            "$app" > "$RUNNER_TEMP/mac.out" || rc=$?
             test "$rc" = 42
+            if [[ $app == objects/calls.* ]]; then
+              printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
+            fi
           done
           sh objects/mac/link.sh
           sh objects/mac/smoke.sh
       - name: Link Tea and exercise a local package
         run: |
           sh objects/tea/link.sh
-          PATH="$PWD/objects/mac:$PATH" sh objects/tea/smoke.sh
+          export PATH="$PWD/objects/mac:$PATH"
+          sh objects/tea/smoke.sh
+          bash objects/tea/check-host-cflib.sh objects/tea/tea "$RUNNER_TEMP"
       - name: Exercise trusted C embedding and live replacement
         if: ${{ !cancelled() }}
         run: |
@@ -264,7 +269,7 @@ jobs:
         shell: pwsh
         working-directory: objects
         run: |
-          foreach ($app in './binary.exe', './owned.exe') {
+          foreach ($app in './binary.exe', './owned.exe', './boxes.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
           }
@@ -321,3 +326,6 @@ jobs:
           ./coffee/tea/windows/tests/recover.ps1 -Kit recovery
           Expand-Archive coffee-ci-windows-x86_64.zip -DestinationPath .
           ./coffee/platform/windows/tests/native.ps1 -Kit coffee-ci-windows-x86_64 -Waves $env:HTTP_WAVES
+      - name: Check source-free Tea libraries on the installed SDK
+        shell: bash
+        run: bash coffee/tea/tests/check-host-cflib.sh coffee-ci-windows-x86_64/tea.exe target/tea-portable

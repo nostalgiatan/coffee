@@ -151,6 +151,13 @@ class Flat:
                 say(f"error: invalid or duplicate portable library '{txt_str(w)}'\n")
             self.count_error()
             return
+        for i in 0..len(idx.records):
+            if self.portable_exports.find(&idx.records[i].name) >= 0:
+                if report:
+                    say(f"error: duplicate portable class '{txt_str(&idx.records[i].name)}'\n")
+                self.count_error()
+                return
+            self.portable_exports.add_bytes(&idx.records[i].name)
         for id in 0..idx.count:
             if idx.names[id].n == 0:
                 continue
@@ -525,9 +532,13 @@ class Flat:
                 if self.nseg > len(self.seg_tail):
                     self.seg_tail = buf_resize(self.seg_tail, self.nseg * 2)
                 self.seg_tail[self.nseg - 1] = self.out.n + 1
-            self.copy_lines(src, start, src.n)
-            if raw.n > src.n:
-                self.copy_tail(raw, src.n)
+            # The wide prefix was only needed for import resolution.
+            # Copy the entire untouched suffix from the same disk read,
+            # including any retained native imports before the prefix cut.
+            if raw.n >= 0:
+                self.copy_tail(raw, start)
+            else:
+                self.copy_lines(src, start, src.n)
             self.nl()
 
 # Pass the buffers directly so each byte needs just one read and store.

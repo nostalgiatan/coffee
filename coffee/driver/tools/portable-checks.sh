@@ -10,6 +10,7 @@ cd "$(dirname "$0")/../../.."
 src=coffee/driver/tests/portable
 # Reuse the same portable library for every target in the native matrix.
 "$cc" "$src/host.cf" --emit-lib -O0 -o "$out/host.cflib"
+"$cc" "$src/boxes.cf" --emit-lib --verify -o "$out/boxes.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
@@ -24,6 +25,8 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     esac
     case "$target" in
         *-macos)
+            "$cc" "$src/mac_calls.cf" --target="$target" --no-cc --verify -j 1 -o "$out/calls.$target"
+            "$cc" "$src/box_client.cf" -I "$out/boxes.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/boxes.$target"
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
@@ -39,6 +42,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             ;;
         aarch64-windows)
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.exe"
+            "$cc" "$src/box_client.cf" -I "$out/boxes.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/boxes.exe"
             "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"

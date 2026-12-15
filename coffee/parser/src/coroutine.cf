@@ -235,6 +235,11 @@ def coroutine_owner_classes(a: &Ast) -> SegmentNames:
         c = a.next[c]
     return known
 
+# A with statement is already a lexical block by the time we lower it.
+def coroutine_with(a: &Ast, n: int) -> bool:
+    let decl = a.child[n]
+    return a.kind[n] == int(Nk.Block) and decl >= 0 and a.kind[decl] == int(Nk.Let) and a.pd[decl] == 2
+
 # The selector and the resumable body have separate scopes. Reject names
 # that could bind in a pattern before resolution, including nested payloads.
 def coroutine_binding(a: &Ast, p: int) -> int:
@@ -290,7 +295,7 @@ class Coroutine:
 
     # A spill refers to a source binding by spelling, before resolution.
     # Never erase a shadowing value or a replacement of a different class.
-    def owner(mut self, a: &mut Ast, decl: int) -> bool:
+    def owner(mut self, a: &mut Ast, decl: int, block: int) -> bool:
         let init = a.pc[decl]
         let target = a.pa[init]
         if a.kind[target] != int(Nk.Name):
@@ -319,7 +324,13 @@ class Coroutine:
                 return False
             # Only the initializer uses the source name. Every spill uses
             # the owner name, even after the last user-written access.
-            if binding >= 0 and (coroutine_same(a, name, binding) or (i < decl and coroutine_same(a, source, binding))):
+            if binding >= 0 and i < decl and coroutine_same(a, source, binding):
+                return False
+            if binding >= 0 and coroutine_same(a, name, binding):
+                # Sibling with scopes can reuse an alias. An enclosing
+                # owner still rejects shadowing anywhere inside its body.
+                if a.pd[decl] == 2 and a.kind[i] == int(Nk.Let) and a.pd[i] == 2 and (i < decl or i >= a.pd[block]):
+                    continue
                 return False
         # Pin inferred owners to the same checked type used by both casts.
         if ty < 0:
@@ -333,6 +344,13 @@ class Coroutine:
     def index(mut self, a: &mut Ast, block: int) -> void:
         let names = segment_names(16)
         let decl = a.child[block]
+        # parse_with allocates the binding before its block. It must stay
+        # live until scope exit even when the body never reads its name.
+        if coroutine_with(a, block):
+            if coroutine_same(a, a.pa[decl], self.frame):
+                a.record(a.pa[decl], int(Ec.AsyncLocal))
+            self.uses[decl - self.offset] = a.pd[block]
+            decl = a.next[decl]
         let pending = -1
         for i in block + 1..a.pd[block]:
             if pending >= 0 and i >= a.pd[pending]:
@@ -405,6 +423,8 @@ class Coroutine:
             elif storage == 4:
                 let value = task_call(a, self.frame, "load_owner", arg)
                 a.pc[decl] = coroutine_owner_cast(a, a.pb[original], value)
+                if a.pd[original] == 2:
+                    a.pd[decl] = 2
             else:
                 a.pc[decl] = task_call(a, self.frame, "load_int", arg)
             return a.fin(decl)
@@ -418,6 +438,10 @@ class Coroutine:
             let move = a.add(int(Nk.Unary), a.pos)
             a.pc[move] = int(Tk.KwTake)
             a.pa[move] = a.next[arg]
+            if a.pd[original] == 2:
+                # Only this synthetic operand may transfer a with binding.
+                # Tie it to the original declaration token across restores.
+                a.pd[a.pa[move]] = name
             a.next[arg] = a.fin(move)
             a.next[move] = coroutine_release(a, a.pb[original])
             a.pa[stmt] = task_call(a, self.frame, "save_owner", arg)
@@ -584,7 +608,8 @@ class Coroutine:
                 coroutine_append(a, block, tail, head)
                 break
             let direct = a.kind[n] == int(Nk.Await)
-            if not direct and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
+            let scoped = coroutine_with(a, n)
+            if not direct and not scoped and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
                 a.record(a.tok[n], int(Ec.AwaitPosition))
                 break
             let after = a.next[n]
@@ -592,6 +617,10 @@ class Coroutine:
             let boundary = n
             if direct:
                 boundary = a.pd[n]
+            elif scoped:
+                # An outer local used only in the initializer must still
+                # reach it. Both the binding and expression precede n.
+                boundary = a.child[n]
             let first = self.count
             let st = head
             while st != n:
@@ -599,7 +628,11 @@ class Coroutine:
                     a.record(a.tok[st], int(Ec.AsyncLocal))
                 if a.kind[st] == int(Nk.Let) and self.uses[st - self.offset] >= boundary:
                     let storage = coroutine_storage(a, st)
-                    if storage == 0 or (storage == 4 and not self.owner(a, st)):
+                    if storage == 4 and not self.owner(a, st, block):
+                        storage = 0
+                    if a.pd[st] == 2 and storage != 4:
+                        a.record(a.tok[st], int(Ec.AwaitPosition))
+                    elif storage == 0:
                         a.record(a.pa[st], int(Ec.AsyncLocal))
                     else:
                         if storage == 4:
@@ -659,7 +692,10 @@ class Coroutine:
                     prev = self.match_arms(a, n, dest, prev)
                 else:
                     let node = n
-                    if a.kind[n] == int(Nk.For):
+                    if scoped:
+                        # Keep the with scope around both entry and resume.
+                        self.suite(a, n)
+                    elif a.kind[n] == int(Nk.For):
                         node = self.range_loop(a, n)
                     else:
                         self.control(a, n)

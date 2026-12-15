@@ -160,6 +160,73 @@ def clean_generic_bools(lw: &mut Lower) -> void:
                     lw.lib.save(&lw.f, i, lw.lib.f_id[i])
                 break
 
+def portable_name(a: &Ast, tok: int) -> Txt:
+    let name = new_txt()
+    for q in a.toks.start[tok]..a.toks.end[tok]:
+        name.put_byte(a.byte_at(q))
+    return name
+
+# Restrict the wire layout to ordinary, flat classes with a structural
+# destructor. Never discard methods, inherited fields or packing rules.
+def portable_records(a: &Ast) -> buf<CflRecord>:
+    let count = 0
+    let it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] == int(Nk.Class):
+            count += 1
+        it = a.next[it]
+    if count > 254:
+        return new_buf(CflRecord, 0)
+    let records = new_buf(CflRecord, count)
+    let i = 0
+    it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] == int(Nk.Class):
+            if a.pa[it] < 0 or a.pb[it] >= 0 or a.pc[it] == 1 or a.pd[it] == 1:
+                return new_buf(CflRecord, 0)
+            let field = a.child[it]
+            let n = 0
+            let strings = 0
+            while field >= 0:
+                if a.kind[field] != int(Nk.Field) or a.pb[field] >= 0 or n >= 32:
+                    return new_buf(CflRecord, 0)
+                if portable_str(a, a.pa[field]):
+                    strings += 1 << n
+                elif not portable_int(a, a.pa[field]):
+                    return new_buf(CflRecord, 0)
+                n += 1
+                field = a.next[field]
+            let fields = new_buf(Txt, n)
+            field = a.child[it]
+            for j in 0..n:
+                fields[j] = portable_name(a, a.tok[field])
+                field = a.next[field]
+            records[i] = CflRecord(name=portable_name(a, a.pa[it]), fields=fields, strings=strings)
+            if not records[i].valid():
+                return new_buf(CflRecord, 0)
+            for j in 0..i:
+                if records[j].name.same(&records[i].name):
+                    return new_buf(CflRecord, 0)
+            i += 1
+        it = a.next[it]
+    return records
+
+def portable_record_id(a: &Ast, records: &buf<CflRecord>, t: int, borrow: bool) -> int:
+    if t < 0 or len(records) == 0:
+        return 0
+    let tok = a.tok[t]
+    if borrow and a.toks.kind[tok] == int(Tk.Amp):
+        tok += 1
+        if a.toks.kind[tok] == int(Tk.KwMut):
+            tok += 1
+    if tok + 1 != a.end[t] or a.toks.kind[tok] != int(Tk.Ident):
+        return 0
+    let name = portable_name(a, tok)
+    for i in 0..len(records):
+        if records[i].name.same(&name):
+            return i + 1
+    return 0
+
 # Ownership was already checked on the original tree. The portable wire
 # body only computes the result. Materialize release on the consuming
 # target, never serialize a call to a producer's allocator. A transfer
@@ -170,21 +237,25 @@ def defer_portable_drops(a: &mut Ast, ty: &Typer, t: &Tys) -> bool:
             let sig = ty.node[a.pa[n]]
             if sig >= 0 and t.kind[sig] == int(Ty.Fn):
                 for j in 0..t.count_of(sig):
-                    if t.marked(sig, j) and t.kind[t.arg(sig, j)] == int(Ty.Str):
+                    if t.marked(sig, j) and (t.kind[t.arg(sig, j)] == int(Ty.Str) or t.kind[t.arg(sig, j)] == int(Ty.Named)):
                         return False
-        elif a.kind[n] == int(Nk.Param) and a.pd[n] == 2 and portable_str(a, a.pa[n]):
+        elif a.kind[n] == int(Nk.Param) and a.pd[n] == 2 and not portable_scalar(a, a.pa[n]):
             a.pd[n] = 0
     return True
 
 def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if a.err_count > 0:
         return new_txt()
+    let records = portable_records(&a)
     let borrowed = new_names()
     let refs = new_buf(int, 8)
     let extents = new_buf(int, 0)
     let owners = False
     let it = a.child[a.root]
     while it >= 0:
+        if a.kind[it] == int(Nk.Class) and len(records) > 0:
+            it = a.next[it]
+            continue
         if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0:
             return new_txt()
         let name = a.pa[it]
@@ -196,7 +267,9 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
             it = a.next[it]
             continue
         let returns_text = portable_str(&a, a.pb[it])
-        if not returns_text and not portable_scalar(&a, a.pb[it]):
+        let result = portable_record_id(&a, &records, a.pb[it], False)
+        let forwarded = False
+        if result == 0 and not returns_text and not portable_scalar(&a, a.pb[it]):
             return new_txt()
         let mask = 0
         let argc = 0
@@ -204,7 +277,25 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         while p >= 0:
             if a.kind[p] != int(Nk.Param) or argc >= 8:
                 return new_txt()
-            if a.pd[p] == 2 and portable_str(&a, a.pa[p]) and a.pd[it] == 1:
+            let record = portable_record_id(&a, &records, a.pa[p], a.pd[p] != 2)
+            if record > 0:
+                if a.pd[it] != 1:
+                    return new_txt()
+                let mode = 1
+                let tok = a.tok[a.pa[p]]
+                if a.pd[p] == 2:
+                    mode = cfl_take_str()
+                    owners = True
+                    if result == record:
+                        forwarded = True
+                elif a.pd[p] == 1 or (a.toks.kind[tok] == int(Tk.Amp) and a.toks.kind[tok + 1] == int(Tk.KwMut)):
+                    mode = 256
+                mask = mask | (1 << (56 + argc)) | (mode << argc)
+                let at = borrowed.cnt * 8 + argc
+                if at >= len(extents):
+                    extents = buf_resize(extents, (borrowed.cnt + 1) * 16)
+                extents[at] = record
+            elif a.pd[p] == 2 and portable_str(&a, a.pa[p]) and a.pd[it] == 1:
                 mask += cfl_take_str() << argc
                 owners = True
             elif a.pd[p] > 0:
@@ -224,8 +315,12 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
                 mask += mode << argc
             argc += 1
             p = a.next[p]
+        if result > 0:
+            if not forwarded:
+                return new_txt()
+            mask = mask | ((result + 1) << 48)
         if returns_text:
-            if cfl_takes(mask) == 0:
+            if (cfl_takes(mask) & (255 - cfl_records(mask))) == 0:
                 return new_txt()
             mask += cfl_result_str()
         if mask != 0:
@@ -246,7 +341,7 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         return new_txt()
     if owners and not defer_portable_drops(&mut prep.a, &prep.ty, &t):
         return new_txt()
-    # Only functions passed the source checks, so there are no globals to
+    # Only functions and layouts passed the checks. There are no globals to
     # declare. Use the same instance queue and optimizer as module_ast.
     let none = new_buf(int, 1)
     let lw = lower_prepared(&mut prep, &mut t, &mut g, opt, -1, &none, "", &none)
@@ -254,7 +349,7 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         return new_txt()
     if opt == 0 and prep.ty.has_generic_fns and lw.iq_n > 0:
         clean_generic_bools(&mut lw)
-    return write_portable(&mut lw, &borrowed, &refs, &extents)
+    return write_portable(&mut lw, &borrowed, &refs, &extents, &records)
 
 def build_runtime_lib(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let none = new_txt()

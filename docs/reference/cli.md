@@ -37,8 +37,8 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
 | `--emit-obj` | Write a native object file and stop before linking. |
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
-| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays or `take str` transfers. `foo.cf` produces `foo.cflib`. |
-| `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Use the native Mac SDK for external imports. Linux `--incremental` caches generated objects. |
+| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays, `take str` or flat classes with `int` and `str` fields. `foo.cf` produces `foo.cflib`. |
+| `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Mac direct links allow [selected libSystem calls](../../coffee/ld/tests/mach-imports.md). With `--emit-obj`, the library supplies declarations and calls remain unresolved. Linux `--incremental` caches generated objects. |
 | `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
@@ -67,7 +67,7 @@ builds, C header conversion and parallel compilation require a Linux host.
 | Option | Effect |
 |---|---|
 | `--modules dir` | Build a self-contained Linux program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. |
-| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay a compatible one-object change. |
+| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay compatible changes to one or more objects. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
 | `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
 | `-g` | Keep symbols and generate [debug information](#debug-information). |

@@ -45,6 +45,28 @@ def main() -> int:
     m += run_edit("bad syntax receipt", 10, 0, "1 compiled")
     save("entry.cf", entry + "5\n")
     m += run_edit("restored", 11, 2, "1 compiled")
+    # Keep the outer seal valid. A bad proposed cut or body digest must
+    # reparse just the affected function, then repair the next receipt.
+    let row = 68 + 2 * 32
+    let bad = read_record(&txt_of("obj/suites"))
+    if bad.n != row + 2 * 28:
+        return 1
+    for i in 4..8:
+        bad.b[row + i] = 255
+    seal_record(&mut bad)
+    write_file(&txt_of("obj/suites"), &bad)
+    save("entry.cf", entry + "8\n")
+    m += run_edit("cut past EOF", 14, 1, "1 compiled")
+    bad = read_record(&txt_of("obj/suites"))
+    if bad.n != row + 2 * 28 or get_offset(&bad, row + 4) == 4294967295:
+        return 1
+    bad.b[row + 12] = bad.b[row + 12] ^ 1
+    seal_record(&mut bad)
+    write_file(&txt_of("obj/suites"), &bad)
+    save("entry.cf", entry + "9\n")
+    m += run_edit("stale suite digest", 15, 1, "1 compiled")
+    save("entry.cf", entry + "5\n")
+    m += run_edit("repaired cuts", 11, 2, "1 compiled")
     save("obj/ownership", "truncated")
     let before = read_file(&txt_of("obj/suites"))
     save("entry.cf", entry + "6\n")

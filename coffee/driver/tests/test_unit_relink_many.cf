@@ -1,0 +1,113 @@
+# Exercise the source-free driver on PATH. Keep the command line fixed
+# so each round can reuse exactly the preceding receipt.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def distribute(a: int, b: int, c: int, letter: int) -> bool:
+    let left = f"def left_base() -> int: return 1\ndef left() -> int: return left_base() + {a}\n"
+    let mid = f"def mid_base() -> int: return 2\ndef mid() -> int: return mid_base() + {b}\n"
+    let right = txt_of("def right() -> int:\n    let s = \"")
+    right.put_byte(letter)
+    right.put(&f"\"\n    return int(s[0]) + {c}\n")
+    if not write_complete(&txt_of("left.cf"), &txt_of(&left)) or not write_complete(&txt_of("mid.cf"), &txt_of(&mid)) or not write_complete(&txt_of("right.cf"), &right):
+        return False
+    if system("coffee2 entry.cf -O0 --modules build --verify -j 1 -o direct && cp build/*.cflib build/modules.manifest dist/") != 0:
+        return False
+    return system("cd dist && coffee2 --link-modules . --verify -j 1 -o ../fresh && cmp ../direct ../fresh") == 0
+
+def relink() -> int:
+    return system("cd dist && coffee2 --link-modules . --incremental ../cache --verify --time -j 1 -o ../app > ../link.log 2>&1")
+
+def check(mode: &str, generated: int, code: int) -> bool:
+    let rc = relink()
+    let log = read_file(&txt_of("link.log"))
+    let counts = f"modules: {generated} generated, {5 - generated} reused"
+    if rc == 0 and find_in(&log, 0, log.n, &counts) >= 0 and find_in(&log, 0, log.n, mode) >= 0 and system("cmp app fresh && cmp app cache/units.image") == 0 and system("./app") == code * 256:
+        return True
+    say(f"expected {mode}, {counts}, exit {code}\n{txt_str(&log)}")
+    return False
+
+# Native slots fit the limit. The executable cannot. Ignore SIGXFSZ
+# so the driver receives a short write followed by an I/O error.
+def failed_write() -> bool:
+    let plan = txt_of("cache/units.link")
+    let before = read_file(&plan)
+    if system("cd dist && trap '' XFSZ && ulimit -f 16 && coffee2 --link-modules . --incremental ../cache --verify --time -j 1 -o ../app > ../link.log 2>&1") != 256:
+        return False
+    return file_matches(&plan, &before) and system("grep -q 'cannot write' link.log && cmp old app && cmp old cache/units.image && test ! -e app.relink-*") == 0
+
+def main() -> int:
+    let dir = f"unit-relink-many-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0 or mkdir("dist", 493) != 0:
+        return 1
+    # Leave a large, unchanged suffix beyond the blocks containing edits.
+    let entry = txt_of("from left import left\nfrom mid import mid\nfrom right import right\ndef main() -> int:\n    let tail = \"")
+    for i in 0..65537:
+        entry.put_byte('x')
+    entry.put("\"\n    return left() + mid() + right() + int(tail[65536]) - 120\n")
+    let full = "full static link"
+    let two = "replayed static link (2 objects)"
+    let three = "replayed static link (3 objects)"
+    let app = txt_of("app")
+    let plan = txt_of("cache/units.link")
+    if not write_complete(&txt_of("entry.cf"), &entry) or not distribute(1, 2, 3, 'a') or not check(&full, 5, 106):
+        return 2
+    # Two separated edits, followed by three edits using only the backup.
+    if not distribute(2, 2, 4, 'a') or not check(&two, 2, 108) or not check("image hit", 0, 108):
+        return 3
+    remove_file(&app)
+    if not distribute(3, 3, 5, 'a') or not check(&three, 3, 111):
+        return 4
+    remove_file(&app)
+    if not check("image restored", 0, 111) or not check("image hit", 0, 111):
+        return 5
+    # Force a full link with the same objects and compare every receipt byte.
+    let saved = read_file(&plan)
+    remove_file(&plan)
+    if saved.n <= 32 or not check(&full, 0, 111) or not file_matches(&plan, &saved):
+        return 6
+    # Corrupt only the last changed object's old digest, then reseal.
+    # The first two swaps must be discarded and all new code retained.
+    let saved_plan = read_record(&plan)
+    let last = 68 + 3 * 96 + 64
+    if saved_plan.n <= last:
+        return 7
+    saved_plan.b[last] = saved_plan.b[last] ^ 1
+    seal_record(&mut saved_plan)
+    if not write_complete(&plan, &saved_plan) or not distribute(2, 2, 4, 'a') or not check(&full, 3, 108):
+        return 8
+    # A literal also changes the caller's pool. Metadata and data must match.
+    if not distribute(4, 4, 6, 'b') or not check(&full, 4, 115) or not check("image hit", 0, 115):
+        return 9
+    # A valid checksum must not hide trailing layout garbage after all swaps.
+    let record = read_record(&plan)
+    record.put_byte(0)
+    seal_record(&mut record)
+    if not write_complete(&plan, &record) or not distribute(5, 4, 7, 'b') or not check(&full, 2, 117):
+        return 10
+    if system("printf x >> app") != 0 or not distribute(6, 5, 8, 'b') or not check(&full, 3, 120):
+        return 11
+    # A stale library must not publish an executable, backup or receipt.
+    if system("cp app old && cp cache/units.link old.link && mkdir slots && cp cache/*.native slots/") != 0 or not distribute(7, 6, 9, 'b'):
+        return 12
+    if system("set -- dist/right_*.cflib && printf x >> \"$1\"") != 0 or relink() != 256:
+        return 13
+    if system("grep -q 'changed or missing library' link.log && cmp old app && cmp old cache/units.image && cmp old.link cache/units.link") != 0:
+        return 14
+    if system("cd cache && for file in *.native; do cmp \"$file\" \"../slots/$file\" || exit 1; done") != 0:
+        return 15
+    if system("cp build/right_*.cflib dist/") != 0 or not failed_write():
+        return 16
+    # The same failure during a late fallback must preserve the output too.
+    let bad = read_record(&plan)
+    bad.put_byte(0)
+    seal_record(&mut bad)
+    if not write_complete(&plan, &bad) or not failed_write():
+        return 17
+    if system("cp old.link cache/units.link") != 0:
+        return 18
+    if not check(&three, 0, 123) or not check("image hit", 0, 123):
+        return 19
+    return 0

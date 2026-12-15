@@ -8,6 +8,46 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Portable class owners and modular replay · 2026-12-14
+
+The integrated Linux x86-64 build used `27467e3` as its starting point.
+[Timing and size data](../explanation/performance.md#class-measurements)
+include the full compiler's SHA-256. Local gates covered the following.
+
+- The two ordinary generations matched each other. Both compressed seeds
+  matched their generated executables. Full and native-only profiles
+  reproduced themselves. A [source-free build](modular-bootstrap.md)
+  with no commands on PATH reproduced both modular generations, their
+  148 libraries, manifest and the ordinary compiler. All four dependency
+  graphs covered eight layers with no cycles between layers.
+- [Multi-object replay](../../coffee/driver/tests/test_unit_relink_many.md)
+  checked two and three changes, full-link byte equality, late fallback,
+  damaged slots and short writes. [Class ABI checks](../../coffee/ir/tests/test_portable_records.cf)
+  covered read, update, transfer, the eighth parameter, mixed views, invalid
+  layouts and modified directory entries with recomputed checksums.
+- [Static and shared clients](../../coffee/driver/tools/check-cflib.sh)
+  returned 42. Valgrind checked both shared ownership examples. QEMU ran
+  the static class client on AArch64 and RV64. Wine ran the Win64 compiler,
+  produced the same class library bytes and ran its client after the binary
+  library was moved away. [Tea host checks](../../coffee/tea/tests/check-host-cflib.sh)
+  passed under Wine, including the same-name sidecar case.
+- 283 test programs passed across driver (64), IR (90), linker (24),
+  parser (16), sema (7), types (11), ownership (9), JIT (16), LSP (14),
+  Tea (26) and the selected async standard-library tests (6). The ownership
+  corpus passed 143 compiler entries and 46 standard-library entries.
+  Differential testing ran 32 cases in two modes and checked 8 diagnostics.
+  Python and Rust binding tests passed 15 and 13 cases respectively.
+- Six cross-target suites exercised 191 cases apiece. AArch64 and RV64
+  guest compilers regenerated x86-64 objects and shared libraries.
+  The Windows x86-64 SDK packaged successfully. The portable build emitted
+  Mac and Windows ARM64 threaded JIT objects. Linux ran concurrent calls,
+  replacement, busy close, draining, worker failure recovery and Darwin
+  mapping doubles. These are trusted hosts. The subprocess API requires
+  a single-threaded caller and supplies no cross-platform sandbox.
+- Both Mach-O client bind tables contained `_malloc`, `_memcpy` and `_free`.
+  The separate output probe bound `_puts` and `_strlen`. CI verifies ad hoc
+  signatures, stdout and exit status on both Macs, and runs the ARM64 PE
+  client on Windows. Cross-linking alone does not establish native execution.
 ## Windows ARM64 DLL exit status · 2026-12-14
 
 The [Windows job](https://github.com/nostalgiatan/coffee/actions/runs/49323539385/job/151773954163)

@@ -92,6 +92,175 @@ def inspect_image(b: &Txt, obj: &Txt, arm: bool) -> bool:
         literal = pc + 4 + rd32(b, pc)
     return literal >= pool and literal < text and cstr_at(b, literal).is("mac")
 
+# Follow a call through its stub to the pointer dyld must fill. ARM64
+# ADRP uses 4 KiB even when the segment has 16 KiB alignment.
+def stub_slot(b: &Txt, pc: int, arm: bool) -> int:
+    if not arm:
+        if rd16(b, pc) != 0x25ff:
+            return -1
+        return pc + 6 + ((rd32(b, pc + 2) << 32) >> 32)
+    let hi = rd32(b, pc)
+    let lo = rd32(b, pc + 4)
+    if (hi & 0x9f00001f) != 0x90000010 or (lo & 0xffc003ff) != 0xf9400210 or rd32(b, pc + 8) != 0xd61f0200:
+        return -1
+    let pages = ((hi >> 29) & 3) | ((hi >> 3) & 0x1ffffc)
+    return (pc & ~4095) + ((pages << 43) >> 31) + (((lo >> 10) & 4095) * 8)
+
+def import_calls(b: &Txt, obj: &Txt, arm: bool, first: int, n: int, stubs: int, stride: int) -> bool:
+    let code = rd32(b, 224)
+    let counts = new_buf(int, n)
+    for k in 0..rd32(obj, 164):
+        let rel = rd32(obj, 160) + 8 * k
+        let info = rd32(obj, rel + 4)
+        if (info >> 24) != 0x2d:
+            continue
+        let i = (info & 0xffffff) - first
+        if i < 0 or i >= n:
+            return False
+        let pc = code + rd32(obj, rel)
+        let word = rd32(b, pc)
+        let dst = stubs + stride * i
+        if arm:
+            if word >> 26 != 0x25 or pc + ((word << 38) >> 36) != dst:
+                return False
+        elif b.b[pc - 1] != 0xe8 or pc + 4 + ((word << 32) >> 32) != dst:
+            return False
+        counts[i] += 1
+    let sym = command_pos(obj, 2)
+    # mach_add has already required distinct names. Check the expected
+    # set and call counts without depending on the compiler's symbol order.
+    for i in 0..n:
+        let s = rd32(obj, sym + 8) + 16 * (first + i)
+        let name = cstr_at(obj, rd32(obj, sym + 16) + rd32(obj, s))
+        if n == 2:
+            if counts[i] != 2 or not (name.is("_puts") or name.is("_strlen")):
+                return False
+        elif name.is("_memcpy"):
+            if counts[i] != 2:
+                return False
+        elif counts[i] != 1 or not (name.is("_malloc") or name.is("_memset") or name.is("_free")):
+            return False
+    return True
+
+def inspect_imports(b: &Txt, obj: &Txt, arm: bool, n: int) -> bool:
+    if b.n < 4096 or rd64(b, 4) != rd64(obj, 4) or rd32(b, 12) != 2:
+        return False
+    let info = command_pos(b, 0x80000022)
+    let tab = command_pos(b, 2)
+    let dyn = command_pos(b, 11)
+    let lib = command_pos(b, 12)
+    if info < 0 or tab < 0 or dyn < 0 or lib < 0 or not cstr_at(b, lib + 24).is("/usr/lib/libSystem.B.dylib"):
+        return False
+    let stride = 6
+    if arm:
+        stride = 12
+    let stub = 256
+    let rw = 104 + rd32(b, 108)
+    let ptr = rw + 72
+    let stubs = rd32(b, stub + 48)
+    let got = rd32(b, ptr + 48)
+    if not cstr_at(b, stub).is("__stubs") or rd64(b, stub + 40) != n * stride or rd32(b, stub + 64) != 0x80000408:
+        return False
+    if rd32(b, stub + 68) != 0 or rd32(b, stub + 72) != stride or rd64(b, stub + 32) != 0x100000000 + stubs:
+        return False
+    if not cstr_at(b, rw + 8).is("__DATA") or rd64(b, rw + 56) != 0x300000003 or rd64(b, rw + 40) != got:
+        return False
+    if not cstr_at(b, ptr).is("__got") or rd64(b, ptr + 40) != n * 8 or rd32(b, ptr + 64) != 6 or rd32(b, ptr + 68) != n:
+        return False
+    if rd64(b, ptr + 32) != 0x100000000 + got or not signed_image(b, got):
+        return False
+    let first = rd32(b, dyn + 24)
+    let indirect = rd32(b, dyn + 56)
+    let syms = rd32(b, tab + 8)
+    let strings = rd32(b, tab + 16)
+    if rd32(b, dyn + 12) != first or rd32(b, dyn + 28) != n or rd32(b, dyn + 60) != 2 * n or rd32(b, tab + 12) != first + n:
+        return False
+    if first != rd32(obj, command_pos(obj, 11) + 24) or indirect != syms + 16 * (first + n) or strings != indirect + 8 * n:
+        return False
+    if n == 2:
+        # Inserting the stubs and GOT shifts the literal and data ordinals.
+        if rd32(b, syms + 4) != 0x030e or rd64(b, syms + 8) != rd64(b, stub + 80 + 32):
+            return False
+        if rd32(b, syms + 36) != 0x050e or rd64(b, syms + 40) != 0x100000000 + got + 16:
+            return False
+    let p = rd32(b, info + 16)
+    let end = p + rd32(b, info + 20)
+    # Dependency 1, pointer bind, segment 2, offset zero.
+    if end != syms or rd32(b, p) != 0x00725111 or rd64(b, info + 8) != 0 or rd64(b, info + 32) != 0:
+        return False
+    p += 4
+    let src = command_pos(obj, 2)
+    for i in 0..n:
+        let k = first + i
+        let s = syms + 16 * k
+        let name = cstr_at(obj, rd32(obj, src + 16) + rd32(obj, rd32(obj, src + 8) + 16 * k))
+        if rd32(b, s + 4) != 0x01000001 or rd64(b, s + 8) != 0 or not cstr_at(b, strings + rd32(b, s)).same(&name):
+            return False
+        if rd32(b, indirect + 4 * i) != k or rd32(b, indirect + 4 * (i + n)) != k:
+            return False
+        if stub_slot(b, stubs + i * stride, arm) != got + 8 * i or rd64(b, got + 8 * i) != 0:
+            return False
+        if b.b[p] != 0x40 or not cstr_at(b, p + 1).same(&name):
+            return False
+        p += 2 + name.n
+        if b.b[p] != 0x90:
+            return False
+        p += 1
+    return p < end and mach_zeros(b, p, end) and import_calls(b, obj, arm, first, n, stubs, stride)
+
+def bad_imports(obj: &mut Txt, arm: bool) -> bool:
+    let tab = command_pos(obj, 2)
+    let first = rd32(obj, command_pos(obj, 11) + 24)
+    let name = rd32(obj, tab + 16) + rd32(obj, rd32(obj, tab + 8) + 16 * first)
+    let old = obj.b[name + 1]
+    obj.b[name + 1] = 'X'
+    if link_mach_executable(obj, arm).n != 0:
+        return False
+    obj.b[name + 1] = old
+    let rel = rd32(obj, 160)
+    let at = rd32(obj, 152) + rd32(obj, rel)
+    if rd32(obj, rel + 4) >> 24 != 0x2d:
+        return False
+    # A nonzero branch addend would jump inside a stub.
+    obj.b[at] = 1
+    if link_mach_executable(obj, arm).n != 0:
+        return False
+    obj.b[at] = 0
+    let op = at - 1
+    if arm:
+        op = at + 3
+    let original = obj.b[op]
+    obj.b[op] = 0
+    if link_mach_executable(obj, arm).n != 0:
+        return False
+    obj.b[op] = original
+    # Redirect a genuine LEA or ADRP/ADD of the global to an import.
+    let last = rel + 8 * (rd32(obj, 164) - 1)
+    if arm:
+        wr32(obj, last - 4, 0x4c000000 + first)
+        wr32(obj, last + 4, 0x3d000000 + first)
+    else:
+        wr32(obj, last + 4, 0x1d000000 + first)
+    return link_mach_executable(obj, arm).n == 0
+
+# A tail call must preserve the caller's link register.
+def arm_tail_import() -> bool:
+    let o = new_obj()
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    let length = o.sym(&txt_of("strlen"))
+    a64_adr_sym(&mut a, 0, 1, o.rodata(&txt_of("abc")))
+    a.reloc(length, r_a64_jump26(), 0)
+    a64_set(&mut a, 8, 0x14000000)
+    o.define(entry, 0, a.pos())
+    let obj = write_macho(&o, &a, True)
+    let b = link_mach_executable(&obj, True)
+    if b.n < 16384:
+        return False
+    let pc = rd32(&b, 224) + 8
+    let word = rd32(&b, pc)
+    return (word >> 26) == 5 and pc + ((word << 38) >> 36) == rd32(&b, 256 + 48)
+
 def check_target(target: str, arm: bool) -> int:
     let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
     if system(f"{cc} mach_entry.cf -o mach_entry.o") != 0:
@@ -114,8 +283,20 @@ def check_target(target: str, arm: bool) -> int:
     if system(f"{cc} mach_import.cf -o mach_import.o") != 0:
         return 1
     let imp = read_file(&txt_of("mach_import.o"))
-    if not mach_layout(&imp, arm) or link_mach_executable(&imp, arm).n != 0:
+    let app = link_mach_executable(&imp, arm)
+    if not inspect_imports(&app, &imp, arm, 2) or not write_complete(&txt_of(&f"{target}-imports.exe"), &app):
+        say(f"bad puts/strlen imports for {target}\n")
         return 1
+    if not bad_imports(&mut imp, arm) or system(f"{cc} mach_heap.cf -o mach_heap.o") != 0:
+        return 1
+    let heap = read_file(&txt_of("mach_heap.o"))
+    let mem = link_mach_executable(&heap, arm)
+    if not inspect_imports(&mem, &heap, arm, 4) or not write_complete(&txt_of(&f"{target}-heap.exe"), &mem):
+        say(f"bad allocation/copy imports for {target}\n")
+        return 1
+    if arm and not arm_tail_import():
+        return 1
+    say(f"PASS {target} signed image, libSystem calls and rejected imports\n")
     return 0
 
 def main() -> int:
@@ -123,5 +304,25 @@ def main() -> int:
     if not digest.is("\xba\x78\x16\xbf\x8f\x01\xcf\xea\x41\x41\x40\xde\x5d\xae\x22\x23\xb0\x03\x61\xa3\x96\x17\x7a\x9c\xb4\x10\xff\x61\xf2\x00\x15\xad"):
         return 1
     write_file(&txt_of("mach_entry.cf"), &txt_of("def count(s: &str) -> int: return len(s)\ndef main() -> int: return count(\"mac\") + 40\n"))
-    write_file(&txt_of("mach_import.cf"), &txt_of("from libc import puts of c\ndef main() -> int: return puts(\"no\")\n"))
+    let imports = txt_of("from libc import puts, strlen of c\n")
+    imports.put("let total = 35\n")
+    imports.put("def main() -> int:\n")
+    imports.put("    puts(\"Coffee\")\n")
+    imports.put("    total += strlen(\"Coffee\")\n")
+    imports.put("    puts(\"!\")\n")
+    imports.put("    return total + strlen(\"!\")\n")
+    write_file(&txt_of("mach_import.cf"), &imports)
+    let heap = txt_of("from libc import malloc, memset, memcpy, free of c\n")
+    heap.put("def main() -> int:\n")
+    heap.put("    let p = malloc(8)\n")
+    heap.put("    if int(p) == 0: return 1\n")
+    heap.put("    let x = 42\n")
+    heap.put("    let y = 0\n")
+    heap.put("    memset(p, 0, 8)\n")
+    heap.put("    memcpy(p, &x, 1)\n")
+    heap.put("    memcpy(&mut y, p, 8)\n")
+    heap.put("    free(p)\n")
+    heap.put("    if y != 42: return 2\n")
+    heap.put("    return y\n")
+    write_file(&txt_of("mach_heap.cf"), &heap)
     return check_target("x86_64-macos", False) + check_target("aarch64-macos", True)

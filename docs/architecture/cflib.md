@@ -71,7 +71,7 @@ link its database driver. A fully static *executable* profile must reject
 required shared dependencies. A statically linked library can still have
 dependencies of its own. A sandbox policy is a separate decision.
 
-On Linux, `tea build --lib` produces `target/build/<package>.cflib`.
+On Linux, macOS and Windows, `tea build --lib` produces `target/build/<package>.cflib`.
 A consumer can use this dependency. The module name comes from the file stem.
 
 ```toml
@@ -93,13 +93,15 @@ The full compiler also accepts `-I host.cflib --no-cc` for PE and Mach-O
 on x86-64 and ARM64. Both paths recheck each library digest and decode the
 functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
 combines a writable global with a call into the same portable library on
-all four targets. PE can import cleanup from the CRT. Use the native Mac
-SDK link for imports such as `free`.
+all four targets. PE can import cleanup from the CRT. The built-in Mac linker resolves
+[15 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
+With `--emit-obj`, both targets read the binary declarations and leave
+client references unresolved for the final link.
 
 ## Smallest useful contract
 
 The portable profile accepts zero to eight `int`, `bool`, `&int`,
-`&mut int`, `&str`, `&[int]`, `&[int; N]` or `take str` parameters. Results are `int`, `bool` or one transferred string. At least one
+`&mut int`, `&str`, `&[int]`, `&[int; N]`, `take str` or flat class parameters. Results are `int`, `bool` or one transferred owner. At least one
 function must be a `c def` export. Branches, loops, recursion and direct
 scalar calls are allowed. Target conditions, external imports, globals,
 arbitrary memory operations and general runtime services are excluded.
@@ -128,10 +130,40 @@ A consumer can call `update(&mut x, &y)`. The generated declaration
 preserves both modes. Passing `&x` as the second argument conflicts with
 the first and produces E401. A borrow may only access its integer during
 the call. Passing it onward, storing the pointer or returning it is
-unsupported. Owned aggregate transfer needs a separate layout and drop
-contract. The [directory](../reference/ir-object.md#portable-directory)
+unsupported. The same restrictions apply to borrowed classes. The [directory](../reference/ir-object.md#portable-directory)
 uses optional masks so existing all-integer signatures cost six bytes
 plus the export name.
+
+### Transfer a class without shipping its source
+
+The [provider](../../coffee/driver/tests/portable/boxes.cf) publishes a flat
+`Box` with two integers and one owned string. The [consumer](../../coffee/driver/tests/portable/box_client.cf)
+imports the class and functions together. No type declaration is repeated.
+
+```coffee
+from boxes import Box, change, choose, finish of c
+
+def main() -> int:
+    a = Box(x=10, title="hello", n=7)
+    b = Box(x=7, title="tea", n=6)
+    change(a, 20)
+    winner = choose(a, b)
+    return finish(winner)
+```
+
+`change` borrows the instance exclusively. `choose` takes both inputs,
+returns the larger one and drops the other on that path. `finish` reads
+the result, drops its title and the object, and returns 42. The caller
+cannot reuse either input or pass an unrelated class with identical fields.
+Both sides must use the same Coffee allocator and layout.
+
+The [binary directory](../reference/ir-object.md#portable-directory) carries
+up to 254 named classes with 1–32 ordered `int` or `str` fields each. A
+read-only parameter may use `T` or `&T`. Use `mut p: T` or `p: &mut T` to
+update integers and `take p: T` to transfer ownership. The portable body
+can read string lengths. String replacement, packed or nested classes,
+methods, inheritance, custom destructors and owner construction are outside
+this profile. Class and export names must be distinct across linked libraries.
 
 The [index](../../coffee/ir/src/cflib_index.cf) checks lengths, names,
 duplicates and checksum. The reader still reads and checks the whole file.
@@ -252,8 +284,8 @@ built-in implementation again. A separate runtime library worker returns 40 for
 
 ## Removing build dependencies
 
-1. Add portable ownership and layout descriptions before allowing resource
-   parameters or generic bodies. Reuse the language's `interface` checks.
+1. Extend flat layouts to nested owners and custom drop routines before
+   accepting those classes or exporting generic bodies. Reuse the language's `interface` checks.
 2. Generate versioned dispatch tables and extend Tea's shared selection.
    Distinguish deployment identity from the build lock.
 3. Share layout decisions with ELF, PE and Mach-O, then validate incremental

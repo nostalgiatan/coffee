@@ -299,3 +299,46 @@ grep -q E100 pointer.log
 printf 'c def free(n: int) -> int: return n\n' > producer/reserved.cf
 reject 1 reserved.cflib "$bin/coffee2" producer/reserved.cf --emit-lib -o reserved.cflib
 echo 'PASS string handoff, selective destruction and transfer diagnostics in static and shared clients'
+
+# Reuse a class without its source, both as a static input and through
+# the generated interface of a shared library. The unselected owner dies.
+cp "$portable/box_client.cf" consumer/
+for opt in -O0 -O1; do
+    "$bin/coffee2" "$portable/boxes.cf" "$opt" --verify --emit-lib -o lib/boxes.cflib
+    "$bin/coffee2" consumer/box_client.cf -I lib/boxes.cflib --static "$opt" --verify -o boxes
+    check_client ./boxes
+done
+"$bin/coffee2" -c lib/boxes.cflib -o shared/boxes.cfc
+grep -Fx 'c def choose(take p0: Box, take p1: Box) -> Box:' shared/boxes.cfc
+"$bin/coffee2" lib/boxes.cflib --shared --verify -o shared/libboxes.so
+"$bin/coffee2" consumer/box_client.cf -I "$work/shared" --no-cc --verify -o boxes-shared
+rc=0
+env -u LD_LIBRARY_PATH ./boxes-shared || rc=$?
+[[ $rc == 42 ]]
+cat > consumer/returned.cf <<'SRC'
+from boxes import Box, finish of c
+def main() -> int:
+    let item = Box(x=1, title="tea", n=2)
+    finish(item)
+    return item.x
+SRC
+reject 1 returned "$bin/coffee2" consumer/returned.cf -I lib/boxes.cflib --static -o returned
+grep -q E302 returned.log
+reject 1 returned-shared "$bin/coffee2" consumer/returned.cf -I "$work/shared" --no-cc -o returned-shared
+grep -q E302 returned-shared.log
+cat > consumer/incompatible.cf <<'SRC'
+from boxes import Box, finish of c
+class Other:
+    x: int
+    title: str
+    n: int
+def main() -> int:
+    let item = Other(x=1, title="tea", n=2)
+    return finish(item)
+SRC
+reject 1 wrong-class "$bin/coffee2" consumer/incompatible.cf -I lib/boxes.cflib --static -o wrong-class
+grep -q E100 wrong-class.log
+cp lib/boxes.cflib lib/other.cflib
+reject 1 collision "$bin/coffee2" consumer/box_client.cf -I lib/boxes.cflib -I lib/other.cflib --static -o collision
+grep -q 'duplicate portable class' collision.log
+echo 'PASS portable class layout, mutation, owner selection, destruction and nominal type checks'

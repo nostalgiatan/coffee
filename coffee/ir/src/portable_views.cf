@@ -1,5 +1,5 @@
 # Portable views keep Coffee's pointer calling convention. Only length words
-# and checked fixed-array elements have portable field addresses.
+# and validated array elements or class fields have portable addresses.
 from lib import *
 from cflib_index import *
 
@@ -87,13 +87,17 @@ def prepare_portable_views(f: &mut Fun, rs: &Reps, refs: int, rt_exit: int) -> v
 # Shared by producer and reader. Only a real entry parameter can provide
 # a base. The type selects the offset, never the other way round.
 def portable_accesses(f: &Fun, refs: int) -> bool:
+    let records = cfl_records(refs)
     let bits = new_buf(int, f.ni)
     let p = f.pfirst[0]
     for k in 0..f.npar[0]:
         if f.rep[p] == int(Rp.Ptr):
             if f.blk[p] != 0 or f.aux[p] != k:
                 return False
-            if (cfl_takes(refs) & (1 << k)) != 0:
+            if (records & (1 << k)) != 0:
+                if f.ty[p] > -3:
+                    return False
+            elif (cfl_takes(refs) & (1 << k)) != 0:
                 if f.ty[p] != -2:
                     return False
             elif (refs & (cfl_array_ref() << k)) != 0:
@@ -117,9 +121,18 @@ def portable_accesses(f: &Fun, refs: int) -> bool:
             return False
         let bit = bits[base]
         if op == int(Op.Field):
-            if not live[i] or bit == 0 or f.b[i] != -1 or f.c[i] != -1 or f.ty[i] != -1:
+            if not live[i] or f.rep[i] != int(Rp.Ptr) or f.b[i] != -1 or f.c[i] != -1 or f.ty[i] != -1:
                 return False
-            if (refs & (bit * cfl_array_ref())) != 0:
+            if (records & bit) != 0:
+                let count = ((-3 - f.ty[base]) >> 10) & 63
+                if f.aux[i] < 0 or (f.aux[i] & 7) != 0 or f.aux[i] >= 8 * count:
+                    return False
+            elif bit == 0:
+                # The only permitted pointer read is a string field. Its
+                # only addressable word is the length at offset -8.
+                if f.op[base] != int(Op.Load) or f.rep[base] != int(Rp.Ptr) or f.aux[i] != -8:
+                    return False
+            elif (refs & (bit * cfl_array_ref())) != 0:
                 let off = f.aux[i]
                 if off < 0 or (off & 7) != 0 or off >= f.ty[base] * 8:
                     return False
@@ -128,15 +141,28 @@ def portable_accesses(f: &Fun, refs: int) -> bool:
                     return False
             elif (refs & (bit * cfl_slice_ref())) == 0 or f.aux[i] != 8:
                 return False
-        elif op == int(Op.Load):
-            if f.rep[i] != int(Rp.I64) or f.aux[i] != 0:
+            continue
+        let expected = int(Rp.I64)
+        let writable = (refs & (bit << 8)) != 0
+        if f.op[base] == int(Op.Field):
+            let parent = f.a[base]
+            if parent < 0 or parent >= f.ni:
                 return False
-            if f.op[base] == int(Op.Field):
-                if not live[i] or f.ty[i] != -1 or f.b[i] != -1 or f.c[i] != -1:
+            let owner = bits[parent] & records
+            if owner != 0:
+                let field = f.aux[base] >> 3
+                if field < 0 or field >= 32:
                     return False
-            elif (refs & (bit | (bit << 8))) == 0:
+                if (((-3 - f.ty[parent]) >> (16 + field)) & 1) != 0:
+                    expected = int(Rp.Ptr)
+                writable = ((cfl_takes(refs) | (refs >> 8)) & owner) != 0
+        elif (records & bit) != 0 or (refs & (bit | (bit << 8))) == 0:
+            return False
+        if op == int(Op.Load):
+            if f.rep[i] != expected or f.aux[i] != 0:
                 return False
-        else:
-            if (refs & (bit << 8)) == 0 or f.rep[i] != int(Rp.Void) or f.b[i] < 0 or f.b[i] >= f.ni or f.rep[f.follow(f.b[i])] != int(Rp.I64):
+            if f.op[base] == int(Op.Field) and (not live[i] or f.ty[i] != -1 or f.b[i] != -1 or f.c[i] != -1):
                 return False
+        elif not writable or expected != int(Rp.I64) or f.rep[i] != int(Rp.Void) or f.b[i] < 0 or f.b[i] >= f.ni or f.rep[f.follow(f.b[i])] != int(Rp.I64):
+            return False
     return True

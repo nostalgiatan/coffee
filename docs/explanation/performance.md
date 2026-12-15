@@ -2,6 +2,40 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+<a id="class-measurements"></a>
+
+## Flat classes and multi-object links · 2026-12-14
+
+The full Linux x86-64 compiler grew by 26,384 bytes to 1,847,568 bytes.
+Its SHA-256 is `d475fd661d5cd790bd4de9242c2844af8138f0e4a621cd6f961fbe8d9da860a7`.
+The native-only profile grew by 22,032 bytes to 1,545,640 bytes.
+
+Build the same `27467e3` sources with that revision's compiler and the
+new one. Pin both to CPU 7, use `--static -j 1 --time`, independent warm
+caches and alternate tool order. Change the final exit code of `usage()`
+from 2 to 3 and restore it. Compare each executable with the reference
+for that operation and run it without arguments. Each edit and restoration
+compiled one unit, reused 145, skipped 1,537 bodies and replayed the link.
+Uncached builds reproduced the original whole compiler.
+
+| Wall time in ms, median (range) | Pairs | `27467e3` | Integrated |
+|---|---:|---:|---:|
+| Edit | 8 | 165.0 (161.2–177.7) | 165.3 (162.4–171.7) |
+| Restore source | 8 | 163.0 (161.4–166.5) | 165.0 (162.1–167.0) |
+| Whole program | 4 | 1,643.2 (1,612.0–1,704.8) | 1,680.5 (1,661.7–1,691.9) |
+
+The whole-build median increased by 2.3% and ranges overlap. Some local
+validation was still running during early edit pairs. The integrated
+measurements show no reliable edit speedup. The [isolated parser comparison](../../coffee/driver/tests/test_incremental_suites.md)
+used the same source revision with a smaller change set.
+
+In a separate [modular bootstrap](../architecture/modular-bootstrap.md),
+148 CFL2 units occupied 10,219,112 bytes plus a 7,872-byte manifest.
+With `--link-modules . --incremental slots --verify --time -j 1`, first
+generation from that directory took 811.0 ms. Five image hits and five
+restorations of a missing executable alternated, taking medians of 39.9
+and 42.2 ms. Every result matched the modular compiler. These timings
+measure an unchanged distribution and exclude source edits.
 <a id="transfer-measurements"></a>
 
 ## Verified library replay and single-file edits · 2026-12-14

@@ -93,7 +93,8 @@ async def sum_even(mut task: Task) -> int:
 - [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。普通类须先声明，可自身定义 `__drop__`，也可通过[嵌套字段或缓冲区元素](../../library/std/tests/test_async_owner_fields.cf)拥有析构资源。字段可用 `int`、`bool`、`str`、`u8`、先声明的合格类及这些类型的 `buf<T>`。独立缓冲区局部变量还不能跨挂起点。可以省略类型标注。`let g = acquire()` 也可以跨挂起点，要求普通工厂函数在任务前声明、显式返回资源类且不抛错。暂不支持重绑定、继承、借用字段、泛型或间接调用。挂起时资源移动到任务帧，恢复时清空槽位。取消时按逆序各析构一次。自定义驱动应实现 [Task](../../library/std/src/tasks.cf) 的 `save_owner` 和 `load_owner` 契约。
 - 含有挂起点的控制语句会开启新执行段，即使运行时跳过该分支也一样。借用和其他资源应在同一段内使用，局部析构函数可能在段末执行。编译器会拒绝跨段使用不支持的局部变量。
 - [`match` 分支](../../library/std/tests/test_async_match.cf)可挂起。恢复时直接进入已选分支，不再计算匹配表达式或守卫。只要有分支挂起，所有分支都只能用字面量、通配符或不绑定名字的模式。不挂起的匹配仍可绑定名字。
-- 表达式、集合循环、`with`、`try/except` 和嵌套函数内暂不支持挂起。
+- [`with acquire() as g:`](../../library/std/tests/test_async_with.cf) 可让上述资源跨挂起点存活到块退出，即使之后不再读取它。每次进入块只获取一次。正常离开、提前返回、跳出循环或取消时各释放一次，嵌套资源从内向外释放。块内可在同一执行段借用资源，不能移走、重新绑定或提前删除。
+- 表达式、集合循环、`try/except` 和嵌套函数内暂不支持挂起。
 
 自定义任务驱动需要提供初值为 0 的 `pc: int`。[编译器](../../coffee/parser/src/coroutine.cf)在挂起时调用 `suspend_at(request, state)` 并返回 0。任务需保留该状态至下一次调用，并按用到的类型提供 `save_int`/`load_int`、`save_bool`/`load_bool` 和 `save_str`/`load_str`。整数范围也需要整数槽位。标准库按 64 位句柄移动字符串并清空原槽位。应用代码应将状态和槽位交给调度器管理。
 

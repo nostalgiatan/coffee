@@ -48,9 +48,12 @@ command checks the manifest, every library, each slot and the executable.
 A sealed `units.link` receipt records the input digests, native object
 digests, output digest and optional ELF layout. One replaceable `units.image`
 allows a missing executable to be restored after checking its bytes. A
-[compatible one-object change](../../coffee/driver/tests/test_unit_relink.md)
-can replay against either the output or this image. Multiple changes,
-an incompatible layout or a damaged output trigger a full link.
+[compatible edit](../../coffee/driver/tests/test_unit_relink.md) can replay
+against either image. For [multiple changed objects](../../coffee/driver/tests/test_unit_relink_many.md)
+one ordered pass checks every layout row and reconstructs each prior object
+digest. The driver stages the entire result in the output directory, checks
+it through EOF and renames it into place. A layout or image mismatch falls
+back to a full link. Multi-object publication requires a writable directory.
 A damaged slot needs code generation only for that unit. A changed library without an updated manifest fails even
 on a warm cache. Use `--time` on both invocations to see which path ran.
 
@@ -71,7 +74,7 @@ on a warm cache. Use `--time` on both invocations to see which path ran.
    and the formatting-runtime flag. The native receipt uses a digest of this
    record. Damage to a library forces a rebuild from source. Damage to an
    object only requires another machine-code pass. The existing static
-   layout cache can replay an edit to a single object.
+   source-build layout cache can replay one object. Manifest-based links can replay several.
 4. After a successful link the driver publishes a sealed `modules.manifest`.
    It records the target CPU, RISC-V extensions and function alignment,
    followed by each unit's name and digest in link order. A second link

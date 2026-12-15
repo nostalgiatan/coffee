@@ -1302,7 +1302,10 @@ class Flow:
         let v = self.ev[i]
         let n = self.en[i]
         if report and v >= 0 and v < nv and self.v_param[v] >= 2:
-            if self.v_param[v] != 5 and (k == int(Ev.Move) or k == int(Ev.Consume) or k == int(Ev.Assign) or k == int(Ev.Drop)):
+            # Coroutine spills mark the generated move operand with the
+            # exact with declaration token. User moves remain forbidden.
+            let spill = self.v_param[v] == 4 and k == int(Ev.Move) and a.pd[n] == self.v_tok[v]
+            if not spill and self.v_param[v] != 5 and (k == int(Ev.Move) or k == int(Ev.Consume) or k == int(Ev.Assign) or k == int(Ev.Drop)):
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
             if self.readonly(a, v) and (k == int(Ev.Write) or (k == int(Ev.Borrow) and self.ec[i] == 1)):
                 self.diags.add(a.tok[n], int(Oe.BorrowViolation))

@@ -84,11 +84,11 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 |---|---|
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
-| 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查借用与字符串所有权。Linux 还支持生成共享库。 |
-| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
+| 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查类布局、借用与所有权转移。Linux 还支持生成共享库。 |
+| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
 | 连接网络服务 | 使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
-| 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在 Linux 工作区查找模块符号引用及重命名，其他平台覆盖已打开文件。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
+| 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在 Linux、macOS 和 Windows 上跨工作区文件夹查找引用及重命名。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
 | 给宿主增加脚本能力 | [cfjit](GUIDE.zh-CN.md#嵌入-cfjit) 支持进程内调用和独立工作进程。可以从 [C API](coffee/jit/include/cfjit.h) 或 [Windows 工具包](coffee/platform/windows/README.zh-CN.md)开始。 |
 | 嵌入计算逻辑 | [导出 WebAssembly 函数或原生对象](docs/reference/portable-targets.zh-CN.md)，供 macOS、Windows ARM64、FreeBSD 或无操作系统的宿主使用。 |
 | 了解编译器 | 阅读[编译流水线](docs/reference/pipeline.zh-CN.md)，[检查机器码](docs/how-to/emit-machine-code.zh-CN.md)，或[运行测试](docs/how-to/run-the-tests.zh-CN.md)。 |
@@ -97,7 +97,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
 
-**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接自包含的计算程序，使用外部导入时仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接可写全局变量和 [15 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
@@ -105,7 +105,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#cfl2)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.228 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,821,184 字节**，仅支持宿主目标的版本为 **1,523,608 字节**。两者各自连续两代自举均逐字节一致。[七组同源交替测试](docs/explanation/performance.md#transfer-measurements)中，单改中位数从 168.8 降到 **156.6 毫秒**。另测无源码重建，首次从当前 147 份库生成编译器用时 803 毫秒，保留有效缓存恢复缺失的可执行文件中位数为 **41 毫秒**。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,847,568 字节**，仅支持宿主目标的版本为 **1,545,640 字节**。两者各自连续两代自举均逐字节一致。[八组同源交替测试](docs/explanation/performance.md#class-measurements)的单改中位数为 **165.3 毫秒**。另测无源码重建，首次从 148 份库生成编译器用时 811 毫秒，使用已校验的缓存恢复缺失的可执行文件中位数为 **42.2 毫秒**。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

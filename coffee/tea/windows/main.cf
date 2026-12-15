@@ -15,6 +15,7 @@ from cmd_update import *
 from win_lock import *
 from win_test import run_test
 from dispatch import *
+from portable import *
 from std.mem import StrBuf
 from libc import getpid of c
 from tea_win import tea_publish_build of c
@@ -22,7 +23,7 @@ from host_args import windows_args
 from host import cf_host_args, cf_host_setup of c
 
 def usage() -> int:
-    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea lock [--check]\n       tea pack [--deps] --to FILE\n       tea unpack FILE --to DIR\n       tea update NAME --path DIR [--test]\n       tea recover\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
+    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea lock [--check]\n       tea pack [--deps] --to FILE\n       tea unpack FILE --to DIR\n       tea update NAME --path DIR [--test]\n       tea recover\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [build only: --lib] [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
     say("Use [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock. Build, run and test require a native target.\n")
     return 2
 
@@ -65,8 +66,9 @@ def run_build(a: &Args) -> int:
     else:
         words.push(txt_str(&b.compiler))
     words.push(txt_str(&pr.main))
-    includes(&mut words, &b.inc)
-    includes(&mut words, &pr.inc)
+    b.inc.put_all(&pr.inc)
+    if not build_inputs(&mut words, &b, &pr):
+        return 1
     compiler_selection(&mut words, &b.selection)
     if b.level.n > 0:
         words.push(txt_str(&b.level))
@@ -79,27 +81,32 @@ def run_build(a: &Args) -> int:
         if not b.selection.target.is("wasm32-none"):
             words.push("--emit-obj")
     else:
-        if not win_name(&pr.name):
+        if not win_name(&pr.name) or (b.lib and pr.name.n > 249):
             say("tea: invalid Windows output name\n")
             return 1
         if tea_dir("target", 1) == 0 or tea_dir("target/build", 1) == 0:
             say("tea: cannot create target/build\n")
             return 1
-        out = f"target/build/{txt_str(&pr.name)}.exe"
+        let ext = ".exe"
+        if b.lib:
+            ext = ".cflib"
+            words.push("--emit-lib")
+        else:
+            executable_options(&mut words, &b.inc)
+        out = f"target/build/{txt_str(&pr.name)}{ext}"
         # A successful compiler exit alone does not prove it wrote a new file.
-        pending = f"target/.tea-build-{getpid()}.exe"
+        pending = f"target/.tea-build-{getpid()}{ext}"
         if tea_lock_kind(pending) != -2:
             say(f"tea: cannot stage {out}\n")
             return 1
-        words.push("--no-cc")
     words.push("-o")
     words.push(clone pending)
     let rc = launch(&words, sibling)
     if not b.check:
-        if rc != 0 or tea_publish_build(pending, out) == 0:
+        if rc != 0 or (b.lib and not portable_output(&pending)) or tea_publish_build(pending, out) == 0:
             tea_clear_result(pending)
             if rc == 0:
-                say(f"tea: cannot publish executable {out}\n")
+                say(f"tea: cannot publish compiler output {out}\n")
                 return 1
     if rc != 0:
         say(f"tea: compiler exited {rc}\n")

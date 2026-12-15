@@ -37,7 +37,7 @@ entry in `__text` comes from a negative test with a data symbol named
 The input contract is the Coffee object writer's section order and symbol
 layout. Address loads refer to a definition in the same input or its
 literal pool. Direct calls may resolve across inputs. The final link needs
-a text entry and no unresolved imports. The data payload contains file
-bytes and has no pointer fixups. The test checks file structure on the
-build host. Startup through dyld and system signature verification require
-a separate macOS run.
+a text entry. Remaining calls may target [supported libSystem functions](mach-imports.md).
+The data payload contains file bytes and has no pointer fixups. The test
+checks file structure on the build host. Startup through dyld and system
+signature verification require a separate macOS run.

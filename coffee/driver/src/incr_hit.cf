@@ -3,6 +3,8 @@
 # paths from this record for writes.
 from static_link import *
 from host_io import tool_open
+when target.os == "linux":
+    from host_io import tool_mkdir_component, tool_process_id, tool_replace_path
 from libc import read, write, close, chmod of c
 
 def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
@@ -98,14 +100,10 @@ def ensure_cache_directory(dir: &Txt) -> bool:
     when target.os == "linux":
         if access(txt_str(dir), 0) == 0:
             return True
-        let mkdir_at = 34
-        when target.arch == "x86_64":
-            mkdir_at = 258
         for i in 1..dir.n + 1:
             if (i == dir.n or dir.b[i] == 47) and dir.b[i - 1] != 47:
                 let component = txt_str(&slice(dir, 0, i))
-                let rc = syscall(mkdir_at, -100, int(component as object), 511)
-                if rc != 0 and rc != -17:
+                if not tool_mkdir_component(component):
                     return False
         return True
     else:
@@ -263,6 +261,9 @@ def write_packed_image(out: &Txt, image: &ReplayImage, end: int, replace: bool) 
     let fd = tool_open(txt_str(out), flags, 420 as object)
     if fd < 0:
         return False
+    return write_packed_fd(fd, image, end)
+
+def write_packed_fd(fd: int, image: &ReplayImage, end: int) -> bool:
     let pos = 0
     while pos < end:
         let size = end - pos
@@ -278,19 +279,42 @@ def write_packed_image(out: &Txt, image: &ReplayImage, end: int, replace: bool) 
 def write_verified_image(out: &Txt, image: &ReplayImage, end: int, replace: bool) -> bool:
     return write_packed_image(out, image, end, replace) and chmod(txt_str(out), 493) == 0 and verify_replay(out, image)
 
+# A batch replaces one directory entry only after the complete image
+# has passed a readback. A short write cannot expose just the first edit.
+def replace_replay(out: &Txt, image: &ReplayImage) -> bool:
+    when target.os == "linux":
+        let path = txt_str(out)
+        if access(path, 0) == 0 and access(path, 2) != 0:
+            return False
+        let stage = txt_of(&f"{path}.relink-{tool_process_id()}")
+        let name = txt_str(&stage)
+        # O_WRONLY | O_CREAT | O_EXCL. Only clean up our own staging file.
+        let fd = tool_open(name, 193, 384 as object)
+        if fd < 0:
+            return False
+        if write_packed_fd(fd, image, image.n) and verify_replay(&stage, image) and chmod(name, 493) == 0:
+            if tool_replace_path(name, path):
+                return True
+        remove_file(&stage)
+    return False
+
 # In-place replay keeps the verified suffix on disk. When the previous
 # image came from a backup, write it all. Both paths compare through EOF.
-def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut Txt, restore: bool) -> Txt:
+def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut Txt, restore: bool, batch: bool) -> Txt:
     if span.lo < 0 or span.hi < span.lo or span.hi > image.n or image.n > len(image.b):
         return new_txt()
     if blocks.n != (image.n + output_block_size() - 1) // output_block_size() * 32:
         return new_txt()
-    let end = span.hi
-    if restore:
-        end = image.n
-    if not write_verified_image(out, image, end, restore):
-        return new_txt()
-    # Blocks outside the changed object still match the verified image.
+    if batch:
+        if not replace_replay(out, image):
+            return new_txt()
+    else:
+        let end = span.hi
+        if restore:
+            end = image.n
+        if not write_verified_image(out, image, end, restore):
+            return new_txt()
+    # Blocks outside the combined span still match the verified image.
     let pos = span.lo - span.lo % output_block_size()
     while pos < span.hi:
         let hi = pos + output_block_size()
@@ -378,7 +402,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
                     publish_manifest(fl, &previous_digest, plain, reused, &plan)
                     return 0
                 if old.same(&cache_digest(&obj)):
-                    digest = write_replay(out, &prev, &span, &mut blocks, False)
+                    digest = write_replay(out, &prev, &span, &mut blocks, False, False)
                     if digest.n != 32:
                         say(f"error: cannot write '{txt_str(out)}'\n")
                         return 1

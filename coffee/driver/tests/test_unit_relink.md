@@ -26,7 +26,9 @@ source-free link byte for byte and return the expected exit status.
 - A single compatible code edit gives `replayed static link (one object)`.
   The test repeats the edit with the executable absent, then checks that
   deleting the new executable restores the latest result.
-- A modified image tail, changed data, two changed libraries, a damaged
+- A compatible two-library change gives `replayed static link (2 objects)`.
+  [Batch tests](test_unit_relink_many.md) compare this with a fresh link.
+- A modified image tail, changed data, a damaged
   slot, a torn receipt or an invalid resealed layout requires a full link.
   A library that disagrees with the manifest must fail without restoring
   an executable.

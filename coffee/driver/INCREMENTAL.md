@@ -14,7 +14,7 @@
 
 ## 导出可重新链接的库
 
-`--modules DIR` 复用增量单元划分、借用检查和静态链接回放。它另存各单元优化后的 CFL2 和清单，因此不会只依靠可执行文件跳过库校验。对象缺失时可直接从库生成。用 `--link-modules DIR -o app` 在不提供源码或对象的目录重新链接。传入 `--incremental cache` 时，`units.link` 记录摘要和可选的 ELF 布局，`units.image` 只保留一份可替换的镜像。输出缺失可核验后恢复，单对象变动且布局兼容时可回放。多对象变化、输出损坏或布局不兼容则重新链接。参见[模块化自举](../../docs/architecture/modular-bootstrap.md)。
+`--modules DIR` 复用增量单元划分、借用检查和静态链接回放。它另存各单元优化后的 CFL2 和清单，因此不会只依靠可执行文件跳过库校验。对象缺失时可直接从库生成。用 `--link-modules DIR -o app` 在不提供源码或对象的目录重新链接。传入 `--incremental cache` 时，`units.link` 记录摘要和可选的 ELF 布局，`units.image` 只保留一份可替换的镜像。输出缺失可核验后恢复，一个或多个对象变动且布局兼容时可回放。[多对象回放](tests/test_unit_relink_many.md)按链接顺序核对每个旧对象摘要，在输出目录暂存完整结果，校验后再重命名。输出损坏或布局不兼容则重新链接。参见[模块化自举](../../docs/architecture/modular-bootstrap.md)。
 
 ## 哪些构建能跳过链接
 

@@ -1,0 +1,81 @@
+from cflib_emit import *
+
+def record_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_bytes_flat(bytes_of_str(&src), len(src)), opt)
+
+def layout_check(opt: int) -> int:
+    let src = "class A:\n    x: int\n    s: str\nclass B:\n    t: str\n"
+    src += "c def pick(take a: A, take b: B, take s: str) -> B: return b\n"
+    src += "c def inc(mut a: A, b: B) -> int:\n    a.x += len(b.t)\n    return a.x\n"
+    src += "c def many(a: int, b: bool, c: int, d: int, e: int, f: int, g: &[int; 3], h: A) -> int: return len(h.s) + g[1]\n"
+    let data = record_lib(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 3 or len(x.records) != 2 or x.records[0].strings != 2 or x.records[1].strings != 1:
+        return 1
+    if cfl_records(x.refs[2]) != 128 or x.extents[22] != 3 or x.extents[23] != 1:
+        return 2
+    let api = "class A:\n    x: int\n    s: str\nclass B:\n    t: str\n"
+    api += "c def pick(take p0: A, take p1: B, take p2: str) -> B:\nc def inc(p0: &mut A, p1: B) -> int:\n"
+    api += "c def many(p0: int, p1: bool, p2: int, p3: int, p4: int, p5: int, p6: &[int; 3], p7: A) -> int:\n"
+    if not x.declarations().is(&api):
+        return 3
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 3:
+        return 4
+    let drops = 0
+    for i in lw.lib.f_i0[0]..lw.lib.f_i0[0] + lw.lib.f_ni[0]:
+        if lw.lib.op[i] == int(Op.Free):
+            drops += 1
+    # Drop a.s, a and s. Do not drop b or b.t.
+    if drops != 3:
+        return 5
+    # Reseal the directory after changing A.s to int. Even the first
+    # function, which never reads a.s, must reject the change.
+    data.b[19] = 0
+    cfl_finish(&mut data)
+    let other = reader_lower()
+    if cfl_index(&data).count != 3 or load_portable(&data, &mut other, &txt_word("pick")) == 0:
+        return 6
+    data.b[19] = 2
+    cfl_finish(&mut data)
+    if cfl_index(&data).count != 0:
+        return 7
+    data.b[19] = 1
+    data.b[21] = 'x'
+    cfl_finish(&mut data)
+    if cfl_index(&data).count != 0:
+        return 8
+    return 0
+
+def record_mode_check() -> int:
+    let data = record_lib("class A:\n    x: int\nc def step(mut a: A) -> int:\n    a.x += 1\n    return a.x\n", 0)
+    if cfl_index(&data).count != 1:
+        return 9
+    # Header, record count, name, field count and field precede the entry.
+    # Change &mut A to A while preserving the nominal ID.
+    data.b[23] = 46
+    cfl_finish(&mut data)
+    let lw = reader_lower()
+    if cfl_index(&data).count != 1 or read_cflib(&data, &mut lw) == 0:
+        return 10
+    data.b[28] = 2
+    cfl_finish(&mut data)
+    if cfl_index(&data).count != 0:
+        return 11
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = layout_check(opt)
+        if rc != 0:
+            say(f"record check {rc} at -O{opt}\n")
+            return rc
+        if record_lib("class A:\n    x: bool\nc def get(a: A) -> bool: return a.x\n", opt).n != 0:
+            return 12
+        if record_lib("class A:\n    x: int\n    def __drop__(self): self.x = 3\nc def f(take a: A) -> int: return a.x\n", opt).n != 0:
+            return 13
+        if record_lib("class A:\n    x: int\nc def get(a: A) -> A: return a\n", opt).n != 0:
+            return 14
+        if record_lib("class A:\n    x: str\nc def get(take a: A) -> str: return a.x\n", opt).n != 0:
+            return 15
+    return record_mode_check()

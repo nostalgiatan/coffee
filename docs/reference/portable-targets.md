@@ -42,7 +42,7 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | Use the SDK for external imports. The direct linker supports writable globals. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | The direct linker supports writable globals and [15 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use the SDK for other imports. |
 | `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links one whole program with selected imports. Use a host linker for DLLs. |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
@@ -78,8 +78,9 @@ stay available for the final SDK link. Substitute `combined.o` for
 `host.o score.o` in the C command above. Use the SDK for function addresses. The native Mac driver
 invokes `/usr/bin/cc` by default for same-architecture executables.
 
-For a direct link, supply a single `main` and
-resolve all calls. Coffee writes the executable and ad hoc signature.
+For a direct link, supply a single `main` and resolve all calls within the
+program or the supported libSystem subset. The loader binds each imported
+function once before entering `main`. Coffee writes the executable and ad hoc signature.
 The program still uses dyld and libSystem at startup. The following
 example exits with 42 on ARM64 macOS.
 
@@ -137,9 +138,15 @@ run, serial tests and LSP launch. Use whole builds and `-j 1`. On Windows
 ARM64 with MSVC and PowerShell 7, run
 `./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE`.
 Both previews include a compiler and stdio language server. The
-[embedding probes](../../coffee/jit/portable/) link a trusted, single-threaded
-C host against `cfjit.TARGET.o`. Supply matching first and second CFL2 files.
-The Mac probe uses ordinary local executables without hardened runtime.
+[embedding probes](../../coffee/jit/portable/) link a trusted C host against
+`cfjit.TARGET.o` with pthreads on macOS and SRW locks on Windows ARM64.
+Pass the object and matching first and second CFL2 files to `test-macos.sh`
+or `test-windows.cmd`. The probes run child calls before creating threads,
+then exercise checked calls, busy close and deferred replacement with
+[managed contexts](../../coffee/jit/portable/owner.h). Run
+`coffee/jit/portable/test-linux.sh "$(command -v coffee2)" objects` for the
+Linux C probe and Darwin mapping doubles. Native execution still requires
+each target host. The Mac probe uses ordinary executables without hardened runtime.
 Use [portable child calls](../../coffee/jit/README.md#portable-child-calls)
 to handle a crash or timeout in a trusted plugin. Only the direct child is
 supervised. These previews lack a sandbox and a packaged SDK.

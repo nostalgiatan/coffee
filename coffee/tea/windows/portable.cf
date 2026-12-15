@@ -1,0 +1,23 @@
+from cflib_index import cfl_index
+from std.strings import contains
+from std.mem import StrBuf
+
+def has_portable(paths: &Txt) -> bool:
+    return contains(&command_text(paths), ".cflib\n")
+
+# A library is ordinary data. Validate its portable index before replacing
+# a previous build, even when the selected compiler returned success.
+@catch(lock_failure)
+def portable_output(path: &str) -> bool:
+    let data = lock_bytes(tea_lock_open(*path), path)?
+    return cfl_index(&txt_of(&data)).count > 0
+
+# Check, build and run resolve the exact same binary declarations.
+@catch(lock_failure)
+def build_inputs(words: &mut StrBuf, b: &Build, p: &Project) -> bool:
+    if b.lib and not static_c_name(&p.name):
+        raise Error(1, "build --lib requires a valid portable module name")
+    if b.lib and has_portable(&b.inc):
+        raise Error(1, "build --lib requires a self-contained library without .cflib dependencies")
+    includes(words, &b.inc)
+    return True

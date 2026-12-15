@@ -1,4 +1,5 @@
 from tea_platform import *
+from lexer import *
 
 def same_dir(a: &Txt, b: &Txt) -> bool:
     return a.same(b) or tea_same_dir(txt_str(a), txt_str(b)) != 0
@@ -12,7 +13,14 @@ class NativeLibrary:
     name: Txt
 
 def static_c_name(name: &Txt) -> bool:
-    return name.n > 0
+    # Match the driver's module names without importing its Linux C probes.
+    if name.n == 0 or name.is("libc") or name.is("libm") or not is_alpha(name.b[0]):
+        return False
+    for i in 1..name.n:
+        if not is_ident(name.b[i]):
+            return False
+    let tk = lex_bytes(&name.b, name.n)
+    return tk.kind_at(0) == int(Tk.Ident) or tk.kind_at(0) == int(Tk.KwC)
 
 def native_path(path: &Txt) -> bool:
     return path.n > 0

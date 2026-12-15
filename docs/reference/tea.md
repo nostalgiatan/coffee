@@ -6,8 +6,8 @@
 
 ## Portable libraries
 
-On Linux, `tea build --lib` emits `target/build/<package>.cflib` for
-[functions with scalar, borrow, fixed-array and string transfer contracts](../architecture/cflib.md). To use a
+On Linux, Windows and macOS, `tea build --lib` emits `target/build/<package>.cflib` for
+[functions with scalar, borrow, fixed-array, string and flat class contracts](../architecture/cflib.md). To use a
 file without its source, declare it under `[dependencies]`.
 
 ```toml
@@ -93,7 +93,7 @@ This reference describes Linux unless it says otherwise. The
   `tests/*.cf` or the relative paths you supply, one at a time. Only
   `-j 1` is supported. Each test process has a 600-second timeout.
   Test caching and parallel execution are unavailable.
-- `--debug` and native static dependencies are Linux-only.
+- Static `.cflib` inputs work with `check`, `build`, `run` and `test`. Use `-j 1` on Windows and macOS. `--debug` and shared `.cflib` deployment require Linux.
 
 <a id="命令"></a>
 

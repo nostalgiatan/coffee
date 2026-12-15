@@ -1,0 +1,125 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now, delay
+
+let made = 0
+let drops = 0
+
+class Guard:
+    id: int
+    label: str
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+def acquire(id: int) -> Guard:
+    made += 1
+    return Guard(id=id, label=f"guard {id}")
+
+async def pair(mut task: Task) -> int:
+    let seed = 1
+    with acquire(seed) as outer:
+        let original: int = outer.id
+        with Guard(id=2, label="inner") as inner:
+            await yield_now()
+            outer.id += 2
+            inner.id += 2
+            if task.value == 1:
+                return original + inner.id
+            if task.value == 4:
+                await delay(-1)
+            if task.value == 5:
+                return task.fail(17, "interrupted")
+            await yield_now()
+        if drops != 4 or outer.label != "guard 1":
+            return -1
+        outer.id += original + 1
+    # Neither slot may be restored when resuming beyond both scopes.
+    await yield_now()
+    return drops
+
+def check_pair(mode: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(pair, mode)?
+    if s.tick(0)? != 1 or made != 1 or drops != 0:
+        return 1
+    let want = 43
+    if mode == 2:
+        want = 21
+    elif mode >= 4:
+        try:
+            s.tick(0)
+            return 2
+        except Error as e:
+            if (mode == 4 and e.code != 1) or (mode == 5 and e.code != 17):
+                return 3
+        if s.active != 0 or drops != want:
+            return 4
+    elif s.tick(0)? != 1:
+        return 5
+    elif mode == 1:
+        if s.result(id)? != 5 or drops != want:
+            return 6
+    elif drops != 0:
+        return 7
+    elif mode == 0:
+        want = 45
+        if s.tick(0)? != 1 or drops != want or s.active != 1:
+            return 8
+        s.run()?
+        if s.result(id)? != want:
+            return 9
+    s.cancel(id)?
+    s.cancel(id)?
+    s.close()?
+    if made != 1 or drops != want:
+        return 10
+    return 0
+
+# The wrapper owns a field with a hook and has no hook of its own.
+class Pending:
+    item: Guard
+
+# No user read keeps this owner live. The scope alone must do it, even
+# when the wait is skipped, or the loop exits via continue or break.
+async def loop(mut task: Task) -> int:
+    for i in 1..5:
+        with Pending(item=acquire(i)) as pending:
+            if i != 2:
+                await yield_now()
+            if i < 3:
+                continue
+            break
+    return drops
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..6:
+        let code = check_pair(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
+            return code
+    made = 0
+    drops = 0
+    let t = Task.new(0)
+    if loop(t) != 0 or made != 1 or drops != 0:
+        return 11
+    if loop(t) != 0 or made != 3 or drops != 12:
+        return 12
+    if loop(t) != 123 or made != 3:
+        return 13
+    del t
+    if drops != 123:
+        return 14
+    let stopped = Task.new(0)
+    if loop(stopped) != 0 or drops != 123:
+        return 15
+    del stopped
+    if drops != 1231 or made != 4:
+        return 16
+    return 0

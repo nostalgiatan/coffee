@@ -48,7 +48,7 @@ cc coffee/driver/tests/portable/check.c host.o score.o check.o -o check
 ./check
 ```
 
-Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。需解析外部导入或函数地址的对象请交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
+Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。内置链接器支持[15 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)。其他外部导入或函数地址交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
 
 ```bash
 coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combined.o
@@ -59,6 +59,6 @@ ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。Windows ARM64 �
 
 ## 工具链预览与启动验证
 
-按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信单线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。[子进程接口](../../coffee/jit/README.md#portable-child-calls)可处理可信插件的崩溃和超时，只管理直接子进程。暂无沙盒和发行包。
+按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信多线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。托管上下文支持并发调用与延迟回收，独立子进程接口仍需单线程宿主。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。[子进程接口](../../coffee/jit/README.md#portable-child-calls)可处理可信插件的崩溃和超时，只管理直接子进程。暂无沙盒和发行包。
 
 Linux 上可用 `coffee/driver/tools/bare-x86_64.sh "$(command -v coffee2)" target/bare` 运行裸机启动测试。需要 GNU binutils、QEMU 系统模拟器和 PC 固件。测试核对 COM1 输出 `CF42` 和退出码 85。尚未验证开发板及其他架构启动。

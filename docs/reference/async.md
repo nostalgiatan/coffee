@@ -103,6 +103,13 @@ on entry and exclude the upper bound.
   inheritance, borrowed fields and factories returning references.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.
+- Use [`with acquire() as g:`](../../library/std/tests/test_async_with.cf)
+  to hold an eligible owner for the entire block, even after its last use.
+  The same constructor and factory rules apply. Each entry acquires once.
+  Resuming preserves field updates. Leaving the block normally or through
+  `return`, `break` or `continue` releases the owner once. Cancellation
+  unwinds nested blocks from the inside out. You may borrow the owner
+  within a segment. You cannot move, rebind or delete it.
 - A statement containing a possible suspension starts a new segment, even
   when the branch is skipped. Keep borrows and other resource owners within
   one segment. A local destructor can run at the end of that segment.
@@ -111,7 +118,7 @@ on entry and exclude the upper bound.
   The task resumes in the selected arm without evaluating the subject or
   guards again. Use literals, wildcards or patterns that bind no names in
   any arm of a suspending match. A match without waits can still bind names.
-- Keep waits out of expressions, collection loops, `with`,
+- Keep waits out of expressions, collection loops,
   `try/except` and nested functions.
 
 For a custom step driver, the [compiler](../../coffee/parser/src/coroutine.cf)

@@ -28,7 +28,7 @@ Reject overlong encodings.
 |---|---:|---|
 | 0 | 4 | ASCII `CFL2` |
 | 4 | 4 | FNV-1a 32 over bytes from offset 8 through EOF |
-| 8 | 4 | Portable function count, or zero for the runtime profile |
+| 8 | 4 | Portable function count in bits 0–30, class table flag in bit 31. The runtime profile writes zero |
 
 The checksum detects accidental damage. Use trusted inputs. The file
 contains inspectable IR and offers no confidentiality or authentication.
@@ -36,20 +36,27 @@ contains inspectable IR and offers no confidentiality or authentication.
 ## Portable directory
 
 A nonzero count introduces an [index](../../coffee/ir/src/cflib_index.cf)
-at byte 12. Each function, including each private helper, has one entry.
+at byte 12. If bit 31 is set, read a class count (u8, 1–254) first. Each
+class has a name, a field count (u8, 1–32), and ordered fields. Each field
+has a kind (u8, 0 for `int`, 1 for `str`) and a name. Names here use a u8
+length followed by identifier bytes. Class IDs start at 1 in table order.
+
+The function directory follows. Each function, including each private
+helper, has one entry.
 
 | Field | Encoding |
 |---|---|
 | Body length | u32, excluding the directory entry |
-| Signature | u8 with arity 0–8 or escape 15 in bits 0–3 and a boolean result in bit 7 |
+| Signature | u8 with arity 0–8 or escape 14 or 15 in bits 0–3 and a boolean result in bit 7 |
 | Export length | u8, zero for a private function |
-| Extended signature | Only for escape 15. One u8 with arity 0–8 in bits 0–3, `&str` flag in bit 4, `&[int]` flag in bit 5, `&[int; N]` flag in bit 6 and `take str` flag in bit 7. At least one flag is required. |
+| Extended signature | Only for escapes 14 and 15. One u8 with arity 0–8 in bits 0–3, `&str` flag in bit 4, `&[int]` flag in bit 5, `&[int; N]` flag in bit 6 and a transfer flag in bit 7. Escape 15 requires at least one flag. |
 | Parameter masks | One u8 per present mask. Start with signature flags 6, 5 and 4 for `bool`, `&int` and `&mut int`, then extended flags 4 through 7 for `&str`, `&[int]`, fixed arrays and `take str`. |
-| Owner result | Only for extended bit 7. One u8, 0 for a scalar or 1 to return one transferred string. A string result excludes a boolean result. |
+| Owner result | Only for extended bit 7. One u8, 0 for a scalar, 1 for a transferred string or 1 + class ID for a transferred instance. An owner result excludes a boolean result. |
+| Class arguments | Only for escape 14. A nonempty u8 mask followed by one class ID per set bit in parameter order. Reinterpret the corresponding `&int`, `&mut int` and `take str` bits as read, write and take modes for that class. |
 | Array lengths | One little-endian u32 for each fixed-array bit in parameter order. Counts range from 1 to 268435455. The reader checks the selected body's parameter lengths and constant element offsets. |
 | Export | Identifier bytes without terminator |
 
-Bit zero in each mask describes the first argument. Present masks must
+Bit zero in each mask describes the first argument. Base parameter masks must
 be nonempty, disjoint and confined to the declared arity. Other parameters
 and results are `int`. The [producer](../../coffee/ir/src/cflib_emit.cf)
 checks source types before lowering. The [reader](../../coffee/ir/src/portable_ir.cf)
@@ -68,6 +75,17 @@ direct return of that same owner. At each return the target inserts
 null-checked releases in reverse parameter order, omitting the returned
 owner. Cleanup uses the target's `free`, a reserved export name. The
 portable body cannot request arbitrary frees or forward the owner.
+
+A [class parameter](../../coffee/ir/tests/test_portable_records.cf) has
+`ty = -3 - (mode | (id << 2) | (fieldCount << 10) | (stringBits << 16))`.
+Modes 0, 1 and 2 mean read, write and take. Each field occupies one
+eight-byte word in declaration order. The selected body must match its
+directory even when it never accesses a field. Only integer fields are
+writable. A pointer load can read a string field for its length. A returned
+class must be a consumed entry parameter of that class. At every return
+the consumer releases unreturned owners, including their string fields in
+reverse order before the class allocation. The ordinary scalar encoding
+does not grow.
 
 Bodies follow in ordinal order. Prefix sums of their lengths give direct
 offsets. Calls use the callee ordinal. Private names, stored function

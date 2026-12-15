@@ -15,13 +15,13 @@ export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 source "$root/platform/host-sources.sh"
 stage_host_sources "$stage" \
     "$p/"{main,cli,files,init,std_files,names,tea_platform,host_io}.cf "$p/tea_host.cfc" \
-    "$shared/"{say,dispatch,dep_host,fmt_host,win_lock,win_test}.cf \
-    "$src/"{deps,cmd_fmt}.cf "$root/ir/src/"{txt,build_config}.cf
+    "$shared/"{say,dispatch,portable,dep_host,fmt_host,win_lock,win_test}.cf \
+    "$src/"{deps,cmd_fmt}.cf "$root/ir/src/"{txt,build_config,cflib_index}.cf
 stage_macos_files "$stage" "$p"
 
-if grep -En 'syscall\(|/proc/self/|\bopen\(|--no-cc|\.exe"' "$stage/"*.cf; then exit 1; fi
+if grep -En 'syscall\(|/proc/self/|\bopen\(|\.exe"' "$stage/"*.cf; then exit 1; fi
 inc=(-I "$stage" -I "$src" -I "$root/driver/src" -I "$root/ir/src" -I "$root/lexer/src" -I "$root/../library")
 for cpu in x86_64 aarch64; do
     "${COFFEE2:-coffee2}" "$stage/main.cf" "${inc[@]}" --target="$cpu-macos" -j 1 --verify --emit-obj -o "$stage/tea-$cpu.o"
 done
-cp "$stage"/tea-*.o "$p"/{tea_host.c,link.sh,smoke.sh,test_workdir.cf} "$out/"
+cp "$stage"/tea-*.o "$root/tea/tests/check-host-cflib.sh" "$p"/{tea_host.c,link.sh,smoke.sh,test_workdir.cf} "$out/"

@@ -11,13 +11,14 @@ from init import *
 from cmd_fmt import *
 from build_args import *
 from dispatch import *
+from portable import *
 from win_test import run_test
 from std.mem import StrBuf
 from tea_host import tea_pid of c
 from libc import mkdir, remove, rename of c
 
 def usage() -> int:
-    say("usage: tea init [NAME]\n       tea deps [--test]\n       tea lock [--check]\n       tea fmt [--check] FILE.cf...\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\nmacOS supports whole builds and serial tests without caching.\n")
+    say("usage: tea init [NAME]\n       tea deps [--test]\n       tea lock [--check]\n       tea fmt [--check] FILE.cf...\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [build only: --lib] [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\nmacOS supports whole builds and serial tests without caching.\n")
     say("Use [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock. Build, run and test require a native target.\n")
     return 2
 
@@ -36,8 +37,9 @@ def run_build(a: &Args) -> int:
     let words = StrBuf.new()
     words.push(txt_str(&b.compiler))
     words.push(txt_str(&pr.main))
-    includes(&mut words, &b.inc)
-    includes(&mut words, &pr.inc)
+    b.inc.put_all(&pr.inc)
+    if not build_inputs(&mut words, &b, &pr):
+        return 1
     compiler_selection(&mut words, &b.selection)
     if b.level.n > 0:
         words.push(txt_str(&b.level))
@@ -52,6 +54,11 @@ def run_build(a: &Args) -> int:
             words.push("--emit-obj")
     else:
         out = f"target/build/{txt_str(&pr.name)}"
+        if b.lib:
+            out += ".cflib"
+            words.push("--emit-lib")
+        else:
+            executable_options(&mut words, &b.inc)
         if tea_dir("target", 1) == 0 or tea_dir("target/build", 1) == 0:
             say(f"tea: cannot prepare {out}\n")
             return 1
@@ -61,16 +68,23 @@ def run_build(a: &Args) -> int:
             say(f"tea: cannot stage {out}\n")
             return 1
         pending = f"{stage}/bin"
+        if b.lib:
+            pending += ".cflib"
     words.push("-o")
     words.push(clone pending)
     let rc = launch(&words, False)
     if not b.check:
-        let ready = rc == 0 and tea_test_path(pending) == 2 and rename(pending, out) == 0
+        let ready = rc == 0
+        if b.lib:
+            ready = ready and portable_output(&pending)
+        else:
+            ready = ready and tea_test_path(pending) == 2
+        ready = ready and rename(pending, out) == 0
         if not ready:
             remove(pending)
         remove(stage)
         if not ready and rc == 0:
-            say(f"tea: cannot publish executable {out}\n")
+            say(f"tea: cannot publish compiler output {out}\n")
             return 1
     if rc != 0:
         say(f"tea: compiler exited {rc}\n")

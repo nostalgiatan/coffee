@@ -31,6 +31,14 @@ def cfl_take_str() -> int:
 def cfl_result_str() -> int:
     return 1 << 48
 
+# The high byte overlays the read, write and take masks with nominal
+# class IDs. A result of 0 is scalar, 1 is str and 2..255 identify classes.
+def cfl_records(refs: int) -> int:
+    return (refs >> 56) & 255
+
+def cfl_result(refs: int) -> int:
+    return (refs >> 48) & 255
+
 def cfl_takes(refs: int) -> int:
     return (refs >> 40) & 255
 
@@ -49,6 +57,8 @@ def cfl_signature(out: &mut Txt, argc: int, width: int, bools: int, refs: int) -
     let ext = 0
     if (refs >> 16) != 0:
         tag = 15
+        if cfl_records(refs) != 0:
+            tag = 14
         ext = argc
         if ((refs >> 16) & 255) != 0:
             ext += 16
@@ -77,7 +87,7 @@ def cfl_signature(out: &mut Txt, argc: int, width: int, bools: int, refs: int) -
         if mask != 0:
             out.put_byte(mask)
     if cfl_takes(refs) != 0:
-        out.put_byte(refs >> 48)
+        out.put_byte(cfl_result(refs))
 
 def cfl_type(out: &mut Txt, mask: int, k: int) -> void:
     if (mask & (1 << k)) != 0:
@@ -85,18 +95,111 @@ def cfl_type(out: &mut Txt, mask: int, k: int) -> void:
     else:
         out.put("int")
 
+def cfl_ident(name: &Txt) -> bool:
+    if name.n == 0 or name.n > 255:
+        return False
+    for k in 0..name.n:
+        let c = name.b[k]
+        if not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_' or (k > 0 and c >= '0' and c <= '9')):
+            return False
+    return True
+
+def cfl_read_name(t: &Txt, at: int) -> Txt:
+    let name = new_txt()
+    if at < t.n and t.b[at] < t.n - at:
+        for k in 0..t.b[at]:
+            name.put_byte(t.b[at + 1 + k])
+    return name
+
+# A field is one 64-bit word. No producer addresses or local type IDs.
+class CflRecord:
+    name: Txt
+    fields: buf<Txt>
+    strings: int
+
+    def valid(self) -> bool:
+        if not cfl_ident(&self.name) or self.name.is("Error") or len(self.fields) < 1 or len(self.fields) > 32:
+            return False
+        for j in 0..len(self.fields):
+            if not cfl_ident(&self.fields[j]):
+                return False
+            for k in 0..j:
+                if self.fields[k].same(&self.fields[j]):
+                    return False
+        return True
+
+    def write(self, out: &mut Txt) -> void:
+        out.put_byte(self.name.n)
+        out.put_all(&self.name)
+        out.put_byte(len(self.fields))
+        for j in 0..len(self.fields):
+            out.put_byte((self.strings >> j) & 1)
+            out.put_byte(self.fields[j].n)
+            out.put_all(&self.fields[j])
+
+    # Bind the body to the parameter mode and layout even when optimization
+    # removes every field access. -1 and -2 are reserved for scalars and str.
+    def marker(self, id: int, refs: int, k: int) -> int:
+        let mode = 0
+        if (refs & (256 << k)) != 0:
+            mode = 1
+        elif (cfl_takes(refs) & (1 << k)) != 0:
+            mode = 2
+        return -3 - (mode | (id << 2) | (len(self.fields) << 10) | (self.strings << 16))
+
 class CflIndex:
     count: int
     names: buf<Txt>
     arity: buf<int>
     bools: buf<int>
     refs: buf<int>
-    # Eight slots per function, allocated only for modules with arrays.
+    records: buf<CflRecord>
+    # A slot holds a fixed array length or a one-based class ID.
     extents: buf<int>
     start: buf<int>
 
+    def read_records(mut self, t: &Txt, start: int) -> int:
+        if start >= t.n or t.b[start] == 0 or t.b[start] > 254:
+            return -1
+        self.records = new_buf(CflRecord, t.b[start])
+        let at = start + 1
+        for i in 0..len(self.records):
+            let name = cfl_read_name(t, at)
+            at += 1 + name.n
+            if at >= t.n or t.b[at] > 32:
+                return -1
+            for j in 0..i:
+                if self.records[j].name.same(&name):
+                    return -1
+            let fields = new_buf(Txt, t.b[at])
+            at += 1
+            let strings = 0
+            for j in 0..len(fields):
+                if at >= t.n or t.b[at] > 1:
+                    return -1
+                strings += t.b[at] << j
+                fields[j] = cfl_read_name(t, at + 1)
+                at += 2 + fields[j].n
+            self.records[i] = CflRecord(name=name, fields=fields, strings=strings)
+            if not self.records[i].valid():
+                return -1
+        return at
+
     def declarations(self) -> Txt:
         let out = new_txt()
+        if self.count == 0:
+            return out
+        for i in 0..len(self.records):
+            out.put("class ")
+            out.put_all(&self.records[i].name)
+            out.put(":\n")
+            for j in 0..len(self.records[i].fields):
+                out.put("    ")
+                out.put_all(&self.records[i].fields[j])
+                if (self.records[i].strings & (1 << j)) != 0:
+                    out.put(": str\n")
+                else:
+                    out.put(": int\n")
         for i in 0..self.count:
             if self.names[i].n == 0:
                 continue
@@ -106,6 +209,16 @@ class CflIndex:
             for k in 0..self.arity[i]:
                 if k > 0:
                     out.put(", ")
+                if (cfl_records(self.refs[i]) & (1 << k)) != 0:
+                    if (cfl_takes(self.refs[i]) & (1 << k)) != 0:
+                        out.put("take ")
+                    out.put("p")
+                    out.put_int(k)
+                    out.put(": ")
+                    if (self.refs[i] & (256 << k)) != 0:
+                        out.put("&mut ")
+                    out.put_all(&self.records[self.extents[8 * i + k] - 1].name)
+                    continue
                 if (cfl_takes(self.refs[i]) & (1 << k)) != 0:
                     out.put("take p")
                     out.put_int(k)
@@ -131,7 +244,9 @@ class CflIndex:
                     out.put("&mut ")
                 cfl_type(&mut out, self.bools[i], k)
             out.put(") -> ")
-            if (self.refs[i] & cfl_result_str()) != 0:
+            if cfl_result(self.refs[i]) > 1:
+                out.put_all(&self.records[cfl_result(self.refs[i]) - 2].name)
+            elif cfl_result(self.refs[i]) == 1:
                 out.put("str")
             else:
                 cfl_type(&mut out, self.bools[i], 8)
@@ -139,10 +254,10 @@ class CflIndex:
         return out
 
 def cfl_index(t: &Txt) -> CflIndex:
-    let x = CflIndex(count=0, names=new_buf(Txt, 0), arity=new_buf(int, 0), bools=new_buf(int, 0), refs=new_buf(int, 0), extents=new_buf(int, 0), start=new_buf(int, 0))
+    let x = CflIndex(count=0, records=new_buf(CflRecord, 0), names=new_buf(Txt, 0), arity=new_buf(int, 0), bools=new_buf(int, 0), refs=new_buf(int, 0), extents=new_buf(int, 0), start=new_buf(int, 0))
     if t.n < 12 or not is_cflib(t) or cfl_word(t, 4) != cfl_sum(t):
         return x
-    let n = cfl_word(t, 8)
+    let n = cfl_word(t, 8) & 2147483647
     if n == 0 or n > (t.n - 12) // 14:
         return x
     x.names = new_buf(Txt, n)
@@ -151,6 +266,10 @@ def cfl_index(t: &Txt) -> CflIndex:
     x.refs = new_buf(int, n)
     x.start = new_buf(int, n + 1)
     let at = 12
+    if (cfl_word(t, 8) & 2147483648) != 0:
+        at = x.read_records(t, at)
+        if at < 0:
+            return x
     let total = 0
     let exports = 0
     let slots = new_buf(int, 2 * n + 1)
@@ -164,8 +283,9 @@ def cfl_index(t: &Txt) -> CflIndex:
         let width = t.b[at + 5]
         at += 6
         let ext = 0
-        if arity == 15:
-            if at >= t.n or t.b[at] < 16:
+        let classes = arity == 14
+        if classes or arity == 15:
+            if at >= t.n or (not classes and t.b[at] < 16):
                 return x
             ext = t.b[at]
             arity = ext & 15
@@ -189,10 +309,34 @@ def cfl_index(t: &Txt) -> CflIndex:
                 x.refs[i] += t.b[at] << (j * 8)
                 at += 1
         if (ext & 128) != 0:
-            if at >= t.n or t.b[at] > 1 or (t.b[at] == 1 and (tag & 128) != 0):
+            if at >= t.n or t.b[at] > len(x.records) + 1 or (t.b[at] != 0 and (tag & 128) != 0):
                 return x
             x.refs[i] += t.b[at] << 48
             at += 1
+        if classes:
+            let refs = x.refs[i]
+            let allowed = (refs | (refs >> 8) | cfl_takes(refs)) & 255
+            if at >= t.n or t.b[at] == 0 or (t.b[at] & allowed) != t.b[at]:
+                return x
+            let bits = t.b[at]
+            x.refs[i] = refs | (bits << 56)
+            at += 1
+            if len(x.extents) == 0:
+                x.extents = new_buf(int, 8 * n)
+            let result = cfl_result(refs)
+            let matched = result == 0 or (result == 1 and (cfl_takes(refs) & (255 - bits)) != 0)
+            for k in 0..arity:
+                if (bits & (1 << k)) != 0:
+                    if at >= t.n or t.b[at] < 1 or t.b[at] > len(x.records):
+                        return x
+                    x.extents[8 * i + k] = t.b[at]
+                    if (cfl_takes(refs) & (1 << k)) != 0 and result == t.b[at] + 1:
+                        matched = True
+                    at += 1
+            if not matched:
+                return x
+        elif cfl_result(x.refs[i]) > 1:
+            return x
         if (ext & 64) != 0:
             if len(x.extents) == 0:
                 x.extents = new_buf(int, 8 * n)
@@ -223,6 +367,9 @@ def cfl_index(t: &Txt) -> CflIndex:
                 name.put_byte(c)
             if name.is("main") or name.is("cf_init") or name.is("cf_syscall") or name.is("free"):
                 return x
+            for j in 0..len(x.records):
+                if x.records[j].name.same(&name):
+                    return x
             while slots[h] > 0:
                 if x.names[slots[h] - 1].same(&name):
                     return x
