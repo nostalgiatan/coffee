@@ -1,0 +1,74 @@
+from opt import *
+
+# Two incoming arguments from one branch must survive preheader splitting.
+# The latch enters through a non-default switch arm, optionally twice.
+def check_header_edges(parallel: bool, mixed: bool) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("header_edges", r)
+    let entry = f.new_block()
+    let h = f.new_block()
+    let latch = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    let x = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    f.arg(x)
+    let left = f.mk_edge(h)
+    f.arg(one)
+    let right = f.mk_edge(h)
+    f.condbr(gate, left, right)
+    f.set_block(h)
+    let iv = f.param(h, r, -1)
+    let factor = f.bin(int(Op.Add), x, one)
+    let product = f.bin(int(Op.Mul), iv, factor)
+    f.br(latch)
+    f.set_block(latch)
+    let next = f.bin(int(Op.Add), iv, one)
+    f.arg(next)
+    let back = f.mk_edge(h)
+    f.sw_case(1, back)
+    if parallel:
+        if mixed:
+            f.arg(f.bin(int(Op.Add), iv, f.cint(r, 2)))
+        else:
+            f.arg(next)
+        f.sw_case(2, f.mk_edge(h))
+    f.switch(x, f.mk_edge(done))
+    f.set_block(done)
+    f.ret_v(product)
+    let initial = verify(&f)
+    if initial.n != 0:
+        return False
+    let pre = f.nb
+    let dom = dominators(&f)
+    if not hoist_invariants(&mut f, &dom):
+        return False
+    if f.nb != pre + 1 or f.eto[left] != pre or f.eto[right] != pre or f.eto[back] != h:
+        return False
+    if f.pool[f.eargs[left]] != x or f.pool[f.eargs[right]] != one:
+        return False
+    dom = dominators(&f)
+    if dom.idom[h] != pre or not hoist_invariants(&mut f, &dom) or f.blk[factor] != pre:
+        return False
+    if strength_reduce(&mut f, &dom) == mixed:
+        return False
+    let expected = 2
+    if mixed:
+        expected = 1
+    for e in 0..f.ne:
+        if f.eto[e] == h and f.eargn[e] != expected:
+            return False
+    let final_check = verify(&f)
+    return final_check.n == 0 and f.npar[h] == expected and (f.follow(product) == product) == mixed
+
+def main() -> int:
+    set_strength(7)
+    strength_start()
+    if not check_header_edges(False, False):
+        return 1
+    if not check_header_edges(True, False):
+        return 2
+    if not check_header_edges(True, True):
+        return 3
+    return 0

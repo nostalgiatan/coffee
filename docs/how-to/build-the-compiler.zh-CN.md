@@ -6,7 +6,7 @@
 
 ## 从种子构建
 
-在仓库根目录打开 Bash。[构建脚本](../../coffee/driver/tools/build-from-seed.sh)会按空白字符拆分模块搜索目录列表，请使用不含空格的仓库路径。
+在仓库根目录打开 Bash。[构建脚本](../../coffee/driver/tools/build-from-seed.sh)逐项传递搜索目录。自举时仓库和输出路径都可包含空格及中文。
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -31,9 +31,11 @@ coffee/driver/tools/build-from-seed.sh "$W"
 
 脚本根据 `uname -m` 从[种子目录](../../coffee/driver/seed/)选择 `coffee2-x86_64.gz` 或 `coffee2-aarch64.gz` 并解压。编译器根据自身 ELF 头选择默认目标，可用 `--target=TARGET` 覆盖。
 
-**编译器能否复现自身？** 脚本用同一份源码最多编译三代，要求相邻两代逐字节相同。
+**日常修改编译器**时，可重复执行 `coffee/driver/tools/build-from-seed.sh "$W" --modules-only`，用 `compiler-units` 缓存更新 `$W/coffee2-modular`。该模式跳过固定点验证、工具安装和种子刷新。
 
-1. 种子编译出 `gen1`，再用 `gen1` 编译出 `gen2`。若两者相同，脚本将 `gen1` 复制为 `coffee2`。
+**编译器能否复现自身？** 完整构建先经[模块化自举](../architecture/modular-bootstrap.md)生成 `coffee2-modular`，再用同一份源码最多整编三代，要求相邻两代逐字节相同。
+
+1. `coffee2-modular` 编译出 `gen1`，再用 `gen1` 编译出 `gen2`。若两者相同，脚本将 `gen1` 复制为 `coffee2`。
 2. 若不同，再用 `gen2` 编译出 `gen3`。若后两者相同，脚本将 `gen2` 复制为 `coffee2`。否则构建失败，提示 `no fixed point: gen2 and gen3 differ`。
 
 **已提交的种子是否同步？** 脚本将生成的编译器与解压后的种子比较。在 x86-64 上，还会用 `--target=aarch64-linux --static` 交叉编译并核对 AArch64 种子。在 AArch64 上只检查本机种子。

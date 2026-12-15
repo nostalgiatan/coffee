@@ -596,28 +596,24 @@ class Flow:
             it = a.next[it]
         return -1
 
-    # Follow a unique forwarded reference to its binding. The binding itself
-    # may remain live after the call, but a second live alias may not.
-    def forwarded_var(self, a: &Ast, arg: int) -> int:
-        let n = arg
-        while n >= 0 and a.kind[n] == int(Nk.Call):
-            let mask = self.result[n]
-            if mask <= 0 or self.source[n] != 0:
-                return -1
-            let selected = -1
-            let c = a.child[n]
-            let i = 0
-            while c >= 0:
-                if own_input(mask, i):
-                    if selected >= 0 or i >= 60:
-                        return -1
-                    selected = c
-                c = a.next[c]
-                i += 1
-            n = selected
-        if n >= 0 and a.kind[n] == int(Nk.Name):
-            return self.source[n] - 1
-        return -1
+    # Each possible input may be used through its own binding afterwards.
+    # Check its other live aliases, reporting once at the outer argument.
+    def forwarded_exclusive(mut self, a: &Ast, n: int, arg: int, text: int) -> void:
+        if n < 0:
+            return
+        if a.kind[n] == int(Nk.Name) and self.source[n] > 0:
+            self.ev_add(int(Ev.Exclusive), self.source[n] - 1, arg, text, 0, 0, 0)
+            return
+        if a.kind[n] != int(Nk.Call) or self.source[n] != 0 or self.result[n] <= 0:
+            return
+        # Only explicit summary bits identify possible forwarded bindings.
+        let c = a.child[n]
+        let i = 0
+        while c >= 0 and i < 60:
+            if own_input(self.result[n], i):
+                self.forwarded_exclusive(a, c, arg, text)
+            c = a.next[c]
+            i += 1
 
     # Only take parameters and enum payloads consume their arguments.
     def call(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast, n: int) -> void:
@@ -716,9 +712,7 @@ class Flow:
                     let text = 0
                     if is_mut_str(t, p):
                         text = 1
-                    let binding = self.forwarded_var(a, c)
-                    if binding >= 0:
-                        self.ev_add(int(Ev.Exclusive), binding, c, text, 0, 0, 0)
+                    self.forwarded_exclusive(a, c, c, text)
                 c = a.next[c]
                 i += 1
         if not ref_result and begin < self.nl:

@@ -51,13 +51,14 @@ def ga_ld(g: &mut Gen, reg: int, f: &Fun, v: int) -> void:
 
 # reg = the value extended from its width
 def ga_ld_ext(g: &mut Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
-    ga_ld(g, reg, f, v)
     let x = g_res(g, f, v)
     let r = f.rep[x]
-    if f.op[x] == int(Op.Cmp):
-        return
-    if r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32):
-        a64_extend(&mut g.a, reg, reg, rsize_scalar(r), signed)
+    # Extend directly from a resident source. Comparisons already hold 0 or 1.
+    if f.op[x] != int(Op.Cmp) and (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
+        let src = ga_src(g, f, x, reg)
+        a64_extend(&mut g.a, reg, src, rsize_scalar(r), signed)
+    else:
+        ga_ld(g, reg, f, x)
 
 # The register that holds `v`: its own when it has one, else `scratch`, loaded with it.
 def ga_src(g: &mut Gen, f: &Fun, v: int, scratch: int) -> int:

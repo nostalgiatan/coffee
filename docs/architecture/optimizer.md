@@ -13,7 +13,7 @@ shorter instruction sequence hurts throughput.
 ```text
 SSA construction and block parameter simplification
   ↓
-module call order → inline → optimize_rs
+module call order → inline → optimize_entry
   ↓                            └─ CFG cleanup → linked value walk
 dead calls, recursion,                          → aggregates → graph
 clones, escape, private storage                 → ownership → DCE → dead parameters
@@ -35,8 +35,43 @@ Within a round, branch CSE can change a condition without changing its
 successors. Both threading passes run before range analysis. Redirecting
 an edge forces a new dominator computation even with the same block count.
 LICM may split an edge to insert a preheader. Rebuild the graph again in
-that case before strength reduction. Keep all these facts local to the
-function and round. Recompute operand uses after bulk rewrites.
+that case before strength reduction. Recompute operand uses after bulk
+rewrites. Only the graph snapshot can survive a value round.
+
+### Sharing analysis across rounds
+
+One entry to [`optimize_entry`](../../coffee/ir/src/opt.cf) owns one
+dominator snapshot. The first graph round always populates it. A later
+round can read it after a no-change CFG cleanup. Removing block parameters
+or dead values affects uses, while successors and predecessor order stay
+fixed. Returning to the module optimizer ends the lifetime.
+
+| Boundary | Reuse | Invalidate |
+|---|---|---|
+| Last inliner walk → initial value pass | [Extract and insert presence](../../coffee/ir/OPT_INLINE_ENTRY.md) on a complete walk | Any inline, or reaching either budget |
+| Cleanup → graph round | Reachability, RPO, immediate dominators, predecessor rows and cycle flag | First entry or any CFG rewrite |
+| CSE → range analysis | Graph only. CSE shares immutable prefixes of up to eight loads within its own walk | Any edge redirect. A write or call ends the available-load row |
+| LICM → strength reduction | Reachable header edges with multiplicity | New preheader. Recompute before strength reduction |
+| Live ranges → register allocation | Identity order when all starts are nondecreasing | First inversion takes the ordinary stable sort |
+
+An attempted branch bypass must leave the IR alone when rejected. The
+[threader](../../coffee/ir/src/opt_thread.cf) first checks all values used
+outside the test block. It can then add parameters to a successor and
+redirect the edge together. [The regression](../../coffee/ir/tests/test_opt_graph_orders.cf)
+checks instruction count, argument pool, target signature and the original
+use on rejection. The next experiment should share the graph with
+`tc_extend` until each committed redirect. Rebuild before the next query,
+even when several redirects preserve the number of blocks.
+
+On fixed `bbc4411` sources, counting builds and reuse in an instrumented
+compiler gave 9,632 builds and 1,843 reuses. A reference with fresh graphs
+produced identical images at the default setting, `--strength=0` and
+`--strength=7`. [The graph test](../../coffee/ir/tests/test_opt_dom.cf)
+compares every predecessor row after a redirect, split and compaction.
+The [joint test](../../coffee/ir/tests/joint-pipeline.md) exercises stores
+through aliases and a loop backedge at both optimization levels on three
+architectures. The independent inliner experiment saved 3,539 walks without
+a measurable reduction in optimization time.
 
 ### When to revisit the graph
 

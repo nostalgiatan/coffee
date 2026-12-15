@@ -92,6 +92,23 @@ def main() -> int:
     if not replay_layout_span(&plan, 0, 1, 0, &mut edit, &mut got, &mut extent) or not edit.same(&orig):
         return 30
     let dest = rd32(&plan, table + 4) + 8
+    # A code-only edit still validates every byte of the packed length,
+    # the trailing zero and the read-only segment boundary. Check the
+    # unchanged path too, without relying on a later object digest.
+    for changed in 0..2:
+        for i in 0..10:
+            let damaged = packed_copy(&exe)
+            if i < 8:
+                damaged.b[dest - 8 + i] = u8(int(damaged.b[dest - 8 + i]) ^ 128)
+            elif i == 8:
+                damaged.b[dest + 1] = u8(1)
+            else:
+                # Move the read-only segment start into the text header.
+                for k in 0..8:
+                    damaged.b[128 + k] = u8(0)
+            let code = sample(3)
+            if replay_layout(&plan, 0, 1, changed - 1, &mut code, &mut damaged):
+                return 42 + i
     if dest < extent.lo or dest >= extent.hi or want.n != got.n or want.b[dest] != 'b' or exe.b[dest] != 'a':
         return 31
     for i in 0..got.n:

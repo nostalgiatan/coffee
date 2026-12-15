@@ -1,0 +1,95 @@
+# Run in a scratch directory with the tested compiler first on PATH.
+from drive import *
+from cstr import *
+from files import *
+from flat import *
+from nested import *
+from libc import system of c
+
+# Both files define pick and both functions contain a local Cell.
+# A prefix change in a comment must also invalidate the other file's edits.
+def leaf_source(value: int, note: &str) -> Txt:
+    let src = txt_of("def pick() -> int:\n    class Cell:\n        n: int\n")
+    src.put(&f"    return Cell(n={value}).n # {note}\n")
+    return src
+
+def front_step(step: int, value: int, note: &str, stem: &str, reuse: int) -> int:
+    write_file(&txt_of("north.cf"), &leaf_source(value, note))
+    let src = read_file(&txt_of("entry.cf"))
+    let fl = new_flat()
+    fl.modules.dir = txt_of("index")
+    fl.modules.compiler = cache_digest(&txt_of("front"))
+    fl.modules.context = cache_digest(&txt_of("chain"))
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    if fl.errs != 0 or not scope.prefix.is(stem) or fl.modules.rewrites_reused != reuse or tk.count != full.count:
+        say(f"step {step}: {txt_str(&scope.prefix)}, reused {fl.modules.rewrites_reused}\n")
+        return 1
+    for q in 0..full.count:
+        if tk.kind[q] != full.kind[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q] or tk.line[q] != full.line[q] or tk.col[q] != full.col[q]:
+            say(f"step {step}: token {q}\n")
+            return 1
+    let init = f"let left = {stem}1_pick()"
+    if find_in(&fl.out, 0, fl.out.n, &init) < 0 or find_in(&fl.out, 0, fl.out.n, "return left + ") < 0:
+        return 1
+    let flags = "coffee2 entry.cf -j 1 --time --verify --static --incremental"
+    if system(&f"{flags} warm -o app > warm.log 2>&1") != 0 or system("./app") != (value + 9) * 256:
+        say(f"step {step}: warm compile or result\n")
+        return 1
+    if reuse > 0:
+        let log = read_file(&txt_of("warm.log"))
+        if find_in(&log, 0, log.n, "parser: 1 bodies skipped") < 0:
+            say(f"step {step}: missing gap before the second Cell\n{txt_str(&log)}")
+            return 1
+    if system(&f"{flags} cold{step} -o fresh > cold.log 2>&1") != 0 or not read_file(&txt_of("app")).same(&read_file(&txt_of("fresh"))):
+        say(f"step {step}: cold executable mismatch\n")
+        return 1
+    return 0
+
+# Module collision, three owners, a unique spelling, a member and an
+# interpolation. The generated suffix follows the full parse ordinal.
+def class_owners() -> int:
+    let src = txt_of("class Global:\n    x: int\n")
+    let want = copy_txt(&src)
+    for i in 0..3:
+        src.put(&f"def fn{i}() -> str:\n    class Local:\n        x: int\n")
+        src.put("    return f\"{Local(x=1).x} {obj.Local}\"\n")
+    src.put("def last():\n    class Global:\n        y: int\n    class Only:\n        z: int\n")
+    let a = parse_bytes_flat(copy_bytes(&src.b, src.n), src.n)
+    if a.err_count != 0:
+        return 1
+    let f = a.next[a.child[a.root]]
+    for i in 0..3:
+        let name = f"Local__n{a.source_id(f)}"
+        want.put(&f"def fn{i}() -> str:\n    class {name}:\n        x: int\n")
+        want.put("    return f\"{")
+        want.put(&name)
+        want.put("(x=1).x} {obj.Local}\"\n")
+        f = a.next[f]
+    want.put(&f"def last():\n    class Global__n{a.source_id(f)}:\n        y: int\n    class Only:\n        z: int\n")
+    if not renamed_classes(&src).same(&want):
+        say("class owner mismatch\n")
+        return 1
+    return 0
+
+def main() -> int:
+    if system("mkdir -p index") != 0:
+        return 1
+    remove_file(&txt_of("index/bindings"))
+    write_file(&txt_of("entry.cf"), &txt_of("from north import pick as left\nfrom south import pick as right\ndef main() -> int:\n    let left = left()\n    return left + right()\n"))
+    # An elided body before the second Cell must still count towards
+    # the generated suffix when compiling the short tree.
+    let south = txt_of("def spare() -> int:\n    return 1")
+    for i in 0..36:
+        south.put(" + 1")
+    south.put_byte(10)
+    south.put_all(&leaf_source(9, "__cfm"))
+    write_file(&txt_of("south.cf"), &south)
+    let m = class_owners()
+    m += front_step(0, 1, "", "__cfm_", 0)
+    m += front_step(1, 2, "__cfm__cfm___", "__cfm____", 0)
+    m += front_step(2, 13, "__cfm___", "__cfm____", 2)
+    m += front_step(3, 4, "", "__cfm_", 0)
+    m += front_step(4, 5, "__cfm", "__cfm_", 2)
+    return m

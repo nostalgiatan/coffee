@@ -78,12 +78,18 @@ def gr_branch_cond(g: &mut Gen, inv: bool, l: int) -> void:
 
 # d = 1 if integer predicate `p` holds for `ra` and `rb`, else 0.
 def gr_set_pred(g: &mut Gen, d: int, p: int, ra: int, rb: int) -> void:
-    if p == int(Pr.Eq):
-        rv_xor(&mut g.a, d, ra, rb)
-        rv_opi(&mut g.a, 3, d, d, 1)
-    elif p == int(Pr.Ne):
-        rv_xor(&mut g.a, d, ra, rb)
-        rv_sltu(&mut g.a, d, 0, d)
+    if p == int(Pr.Eq) or p == int(Pr.Ne):
+        # XOR with x0 is the other operand. Test it directly, even if d aliases it.
+        let diff = ra
+        if ra == 0:
+            diff = rb
+        elif rb != 0:
+            rv_xor(&mut g.a, d, ra, rb)
+            diff = d
+        if p == int(Pr.Eq):
+            rv_opi(&mut g.a, 3, d, diff, 1)
+        else:
+            rv_sltu(&mut g.a, d, 0, diff)
     elif p == int(Pr.SLt):
         rv_slt(&mut g.a, d, ra, rb)
     elif p == int(Pr.SGt):

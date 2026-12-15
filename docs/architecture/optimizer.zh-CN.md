@@ -2,6 +2,10 @@
 
 [English](optimizer.md) · [架构目录](README.zh-CN.md) · [验收记录](validation.md)
 
+[最新调度](optimizer.md#sharing-analysis-across-rounds)以一次函数优化为界。首轮建立支配关系，后续轮次在控制流清理没有改边时复用。跳转重定向和插入循环前置块都会立即重建。内联器只在完整扫描后提供字段提取信息。公共子表达式消除只在本轮共享只读的加载记录，遇到写入或调用就清空。
+
+在固定 `bbc4411` 源码上，插桩计得 9,632 次支配分析和 1,843 次复用。默认设置、`--strength=0` 和 `--strength=7` 的产物分别与逐轮重建版本一致。见[组合回归](../../coffee/ir/tests/joint-pipeline.md)和[测量记录](performance-paths.md)。
+
 在同一份 `a5a3dae` 编译器源码上，固定 Linux x86-64 逻辑核 7，
 开启 `--static --verify --time -j 1`。预热后交替编译八组。
 优化阶段中位数从 491.0 降至 450.5 毫秒，整编从 1,692.6 降至

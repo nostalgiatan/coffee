@@ -24,6 +24,17 @@ def ga_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
             a64_cmp_rr(&mut g.a, la, ga_src(g, f, f.b[i], 10))
         return
     ga_ld_ext(g, 9, f, f.a[i], signed)
+    # Normalize the low bits just as ga_ld_ext would, including equality
+    # (unsigned) and signed constants stored as positive bit patterns.
+    let rhs = g_res(g, f, f.b[i])
+    if f.op[rhs] == int(Op.Const) and f.rep[rhs] == wr and (wr == int(Rp.I8) or wr == int(Rp.I16) or wr == int(Rp.I32)):
+        let top = 1 << (8 * rsize_scalar(wr) - 1)
+        let imm = f.aux[rhs] & (2 * top - 1)
+        if signed and imm >= top:
+            imm = imm - 2 * top
+        if imm > -4096 and imm < 4096:
+            a64_cmp_ri(&mut g.a, 9, imm)
+            return
     ga_ld_ext(g, 10, f, f.b[i], signed)
     a64_cmp_rr(&mut g.a, 9, 10)
 

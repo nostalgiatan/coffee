@@ -1,0 +1,39 @@
+# Cross-run on AArch64. Keep the source live after each comparison.
+c def byte_score(x: i8, y: u8) -> int:
+    let s = int(x) + int(y)
+    if x < i8(-1):
+        s = s + 1
+    if x == i8(-1):
+        s = s + 2
+    if y >= u8(128):
+        s = s + 4
+    return s
+
+c def limits(x: i16, y: u32) -> int:
+    let s = 0
+    if x <= i16(-4095):
+        s = s + 1
+    if x < i16(-4096):
+        s = s + 2
+    if y > u32(4095):
+        s = s + 4
+    if y >= u32(4096):
+        s = s + 8
+    return s
+
+def main() -> int:
+    for n in 0..256:
+        let expected = n + n - 128
+        if n < 127:
+            expected = expected + 1
+        if n == 127:
+            expected = expected + 2
+        if n >= 128:
+            expected = expected + 4
+        if byte_score(i8(n - 128), u8(n)) != expected:
+            return 1
+    if limits(i16(-4097), u32(4095)) != 3 or limits(i16(-4096), u32(4096)) != 13:
+        return 2
+    if limits(i16(-4095), u32(4294967295)) != 13 or limits(i16(-4094), u32(0)) != 0:
+        return 3
+    return 0

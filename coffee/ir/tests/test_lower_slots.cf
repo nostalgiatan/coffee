@@ -1,0 +1,64 @@
+from lower import *
+
+# Blocks 0 and 64 hash to the same slot before growth. Reading 64
+# installs the missing definition at 0 while the outer miss is pending.
+def collision() -> int:
+    let lw = new_lower()
+    for i in 0..65:
+        lw.new_block()
+    lw.v_rep[0] = int(Rp.I64)
+    lw.f.set_block(0)
+    lw.jump(64)
+    lw.seal(64)
+    let p = lw.read_var(0, 64)
+    if lw.dn != 2 or lw.d_find(0, 0) != p or lw.d_find(0, 64) != p:
+        return 1
+    return 0
+
+def chain() -> int:
+    let lw = new_lower()
+    lw.v_rep[0] = int(Rp.I64)
+    lw.new_block()
+    let x = lw.f.cint(int(Rp.I64), 73)
+    lw.write_var(0, 0, x)
+    for i in 1..130:
+        lw.new_block()
+        lw.f.set_block(i - 1)
+        lw.jump(i)
+        lw.seal(i)
+    if lw.read_var(0, 129) != x or lw.dn != 130:
+        return 2
+    for i in 0..130:
+        if lw.d_find(0, i) != x:
+            return 3
+    return 0
+
+# Interleave two lists across multiple resizes and check column order.
+def pending() -> int:
+    let lw = new_lower()
+    lw.new_block()
+    let a = lw.new_block()
+    let b = lw.new_block()
+    for i in 0..16:
+        lw.v_rep[i] = int(Rp.I64)
+    for i in 0..16:
+        lw.write_var(i, 0, lw.f.cint(int(Rp.I64), i))
+        lw.read_var(i, a)
+        lw.read_var(15 - i, b)
+    lw.f.set_block(0)
+    lw.branch(lw.f.param(0, int(Rp.I8), -1), a, b)
+    lw.seal(b)
+    lw.seal(a)
+    for e in 0..2:
+        if lw.f.eargn[e] != 16:
+            return 4
+        for i in 0..16:
+            let want = i
+            if lw.f.eto[e] == b:
+                want = 15 - i
+            if lw.f.cval(lw.f.pool[lw.f.eargs[e] + i]) != want:
+                return 5
+    return 0
+
+def main() -> int:
+    return collision() + chain() + pending()

@@ -89,8 +89,8 @@ def portable_array_count(a: &Ast, t: int) -> int:
             return 0
     return count
 
-# Only scalar calls travel between portable functions. A private template
-# may spell a scalar with one of its own type parameters, never a wrapper.
+# Type parameters still denote scalars. Only an explicit, concrete &int
+# can introduce a shared borrow in a private template.
 def portable_template_scalar(a: &Ast, fn: int, ty: int) -> bool:
     if portable_scalar(a, ty):
         return True
@@ -103,32 +103,55 @@ def portable_template_scalar(a: &Ast, fn: int, ty: int) -> bool:
         p = a.next[p]
     return False
 
-def portable_scalar_helper(a: &Ast, fn: int) -> bool:
+# Negative means this declaration needs the ordinary non-template checks.
+def portable_helper_mask(a: &Ast, fn: int) -> int:
     if a.pd[fn] == 1 or not portable_template_scalar(a, fn, a.pb[fn]):
-        return False
+        return -1
+    let mask = 0
     let argc = 0
     let p = a.child[fn]
     while p >= 0:
         if a.kind[p] == int(Nk.TypeParam):
             if a.pa[p] >= 0:
-                return False
+                return -1
         else:
-            # take has no ABI effect for scalars. mut adds a pointer.
-            if a.kind[p] != int(Nk.Param) or a.pd[p] == 1 or argc >= 8 or not portable_template_scalar(a, fn, a.pa[p]):
-                return False
+            if a.kind[p] != int(Nk.Param) or a.pd[p] == 1 or argc >= 8:
+                return -1
+            if not portable_template_scalar(a, fn, a.pa[p]):
+                if a.pd[p] > 0 or portable_borrow(a, a.pa[p]) != 1 or type_param_count(a, fn) == 0:
+                    return -1
+                mask = mask | (1 << argc)
             argc += 1
         p = a.next[p]
-    return True
+    return mask
+
+# Match the actual instance queue by interned ID, independent of optimizer
+# order. Never infer a borrow from a pointer representation or name suffix.
+def portable_instance_refs(a: &Ast, lw: &mut Lower) -> buf<int>:
+    let masks = new_buf(int, lw.names.cnt)
+    for i in 0..lw.iq_n:
+        let fn = lw.iq_node[i]
+        if lw.iq_env[i] < 0 or lw.iq_cls[i] >= 0 or lw.iq_nm[i] >= 0:
+            continue
+        let mask = portable_helper_mask(a, fn)
+        if mask > 0:
+            let base = portable_name(a, a.pa[fn])
+            let id = lw.inst_name(&base, lw.iq_env[i])
+            if id < 0 or id >= len(masks) or masks[id] != 0:
+                return new_buf(int, 0)
+            masks[id] = mask
+    return masks
 
 # Inspect typed arguments before queuing instances. A parameter can only
 # forward another scalar parameter or bind to int or bool. This also rules
 # out growing recursive instances such as f<T> calling f(&x), and prevents
 # u8 from masquerading as bool once both have lowered to i8.
-def portable_generic_calls(a: &Ast, ty: &Typer, t: &mut Tys) -> bool:
+def portable_generic_calls(a: &Ast, ty: &Typer, g: &Syms, t: &mut Tys) -> bool:
     if not ty.has_generic_fns:
         return True
     let integer = t.int_ty(8, True)
     let boolean = t.simple(int(Ty.Bool))
+    let shared = t.ref_to(integer, False)
     for n in 0..a.count:
         if a.kind[n] != int(Nk.Call) or a.pa[n] < 0:
             continue
@@ -136,12 +159,16 @@ def portable_generic_calls(a: &Ast, ty: &Typer, t: &mut Tys) -> bool:
         if sig < 0 or t.kind[sig] != int(Ty.Fn):
             continue
         let arg = a.child[n]
+        let generic = ty.tparams_of(g, a, a.tok[a.pa[n]]) > 0
         for i in 0..t.count_of(sig):
             if arg < 0:
                 break
             if t.kind[t.arg(sig, i)] == int(Ty.Param):
                 let actual = ty.node[arg]
                 if actual < 0 or (actual != integer and actual != boolean and t.kind[actual] != int(Ty.Param)):
+                    return False
+            elif generic and t.arg(sig, i) == shared:
+                if a.kind[arg] != int(Nk.Name) or ty.node[arg] != shared:
                     return False
             arg = a.next[arg]
     return True
@@ -200,6 +227,8 @@ def portable_records(a: &Ast) -> buf<CflRecord>:
             let t = a.pa[field]
             if t >= 0 and a.end[t] == a.tok[t] + 1 and tok_is(a, a.tok[t], "u8"):
                 kind = cfl_u8_kind()
+            elif t >= 0 and a.end[t] == a.tok[t] + 1 and tok_is(a, a.tok[t], "i32"):
+                kind = cfl_i32_kind()
             elif portable_str(a, t):
                 kind = 1
             elif portable_scalar(a, t):
@@ -269,9 +298,8 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         let name = a.pa[it]
         if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall") or tok_is(&a, name, "free"):
             return new_txt()
-        # Concrete helpers and private instances share the scalar call ABI.
-        # Keep take on the AST for ownership checking, with no wire mask.
-        if portable_scalar_helper(&a, it):
+        # Preserve parameter modes for ownership checks before specialization.
+        if portable_helper_mask(&a, it) >= 0:
             it = a.next[it]
             continue
         if type_param_count(&a, it) > 0:
@@ -347,7 +375,7 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     let t = new_tys()
     let g = new_globals()
     let prep = prepare_ast(a, "", &mut t, &mut g)
-    if not prep.ok or not portable_generic_calls(&prep.a, &prep.ty, &mut t):
+    if not prep.ok or not portable_generic_calls(&prep.a, &prep.ty, &g, &mut t):
         return new_txt()
     if owners and not defer_portable_drops(&mut prep.a, &prep.ty, &t):
         return new_txt()
@@ -359,7 +387,10 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         return new_txt()
     if opt == 0 and prep.ty.has_generic_fns and lw.iq_n > 0:
         clean_generic_bools(&mut lw)
-    return write_portable(&mut lw, &borrowed, &refs, &extents, &records)
+    let instances = portable_instance_refs(&prep.a, &mut lw)
+    if len(instances) != lw.names.cnt:
+        return new_txt()
+    return write_portable(&mut lw, &borrowed, &refs, &extents, &records, &instances)
 
 def build_runtime_lib(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let none = new_txt()

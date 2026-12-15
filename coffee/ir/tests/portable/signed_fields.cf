@@ -1,0 +1,38 @@
+class Packet:
+    live: bool
+    delta: i32
+    code: u8
+    data: Sample
+    total: int
+
+class Sample:
+    tag: u8
+    low: i32
+    high: i32
+    ready: bool
+    name: str
+
+c def adjust(mut p: Packet, x: int) -> int:
+    p.data.low = i32(x)
+    p.delta = p.data.low + i32(1)
+    p.data.ready = p.data.low < i32(0)
+    return int(p.delta)
+
+c def measure(p: Packet) -> int:
+    let value = p.data.high
+    if p.live and p.data.ready:
+        value = p.data.low
+    return int(value)
+
+c def finish(take p: Packet) -> int:
+    p.data.low = p.delta
+    return int(p.data.low) + p.total + len(p.data.name) + int(p.code) + int(p.data.tag)
+
+# A private specialization shares the same index as the signed layouts.
+def pick<T>(take yes: T, flag: &int, take no: T) -> T:
+    if *flag > 0:
+        return yes
+    return no
+
+c def choose(flag: &int, a: int, b: int) -> int:
+    return pick(a, flag, b)

@@ -55,12 +55,24 @@ def path_bytes() -> int:
     for c in 0..256:
         path.b[2] = c
         let want = c
-        if (c < 32 and c != 9 and c != 10) or c > 126:
+        if (c < 32 and c != 9 and c != 10) or c == 127:
             want = 63
         let now = span_str(&path, 1, path.n)
         if len(now) != 3 or now[0] != 'a' or now[1] != want or now[2] != 'b':
             say(f"wrong path byte {c}\n")
             return 1
+    # Both names used to collapse to the same six question marks.
+    let left = txt_of("缓存 1.cf")
+    let right = txt_of("模块 1.cf")
+    let one = txt_of("one")
+    let two = txt_of("two")
+    if not write_complete(&left, &one) or not write_complete(&right, &two):
+        return 1
+    let distinct = read_file(&left).same(&one) and read_file(&right).same(&two) and file_digest(&left).same(&reference_digest(&one)) and file_digest(&right).same(&reference_digest(&two))
+    remove_file(&right)
+    remove_file(&left)
+    if not distinct:
+        return 1
     let plain = txt_of("prefix")
     let odd = copy_txt(&plain)
     odd.put_byte(0)

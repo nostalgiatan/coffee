@@ -100,6 +100,9 @@ def shared_sections(b: &Txt, arch: int) -> bool:
     return align_to(cursor, 8) == sh and rd32(b, sh + (n - 1) * 64) + len(".cf_gc1") + 1 == names
 
 def shared_runtime_fn(name: &Txt) -> bool:
+    # panic and uncaught errors write a diagnostic before calling exit.
+    if name.is("write"):
+        return True
     # Lowering a C pointer to an owned str measures its NUL-terminated prefix.
     if name.is("strlen"):
         return True
@@ -307,6 +310,16 @@ def shared_shdr(out: &mut Txt, names: &mut Txt, name: &str, ty: int, flags: int,
     put64(out, align)
     put64(out, ent)
 
+# ELF SysV hash over the NUL-terminated name in .dynstr.
+def shared_name_hash(strings: &Txt, start: int) -> int:
+    let h = 0
+    let i = start
+    while i < strings.n and strings.b[i] != 0:
+        h = (h << 4) + strings.b[i]
+        h = (h ^ ((h & 0xf0000000) >> 24)) & 0x0fffffff
+        i += 1
+    return h
+
 def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     let strings = new_txt()
     strings.put_byte(0)
@@ -333,7 +346,9 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     let sym = align_to(ro + l.sc_size.b[2], 8)
     let strtab = sym + (ids.n + imports + 1) * 24
     let hash = align_to(strtab + strings.n, 4)
-    let hash_size = 4 * (4 + ids.n + imports)
+    # Keep small tables compact. Odd bucket counts mix the high bits too.
+    let buckets = 1 + 2 * (ids.n // 6)
+    let hash_size = 4 * (3 + buckets + ids.n + imports)
     let ro_end = hash + hash_size
     let rela = align_to(ro_end, 8)
     if imports > 0:
@@ -381,10 +396,10 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
         if l.errs == 0:
             l.msg("invalid shared library relocation")
         return new_txt()
-    # SysV hash: one bucket, with every exported definition in its chain.
-    wr32(&mut out, hash, 1)
+    # Prepend definitions only. Undefined imports never enter a bucket.
+    wr32(&mut out, hash, buckets)
     wr32(&mut out, hash + 4, ids.n + imports + 1)
-    wr32(&mut out, hash + 8, 1)
+    let chains = hash + 8 + 4 * buckets
     for i in 0..ids.n:
         let id = ids.b[i]
         let e = sym + 24 * (i + 1)
@@ -393,8 +408,10 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
         out.b[e + 6] = 1
         wr64(&mut out, e + 8, l.sym_addr(id, 0))
         wr64(&mut out, e + 16, l.y_size.b[id])
-        if i + 1 < ids.n:
-            wr32(&mut out, hash + 12 + 4 * (i + 1), i + 2)
+        let head = hash + 8 + 4 * (shared_name_hash(&strings, l.str_sym.b[i]) % buckets)
+        let prev = rd32(&out, head)
+        wr32(&mut out, chains + 4 * (i + 1), prev)
+        wr32(&mut out, head, i + 1)
     copy_section(&mut out.b, strtab, &strings.b, 0, strings.n)
     for i in 0..len(tags):
         wr64(&mut out, dyn + i * 16, tags[i])

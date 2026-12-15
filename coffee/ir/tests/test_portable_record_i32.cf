@@ -1,0 +1,195 @@
+from cflib_emit import *
+
+def signed_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def bad_signed_map(t: &Txt, pos: int, value: int) -> bool:
+    let changed = clone *t
+    changed.b[pos] = value
+    cfl_finish(&mut changed)
+    return cfl_index(&changed).count == 0
+
+def signed_layout(opt: int) -> int:
+    let src = "class A:\n    b: bool\n    x: i32\n    c: u8\n    y: i32\n    n: int\n    s: str\n    d: B\nclass B:\n    x: i32\n    n: int\n"
+    let code = "c def update(mut a: A, n: int) -> int:\n    a.d.x = i32(n)\n    a.x = a.d.x\n    a.y = i32(a.c)\n    return int(a.x) + int(a.y)\n"
+    code += "c def discard(take a: A) -> int: return 42\n"
+    let t = signed_lib(src + code, opt)
+    let x = cfl_index(&t)
+    if x.count != 2 or not x.declarations().is(&f"{src}c def update(p0: &mut A, p1: int) -> int:\nc def discard(take p0: A) -> int:\n"):
+        return 1
+    let a = &x.records[0]
+    if a.kind_at(0) != cfl_bool_kind() or a.kind_at(1) != -1 or a.kind_at(4) != cfl_i32_kind() or a.kind_at(7) != -1 or a.kind_at(8) != cfl_u8_kind() or a.kind_at(12) != cfl_i32_kind():
+        return 2
+    if a.kind_at(16) != 0 or a.kind_at(24) != 1 or a.kind_at(32) != 3 or a.weight != 9 or x.records[1].kind_at(8) != 0:
+        return 3
+    let lw = reader_lower()
+    if read_cflib(&t, &mut lw) != 0:
+        return 4
+    let frees = 0
+    for i in lw.lib.f_i0[1]..lw.lib.f_i0[1] + lw.lib.f_ni[1]:
+        if lw.lib.op[i] == int(Op.Free):
+            frees += 1
+    if frees != 3:
+        return 5
+    if t.b[15] != 0 or t.b[16] != 199 or t.b[17] != 1 or t.b[18] != 4 or t.b[19] != 10 or t.b[23] != 0:
+        return 6
+    # Empty, outside the record, overlapping either byte kind, or on handles.
+    if not bad_signed_map(&t, 19, 0) or not bad_signed_map(&t, 19, 128) or not bad_signed_map(&t, 19, 11) or not bad_signed_map(&t, 19, 14):
+        return 7
+    if not bad_signed_map(&t, 19, 32) or not bad_signed_map(&t, 19, 64) or not bad_signed_map(&t, 23, 1) or not bad_signed_map(&t, 23, 3):
+        return 8
+    if not bad_signed_map(&t, 16, 0) or not bad_signed_map(&t, 16, 225):
+        return 9
+    # Swap B's i32 and int. The unused child's marker binds its parent.
+    if t.b[45] != 1:
+        return 10
+    t.b[45] = 2
+    cfl_finish(&mut t)
+    let other = reader_lower()
+    if cfl_index(&t).count != 2 or load_portable(&t, &mut other, &txt_word("discard")) != cfl_bad_range():
+        return 11
+    return 0
+
+def signed_limits() -> int:
+    let src = "class A:\n"
+    for i in 0..32:
+        src += f"    x{i}: i32\n"
+    let t = signed_lib(src + "c def last(mut a: A) -> int:\n    a.x31 = i32(-2147483648)\n    return int(a.x31)\n", 0)
+    let x = cfl_index(&t)
+    let lw = reader_lower()
+    if x.count != 1 or t.b[16] != 32 or cfl_word(&t, 17) != 4294967295 or x.records[0].kind_at(124) != cfl_i32_kind() or read_cflib(&t, &mut lw) != 0:
+        return 12
+    for size in 16..21:
+        t.n = size
+        if x.read_records(&t, 12) >= 0:
+            return 13
+    src = "class Root:\n    b: bool\n    c: u8\n    x: i32\n    child: R253\n"
+    for i in 1..254:
+        src += f"class R{i}:\n    x: i32\n"
+    let all = signed_lib(src + "c def last(r: Root, take a: R253) -> R253: return a\nc def deep(r: Root) -> int: return int(r.child.x)\n", 0)
+    let y = cfl_index(&all)
+    let end = reader_lower()
+    if y.count != 2 or len(y.records) != 254 or y.records[0].kind_at(8) != 255 or y.extents[1] != 254 or cfl_result(y.refs[0]) != 255 or read_cflib(&all, &mut end) != 0:
+        return 14
+    return 0
+
+# Re-encode one function. A failed shape or directory check cannot pass
+# as evidence for a rejection by the portable type checker.
+def signed_read(t: &Txt, start: int, size_at: int, f: &mut Fun) -> int:
+    recount_uses(f)
+    if not portable_shape(f):
+        return -1
+    let lib = new_lib()
+    lib.save(f, 0, 0)
+    let out = new_txt()
+    for k in 0..start:
+        out.put_byte(t.b[k])
+    put_fun_record(&mut out, &lib, 0)
+    let size = out.n - start
+    cfl_patch(&mut out, size_at, size)
+    cfl_finish(&mut out)
+    if cfl_index(&out).count != 1:
+        return -2
+    let lw = reader_lower()
+    return read_cflib(&out, &mut lw)
+
+def signed_payload() -> int:
+    let src = "class A:\n    b: bool\n    x: i32\n    c: u8\n    y: i32\n    n: int\n"
+    src += "c def edit(mut a: A, n: int, r: A) -> int:\n    let x = a.x\n    let v = a.c\n    a.y = i32(n)\n    a.x = i32(-1)\n    if x < i32(0):\n        x = x + i32(1)\n    return int(x) + int(v) + int(r.y)\n"
+    let t = signed_lib(src, 0)
+    let index = cfl_index(&t)
+    if index.count != 1:
+        return 15
+    let start = index.start[0]
+    let size_at = index.read_records(&t, 12)
+    let lw = reader_lower()
+    let rd = Rd(at=start, end=t.n, bad=0)
+    if get_funs(&mut rd, &t, &mut lw, 1, 0, 1, False) != 0 or rd.at != rd.end:
+        return 16
+    lw.lib.restore(0, &mut lw.f)
+    let f = &mut lw.f
+    if signed_read(&t, start, size_at, f) != 0:
+        return 17
+    let byte = -1
+    let store = -1
+    let cases = 0
+    for i in 0..f.ni:
+        let op = f.op[i]
+        if op == int(Op.Load) and f.rep[i] == int(Rp.I8):
+            byte = i
+        elif op == int(Op.Load) and f.aux[f.a[i]] == 12:
+            f.rep[i] = int(Rp.I16)
+            if signed_read(&t, start, size_at, f) != cfl_bad_range():
+                return 18
+            f.rep[i] = int(Rp.I32)
+            cases = cases | 1
+        elif op == int(Op.Store) and f.aux[f.a[i]] == 12:
+            store = i
+        elif op == int(Op.SExt):
+            f.op[i] = int(Op.ZExt)
+            if signed_read(&t, start, size_at, f) != cfl_bad_range():
+                return 19
+            f.op[i] = op
+            if f.op[f.a[i]] == int(Op.Param):
+                cases = cases | 2
+            else:
+                cases = cases | 4
+        elif op == int(Op.Cmp):
+            let pred = f.aux[i]
+            f.aux[i] = int(Pr.ULt)
+            if signed_read(&t, start, size_at, f) != cfl_bad_range():
+                return 20
+            f.aux[i] = pred
+            cases = cases | 8
+        elif op == int(Op.Add) and f.rep[i] == int(Rp.I32):
+            f.op[i] = int(Op.LShr)
+            if signed_read(&t, start, size_at, f) != cfl_bad_range():
+                return 21
+            f.op[i] = op
+            cases = cases | 16
+        elif op == int(Op.Const) and f.rep[i] == int(Rp.I32) and f.aux[i] == -1:
+            f.aux[i] = 4294967295
+            if signed_read(&t, start, size_at, f) != cfl_bad_range():
+                return 22
+            f.aux[i] = -1
+            cases = cases | 32
+    if cases != 63 or byte < 0 or store < 0:
+        return 23
+    f.aux[store] = 1
+    if signed_read(&t, start, size_at, f) != cfl_bad_range():
+        return 30
+    f.aux[store] = 0
+    let old = f.b[store]
+    f.b[store] = byte
+    if signed_read(&t, start, size_at, f) != cfl_bad_range():
+        return 24
+    f.b[store] = f.param_at(0, 1)
+    if signed_read(&t, start, size_at, f) != cfl_bad_range():
+        return 25
+    f.b[store] = old
+    let addr = f.a[store]
+    for off in 0..17:
+        if off == 4 or off == 12:
+            continue
+        f.aux[addr] = off
+        if signed_read(&t, start, size_at, f) != cfl_bad_range():
+            return 26
+    f.aux[addr] = 12
+    f.a[addr] = f.param_at(0, 2)
+    if signed_read(&t, start, size_at, f) != cfl_bad_range():
+        return 27
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = signed_layout(opt)
+        if rc != 0:
+            return rc
+        if signed_lib("class A:\n    x: u32\nc def bad(a: A) -> int: return int(a.x)\n", opt).n != 0:
+            return 28
+        if signed_lib("c def bad(x: i32) -> int: return int(x)\n", opt).n != 0 or signed_lib("c def bad(x: int) -> i32: return i32(x)\n", opt).n != 0:
+            return 29
+    let rc = signed_limits()
+    if rc != 0:
+        return rc
+    return signed_payload()

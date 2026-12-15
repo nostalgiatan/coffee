@@ -349,26 +349,39 @@ def shift(v: int, by: int) -> int:
         return v
     return v + by
 
-# Inlines the calls of `f` the policy accepts; returns whether it did any.
-def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> bool:
-    let any = False
-    let budget = 16
-    let again = True
-    while again and budget > 0 and f.ni < 3000:
-        again = False
+# Only a complete walk after the last inline can rule out extract work.
+# An early exit at either limit must keep both entry passes.
+def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> ExtractWork:
+    for attempt in 0..16:
+        if f.ni >= 3000:
+            break
+        let again = False
+        let extract = False
+        let insert = False
         for b in 0..f.nb:
             let i = f.bfirst[b]
-            while i >= 0 and not again:
-                let n = inlinable(f, lib, i, cur)
-                if n >= 0:
-                    inline_call(f, lib, i, n)
-                    again = True
-                    any = True
-                    budget = budget - 1
+            while i >= 0:
+                let op = f.op[i]
+                if op == int(Op.Call):
+                    let n = inlinable(f, lib, i, cur)
+                    if n >= 0:
+                        inline_call(f, lib, i, n)
+                        again = True
+                        break
+                elif op == int(Op.Extract):
+                    extract = True
+                elif op == int(Op.Insert):
+                    insert = True
                 i = f.nx[i]
             if again:
                 break
-    return any
+        if not again:
+            if not extract:
+                return ExtractWork.NoExtract
+            if not insert:
+                return ExtractWork.Hoist
+            break
+    return ExtractWork.FoldAndHoist
 
 # Expands the self-calls of `f` (function `n` of `lib`) by one level: each is replaced by a copy of the
 # body as it is now, so half as many calls are made. Only for a small body, and only when the copies
@@ -1049,8 +1062,8 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
         let n = order[k]
         lib.restore(n, f)
         strength_start()
-        inline_calls(f, lib, lib.f_id[n])
-        optimize_rs(f, rs, True)
+        let initial = inline_calls(f, lib, lib.f_id[n])
+        optimize_entry(f, rs, True, initial)
         if dead_calls(f, lib):
             optimize_rs(f, rs, True)
         if tail_recursion(f, lib.f_id[n]):

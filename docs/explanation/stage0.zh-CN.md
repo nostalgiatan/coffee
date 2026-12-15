@@ -8,7 +8,7 @@ Coffee 的编译器有过两代。第一代用 Rust 写成,编到 LLVM。第二�
 
 现在从仓库根目录运行 `coffee/driver/tools/build-from-seed.sh target/coffee-seed`。[构建脚本](../../coffee/driver/tools/build-from-seed.sh)按宿主架构从 [seed 目录](../../coffee/driver/seed/)解压 x86-64 或 AArch64 静态可执行文件，构建过程无需系统 C 编译器、Rust 或 LLVM。
 
-种子编译当前源码得到 `gen1`，`gen1` 再编译同一份源码得到 `gen2`。脚本逐字节比较两个可执行文件。如果不同，就再编译一轮，要求 `gen2` 和 `gen3` 相同。通过后把相同的一对中的前者复制为 `target/coffee-seed/coffee2`。
+种子经[模块库](../architecture/modular-bootstrap.md)生成 `coffee2-modular`，再由它整编出 `gen1`。两种布局独立，字节比较从整编开始。`gen1` 用同一份源码生成 `gen2`。脚本逐字节比较两者。如果不同，就再编译一轮，要求 `gen2` 和 `gen3` 相同。通过后把相同的一对中的前者复制为 `target/coffee-seed/coffee2`。
 
 这个检查能发现编译器自举时的前后不一致。两代如果对某个构造犯了同样的错，输出仍然可能相同。因此还需要其他测试来检查编译器的正确性。
 

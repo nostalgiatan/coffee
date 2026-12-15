@@ -85,7 +85,7 @@ the manifest and the binary's SHA-256. Deploy the generated shared files
 next to the client. The compiler can also emit a shared library directly.
 The ELF linker handles one Linux PIC object for x86-64, AArch64 or RV64,
 binds internal calls locally and exports `c def` functions. It can resolve
-[memory operations, `strcmp`, `strlen` and `exit`](../../coffee/ld/src/shared_elf.cf)
+[memory operations, `strcmp`, `strlen`, `write` and `exit`](../../coffee/ld/src/shared_elf.cf)
 through libc. A failed bounds check in a trusted library can terminate the host. Other external imports and unsupported relocations fail. A deployed shared
 dependency still needs the operating system loader.
 
@@ -94,7 +94,7 @@ on x86-64 and ARM64. Both paths recheck each library digest and decode the
 functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
 combines a writable global with a call into the same portable library on
 all four targets. PE can import cleanup from the CRT. The built-in Mac linker resolves
-[28 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
+[29 libSystem calls](../../coffee/ld/tests/mach-imports.md) including `free`.
 With `--emit-obj`, both targets read the binary declarations and leave
 client references unresolved for the final link.
 
@@ -103,7 +103,9 @@ client references unresolved for the final link.
 The portable profile accepts zero to eight `int`, `bool`, `&int`,
 `&mut int`, `&str`, `&[int]`, `&[int; N]`, `take str` or acyclic class parameters. Results are `int`, `bool` or one transferred owner. At least one
 function must be a `c def` export. Branches, loops, recursion and direct
-scalar calls are allowed. Target conditions, external imports, globals,
+scalar calls are allowed. A private generic helper can also read an
+[explicit shared `&int`](../../coffee/ir/tests/portable-generic-borrow.md)
+passed by name. The specialized instance keeps its borrow mask. Target conditions, external imports, globals,
 arbitrary memory operations and general runtime services are excluded.
 String and integer slice borrows support only `len`. The producer and
 consumer check the [length field layout](../../coffee/ir/tests/portable_views.md).
@@ -129,8 +131,8 @@ and Coffee string layout.
 A consumer can call `update(&mut x, &y)`. The generated declaration
 preserves both modes. Passing `&x` as the second argument conflicts with
 the first and produces E401. A borrow may only access its integer during
-the call. Passing it onward, storing the pointer or returning it is
-unsupported. The same restrictions apply to borrowed classes. The [directory](../reference/ir-object.md#portable-directory)
+the call. Only the private shared case above permits forwarding. Storing or
+returning the pointer is unsupported. The same restrictions apply to borrowed classes. The [directory](../reference/ir-object.md#portable-directory)
 uses optional masks so existing all-integer signatures cost six bytes
 plus the export name.
 
@@ -159,14 +161,17 @@ Both sides must use the same Coffee allocator and layout.
 
 The [binary directory](../reference/ir-object.md#portable-directory) carries
 up to 254 named classes with 1–32 ordered fields each. Fields may be
-`int`, `bool`, `u8`, `str` or another owned class. Forward references are allowed.
+`int`, `bool`, `u8`, `i32`, `str` or another owned class.
+[Signed fields](../../coffee/ir/tests/portable-record-i32.md) occupy four bytes
+at four-byte boundaries. The verifier tracks signed loads across arithmetic
+and block arguments, including at loop joins. Forward references are allowed.
 [Boolean fields](../../coffee/driver/tests/portable/switches.cf) and [unsigned bytes](../../coffee/driver/tests/portable/octets.cf) have distinct types and one-byte alignment. Use `u8(n)` to narrow and `int(v.code)` to widen a byte. Scalar signatures still use `int` or `bool`.
 The reader computes aligned offsets once and reuses them for field access
 and recursive cleanup. Padding is inaccessible.
 Every root must expand to at most 512 fields, counting repeated children.
 Cycles are rejected before code generation. A
 read-only parameter may use `T` or `&T`. Use `mut p: T` or `p: &mut T` to
-update integers, booleans or bytes and `take p: T` to transfer ownership. The portable body
+update integers (including `i32`), booleans or bytes and `take p: T` to transfer ownership. The portable body
 can read string lengths. In [the parcel library](../../coffee/driver/tests/portable/parcels.cf),
 `raise_cost` writes `p.item.cost` through the exclusive root. `select_parcel`
 returns one whole owner and destroys the other from the inside out. The

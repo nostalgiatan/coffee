@@ -1,0 +1,60 @@
+# Standalone merge benchmark. Run in a scratch directory.
+from files import write_complete
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+def symbol(i: int) -> Txt:
+    if i == 0:
+        return txt_of("main")
+    return txt_of(&f"module_function_{i}")
+
+def module_object(arm: bool, unit: int, count: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let cell = o.sym(&txt_of(&f"global_cell_{unit}"))
+    o.define_data(cell, 8)
+    let print = o.sym(&txt_of("puts"))
+    for j in 0..32:
+        let id = unit * 32 + j
+        let fn = o.sym(&symbol(id))
+        let start = a.pos()
+        for k in 0..4:
+            let next = o.sym(&symbol((id + 1 + k * 32) % (count * 32)))
+            if arm:
+                a64_bl_sym(&mut a, next)
+            else:
+                a.call_sym(next)
+        if arm:
+            a64_adr_sym(&mut a, 0, cell, 0)
+            a64_bl_sym(&mut a, print)
+            a64_ret(&mut a)
+        else:
+            a.lea_rip(0, cell, 0)
+            a.call_sym(print)
+            a.ret()
+        o.define(fn, start, a.pos() - start)
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def merge(machine: int) -> int:
+    let count = 192
+    let objects = new_buf(Txt, count)
+    let bytes = 0
+    for i in 0..count:
+        objects[i] = module_object(machine == 0xaa64, i, count)
+        bytes += objects[i].n
+    let first = pe_link_objects(&objects, 1, machine)
+    if first.n < 1024 or rd16(&first, 132) != machine or rd32(&first, 392 + 88) != count * 8:
+        return 1
+    for i in 1..20:
+        if not first.same(&pe_link_objects(&objects, 1, machine)):
+            return 2
+    say(f"machine={machine} input={bytes} output={first.n}\n")
+    if not write_complete(&txt_of(&f"merge-{machine}.exe"), &first):
+        return 3
+    return 0
+
+def main() -> int:
+    return merge(0x8664) + merge(0xaa64)

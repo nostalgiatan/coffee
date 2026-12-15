@@ -71,6 +71,14 @@ def sr_arith(f: &mut Fun, b: int, op: int, x: int, y: int) -> int:
         return x
     return sr_make(f, b, op, rep, f.ty[x], x, y, 0)
 
+# Only used when the two predecessors are distinct and each has one edge to h.
+def sr_header_edge(f: &Fun, b: int, h: int) -> int:
+    for s in 0..f.nsucc(b):
+        let e = f.succ_edge(b, s)
+        if f.eto[e] == h:
+            return e
+    return -1
+
 # In a loop entered once and stepped by a constant, `iv * c` and `base + iv * size` (for `c`, `base` that do not change in the
 # loop) become parameters of the loop header of their own, started before the loop and stepped by an add at each back edge.
 def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
@@ -94,18 +102,32 @@ def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
         let ep = -1
         let nback = 0
         let ok = True
-        for e in 0..f.ne:
-            if f.eto[e] == h:
-                let fb = f.efrom[e]
-                if fb < 0 or fb >= nb or dom.idom[fb] < 0:
-                    continue
-                if inl[fb] == 1:
+        # A marked two-edge header has one reachable entry and one latch.
+        # Larger headers may repeat a predecessor: keep every edge in ID order.
+        if dom.pc[h + 1] - dom.pc[h] == 2:
+            for q in dom.pc[h]..dom.pc[h + 1]:
+                let fb = dom.pl[q]
+                let e = sr_header_edge(f, fb, h)
+                if e < 0:
+                    ok = False
+                elif inl[fb] == 1:
                     work[nback] = e
                     nback = nback + 1
-                elif ep >= 0:
-                    ok = False
                 else:
                     ep = e
+        else:
+            for e in 0..f.ne:
+                if f.eto[e] == h:
+                    let fb = f.efrom[e]
+                    if fb < 0 or fb >= nb or dom.idom[fb] < 0:
+                        continue
+                    if inl[fb] == 1:
+                        work[nback] = e
+                        nback = nback + 1
+                    elif ep >= 0:
+                        ok = False
+                    else:
+                        ep = e
         if not ok or ep < 0 or nback == 0:
             continue
         let pre = f.efrom[ep]

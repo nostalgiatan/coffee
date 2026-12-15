@@ -13,9 +13,9 @@ driver reads its arguments from `/proc/self/cmdline`.
 
 ## Build from the seed
 
-Start at the repository root in Bash. Use a path without spaces because the
-[build script](../../coffee/driver/tools/build-from-seed.sh) splits its list
-of include directories on whitespace.
+Start at the repository root in Bash. The [build script](../../coffee/driver/tools/build-from-seed.sh)
+passes each include directory as a separate argument. The bootstrap accepts
+spaces and UTF-8 names in source and output paths.
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -50,11 +50,16 @@ The script uses `uname -m` to select `coffee2-x86_64.gz` or
 The compiler reads its own ELF header to choose a default target. Use
 `--target=TARGET` to override it.
 
-**Can the compiler reproduce itself?** The script builds up to three
-generations from the same sources. Two consecutive generations must match
+**Working on the compiler?** Repeat `coffee/driver/tools/build-from-seed.sh "$W" --modules-only`
+to update `$W/coffee2-modular` from the local `compiler-units` cache. This
+short path skips the fixed-point check, tool installation and seed refresh.
+
+**Can the compiler reproduce itself?** The full build starts with the
+[modular compiler](../architecture/modular-bootstrap.md), then builds
+up to three whole-program generations from the same sources. Two consecutive generations must match
 byte for byte.
 
-1. The seed builds `gen1`, which builds `gen2`. If they match, the script
+1. `coffee2-modular` builds `gen1`, which builds `gen2`. If they match, the script
    copies `gen1` to `coffee2`.
 2. If they differ, `gen2` builds `gen3`. If those match, the script copies
    `gen2` to `coffee2`. Otherwise it stops with

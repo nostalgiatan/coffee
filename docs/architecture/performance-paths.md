@@ -2,6 +2,64 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+## Sharing graph analysis and measuring edits · 2026-12-15
+
+Both compilers built the same `bbc4411` sources on Linux x86-64. A is
+`bbc4411` (`a8d390037ad5`). B is the integrated compiler (`7b55cd7b9b5b`).
+Use the [edit sequence](#paired-measurements), one job on logical CPU 7,
+`--static --verify --time`, warm OS caches, separate compiler caches and
+seven pairs alternating order. Restore each input before the next edit.
+The two-message rows are from the preceding timing run of B (`843a71a25050`)
+before the final branch-rejection fix. That fix preserved the whole image
+of this input both at defaults and with `--strength=7`.
+For the two-file case, change `cannot read` to `cannot READ` in `cheader.cf`
+and `wasm requires functions` to `wasm REQUIRES functions` in `wasm.cf`.
+Require exactly two compilations and 146 reuses. All edited and restored
+images ran with the expected exit code and repeated bytes per variant.
+
+| Median milliseconds | Incremental A | Incremental B | Modules A | Modules B |
+|---|---:|---:|---:|---:|
+| Unchanged | 26.6 | 26.5 | 49.0 | 48.9 |
+| Entry edit | 164.4 | 162.6 | 204.8 | 203.4 |
+| Restore entry | 163.2 | 162.3 | 204.1 | 203.4 |
+| Edit `hg_digit` | 146.5 | 145.4 | 180.4 | 177.2 |
+| Edit trim comparison | 146.9 | 145.4 | 180.9 | 177.2 |
+| Two messages | 169.4 | 168.2 | 208.4 | 205.0 |
+| Restore both | 169.3 | 168.4 | 208.8 | 205.1 |
+
+Whole builds took 1,645.4 → 1,621.3 ms (ranges 1,636.6–1,714.0 and
+1,610.0–1,661.8). The [optimizer](optimizer.md#sharing-analysis-across-rounds)
+measured 437 → 421 ms (433–459 and 420–424). Code generation changed.
+The fixed input produced 1,896,936 and 1,896,616 bytes, each stable
+across its seven runs. The integrated compiler itself is larger because
+its own source includes new features.
+
+### Why an entry edit still takes over 100 ms
+
+The ordinary entry ranges overlap at 162.8–165.4 and 161.7–163.7 ms.
+Modular hit times were close. There is no reliable large
+edit speedup here. For B the median phase times were 43 ms flatten,
+15 rename, 7 hashes, 7 keys, 24 front end, 26 lower, 6 codegen and 26 link.
+Do not add nested counters to parent totals.
+
+A separate timing build before the UTF-8 path fix inserted `phase` calls
+in the driver. Each of seven edits and restores matched its uninstrumented
+output byte for byte. These probes guide the next experiments.
+
+| Region | Median ms | Next experiment and correctness check |
+|---|---:|---|
+| Include expansion | 19 | Measure packed source reads separately from import resolution. Recheck every missing lookup when a new file appears. |
+| Token spans | 13 | Compare packed row decoding with re-lexing by span length. Require all five token columns to match on indentation and interpolation boundaries. |
+| Suite parsing | 15 | Skip repeated parsing of unchanged signatures only with identical token slices and declaration order. Compare error locations on a cold build. |
+| Specialization after parsing | 1 | Avoid further tuning of nested names for this input. The separate 400-local-class collision case fell from 6.61 to 0.37 ms. |
+| Object completion to replay read | 13 | Separate artifact validation from plan decoding. Keep changed and unchanged object digests checked. |
+| Image read and row replay | 4 + 3 | Reuse verified input bytes only within the current link. Compare a clean image after each edit and restore. |
+
+Even removing all include and token time would leave about 131 ms.
+Measure work repeated inside type, ownership and lowering before expanding
+the cache format. A useful acceptance test is identical diagnostics and
+an identical executable on alternating changed, restored and malformed inputs.
+
 ## Same-length edits and object identity · 2026-12-15
 
 Compare the `ce4d4c3` compiler A (`2af93e1e0f1a`) with B

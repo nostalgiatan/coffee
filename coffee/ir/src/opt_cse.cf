@@ -153,7 +153,9 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
     let log: buf<int> = new_buf(int, f.ni + 1)
     let nlog = 0
     let mark: buf<int> = new_buf(int, nb + 1)
-    let entered: buf<int> = new_buf(int, nb + 1)
+    # Zero means unvisited. Otherwise this is the first slot of the
+    # immutable load row published when the block finished its scan.
+    let row: buf<int> = new_buf(int, nb + 1)
     let stack: buf<int> = new_buf(int, nb + 1)
     let facts: buf<int> = new_buf(int, f.ni + 1)
     let bound: buf<int> = new_buf(int, nb + 1)
@@ -168,7 +170,7 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
     stack[0] = 0
     while sp > 0:
         let b = stack[sp - 1]
-        if entered[b] == 1:
+        if row[b] != 0:
             if bound[b] >= 0:
                 facts[bound[b]] = 0
                 active = active - 1
@@ -177,7 +179,6 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                 tab[log[nlog]] = 0
             sp = sp - 1
         else:
-            entered[b] = 1
             mark[b] = nlog
             bound[b] = -1
             let pred = cse_single_pred(&dom.pc, &dom.pl, b)
@@ -185,11 +186,14 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                 bound[b] = enter_equality(f, b, pred, &mut facts)
                 if bound[b] >= 0:
                     active = active + 1
-            avn[b] = 0
-            if pred >= 0 and pred != b and entered[pred] == 1:
-                for q in 0..avn[pred]:
-                    avl[b * 8 + q] = avl[pred * 8 + q]
-                avn[b] = avn[pred]
+            # Share the predecessor prefix until a miss actually appends.
+            # Rows start at one so even the entry has a nonzero offset.
+            let own_row = b * 8 + 1
+            let base = own_row
+            let count = 0
+            if pred >= 0 and pred != b and row[pred] != 0:
+                base = row[pred]
+                count = avn[pred]
             let di = -1
             let i = f.bfirst[b]
             while i >= 0:
@@ -201,8 +205,8 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                     if f.op[i] == int(Op.Load) and f.rep[i] < rp_first_agg():
                         let same = -1
                         let addr = -1
-                        for q in 0..avn[b]:
-                            let e = avl[b * 8 + q]
+                        for q in 0..count:
+                            let e = avl[base + q]
                             if f.rep[e] != f.rep[i] or f.ty[e] != f.ty[i]:
                                 continue
                             if addr < 0:
@@ -213,11 +217,16 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                         if same >= 0:
                             replace_inst(f, i, same)
                             changed = True
-                        elif avn[b] < 8:
-                            avl[b * 8 + avn[b]] = i
-                            avn[b] = avn[b] + 1
+                        elif count < 8:
+                            if base != own_row:
+                                for q in 0..count:
+                                    avl[own_row + q] = avl[base + q]
+                                base = own_row
+                            avl[base + count] = i
+                            count = count + 1
                     elif f.op[i] != int(Op.Load) and f.op[i] != int(Op.Br) and f.op[i] != int(Op.CondBr) and f.op[i] != int(Op.Switch) and f.op[i] != int(Op.Slot):
-                        avn[b] = 0
+                        count = 0
+                        base = own_row
                 elif active > 0 and fold_on_edge(f, i, &facts):
                     changed = True
                 else:
@@ -243,6 +252,8 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                         if f.op[i] == int(Op.SDiv) and di < 0:
                             di = i
                 i = nxt
+            row[b] = base
+            avn[b] = count
             # `x // 2^k` where a branch says the low k bits of x are zero: an arithmetic shift, no rounding to fix
             while di >= 0:
                 if f.op[di] == int(Op.SDiv) and f.rep[di] == int(Rp.I64) and f.fwd[di] < 0:

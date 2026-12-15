@@ -100,7 +100,86 @@ def cse_divisions() -> bool:
         return False
     return f.op[wide] == int(Op.SDiv) and f.op[other] == int(Op.SDiv) and f.uses[eight] == 1
 
+# Both arms inherit the same seven loads through an empty block. Each
+# appends its own eighth load, then clears the table and writes slot zero.
+# Neither arm may overwrite the other's inherited prefix, in either order.
+def cse_shared_rows() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("shared_rows", r)
+    let entry = f.new_block()
+    let fork = f.new_block()
+    let left = f.new_block()
+    let right = f.new_block()
+    let p: buf<int> = new_buf(int, 9)
+    let v: buf<int> = new_buf(int, 7)
+    let first: buf<int> = new_buf(int, 2)
+    let last: buf<int> = new_buf(int, 2)
+    let extra: buf<int> = new_buf(int, 2)
+    let dup: buf<int> = new_buf(int, 2)
+    let fresh: buf<int> = new_buf(int, 2)
+    f.set_block(entry)
+    let cond = f.param(entry, int(Rp.I8), -1)
+    for i in 0..9:
+        p[i] = f.param(entry, int(Rp.Ptr), -1)
+    for i in 0..7:
+        v[i] = f.load(r, -1, p[i])
+    f.br(fork)
+    f.set_block(fork)
+    f.condbr(cond, f.mk_edge(left), f.mk_edge(right))
+    for k in 0..2:
+        f.set_block(left + k)
+        first[k] = f.load(r, -1, p[0])
+        extra[k] = f.load(r, -1, p[7 + k])
+        dup[k] = f.load(r, -1, p[7 + k])
+        last[k] = f.load(r, -1, p[6])
+        if k == 0:
+            f.store(p[8], v[1])
+        else:
+            f.arg(p[0])
+            f.call(int(Rp.Void), -1, 0)
+        fresh[k] = f.load(r, -1, p[0])
+        f.ret_v(fresh[k])
+    if not run_cse(&mut f, True):
+        return False
+    for k in 0..2:
+        if f.follow(first[k]) != v[0] or f.follow(last[k]) != v[6]:
+            return False
+        if f.follow(extra[k]) != extra[k] or f.follow(dup[k]) != extra[k] or f.follow(fresh[k]) != fresh[k]:
+            return False
+    return True
+
+# A latch store through q may change *p. The header must start empty,
+# while its single-edge successor can still reuse the current iteration.
+def cse_loop_rows() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("loop_rows", r)
+    let entry = f.new_block()
+    let header = f.new_block()
+    let body = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let p = f.param(entry, int(Rp.Ptr), -1)
+    let q = f.param(entry, int(Rp.Ptr), -1)
+    f.load(r, -1, p)
+    f.br(header)
+    f.set_block(header)
+    let cur = f.load(r, -1, p)
+    f.condbr(f.cmp(int(Pr.Ne), cur, f.cint(r, 0)), f.mk_edge(body), f.mk_edge(done))
+    f.set_block(body)
+    let dup = f.load(r, -1, p)
+    f.store(q, f.cint(r, 0))
+    let fresh = f.load(r, -1, p)
+    f.br(header)
+    f.set_block(done)
+    f.ret_v(cur)
+    if not run_cse(&mut f, True):
+        return False
+    return f.follow(cur) == cur and f.follow(dup) == cur and f.follow(fresh) == fresh
+
 def main() -> int:
+    if not cse_shared_rows() or not cse_loop_rows():
+        say("CSE load row isolation failed\n")
+        return 1
     if not cse_arms():
         say("CSE arm scope failed\n")
         return 1

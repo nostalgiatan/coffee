@@ -120,8 +120,14 @@ def cfl_bool_kind() -> int:
 def cfl_u8_kind() -> int:
     return 257
 
+def cfl_i32_kind() -> int:
+    return 258
+
 def cfl_byte_kind(kind: int) -> bool:
     return kind == cfl_bool_kind() or kind == cfl_u8_kind()
+
+def cfl_handle_kind(kind: int) -> bool:
+    return kind >= 1 and kind <= 255
 
 # Reader.named_ty resolves builtins before classes. A field declared with
 # one of these names cannot also denote an owned child in the directory.
@@ -133,6 +139,11 @@ def cfl_reserved_type(name: &Txt) -> bool:
     if name.is("f32") or name.is("f64") or name.is("float") or name.is("int"):
         return True
     return name.is("Error") or name.is("bool") or name.is("str") or name.is("void") or name.is("object") or name.is("buf")
+
+def cfl_put_bitmap(out: &mut Txt, bits: int, n: int) -> void:
+    if bits != 0:
+        for j in 0..((n + 7) // 8):
+            out.put_byte((bits >> (8 * j)) & 255)
 
 def cfl_bitmap(t: &Txt, at: int, n: int) -> int:
     let bytes = (n + 7) // 8
@@ -169,11 +180,12 @@ class CflRecord:
         out.put_byte(self.name.n)
         out.put_all(&self.name)
         let n = len(self.fields)
-        # The old count used seven bits but never exceeded 32. Old readers
-        # reject bit 6, and all records without u8 keep their encoding.
+        # Zero escapes to the same count and flags plus a final i32 map.
+        # Older readers reject zero. All 32 fields and 254 IDs still fit.
         let tag = n
         let bools = 0
         let octets = 0
+        let signed32 = 0
         for j in 0..n:
             if self.kinds[j] == cfl_bool_kind():
                 tag = tag | 128
@@ -181,18 +193,19 @@ class CflRecord:
             elif self.kinds[j] == cfl_u8_kind():
                 tag = tag | 64
                 octets = octets | (1 << j)
+            elif self.kinds[j] == cfl_i32_kind():
+                signed32 = signed32 | (1 << j)
+        if signed32 != 0:
+            out.put_byte(0)
         out.put_byte(tag)
-        if bools != 0:
-            for j in 0..((n + 7) // 8):
-                out.put_byte((bools >> (8 * j)) & 255)
-        if octets != 0:
-            for j in 0..((n + 7) // 8):
-                out.put_byte((octets >> (8 * j)) & 255)
+        cfl_put_bitmap(out, bools, n)
+        cfl_put_bitmap(out, octets, n)
+        cfl_put_bitmap(out, signed32, n)
         for j in 0..n:
-            if cfl_byte_kind(self.kinds[j]):
-                out.put_byte(0)
-            else:
+            if cfl_handle_kind(self.kinds[j]):
                 out.put_byte(self.kinds[j])
+            else:
+                out.put_byte(0)
             out.put_byte(self.fields[j].n)
             out.put_all(&self.fields[j])
 
@@ -235,15 +248,17 @@ def cfl_layout(records: &mut buf<CflRecord>, id: int) -> bool:
         let kind = records[id].kinds[j]
         stamp = ((stamp ^ kind) * 1099511628211) & 2251799813685247
         # Match the ordinary class layout. Child handles stay word-sized.
+        let width = 8
         if cfl_byte_kind(kind):
-            extended = True
-            records[id].offsets[j] = off
-            off += 1
-            continue
-        off = (off + 7) & (0 - 8)
+            width = 1
+        elif kind == cfl_i32_kind():
+            width = 4
+        off = (off + width - 1) & (0 - width)
         records[id].offsets[j] = off
-        off += 8
-        if kind == 1:
+        off += width
+        if width < 8:
+            extended = True
+        elif kind == 1:
             mask = mask | (1 << j)
         elif kind >= 2:
             let child = kind - 2
@@ -294,6 +309,12 @@ class CflIndex:
                 if self.records[j].name.same(&name):
                     return -1
             let tag = t.b[at]
+            let has_i32 = tag == 0
+            if has_i32:
+                at += 1
+                if at >= t.n:
+                    return -1
+                tag = t.b[at]
             let n = tag & 63
             if n < 1 or n > 32:
                 return -1
@@ -301,6 +322,7 @@ class CflIndex:
             let bytes = (n + 7) // 8
             let bools = 0
             let octets = 0
+            let signed32 = 0
             if (tag & 128) != 0:
                 bools = cfl_bitmap(t, at, n)
                 if bools == 0:
@@ -311,18 +333,25 @@ class CflIndex:
                 if octets == 0 or (octets & bools) != 0:
                     return -1
                 at += bytes
+            if has_i32:
+                signed32 = cfl_bitmap(t, at, n)
+                if signed32 == 0 or (signed32 & (bools | octets)) != 0:
+                    return -1
+                at += bytes
             let fields = new_buf(Txt, n)
             let kinds = new_buf(int, len(fields))
             for j in 0..len(fields):
                 if at >= t.n or t.b[at] > len(self.records) + 1:
                     return -1
                 kinds[j] = t.b[at]
-                if ((bools | octets) & (1 << j)) != 0:
+                if ((bools | octets | signed32) & (1 << j)) != 0:
                     if kinds[j] != 0:
                         return -1
                     kinds[j] = cfl_bool_kind()
                     if (octets & (1 << j)) != 0:
                         kinds[j] = cfl_u8_kind()
+                    elif (signed32 & (1 << j)) != 0:
+                        kinds[j] = cfl_i32_kind()
                 fields[j] = cfl_read_name(t, at + 1)
                 at += 2 + fields[j].n
             self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0)
@@ -348,6 +377,8 @@ class CflIndex:
                     out.put(": bool\n")
                 elif kind == cfl_u8_kind():
                     out.put(": u8\n")
+                elif kind == cfl_i32_kind():
+                    out.put(": i32\n")
                 elif kind >= 2:
                     out.put(": ")
                     out.put_all(&self.records[kind - 2].name)

@@ -108,10 +108,6 @@ def thread_const_params(f: &mut Fun) -> bool:
                 let v = f.follow(f.pool[f.eargs[e3] + u])
                 if f.op[v] == int(Op.Param) and f.blk[v] == b:
                     inb = inb + 1
-        if inb != ext:
-            # a parameter of `b` is used past the way out: the block that way gets a parameter of its own for it
-            if not tc_extend(f, b, e2, t):
-                continue
         # the instructions of `b` are used by itself only
         let outer = False
         i = f.bfirst[b]
@@ -127,6 +123,10 @@ def thread_const_params(f: &mut Fun) -> bool:
                 outer = True
             i = f.nx[i]
         if outer:
+            continue
+        # Extending a successor changes parameters, edge arguments and uses.
+        # Finish every rejection check before committing those changes.
+        if inb != ext and not tc_extend(f, b, e2, t):
             continue
         tc_redirect(f, e, e2, b)
         changed = True

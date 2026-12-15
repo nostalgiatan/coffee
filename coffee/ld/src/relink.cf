@@ -249,19 +249,20 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
 
 # Program header fields in the verified image. begin_replay guarantees
 # at least 176 valid bytes for the first two program headers.
+# Packed strings can start at any byte. Decode without an unaligned
+# machine load, including all high bytes of the on-disk length.
 def replay_u64(exe: &ReplayImage, at: int) -> int:
-    let x = 0
-    for i in 0..8:
-        x = x | (int(exe.b[at + i]) << (8 * i))
-    return x
+    let lo = int(exe.b[at]) | (int(exe.b[at + 1]) << 8) | (int(exe.b[at + 2]) << 16) | (int(exe.b[at + 3]) << 24)
+    let hi = int(exe.b[at + 4]) | (int(exe.b[at + 5]) << 8) | (int(exe.b[at + 6]) << 16) | (int(exe.b[at + 7]) << 24)
+    return lo | (hi << 32)
 
 # The second PT_LOAD must be read-only. Original record offsets may
 # skip discarded literals. Packed live records are contiguous. Never
 # swap a length, a terminator, the undef block or any alignment bytes.
-def replay_literals(plan: &Txt, at: int, limit: int, pool: int, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+def replay_literals(plan: &Txt, at: int, limit: int, pool: int, text_end: int, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     let ro = replay_u64(exe, 128)
     let size = replay_u64(exe, 152)
-    if replay_u64(exe, 120) != 0x400000001 or ro < replay_u64(exe, 96) or not ld_span(ro, size, exe.n):
+    if replay_u64(exe, 120) != 0x400000001 or ro < text_end or not ld_span(ro, size, exe.n):
         return False
     let dst = rd32(plan, at + 4)
     let n = rd32(plan, at + 8)
@@ -371,7 +372,7 @@ def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &m
                     return False
                 cursor.prev = dst
     if pool != 0:
-        return replay_literals(plan, end, limit, pool, cursor, changed, obj, exe, span)
+        return replay_literals(plan, end, limit, pool, text_end, cursor, changed, obj, exe, span)
     cursor.at = end
     return True
 

@@ -21,6 +21,29 @@ recreates object, live and code edges with only the ordered library set.
 The bootstrap compares every non-runtime symbol edge with a source build.
 Source imports and type references still require compiler inputs.
 
+## Stage zero and local edits
+
+The [Linux seed build](../../coffee/driver/tools/build-from-seed.sh) now
+uses the module set on its normal path. The seed writes a runtime library
+for each source unit and the runtime. The driver generates native objects
+from those bytes, links `coffee2-modular`, then runs that compiler to
+produce the first whole-program generation. The final two whole-program
+generations must match. On a cold build this adds a compiler build.
+Keep the work directory for the edit loop.
+
+```bash
+out="$PWD/target/development"
+coffee/driver/tools/build-from-seed.sh "$out" --modules-only
+"$out/seed" --link-modules "$out/compiler-units" --verify -o "$out/relinked"
+cmp "$out/coffee2-modular" "$out/relinked"
+```
+
+Repeat the first command after an edit. A seed change invalidates local
+receipts. The short build leaves installed tools and compressed seeds
+alone. Use the full build for fixed-point or release checks. A modular
+and a whole-program image have different layouts, so compare like with
+like. A second, relocated gate below also compares all member bytes.
+
 ## Reproduce it
 
 Run in the repository root with a full Linux toolchain built from the same

@@ -87,13 +87,17 @@ method case in [summary reuse](tests/test_reuse.cf).
 
 ## Forwarded mutable arguments
 
-When a free function returns a reference from one known argument, the
-exclusive access check follows that argument through nested calls. For
+When a free function can return a reference from several arguments, the
+exclusive access check follows each input selected by the return mask through nested calls. For
 example, if `q` copies `r` and `relay(q)` returns its input, passing
 `relay(q)` to a mutating procedure checks for live aliases of `q` after
 argument evaluation. Using `r` afterwards gives E401. Reading `r` for the
 last time in a later value argument and then continuing with `q` is valid.
 This applies to source procedures and imported mutable class parameters.
 The [regression tests](tests/test_forwarded_mut.cf) also cover projected
-loans and moves during argument evaluation. Unknown and multiple result
-origins do not identify a unique binding for this check.
+loans and moves during argument evaluation. For a conditional choice
+between two references, a live alias of either input gives E401 at the
+outer argument. Inputs excluded by the mask do not trigger this check.
+The [reuse tests](tests/test_reuse.cf) check the same diagnostic and token
+with a detached body. Unknown masks and inputs beyond the 60 explicit
+bits do not identify bindings for this check.

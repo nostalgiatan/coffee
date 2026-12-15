@@ -1,0 +1,127 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, readable, yield_now
+
+let made = 0
+let drops = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+def pair(first: int) -> [Ticket; 2]:
+    made += 1
+    return [Ticket(id=first), Ticket(id=first + 1)]
+
+def grid() -> [[Ticket; 2]; 1]:
+    made += 1
+    return [[Ticket(id=3), Ticket(id=4)]]
+
+# Only the allocator uses an alias. The signature exposes both extents.
+type Column: [[Ticket; 1]; 2]
+
+def columns() -> buf<[[Ticket; 1]; 2]>:
+    made += 1
+    let result = new_buf(Column, 3)
+    result[0] = [[Ticket(id=5)], [Ticket(id=6)]]
+    result[2] = [[Ticket(id=7)], [Ticket(id=8)]]
+    return result
+
+async def job(mut task: Task) -> int:
+    let row: [Ticket; 2] = pair(1)
+    let matrix = grid()
+    let data: buf<[[Ticket; 1]; 2]> = columns()
+    await yield_now()
+    if len(row) != 2 or len(matrix[0]) != 2 or len(data) != 3:
+        return -1
+    row[0].id = 9
+    matrix[0][1].id = 1
+    data[2][1][0].id = 4
+    if task.value == 3:
+        await delay(-1)
+    if task.value == 5:
+        # A valid timeout reaches Reactor.arm. The invalid fd fails there.
+        await readable(-2, 1)
+    if task.value == 4:
+        return data[0][0][0].id
+    await yield_now()
+    return row[0].id + matrix[0][1].id + data[2][1][0].id
+
+def check(mode: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, mode)?
+    if s.tick(0)? != 1 or made != 3 or drops != 0:
+        return 1
+    # Reverse frame slots, then increasing indices, skipping the empty column.
+    let expected = 56743192
+    if mode == 1:
+        expected = 56783412
+        s.cancel(id)?
+    elif mode == 3 or mode == 5:
+        try:
+            s.tick(0)
+            return 2
+        except Error as err:
+            if err.code != 1 or (mode == 5 and err.note != "invalid reactor socket or interest"):
+                return 3
+    elif s.tick(0)? != 1:
+        return 4
+    elif mode == 4:
+        if s.result(id)? != 5:
+            return 5
+    elif made != 3 or drops != 0:
+        return 6
+    elif mode == 2:
+        s.cancel_all()?
+    else:
+        s.run()?
+        if s.result(id)? != 14:
+            return 7
+    if s.active != 0 or made != 3 or drops != expected:
+        return 8
+    s.cancel(id)?
+    s.close()?
+    if made != 3 or drops != expected:
+        return 9
+    return 0
+
+# The first binding has no use after its wait, but owns the row until
+# scope exit. The second binding reuses the slot with a different type.
+async def scoped(mut task: Task) -> int:
+    with pair(1) as saved:
+        saved[0].id = 9
+        await yield_now()
+    with columns() as saved:
+        await yield_now()
+        return len(saved)
+
+def check_reuse() -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(scoped, 0)?
+    if s.tick(0)? != 1 or made != 1 or drops != 0:
+        return 10
+    if s.tick(0)? != 1 or made != 2 or drops != 92:
+        return 11
+    s.cancel(id)?
+    s.close()?
+    if made != 2 or drops != 925678 or s.active != 0:
+        return 12
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..6:
+        let code = check(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
+            return code
+    return check_reuse()?

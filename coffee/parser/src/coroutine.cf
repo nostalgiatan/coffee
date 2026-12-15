@@ -47,11 +47,14 @@ def coroutine_fixed_leaf(a: &Ast, q: int, end: int) -> int:
         return q
     return -1
 
-# At most one buffer, outside all fixed dimensions.
-def coroutine_buffer_element(a: &Ast, ty: int) -> int:
+# Accept a fixed array or a typed buffer with zero or more fixed dimensions.
+# The caller still checks the leaf type against the eligible element types.
+def coroutine_container_element(a: &Ast, ty: int) -> int:
     if ty >= 0:
         let q = a.tok[ty]
         let end = a.end[ty]
+        if a.toks.kind[q] == int(Tk.LBracket):
+            return coroutine_fixed_leaf(a, q, end)
         if end >= q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[end - 1] == int(Tk.Gt):
             return coroutine_fixed_leaf(a, q + 2, end - 1)
     return -1
@@ -83,7 +86,7 @@ def coroutine_storage(a: &Ast, n: int) -> int:
     let ty = a.pb[n]
     if ty >= 0:
         if a.end[ty] != a.tok[ty] + 1:
-            if a.kind[a.pc[n]] == int(Nk.Call) and coroutine_buffer_element(a, ty) >= 0:
+            if a.kind[a.pc[n]] == int(Nk.Call) and coroutine_container_element(a, ty) >= 0:
                 return 4
             if a.kind[a.pc[n]] == int(Nk.Array) and coroutine_literal_element(a, ty) >= 0:
                 return 4
@@ -124,13 +127,7 @@ def coroutine_call_decl(a: &Ast, call: int, name: int) -> int:
                 if a.child[call] < 0 and not a.is_word(name, "buf"):
                     return f
                 return -1
-            let rt = a.pb[f]
-            if a.pd[f] != 0 or rt < 0 or a.toks.kind[a.tok[rt]] != int(Tk.Ident):
-                return -1
-            if a.is_word(a.tok[rt], "buf"):
-                if coroutine_buffer_element(a, rt) < 0:
-                    return -1
-            elif a.end[rt] != a.tok[rt] + 1:
+            if a.pd[f] != 0 or a.pb[f] < 0:
                 return -1
             # Exclude generic, decorated and throwing signatures.
             let p = a.child[f]
@@ -250,9 +247,9 @@ enum CoroutineClass:
 def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
     if ty < 0:
         return int(CoroutineClass.Unsupported)
-    let q = coroutine_buffer_element(a, ty)
-    if q < 0:
-        q = coroutine_fixed_leaf(a, a.tok[ty], a.end[ty])
+    let q = a.tok[ty]
+    if a.end[ty] != q + 1:
+        q = coroutine_container_element(a, ty)
     if q < 0:
         return int(CoroutineClass.Unsupported)
     return coroutine_element_storage(a, known, q)
@@ -399,7 +396,7 @@ class Coroutine:
         let box = a.add(int(Nk.Class), a.tok[decl])
         a.pa[box] = cls
         let field = a.add(int(Nk.Field), data)
-        # Move a concrete annotation onto the field. Inferred buffers
+        # Move a concrete annotation onto the field. Inferred containers
         # use the factory's complete result, never just the leaf token.
         let annotation = a.pb[decl]
         if annotation >= 0 and a.end[annotation] != a.tok[annotation] + 3:
@@ -453,8 +450,8 @@ class Coroutine:
         let elem = -1
         let result = -1
         if a.kind[init] == int(Nk.Array):
-            # Only a literal owns its backing. Never promote a slice
-            # variable, a range expression or a function returning [T].
+            # Only a fresh literal can supply backing for a slice
+            # annotation. A factory must return the full owning type.
             elem = coroutine_literal_element(a, ty)
         else:
             let target = a.pa[init]
@@ -476,7 +473,15 @@ class Coroutine:
                     if a.kind[f] == int(Nk.Fn):
                         result = a.pb[f]
                         cls = a.tok[result]
-                        elem = coroutine_buffer_element(a, result)
+                        # A bare name must identify an owner class. Only a
+                        # proven container can take the private field path.
+                        if a.end[result] == cls + 1:
+                            if a.toks.kind[cls] != int(Tk.Ident) or a.is_word(cls, "buf"):
+                                return False
+                        else:
+                            elem = coroutine_container_element(a, result)
+                            if elem < 0:
+                                return False
             if ty >= 0:
                 if result >= 0:
                     if not coroutine_same_type(a, ty, result):

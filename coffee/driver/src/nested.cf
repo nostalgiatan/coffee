@@ -37,22 +37,10 @@ class FlatEdits:
 def flat_edits(emit: bool) -> FlatEdits:
     return FlatEdits(emit=emit, token=new_buf(int, 0), stop=new_buf(int, 0))
 
-# Classes declared in a function body are hoisted to module level.
-def nested_collides(a: &Ast, f: int, c: int) -> bool:
-    let top = a.child[a.root]
-    while top >= 0:
-        if a.kind[top] == int(Nk.Class) and same_tok(a, a.pa[top], a.pa[c]):
-            return True
-        top = a.next[top]
-    for g in 0..a.count:
-        if g == f or a.kind[g] != int(Nk.Fn) or a.pc[g] < 0:
-            continue
-        let o = a.child[a.pc[g]]
-        while o >= 0:
-            if a.kind[o] == int(Nk.Class) and a.pa[o] >= 0 and same_tok(a, a.pa[o], a.pa[c]):
-                return True
-            o = a.next[o]
-    return False
+def nested_spelling(a: &Ast, q: int, word: &mut Txt) -> void:
+    word.clear()
+    for i in a.toks.start[q]..a.toks.end[q]:
+        word.put_byte(a.bytes[i])
 
 def nested_use(a: &Ast, q: int, name: int) -> bool:
     return a.toks.kind[q] == int(Tk.Ident) and a.toks.kind_at(q - 1) != int(Tk.Dot) and same_tok(a, q, name)
@@ -62,31 +50,64 @@ def nested_use(a: &Ast, q: int, name: int) -> bool:
 def rename_classes(a: &mut Ast, edits: &mut FlatEdits) -> void:
     if a.err_count > 0:
         return
-    let rn = new_buf(int, 0)
+    let owners = new_col()
+    let tokens = new_col()
     for f in 0..a.count:
         if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0:
             continue
         let c = a.child[a.pc[f]]
         while c >= 0:
-            if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0 and nested_collides(a, f, c):
-                if len(rn) == 0:
-                    rn = new_buf(int, a.toks.count)
-                for q in a.tok[f]..a.end[f]:
-                    if nested_use(a, q, a.pa[c]):
-                        rn[q] = f + 1
-                let lo = a.toks.start[a.tok[f]]
-                let hi = a.toks.end[a.end[f] - 1]
-                for q in a.end[a.root] + 1..a.toks.count:
-                    if a.toks.start[q] >= lo and a.toks.start[q] < hi and nested_use(a, q, a.pa[c]):
-                        rn[q] = f + 1
+            if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0:
+                owners.push(f)
+                tokens.push(a.pa[c])
             c = a.next[c]
+    if owners.n == 0:
+        return
+    # Index only local spellings. Remember the first function (+1), or
+    # -1 for a second owner or a top-level declaration. Duplicates within
+    # a single body are left to the ordinary diagnostics.
+    let names = new_names()
+    let ids = new_buf(int, owners.n)
+    let first_owner = new_buf(int, owners.n)
+    let word = new_txt()
+    for i in 0..owners.n:
+        nested_spelling(a, tokens.b[i], &mut word)
+        let id = names.intern(&word)
+        ids[i] = id
+        if first_owner[id] == 0:
+            first_owner[id] = owners.b[i] + 1
+        elif first_owner[id] != owners.b[i] + 1:
+            first_owner[id] = -1
+    let top = a.child[a.root]
+    while top >= 0:
+        if a.kind[top] == int(Nk.Class) and a.pa[top] >= 0:
+            nested_spelling(a, a.pa[top], &mut word)
+            let id = names.find(&word)
+            if id >= 0:
+                first_owner[id] = -1
+        top = a.next[top]
+    let rn = new_buf(int, 0)
+    for i in 0..owners.n:
+        if first_owner[ids[i]] >= 0:
+            continue
+        if len(rn) == 0:
+            rn = new_buf(int, a.toks.count)
+        let f = owners.b[i]
+        let name = tokens.b[i]
+        let suffix = a.source_id(f) + 1
+        for q in a.tok[f]..a.end[f]:
+            if nested_use(a, q, name):
+                rn[q] = suffix
+        let lo = a.toks.start[a.tok[f]]
+        let hi = a.toks.end[a.end[f] - 1]
+        for q in a.end[a.root] + 1..a.toks.count:
+            if a.toks.start[q] >= lo and a.toks.start[q] < hi and nested_use(a, q, name):
+                rn[q] = suffix
     for q in 0..len(rn):
         if rn[q] > 0:
-            let word = new_txt()
-            for i in a.toks.start[q]..a.toks.end[q]:
-                word.put_byte(a.bytes[i])
+            nested_spelling(a, q, &mut word)
             word.put("__n")
-            word.put_int(a.source_id(rn[q] - 1))
+            word.put_int(rn[q] - 1)
             edits.rename(a, q, a.toks.end[q], &word)
 
 def renamed_classes(src: &Txt) -> Txt:

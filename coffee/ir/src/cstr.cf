@@ -1,12 +1,12 @@
-# Driver strings preserve printable ASCII, tab and newline. In particular
-# a NUL in a path must not silently truncate it at a system call.
+# Preserve high bytes verbatim so UTF-8 paths remain distinct in file I/O
+# and cache checks. Keep the existing control-byte handling, including NUL.
 def span_str(t: &Txt, lo: int, hi: int) -> str:
     if hi <= lo:
         return ""
     let s = str_alloc(hi - lo)
     for i in lo..hi:
         let c = t.b[i]
-        if (c < 32 or c > 126) and c != 9 and c != 10:
+        if (c < 32 and c != 9 and c != 10) or c == 127 or c > 255:
             c = '?'
         str_put(s, i - lo, c)
     return s

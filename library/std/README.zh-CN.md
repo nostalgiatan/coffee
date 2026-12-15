@@ -293,6 +293,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 ```
 
 - [`std.fs.create_dir(&path)`](create-dir.md) 在 Linux、Windows、macOS 和 FreeBSD 直接创建一级目录。仅本次成功创建才返回 `True`，父目录须存在。
+- [`std.fs.remove_dir(&path)`](create-dir.md) 在上述四个平台仅删除空目录，不递归处理子项。
 - [路径类型查询](tests/test_path_kind.cf) `std.fs.path_kind(path: &str)` 无需 shell。普通文件、目录和其他类型分别返回 `PathKind.Regular`、`Directory` 和 `Other`。空路径、内嵌 NUL 或查询失败返回 `Unknown`。`is_file(path)` 和 `is_dir(path)` 遇到 Other 或 Unknown 均返回假。POSIX 跟随符号链接。Windows 按条目自身的目录属性判断，包括重解析点，仅适用于普通文件系统路径，不含设备名。内置 PE 链接器可直接解析 Kernel32 的 `GetFileAttributesW`。Linux 直接调用 `statx`，系统无法提供时返回 `Unknown`。
 - `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，Linux、macOS 和 FreeBSD 新文件权限为 0666 再应用 umask。Windows 使用 UTF-16 路径、二进制模式和不可继承的文件描述符，区分追加、截断和独占创建。
 - `writer.write(data: &str) -> void raises Error` 借用数据，按字节长度写入，保留 NUL。空串可写。遇到短写会继续写剩余字节，出错或无进展时报告 `IoCode.Write`。文件可能已写入部分数据，重试整个参数可能产生重复内容。

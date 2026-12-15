@@ -6,6 +6,9 @@ malformed input. Run it with the usual IR test includes and `-j 1 --verify`.
 
 ## Encoding and validation
 
+For records with [signed 32-bit fields](portable-record-i32.md), a zero
+escape precedes this count and a third bitmap follows the byte maps.
+
 The low six bits of the record count byte hold 1–32 fields. Bit 7 adds
 the existing `bool` bitmap. Bit 6 adds a `u8` bitmap. Emit the present
 bitmaps in that order, each little-endian and exactly `ceil(n / 8)` bytes.
@@ -14,7 +17,7 @@ kind 0 and have no overlap with the other bitmap. Unmarked kind 0 is
 `int`, 1 is `str`, and 2–255 still encode class IDs 1–254. Readers that
 use seven bits for the count reject records with bit 6 set.
 
-Both byte kinds occupy one byte. Subsequent integers and handles start
+Both byte kinds occupy one byte. Subsequent `int` fields and handles start
 on eight-byte boundaries. The layout fingerprint uses 256 for `bool`
 and 257 for `u8`, including when folded into a parent. This check detects
 layout changes in unused fields subject to the existing 51-bit collision

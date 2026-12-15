@@ -25,6 +25,15 @@ def main() -> int:
         return 4
     if replay_matches(&image, 0, &chunk, 33) or replay_matches(&image, image.n + 1, &chunk, 0):
         return 5
+    # Literal records are byte packed. Exercise every alignment and the
+    # high bit of each byte against the wide ELF reader.
+    let wide = new_txt()
+    for i in 0..15:
+        wide.put_byte(128 + 7 * i)
+        image.b[i] = u8(wide.b[i])
+    for i in 0..8:
+        if replay_u64(&image, i) != rd64(&wide, i):
+            return 7
     image.n = len(image.b) + 1
     if replay_matches(&image, 0, &chunk, 0):
         return 6

@@ -1,0 +1,76 @@
+from modopt import *
+
+# Only the copied callee contains aggregate operations. A scan that stops
+# at the call cannot classify the resulting function.
+def inline_entry(kind: int, calls: int, expected: ExtractWork) -> bool:
+    let r = int(Rp.I64)
+    let rs = new_reps()
+    let fields = new_buf(int, 2)
+    fields[0] = r
+    fields[1] = r
+    let pair = rs.agg(&fields, 2)
+    let lib = new_lib()
+    let body = new_fun("body", r)
+    body.set_block(body.new_block())
+    let x = body.param(0, pair, -1)
+    let y = body.param(0, r, -1)
+    let result = y
+    if kind > 0:
+        let value = x
+        if kind == 2:
+            value = body.insert(x, y, 0)
+        # Bypass the builder's extract folding and local numbering.
+        let a = body.raw(int(Op.Extract), r, -1, value, -1, -1, 0)
+        let b = body.raw(int(Op.Extract), r, -1, value, -1, -1, 0)
+        result = body.bin(int(Op.Add), a, b)
+    body.ret_v(result)
+    lib.save(&body, 0, 10)
+    lib.f_done[0] = 1
+    let f = new_fun("caller", r)
+    f.set_block(f.new_block())
+    let p = f.param(0, pair, -1)
+    let v = f.param(0, r, -1)
+    for k in 0..calls:
+        f.arg(p)
+        f.arg(v)
+        v = f.call(r, -1, 10)
+    f.ret_v(v)
+    let work = inline_calls(&mut f, &mut lib, 11)
+    if work != expected or f.nb != 1 + 2 * calls:
+        return False
+    optimize_entry(&mut f, &rs, True, work)
+    let extracts = 0
+    for block in 0..f.nb:
+        let i = f.bfirst[block]
+        while i >= 0:
+            if f.op[i] == int(Op.Extract):
+                extracts += 1
+            i = f.nx[i]
+    let want = 0
+    if kind == 1:
+        want = 1
+    return extracts == want and verify(&f).n == 0
+
+def main() -> int:
+    if not inline_entry(0, 1, ExtractWork.NoExtract):
+        return 1
+    if not inline_entry(1, 1, ExtractWork.Hoist):
+        return 2
+    if not inline_entry(2, 1, ExtractWork.FoldAndHoist):
+        return 3
+    # Only the first of these budgets permits the final complete scan.
+    if not inline_entry(0, 15, ExtractWork.NoExtract):
+        return 4
+    if not inline_entry(0, 16, ExtractWork.FoldAndHoist):
+        return 5
+    let lib = new_lib()
+    let r = int(Rp.I64)
+    let f = new_fun("large", r)
+    f.set_block(f.new_block())
+    let x = f.param(0, r, -1)
+    while f.ni < 2999:
+        x = f.raw(int(Op.Add), r, -1, x, x, -1, 0)
+    f.ret_v(x)
+    if inline_calls(&mut f, &mut lib, 11) != ExtractWork.FoldAndHoist:
+        return 6
+    return 0

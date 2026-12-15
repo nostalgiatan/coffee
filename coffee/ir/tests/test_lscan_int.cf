@@ -1,6 +1,31 @@
 # Fixed intervals isolate the register choices from block order and lowering.
 from gen import *
 
+# Enumerate every start sequence of length 0..6 over four positions.
+# Stable ties matter because the first interval gets first choice of slot.
+def check_order() -> int:
+    let g = new_gen()
+    g.ptop = 6
+    g.ra_lo = new_buf(int, 6)
+    let limit = 1
+    for n in 0..7:
+        for code in 0..limit:
+            let bits = code
+            for d in 0..n:
+                g.ra_lo[d] = (bits & 3) * 2
+                bits = bits >> 2
+            let order = lscan_order(&g, n)
+            let k = 0
+            for pos in 0..7:
+                for d in 0..n:
+                    if g.ra_lo[d] == pos:
+                        if order[k] != d:
+                            say(f"FAIL order n={n} code={code} at={k} want={d} got={order[k]}\n")
+                            return 1
+                        k += 1
+        limit = limit * 4
+    return 0
+
 # p and q start in slots 0 and 1. x prefers q by its operand. At position
 # 9 only slot 1 is allowed for the probe. Equal weights prevent eviction.
 def check(q_end: int, x_end: int, mask: int, coal: int, want: int, probe_want: int) -> int:
@@ -49,6 +74,7 @@ def check(q_end: int, x_end: int, mask: int, coal: int, want: int, probe_want: i
 def main() -> int:
     # An expired hint beats an earlier free slot, unless masked or coalesced with p.
     let m = check(4, 9, 3, -1, 8, -1)
+    m += check_order()
     m += check(4, 9, 1, -1, 10, 8)
     m += check(4, 9, 3, 0, 10, 8)
     # Endpoints are inclusive. A busy hint forces fallback or a spill.

@@ -104,6 +104,43 @@ def parallel_edges() -> int:
         return 3
     return 0
 
+# The incoming constant picks yes, which uses both a parameter and an
+# instruction of test. Threading cannot bypass the latter. Reject without
+# extending the successor's signature or rewriting the parameter use.
+def rejected_extension() -> int:
+    strength_mode = 4
+    let r = int(Rp.I8)
+    let f = new_fun("rejected", r)
+    let entry = f.new_block()
+    let test = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let one = f.cint(r, 1)
+    f.arg(one)
+    f.br(test)
+    f.set_block(test)
+    let p = f.param(test, r, -1)
+    let cond = f.cmp(int(Pr.Eq), p, one)
+    let out = f.mk_edge(yes)
+    f.condbr(cond, out, f.mk_edge(no))
+    f.set_block(yes)
+    let use = f.bin(int(Op.Xor), p, cond)
+    f.ret_v(use)
+    f.set_block(no)
+    f.ret_v(one)
+    if verify(&f).n != 0:
+        return 4
+    let ni = f.ni
+    let np = f.np
+    if thread_const_params(&mut f):
+        return 5
+    if f.ni != ni or f.np != np or f.npar[yes] != 0 or f.eargn[out] != 0 or f.a[use] != p:
+        return 6
+    if verify(&f).n != 0:
+        return 7
+    return 0
+
 def main() -> int:
     # Every nonzero stride visits all 17 blocks, including reverse chains.
     for stride in 1..17:
@@ -112,4 +149,7 @@ def main() -> int:
                 return 1
     if not island():
         return 2
-    return parallel_edges()
+    let rc = parallel_edges()
+    if rc != 0:
+        return rc
+    return rejected_extension()

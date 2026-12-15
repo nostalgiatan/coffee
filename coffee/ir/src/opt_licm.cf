@@ -98,18 +98,15 @@ def hoist_invariants(f: &mut Fun, dom: &DomInfo) -> bool:
                         else:
                             mem = True
                     i = f.nx[i]
-        # the one block outside the loop that jumps to the header
+        # Reachable predecessors occur once per edge, including parallel entries.
         let pre0 = -1
-        let outs0 = 0
-        let oe = -1
-        for e in 0..f.ne:
-            if f.eto[e] == h:
-                let fb = f.efrom[e]
-                if fb >= 0 and fb < nb and inl[fb] == 0 and dom.idom[fb] >= 0:
-                    outs0 = outs0 + 1
-                    oe = e
-                    pre0 = fb
-        if outs0 != 1:
+        let outs = 0
+        for q in dom.pc[h]..dom.pc[h + 1]:
+            let fb = dom.pl[q]
+            if inl[fb] == 0:
+                outs = outs + 1
+                pre0 = fb
+        if outs != 1:
             pre0 = -1
         # what can move, in order
         let n = 0
@@ -176,12 +173,11 @@ def hoist_invariants(f: &mut Fun, dom: &DomInfo) -> bool:
         if n == 0:
             continue
         # the block to move them to
-        let outs = outs0
         if outs == 0:
             continue
         let pre = -1
-        if outs == 1 and f.op[f.blast[f.efrom[oe]]] == int(Op.Br):
-            pre = f.efrom[oe]
+        if outs == 1 and f.op[f.blast[pre0]] == int(Op.Br):
+            pre = pre0
         else:
             let keep = f.cur
             pre = f.new_block()

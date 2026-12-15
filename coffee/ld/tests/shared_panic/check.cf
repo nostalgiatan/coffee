@@ -1,0 +1,51 @@
+from shared_elf import *
+
+# Check the exported chains and eager bindings without a guest libc.
+def check(cpu: str) -> bool:
+    let so = read_file(&txt_of(&f"lib{cpu}.so"))
+    if so.n < 344:
+        return False
+    let dyn = rd64(&so, 64 + 3 * 56 + 8)
+    let hash = rd64(&so, dyn + 8)
+    let strings = rd64(&so, dyn + 24)
+    let sym = rd64(&so, dyn + 40)
+    let buckets = rd32(&so, hash)
+    let chains = hash + 8 + 4 * buckets
+    if buckets < 2 or rd32(&so, hash + 4) != 28:
+        return False
+    let seen = new_buf(u8, 26)
+    let count = 0
+    let longest = 0
+    for i in 0..buckets:
+        let id = rd32(&so, hash + 8 + i * 4)
+        let depth = 0
+        while id != 0:
+            if id > 25 or seen[id] != 0 or rd16(&so, sym + id * 24 + 6) != 1:
+                return False
+            seen[id] = 1
+            depth += 1
+            count += 1
+            id = rd32(&so, chains + 4 * id)
+        if depth > longest:
+            longest = depth
+    say(f"{cpu}: {count} exports, {buckets} buckets, longest chain {longest}\n")
+    if count != 25 or longest >= 13 or rd64(&so, dyn + 104) != 48:
+        return False
+    let rela = rd64(&so, dyn + 88)
+    let writes = 0
+    let exits = 0
+    for i in 0..2:
+        let id = rd32(&so, rela + i * 24 + 12)
+        if id < 26 or id > 27 or rd16(&so, sym + id * 24 + 6) != 0:
+            return False
+        let name = cstr_at(&so, strings + rd32(&so, sym + id * 24))
+        if name.is("write"):
+            writes += 1
+        if name.is("exit"):
+            exits += 1
+    return writes == 1 and exits == 1
+
+def main() -> int:
+    if check("x86_64") and check("aarch64") and check("riscv64"):
+        return 0
+    return 1

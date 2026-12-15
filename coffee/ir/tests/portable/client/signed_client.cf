@@ -1,0 +1,21 @@
+from signed_fields import Packet, Sample, adjust, measure, finish, choose of c
+
+def main() -> int:
+    let data = Sample(tag=u8(255), low=i32(-1), high=i32(2147483647), ready=False, name="Cof" + "fee")
+    let p = Packet(live=True, delta=i32(-7), code=u8(200), data=data, total=9)
+    if measure(p) != 2147483647:
+        return 1
+    if adjust(p, 2147483648) != -2147483647 or measure(p) != -2147483648:
+        return 2
+    if not p.live or not p.data.ready or int(p.delta) != -2147483647 or int(p.data.low) != -2147483648:
+        return 3
+    if adjust(p, 4294967295) != 0 or measure(p) != -1:
+        return 4
+    if adjust(p, 2147483647) != -2147483648 or p.data.ready or int(p.data.high) != 2147483647:
+        return 5
+    let flag = int(p.delta)
+    if choose(&flag, 0, int(p.data.high)) != 2147483647:
+        return 7
+    if finish(p) != -2147483178:
+        return 6
+    return 42

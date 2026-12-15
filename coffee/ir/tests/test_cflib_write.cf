@@ -1,0 +1,36 @@
+from cflib import *
+
+# Compare the dense writer with the scalar encoding at every initial
+# capacity, including growth in the middle of a multi-byte value.
+def main() -> int:
+    let values = new_buf(int, 266)
+    for mode in 0..2:
+        for k in 0..260:
+            values[k + 1] = k - 130 + mode * k
+        values[261] = -9223372036854775807 - 1
+        values[262] = 9223372036854775807
+        values[263] = 0
+        let expected = new_txt()
+        expected.put_byte(231)
+        for k in 0..263:
+            let v = values[k + 1]
+            if mode == 1:
+                v -= k
+            put_var(&mut expected, v)
+        expected.put_byte(77)
+        for size in 1..expected.n + 2:
+            let out = Txt(b=new_buf(int, size), n=0)
+            out.put_byte(231)
+            put_col(&mut out, &values, 1, 263, mode)
+            out.put_byte(77)
+            if out.n != expected.n:
+                return 1
+            for i in 0..out.n:
+                if out.b[i] != expected.b[i]:
+                    return 2
+            let r = Rd(at=1, end=out.n - 2, bad=0)
+            let dst = new_buf(int, 263)
+            get_col(&mut r, &out, &mut dst, 0, 263, mode)
+            if r.bad == 0:
+                return 3
+    return 0

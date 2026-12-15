@@ -14,6 +14,8 @@ src=coffee/driver/tests/portable
 "$cc" "$src/parcels.cf" --emit-lib --verify -o "$out/parcels.cflib"
 "$cc" "$src/switches.cf" --emit-lib --verify -o "$out/switches.cflib"
 "$cc" "$src/octets.cf" --emit-lib --verify -o "$out/octets.cflib"
+signed=coffee/ir/tests/portable
+"$cc" "$signed/signed_fields.cf" --emit-lib --verify -o "$out/signed_fields.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
@@ -37,6 +39,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/parcel_client.cf" -I "$out/parcels.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/parcels.$target"
             "$cc" "$src/switch_client.cf" -I "$out/switches.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/switches.$target"
             "$cc" "$src/octet_client.cf" -I "$out/octets.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/octets.$target"
+            "$cc" "$signed/client/signed_client.cf" -I "$out/signed_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/signed.$target"
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
@@ -62,6 +65,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/parcel_client.cf" -I "$out/parcels.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/parcels.exe"
             "$cc" "$src/switch_client.cf" -I "$out/switches.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/switches.exe"
             "$cc" "$src/octet_client.cf" -I "$out/octets.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/octets.exe"
+            "$cc" "$signed/client/signed_client.cf" -I "$out/signed_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/signed.exe"
             "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"

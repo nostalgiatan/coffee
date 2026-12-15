@@ -27,7 +27,9 @@ unpacks a statically linked compiler called the *seed* from the
 for the Linux host, either x86-64 or AArch64. The build requires no
 system C compiler, Rust or LLVM.
 
-1. The seed compiles the current sources into `gen1`.
+1. The seed builds `coffee2-modular` via [runtime CFL2 units](../architecture/modular-bootstrap.md).
+   That compiler builds `gen1` in whole-program mode. These two link layouts
+   can differ, so byte comparison starts with `gen1`.
 2. `gen1` compiles the same sources into `gen2`. If the two executables
    match byte for byte, the script copies `gen1` to
    `target/coffee-seed/coffee2`.

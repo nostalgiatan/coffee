@@ -70,7 +70,7 @@ def portable_op(op: int, rep: int, refs: int) -> bool:
 
 # Replace compiler-local name numbers by function ordinals. Source paths,
 # private spellings and line numbers are intentionally absent.
-def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: &buf<int>, records: &buf<CflRecord>) -> Txt:
+def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: &buf<int>, records: &buf<CflRecord>, instances: &buf<int>) -> Txt:
     let count = lw.lib.nf
     if count == 0 or lw.gl_n > 0 or lw.sbytes.n > 0:
         return new_txt()
@@ -90,6 +90,7 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
     let bools = new_buf(int, count)
     let refs = new_buf(int, count)
     let exports = 0
+    let shared_instances = False
     for i in 0..count:
         let name = new_txt()
         lw.names.put(&mut name, lw.lib.f_id[i])
@@ -99,6 +100,12 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
             source = borrowed.find(&name)
             if source >= 0:
                 refs[i] = modes[source]
+        let instance = instances[lw.lib.f_id[i]]
+        if instance != 0:
+            if source >= 0 or lw.mc.o.s_pub[slot - 2] != 0:
+                return new_txt()
+            refs[i] = instance
+            shared_instances = True
         let argc = portable_arity(&lw.lib, i, refs[i])
         if argc < 0 or name.n > 255:
             return new_txt()
@@ -143,7 +150,7 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
     for i in 0..count:
         lw.lib.f_id[i] = i
         lw.lib.f_nn[i] = 0
-        if (refs[i] >> 16) != 0:
+        if (refs[i] >> 16) != 0 or (shared_instances and (refs[i] & 255) != 0):
             lw.lib.restore(i, &mut lw.f)
             prepare_portable_views(&mut lw.f, &lw.rs, refs[i], lw.rt_exit)
             lw.lib.save(&lw.f, i, i)
@@ -154,12 +161,16 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
                 return new_txt()
             if op == int(Op.Call) or op == int(Op.CCall):
                 let callee = lw.lib.aux[q]
-                if callee < 0 or callee >= len(ids) or ids[callee] == 0 or refs[ids[callee] - 1] != 0:
+                if callee < 0 or callee >= len(ids) or ids[callee] == 0 or refs[ids[callee] - 1] != instances[callee]:
                     return new_txt()
+                if instances[callee] != 0:
+                    let target = ids[callee] - 1
+                    if op != int(Op.Call) or lw.lib.b[q] != lw.lib.npar[lw.lib.f_b0[target]]:
+                        return new_txt()
                 lw.lib.aux[q] = ids[callee] - 1
             lw.lib.ln[q] = 0
         lw.lib.restore(i, &mut lw.f)
-        if not portable_values(&lw.f, &bools, i, refs[i], records):
+        if not portable_values(&lw.f, &bools, i, &refs, records):
             return new_txt()
         let at = out.n
         put_fun_record(&mut out, &lw.lib, i)
@@ -233,11 +244,11 @@ def portable_addresses(f: &Fun, refs: int, layouts: &buf<CflRecord>, kinds: &mut
                     return False
     return True
 
-# i8 is shared by bool and u8. Negative field kinds are fixed types,
-# zero is an invalid definition, -1 is an interned 0/1 literal usable as
-# either type. Positive links are one-based SSA rows. Unify block arguments
-# and bitwise operands even across backedges and out-of-order definitions.
-def portable_byte_root(kinds: &mut buf<int>, key: int) -> int:
+# Negative field kinds are fixed types. Zero is an invalid definition,
+# -1 is unconstrained (e.g. an interned 0/1 literal), -2 requires unsigned
+# 32-bit semantics. Positive links are one-based SSA rows. Unify operands
+# and block arguments even across backedges and out-of-order definitions.
+def portable_kind_root(kinds: &mut buf<int>, key: int) -> int:
     let root = key
     while root > 0 and kinds[root - 1] != root:
         root = kinds[root - 1]
@@ -247,9 +258,9 @@ def portable_byte_root(kinds: &mut buf<int>, key: int) -> int:
         key = next
     return root
 
-def portable_byte_match(kinds: &mut buf<int>, left: int, right: int) -> bool:
-    let x = portable_byte_root(kinds, left)
-    let y = portable_byte_root(kinds, right)
+def portable_kind_match(kinds: &mut buf<int>, left: int, right: int) -> bool:
+    let x = portable_kind_root(kinds, left)
+    let y = portable_kind_root(kinds, right)
     if x == 0 or y == 0:
         return False
     if x == y or x == -1 or y == -1:
@@ -262,15 +273,20 @@ def portable_byte_match(kinds: &mut buf<int>, left: int, right: int) -> bool:
         return False
     return True
 
-def portable_bytes(f: &Fun, kinds: &mut buf<int>) -> bool:
+def portable_field_values(f: &Fun, kinds: &mut buf<int>) -> bool:
     let flag = 0 - cfl_bool_kind()
     let octet = 0 - cfl_u8_kind()
+    let check32 = False
     for i in 0..f.ni:
+        if kinds[i] == 0 - cfl_i32_kind():
+            check32 = True
         if f.op[i] == int(Op.Const) and f.rep[i] == int(Rp.I8):
             if f.aux[i] == 0 or f.aux[i] == 1:
                 kinds[i] = -1
             elif wrap(int(Rp.I8), f.aux[i]) == f.aux[i]:
                 kinds[i] = octet
+        elif f.op[i] == int(Op.Const) and f.rep[i] == int(Rp.I32) and wrap(int(Rp.I32), f.aux[i]) == f.aux[i]:
+            kinds[i] = -1
     for b in 0..f.nb:
         let p = f.pfirst[b]
         while p >= 0:
@@ -278,6 +294,10 @@ def portable_bytes(f: &Fun, kinds: &mut buf<int>) -> bool:
                 kinds[p] = p + 1
                 if b == 0:
                     kinds[p] = flag
+            elif check32 and f.rep[p] == int(Rp.I32):
+                if b == 0 or f.fwd[p] != -1:
+                    return False
+                kinds[p] = p + 1
             p = f.nx[p]
         let i = f.bfirst[b]
         while i >= 0:
@@ -290,6 +310,11 @@ def portable_bytes(f: &Fun, kinds: &mut buf<int>) -> bool:
                     kinds[i] = i + 1
                 elif op == int(Op.Trunc) or (op >= int(Op.Add) and op <= int(Op.Not)):
                     kinds[i] = octet
+            elif check32 and f.rep[i] == int(Rp.I32):
+                if op == int(Op.UDiv) or op == int(Op.URem) or op == int(Op.LShr) or op == int(Op.UMulHi):
+                    kinds[i] = -2
+                elif (op >= int(Op.Add) and op <= int(Op.Not)) or op == int(Op.SMulHi) or op == int(Op.Trunc) or op == int(Op.SExt) or op == int(Op.ZExt):
+                    kinds[i] = i + 1
             i = f.nx[i]
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -297,6 +322,19 @@ def portable_bytes(f: &Fun, kinds: &mut buf<int>) -> bool:
             let op = f.op[i]
             for k in 0..f.nval(i):
                 let v = f.follow(f.val_at(i, k))
+                if check32 and f.rep[v] == int(Rp.I32):
+                    # Rp.I32 is signless. A field-connected value must
+                    # widen with SExt, even after arithmetic or a join.
+                    let need = -1
+                    if op == int(Op.Store):
+                        need = kinds[i]
+                    elif (op >= int(Op.Add) and op <= int(Op.Not)) or op == int(Op.SMulHi) or op == int(Op.UMulHi):
+                        need = i + 1
+                    elif op == int(Op.ZExt) or (op == int(Op.Cmp) and (f.aux[i] < int(Pr.Eq) or f.aux[i] > int(Pr.SGe))):
+                        need = -2
+                    if not portable_kind_match(kinds, v + 1, need):
+                        return False
+                    continue
                 if f.rep[v] != int(Rp.I8):
                     continue
                 let want = flag
@@ -308,7 +346,7 @@ def portable_bytes(f: &Fun, kinds: &mut buf<int>) -> bool:
                     want = f.follow(f.a[i]) + 1
                 elif op == int(Op.ZExt):
                     want = -1
-                if not portable_byte_match(kinds, v + 1, want):
+                if not portable_kind_match(kinds, v + 1, want):
                     return False
             i = f.nx[i]
         for k in 0..f.nsucc(b):
@@ -316,19 +354,21 @@ def portable_bytes(f: &Fun, kinds: &mut buf<int>) -> bool:
             let p = f.pfirst[f.eto[e]]
             for j in 0..f.eargn[e]:
                 let v = f.follow(f.pool[f.eargs[e] + j])
-                if f.rep[v] == int(Rp.I8) and not portable_byte_match(kinds, v + 1, p + 1):
-                    return False
+                if f.rep[v] == int(Rp.I8) or (check32 and f.rep[v] == int(Rp.I32)):
+                    if not portable_kind_match(kinds, v + 1, p + 1):
+                        return False
                 p = f.nx[p]
     return True
 
 # Calls have no signature in ordinary SSA verification. Check arguments
 # after forwarding and results against the same directory used for cfc.
-def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int, layouts: &buf<CflRecord>) -> bool:
+def portable_values(f: &Fun, bools: &buf<int>, id: int, modes: &buf<int>, layouts: &buf<CflRecord>) -> bool:
+    let refs = modes[id]
     let typed = bools[id] != 0 or cfl_records(refs) != 0
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
-            if refs != 0:
+            if refs != 0 and f.op[i] != int(Op.Call) and f.op[i] != int(Op.CCall):
                 for k in 0..f.nval(i):
                     let v = f.follow(f.val_at(i, k))
                     if f.op[i] == int(Op.Ret) and cfl_result(refs) != 0:
@@ -345,9 +385,22 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int, layouts: &buf
                         return False
             if f.op[i] == int(Op.Call) or f.op[i] == int(Op.CCall):
                 let mask = bools[f.aux[i]]
+                let shared = modes[f.aux[i]]
+                if (shared & 255) != shared or (shared != 0 and f.op[i] != int(Op.Call)):
+                    return False
                 if not portable_scalar_rep(f.rep[i]) or (f.rep[i] == int(Rp.I8)) != (mask >= 256):
                     return False
                 for k in 0..f.b[i]:
+                    if (shared & (1 << k)) != 0:
+                        # portable_accesses checks membership in the entry chain.
+                        # Reject derived pointers and all non-integer views.
+                        let v = f.val_at(i, k)
+                        if f.op[v] != int(Op.Param) or f.rep[v] != int(Rp.Ptr) or f.blk[v] != 0 or f.ty[v] != 0 or f.aux[v] < 0 or f.aux[v] >= 8:
+                            return False
+                        let bit = 1 << f.aux[v]
+                        if (refs & bit) == 0 or (cfl_records(refs) & bit) != 0:
+                            return False
+                        continue
                     let r = f.rep[f.follow(f.val_at(i, k))]
                     if not portable_scalar_rep(r) or (r == int(Rp.I8)) != ((mask & (1 << k)) != 0):
                         return False
@@ -362,7 +415,7 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int, layouts: &buf
     let kinds = new_buf(int, size)
     if refs != 0 and not portable_addresses(f, refs, layouts, &mut kinds):
         return False
-    return not typed or portable_bytes(f, &mut kinds)
+    return not typed or portable_field_values(f, &mut kinds)
 
 def portable_nonnull(f: &mut Fun, p: int) -> int:
     let release = f.new_block()
@@ -387,7 +440,7 @@ def portable_drop_class(f: &mut Fun, p: int, records: &buf<CflRecord>, id: int) 
     while j > 0:
         j -= 1
         let kind = records[id].kinds[j]
-        if kind > 0 and not cfl_byte_kind(kind):
+        if cfl_handle_kind(kind):
             let value = f.load(int(Rp.Ptr), -1, f.field(p, records[id].offsets[j]))
             if kind == 1:
                 portable_drop_string(f, value)
@@ -478,14 +531,16 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
                 return cfl_bad_range()
             if op == int(Op.Call) or op == int(Op.CCall):
                 let to = lw.lib.aux[q]
-                if to < 0 or to >= x.count or x.refs[to] != 0 or lw.lib.b[q] != x.arity[to] or lw.lib.a[q] < 0 or lw.lib.a[q] > lw.lib.f_np[n] - x.arity[to]:
+                if to < 0 or to >= x.count or lw.lib.b[q] != x.arity[to] or lw.lib.a[q] < 0 or lw.lib.a[q] > lw.lib.f_np[n] - x.arity[to]:
+                    return cfl_bad_range()
+                if x.refs[to] != 0 and (x.names[to].n != 0 or (x.refs[to] & 255) != x.refs[to] or op != int(Op.Call)):
                     return cfl_bad_range()
                 if not seen[to]:
                     pending[end] = to
                     end += 1
                     seen[to] = True
         lw.lib.restore(n, &mut lw.f)
-        if not portable_shape(&lw.f) or not portable_values(&lw.f, &x.bools, id, x.refs[id], &x.records):
+        if not portable_shape(&lw.f) or not portable_values(&lw.f, &x.bools, id, &x.refs, &x.records):
             return cfl_bad_range()
         # Match the selected record to its directory entry, then restore
         # the ordinary reference marker for code generation.

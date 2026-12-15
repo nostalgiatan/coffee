@@ -25,9 +25,10 @@ patching an address pair. AArch64 load segments use 64 KiB alignment,
 while ADRP uses 4 KiB pages. Only public `c def` functions are exported in
 `.dynsym`. Calls bind locally even for exports. The host loader resolves
 calls to `malloc`, `calloc`, `realloc`, `free`, `memcpy`, `memset`, `memmove`,
-`strcmp`, [`strlen`](tests/shared_cstr/README.md) and `exit` eagerly through writable slots. String equality uses
+`strcmp`, [`strlen`](tests/shared_cstr/README.md), [`write`](tests/shared_panic/README.md) and `exit` eagerly through writable slots. String equality uses
 `strcmp`. A failed bounds check can call `exit` and terminate the host.
-The writer adds no DT_NEEDED entry and rejects other undefined names.
+For six or more exports, SysV hash buckets shorten lookup chains.
+Undefined imports stay outside the chains. The writer adds no DT_NEEDED entry and rejects other undefined names.
 Run `bash coffee/ld/tests/shared_strings/run.sh "$TMPDIR/strings"` from the
 repository root with a fresh output directory and coffee2 on PATH.
 
@@ -57,7 +58,7 @@ layout replay.
 and direct call objects into one relocatable object for the Mac SDK.
 It preserves unresolved symbols. The [final writer](src/mach_exe.cf)
 accepts one main, read-only literals, writable globals and calls to
-[28 libSystem functions](src/mach_imports.cf). dyld binds the pointer
+[29 libSystem functions](src/mach_imports.cf). dyld binds the pointer
 slots at startup.
 
 The macOS standard library uses `getenv` and `clock_gettime` for environment

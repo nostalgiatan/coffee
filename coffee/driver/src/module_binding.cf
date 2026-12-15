@@ -18,7 +18,7 @@ def binding_append(out: &mut Txt, src: &Txt, lo: int, hi: int) -> void:
 
 def binding_graph(fl: &Flat, scope: &ModuleScope, prelude: bool) -> Txt:
     let h = new_hash()
-    h.add_txt(&txt_of("declarations-1"))
+    h.add_txt(&txt_of("declarations-2"))
     h.add_txt(&fl.modules.compiler)
     h.add_txt(&fl.modules.context)
     h.add_txt(&fl.cwd)
@@ -71,6 +71,10 @@ def binding_cuts(fl: &Flat, tk: &Tokens) -> buf<int>:
         let stop = fl.out.n
         if s + 1 < fl.nseg:
             stop = fl.seg_byte[s + 1]
+        # A private prefix cannot straddle a newline. Only cache spans
+        # for which the text search can be split at this boundary.
+        if tail > 0 and fl.out.b[tail - 1] != 10:
+            return new_buf(int, 0)
         if first < end:
             if tk.col[first] != 1 or tk.start[first] < tail:
                 return new_buf(int, 0)
@@ -274,6 +278,22 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
     shift_token_run(tk, first, tk.count, shift, columns)
     return True
 
+# Number of underscores needed after the reserved stem. Include comments,
+# strings and locals. A later occurrence may start inside the underscores
+# immediately following a match, so resume at the end of the stem.
+def binding_padding(src: &Txt, lo: int, hi: int, stem: &str) -> int:
+    let extra = 0
+    let at = find_in(src, lo, hi, stem)
+    while at >= 0:
+        let start = at + len(stem)
+        let end = start
+        while end < hi and src.b[end] == '_':
+            end += 1
+        if end - start >= extra:
+            extra = end - start + 1
+        at = find_in(src, start, hi, stem)
+    return extra
+
 class BindingIndex:
     valid: bool
     path: Txt
@@ -286,7 +306,8 @@ class BindingIndex:
     counts: Col
     data: Txt
     patches: Txt
-    prefix_len: int
+    padding: buf<int>
+    replayable: bool
     offsets: Col
     moves: Col
 
@@ -387,19 +408,25 @@ class BindingIndex:
             self.counts.push(self.rows.n)
             p += 40 + n * 4
         self.offsets = new_col()
-        self.prefix_len = -1
+        self.padding = new_buf(int, fl.nseg)
         if not hit or p == old.n:
             return True
-        # For renamed graphs a suffix holds the chosen prefix length
-        # and a length-prefixed list of byte replacements per span.
+        # Each rewritten span carries its own padding requirement before
+        # its byte replacements. The maximum determines the old prefix.
         # Keep absolute record offsets so replay can borrow the original bytes.
         if p + 4 > old.n:
             return False
-        self.prefix_len = get_offset(old, p)
+        let expected = get_offset(old, p)
         p += 4
+        let largest = 0
         for s in 0..fl.nseg:
-            if p + 4 > old.n:
+            if p + 8 > old.n:
                 return False
+            let padding = get_offset(old, p)
+            self.padding[s] = padding
+            if padding > largest:
+                largest = padding
+            p += 4
             let limit = p + 4 + get_offset(old, p)
             if limit > old.n:
                 return False
@@ -409,6 +436,8 @@ class BindingIndex:
             let stop = fl.out.n
             if s + 1 < fl.nseg:
                 stop = fl.seg_byte[s + 1]
+            if self.changed[fl.seg_unit[s]] == 0 and padding > stop - fl.seg_byte[s]:
+                return False
             while p < limit:
                 if p + 12 > limit:
                     return False
@@ -421,7 +450,31 @@ class BindingIndex:
                 p += 12 + nbytes
             if p != limit:
                 return False
-        return p == old.n
+        return p == old.n and largest == expected
+
+    # The graph and source checks in prepare also cover the prefix search.
+    # Recompute the maximum even when an edit removes the last collision.
+    def choose_prefix(mut self, fl: &Flat, prefix: &mut Txt) -> void:
+        let stem = txt_str(prefix)
+        let extra = 0
+        if not self.valid:
+            extra = binding_padding(&fl.out, 0, fl.out.n, &stem)
+        else:
+            let previous = 0
+            for s in 0..fl.nseg:
+                if self.padding[s] > previous:
+                    previous = self.padding[s]
+                if self.offsets.n != fl.nseg or self.changed[fl.seg_unit[s]] != 0:
+                    let stop = fl.out.n
+                    if s + 1 < fl.nseg:
+                        stop = fl.seg_byte[s + 1]
+                    self.padding[s] = binding_padding(&fl.out, fl.seg_byte[s], stop, &stem)
+                if self.padding[s] > extra:
+                    extra = self.padding[s]
+            self.replayable = self.offsets.n == fl.nseg and extra == previous
+            put_offset(&mut self.data, extra)
+        for i in 0..extra:
+            prefix.put_byte('_')
 
     # Unmodified spans have identical input bytes and binding environment.
     # Offsets are relative to the span, never to a previous flat program.
@@ -460,7 +513,7 @@ class BindingIndex:
             write_file(&self.path, &self.data)
 
 def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
-    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), names=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), prefix_len=-1, offsets=new_col(), moves=new_col())
+    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), names=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), padding=new_buf(int, 0), replayable=False, offsets=new_col(), moves=new_col())
     if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
         return idx
     idx.cuts = binding_cuts(fl, tk)

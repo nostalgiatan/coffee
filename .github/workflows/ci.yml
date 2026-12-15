@@ -33,6 +33,13 @@ jobs:
           cmp seed coffee2
           cmp committed-aarch64 seed-aarch64
           sha256sum seed gen1 gen2 coffee2 seed-aarch64
+      - name: Reuse and relink the stage-zero compiler
+        run: |
+          w="$RUNNER_TEMP/w"
+          coffee/driver/tools/build-from-seed.sh "$w" --modules-only > "$w/warm.log" 2>&1
+          grep -F 'manifest hit' "$w/warm.log"
+          "$w/seed" --link-modules "$w/compiler-units" --verify -o "$w/relinked"
+          cmp "$w/coffee2-modular" "$w/relinked"
       - name: Bootstrap the compiler from source-free CFL2 units
         run: coffee/driver/tools/modular-bootstrap.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/units"
       - name: Check the example in both READMEs
@@ -41,6 +48,8 @@ jobs:
         run: coffee/driver/tools/check-cflib.sh "$RUNNER_TEMP/w" "$RUNNER_TEMP/cflib"
       - name: Relink PE and Mach-O modules without sources
         run: coffee/driver/tools/host-module-checks.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/module-hosts"
+      - name: Check shared ELF export buckets and panic output
+        run: bash coffee/ld/tests/shared_panic/run.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/panic"
       - name: Exercise shared C string imports
         run: bash coffee/ld/tests/shared_cstr/run.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/cstr"
       - name: Exercise shared string operations
@@ -114,6 +123,8 @@ jobs:
         run: coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
       - name: Cross gates with required QEMU execution
         run: coffee/driver/tools/cross-gates.sh "$RUNNER_TEMP/w"
+      - name: Check optimizer interactions and signed CFL2 fields on three architectures
+        run: bash coffee/driver/tools/check-optimizer.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/joint"
       - name: Link source-free compiler distributions under QEMU
         run: coffee/driver/tools/cross-modular-bootstrap.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/cross-units"
       - name: Link and run Coffee DSOs with both guest loaders
@@ -246,7 +257,7 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
-          for app in objects/{direct,binary,boxes,parcels,switches,octets,calls}.${{ matrix.cpu }}-macos; do
+          for app in objects/{direct,binary,boxes,parcels,switches,octets,signed,calls}.${{ matrix.cpu }}-macos; do
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
             rc=0
@@ -297,7 +308,7 @@ jobs:
         shell: pwsh
         working-directory: objects
         run: |
-          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './octets.exe', './three.exe') {
+          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './octets.exe', './signed.exe', './three.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
           }

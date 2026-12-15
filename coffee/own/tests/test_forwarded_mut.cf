@@ -14,6 +14,14 @@ def main() -> int:
     let second = types + api + "def second(n: int, b: &mut Box) -> &mut Box:\n    return b\ndef run(r: &mut Box) -> int:\n    let q = r\n    edit(second(1, q), 2)\n"
     m += origins(second + "    return r.item.n\n", 401)
     m += origins(second + "    return q.item.n\n", 0)
+    let choose = "def choose(flag: bool, a: &mut Box, b: &mut Box) -> &mut Box:\n    if flag:\n        return a\n    return b\n"
+    let pair = types + api + relay + choose + "def run(flag: bool, r: &mut Box, s: &mut Box) -> int:\n    let x = r\n    let y = s\n"
+    let call = "    edit(relay(choose(flag, x, relay(y))), 1)\n"
+    m += origins(pair + call + "    return r.item.n\n", 401)
+    m += origins(pair + call + "    return s.item.n\n", 401)
+    m += origins(pair + call + "    return x.item.n + y.item.n\n", 0)
+    m += origins(pair + "    let p = &s.item.n\n" + call + "    return *p\n", 401)
+    m += origins(pair + "    edit(choose(flag, x, y), r.item.n + s.item.n)\n    return x.item.n\n", 0)
     let owner = types + api + "def run(take b: Box) -> int:\n"
     m += origins(owner + "    edit(b, consume(take b))\n    return 0\n", 303)
     m += origins(owner + "    let old = consume(take b)\n    return b.item.n\n", 300)

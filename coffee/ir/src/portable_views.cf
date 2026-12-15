@@ -104,7 +104,7 @@ def portable_member(f: &Fun, field: int, roots: &buf<int>, records: int, layouts
         let kind = parent >> 8
         if kind == 1 and f.aux[field] == -8:
             return 0
-        if kind < 2 or cfl_byte_kind(kind):
+        if kind < 2 or not cfl_handle_kind(kind):
             return -1
         id = kind - 2
         owner = parent & 255
@@ -177,11 +177,17 @@ def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>, kinds: &mut 
                 let member = portable_member(f, base, &bits, records, layouts, 0)
                 if member < 0:
                     return False
-                if cfl_byte_kind(member >> 8):
-                    # Keep the exact kind for both the load and the store.
-                    kinds[i] = 0 - (member >> 8)
+                # Keep the exact kind for both the load and the store.
+                let kind = member >> 8
+                if cfl_byte_kind(kind):
+                    kinds[i] = 0 - kind
                     expected = int(Rp.I8)
-                elif (member >> 8) != 0:
+                elif kind == cfl_i32_kind():
+                    kinds[i] = 0 - kind
+                    expected = int(Rp.I32)
+                    if not live[i] or f.ty[i] != -1 or f.c[i] != -1 or f.aux[i] != 0 or f.fwd[i] != -1:
+                        return False
+                elif kind != 0:
                     expected = int(Rp.Ptr)
                 writable = ((cfl_takes(refs) | (refs >> 8)) & member & 255) != 0
         elif (records & bit) != 0 or (refs & (bit | (bit << 8))) == 0:

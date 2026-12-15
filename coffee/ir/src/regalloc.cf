@@ -347,6 +347,16 @@ def edge_hazard(g: &Gen, f: &Fun, e: int) -> bool:
 # The values with a live range (`0..nd`) in the order the scan visits them: by the start of the range, the
 # lower number first. `g.ptop` is the last position.
 def lscan_order(g: &Gen, nd: int) -> buf<int>:
+    let order: buf<int> = new_buf(int, nd + 1)
+    # Dense IDs often already follow layout. Check from the tail so a
+    # late-numbered hoisted constant at entry rejects the fast path early.
+    let i = nd - 1
+    while i > 0 and g.ra_lo[i - 1] <= g.ra_lo[i]:
+        i = i - 1
+    if i <= 0:
+        for d in 0..nd:
+            order[d] = d
+        return order
     let top = g.ptop + 4
     let first: buf<int> = new_buf(int, top + 1)
     let link: buf<int> = new_buf(int, nd + 1)
@@ -356,7 +366,6 @@ def lscan_order(g: &Gen, nd: int) -> buf<int>:
         link[sd] = first[g.ra_lo[sd]]
         first[g.ra_lo[sd]] = sd + 1
         sd = sd - 1
-    let order: buf<int> = new_buf(int, nd + 1)
     let n = 0
     for q in 0..top + 1:
         let cd = first[q]

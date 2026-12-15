@@ -49,7 +49,7 @@ See the [field checks](tests/test_async_owner_fields.cf),
 [scoped arrays in a loop](../../library/std/tests/test_async_array_fields.cf) and
 [parent and child tasks](../../library/std/tests/test_async_owner_fields.cf).
 
-### Standalone buffers across `await`
+### Standalone buffers and fixed arrays across `await`
 
 ```coffee
 async def count(mut task: Task) -> int:
@@ -61,14 +61,22 @@ async def count(mut task: Task) -> int:
     return weights[0] + int(bytes[2])
 ```
 
-A standalone `buf<T>` can come from `new_buf(T, n)` or an earlier direct
-factory returning exactly `buf<T>`. The annotation is optional. For rows
-of fixed arrays, spell out the factory result, e.g. `buf<[Ticket; 2]>`.
-The factory can use a local allocation such as `new_buf(Row, n)` with
-`type Row: [Ticket; 2]` declared at module scope. The frame checks the
-full result against any annotation, including each extent. A local
-declared as `[T]` with a simple element type must
-start with a fresh array literal. Its private backing field is `[T; N]`,
+A direct call to an earlier, non-generic, non-throwing factory can return
+a fixed array or a typed buffer. For example, both `let row = pair(1)` and
+`let row: [Ticket; 2] = pair(1)` work with `def pair(n: int) -> [Ticket; 2]`.
+An inferred local keeps the complete result type. An explicit annotation
+must match the result token for token, including every extent and the
+optional outer `buf`. A `with pair(1) as row` binding also keeps the full type.
+
+Use literal extents and the same element types as for owned fields. Results
+such as `[[Ticket; 2]; 1]` and `buf<[[Ticket; 1]; 2]>` retain all dimensions.
+The factory may use a module-level alias in `new_buf(Column, n)` internally.
+Spell out the full type in its signature. A direct `new_buf(T, n)` in the
+task requires a single supported element name. Returning a slice or a
+reference, even to a fixed array, cannot establish ownership.
+
+A local declared as `[T]` with a simple element type must start with a
+fresh array literal. Its private backing field is `[T; N]`,
 where `N` is the number of elements. An explicit `[T; N]` with a literal
 extent keeps the declared field type so a length or element mismatch still
 fails during type checking. Fixed-array rules apply to that field,
@@ -83,18 +91,24 @@ cancellation callback use the same field cleanup. Rebinding and shadowing
 are rejected. A direct `del` targets the owner, so ordinary ownership checks
 still detect a second deletion. A `with` binding keeps its scoped restrictions.
 
-The [parser cases](tests/test_async_buffer.cf) run with the parser package.
+The [buffer cases](tests/test_async_buffer.cf) and [factory cases](tests/test_async_factory.cf)
+run with the parser package.
 The [ownership cases](../ir/tests/test_async_buffer_errors.cf) also need the IR test
 include paths. Compile the [scheduler fixture](../../library/std/tests/test_async_buffer_lifetime.cf)
 with the rebuilt driver and `-I library`. It checks completion, early exit,
 cancellation at both waits, failed wait registration and slot reuse.
 The [nested frame test](../../library/std/tests/test_async_nested_frames.cf)
 checks a grid, a buffer field, a factory result and a fixed array literal
-in the same task. Run it from the repository root with the rebuilt driver.
+in the same task. The [factory frame test](../../library/std/tests/test_async_factory_frames.cf)
+checks acquisition counts, mutations, drop order, both cancellation points,
+invalid timeouts, failed reactor registration and reuse of a scoped slot.
+Run both from the repository root with the rebuilt driver.
 
 ```bash
 work/coffee2 library/std/tests/test_async_nested_frames.cf -I library -j 1 --verify -o work/test_async_nested_frames
 work/test_async_nested_frames
+work/coffee2 library/std/tests/test_async_factory_frames.cf -I library -j 1 --verify -o work/test_async_factory_frames
+work/test_async_factory_frames
 ```
 
 ## API

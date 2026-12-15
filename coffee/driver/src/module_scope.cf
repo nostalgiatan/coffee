@@ -317,14 +317,7 @@ class ModuleScope:
             index.publish(fl)
             return tk
         # The prefix cannot occur anywhere in the input, even as a local.
-        let pattern = txt_str(&self.prefix)
-        # Every longer candidate contains the previous one. No occurrence
-        # of it can start before the first match we just found.
-        let at = find_in(&fl.out, 0, fl.out.n, &pattern)
-        while at >= 0:
-            self.prefix.put_byte('_')
-            pattern = txt_str(&self.prefix)
-            at = find_in(&fl.out, at, fl.out.n, &pattern)
+        index.choose_prefix(fl, &mut self.prefix)
         let out = new_txt()
         # Without interpolations the complete token table is already usable.
         # Indexed rewrites expand only the individual spans they visit.
@@ -350,10 +343,9 @@ class ModuleScope:
         if not index.valid:
             self.rewrite_range(fl, tk, out, &mut locals, -1, &mut index.data, &mut index.moves)
         else:
-            let replay = index.offsets.n == fl.nseg and index.prefix_len == self.prefix.n
-            put_offset(&mut index.data, self.prefix.n)
             for s in 0..fl.nseg:
-                if index.valid and replay and index.changed[fl.seg_unit[s]] == 0:
+                put_offset(&mut index.data, index.padding[s])
+                if index.valid and index.replayable and index.changed[fl.seg_unit[s]] == 0:
                     index.replay(fl, s, out)
                     continue
                 let start = index.data.n
@@ -368,7 +360,7 @@ class ModuleScope:
                 # boundary keep walking and do not publish this run.
                 if locals.depth != 0 or locals.params or locals.pending >= 0 or locals.header != 0 or locals.inline_depth != 0 or locals.active.n != 0:
                     index.valid = False
-            if replay and index.valid:
+            if index.replayable and index.valid:
                 fl.modules.rewrites_reused = index.reused
 
     def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, base: int, edits: &mut Txt, moves: &mut Col) -> void:

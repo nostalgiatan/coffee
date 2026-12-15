@@ -16,13 +16,13 @@ def platform_path_mode(path: &str) -> int:
         return -1
     return (info[3] >> 32) & 0xf000
 
-# unlinkat(AT_FDCWD, path, 0) also works with the bundled static runtime.
-def platform_unlink(path: &str) -> bool:
+# unlinkat(AT_FDCWD, path, flags) also works with the bundled static runtime.
+def linux_unlink_at(path: &str, flags: int) -> bool:
     when target.arch == "x86_64":
         let unlink_at = 263
     else:
         let unlink_at = 35
-    return syscall(unlink_at, -100, int((*path) as object), 0) == 0
+    return syscall(unlink_at, -100, int((*path) as object), flags) == 0
 
 # mkdirat(AT_FDCWD, path, 0777) before umask.
 def platform_create_dir(path: &str) -> bool:
@@ -31,3 +31,9 @@ def platform_create_dir(path: &str) -> bool:
     else:
         let mkdir_at = 34
     return syscall(mkdir_at, -100, int((*path) as object), 511) == 0
+
+def platform_unlink(path: &str) -> bool:
+    return linux_unlink_at(path, 0)
+
+def platform_remove_dir(path: &str) -> bool:
+    return linux_unlink_at(path, 0x200)  # AT_REMOVEDIR

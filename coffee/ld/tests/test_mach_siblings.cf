@@ -1,0 +1,83 @@
+# Closed Coffee units may take the address of a sibling's code or data.
+# Exercise the same path list as --link-objects, in both input orders.
+from mach_exe import *
+
+def consumer(arm: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    let fun = o.sym(&txt_of("strlen"))
+    let value = o.sym(&txt_of("answer"))
+    if arm:
+        a64_adr_sym(&mut a, 9, fun, 0)
+        a64_adr_sym(&mut a, 0, value, 0)
+        w32(&mut a.c, 0xf9400000)  # ldr x0, [x0]
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(9, fun, 0)
+        a.lea_rip(0, value, 0)
+        a.load(0, 0, 0, 8)
+        a.ret()
+    o.define(entry, 0, a.pos())
+    return write_macho_mode(&o, &a, arm, True)
+
+def provider(arm: bool, name: &str) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    if arm:
+        a64_ret(&mut a)
+    else:
+        a.ret()
+    o.define(o.sym(&txt_of(name)), 0, a.pos())
+    o.define_data(o.sym(&txt_of("answer")), 8)
+    o.data.b[0] = 42
+    return write_macho(&o, &a, arm)
+
+def address(b: &Txt, pc: int, arm: bool) -> int:
+    if not arm:
+        return pc + 7 + ((rd32(b, pc + 3) << 32) >> 32)
+    let word = rd32(b, pc)
+    let pages = ((word >> 29) & 3) | (((word >> 5) & 0x7ffff) << 2)
+    return (pc & -4096) + ((pages << 43) >> 31) + ((rd32(b, pc + 4) >> 10) & 4095)
+
+def check_order(arm: bool, reverse: bool) -> bool:
+    let paths = txt_of("consumer.o\nprovider.o\n")
+    if reverse:
+        paths = txt_of("provider.o\nconsumer.o\n")
+    let merged = link_macho_files(&paths, arm)
+    if merged.n == 0:
+        return False
+    let b = link_mach_executable(&merged, arm)
+    if b.n < 4096 or not cstr_at(&b, 328).is("__data"):
+        return False
+    let code = rd32(&b, 224)
+    let data = rd32(&b, 376)
+    let entry = code
+    let fun = code + 32
+    if reverse:
+        entry += 16
+        fun = code
+    let stride = 7
+    if arm:
+        stride = 8
+    return data <= b.n - 8 and rd64(&b, data) == 42 and address(&b, entry, arm) == fun and address(&b, entry + stride, arm) == data
+
+def check_siblings(arm: bool) -> int:
+    let obj = consumer(arm)
+    let defn = provider(arm, &"strlen")
+    if obj.n == 0 or defn.n == 0 or not write_complete(&txt_of("consumer.o"), &obj) or not write_complete(&txt_of("provider.o"), &defn):
+        return 1
+    if not check_order(arm, False) or not check_order(arm, True):
+        say("FAIL sibling addresses\n")
+        return 1
+    # Even an allowlisted function cannot be imported by direct address.
+    let other = provider(arm, &"other")
+    if other.n == 0 or not write_complete(&txt_of("other.o"), &other):
+        return 1
+    if link_macho_files(&txt_of("consumer.o\nother.o\n"), arm).n != 0 or link_mach_executable(&obj, arm).n != 0:
+        return 1
+    say(f"PASS sibling addresses arm={arm}\n")
+    return 0
+
+def main() -> int:
+    return check_siblings(False) + check_siblings(True)

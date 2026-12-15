@@ -1,0 +1,43 @@
+# A dynamic store can hit the byte being read or feed the next iteration.
+def add_byte(p: &mut u8, delta: int):
+    *p = u8(int(*p) + delta)
+
+def step(p: &mut int, term: int):
+    *p = *p * 3 + term
+
+def check(limit: int, offset: int, score: int, expected: [int; 5]) -> bool:
+    let a: [u8; 5] = [u8(127), u8(128), u8(255), u8(0), u8(1)]
+    let acc = 3
+    for i in 0..limit:
+        if i >= len(a):
+            break
+        let j = (i + offset) % len(a)
+        add_byte(&mut a[j], i * 3 + 1)
+        let x = i8(a[i])
+        if x < i8(0):
+            step(&mut acc, int(x))
+            continue
+        step(&mut acc, int(a[i]) + 256)
+    if acc != score:
+        return False
+    for k in 0..5:
+        if int(a[k]) != expected[k]:
+            return False
+    return True
+
+def main() -> int:
+    if not check(0, 0, 3, [127, 128, 255, 0, 1]):
+        return 1
+    if not check(1, 0, -119, [128, 128, 255, 0, 1]):
+        return 2
+    if not check(1, 1, 392, [127, 129, 255, 0, 1]):
+        return 3
+    if not check(4, 1, 10481, [127, 129, 3, 7, 11]):
+        return 4
+    if not check(5, 0, -9561, [128, 132, 6, 10, 14]):
+        return 5
+    if not check(5, 1, 31710, [140, 129, 3, 7, 11]):
+        return 6
+    if not check(6, 1, 31710, [140, 129, 3, 7, 11]):
+        return 7
+    return 0

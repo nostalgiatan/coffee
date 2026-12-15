@@ -259,7 +259,7 @@ class Lower:
     sealed: buf<int>
     inc_head: buf<int>
     inc_var: buf<int>
-    inc_par: buf<int>
+    inc_tail: buf<int>
     inc_next: buf<int>
     inc_n: int
     pe_head: buf<int>
@@ -547,86 +547,99 @@ class Lower:
 
     # ---- variables -----------------------------------------------------------
 
-    def d_find(self, v: int, b: int) -> int:
-        let key = (v << 32) | (b + 1)
+    def d_slot(self, key: int) -> int:
         let m = len(self.dk) - 1
         let h = definition_hash(key) & m
-        while self.dk[h] != 0:
-            if self.dk[h] == key:
-                return self.dv[h]
+        while self.dk[h] != 0 and self.dk[h] != key:
             h = (h + 1) & m
-        return -1
+        return h
+
+    def d_find(self, v: int, b: int) -> int:
+        let h = self.d_slot((v << 32) | (b + 1))
+        if self.dk[h] == 0:
+            return -1
+        return self.dv[h]
 
     def d_set(mut self, v: int, b: int, val: int) -> void:
+        let key = (v << 32) | (b + 1)
+        let h = self.d_slot(key)
+        if self.dk[h] != 0:
+            self.dv[h] = val
+            return
+        self.d_insert(key, h, val)
+
+    def d_insert(mut self, key: int, slot: int, val: int) -> void:
+        let index = slot
         if (self.dn + 1) * 2 > len(self.dk):
             let cap = len(self.dk) * 2
             let nk: buf<int> = new_buf(int, cap)
             let nv: buf<int> = new_buf(int, cap)
             for i in 0..len(self.dk):
-                let key = self.dk[i]
-                if key != 0:
-                    let h = definition_hash(key) & (cap - 1)
+                let old_key = self.dk[i]
+                if old_key != 0:
+                    let h = definition_hash(old_key) & (cap - 1)
                     while nk[h] != 0:
                         h = (h + 1) & (cap - 1)
-                    nk[h] = key
+                    nk[h] = old_key
                     nv[h] = self.dv[i]
             self.dk = nk
             self.dv = nv
-        let key = (v << 32) | (b + 1)
-        let m = len(self.dk) - 1
-        let h = definition_hash(key) & m
-        while self.dk[h] != 0 and self.dk[h] != key:
-            h = (h + 1) & m
-        if self.dk[h] == 0:
+            index = self.d_slot(key)
+        if self.dk[index] == 0:
             self.dn = self.dn + 1
-        self.dk[h] = key
-        self.dv[h] = val
+        self.dk[index] = key
+        self.dv[index] = val
 
     def write_var(mut self, v: int, b: int, val: int) -> void:
         self.d_set(v, b, val)
 
     def read_var(mut self, v: int, b: int) -> int:
-        let x = self.d_find(v, b)
-        if x >= 0:
-            return self.f.follow(x)
-        return self.read_rec(v, b)
+        let key = (v << 32) | (b + 1)
+        let h = self.d_slot(key)
+        if self.dk[h] != 0 and self.dv[h] >= 0:
+            return self.f.follow(self.dv[h])
+        return self.read_rec(v, b, key, h)
 
-    def read_rec(mut self, v: int, b: int) -> int:
+    def read_rec(mut self, v: int, b: int, key: int, slot: int) -> int:
         let rep = self.v_rep[v]
         if self.sealed[b] == 0:
             let p = self.f.param(b, rep, -1)
             if self.inc_n >= len(self.inc_var):
                 let cap = (self.inc_n + 1) * 2
                 self.inc_var = buf_resize(self.inc_var, cap)
-                self.inc_par = buf_resize(self.inc_par, cap)
+                self.inc_tail = buf_resize(self.inc_tail, cap)
                 self.inc_next = buf_resize(self.inc_next, cap)
-            # kept in creation order: a list with a tail would do; the lists are short
+            # The first pending node owns the tail index for this block.
             self.inc_var[self.inc_n] = v
-            self.inc_par[self.inc_n] = p
             self.inc_next[self.inc_n] = -1
-            let last = self.inc_head[b]
-            if last < 0:
-                self.inc_head[b] = self.inc_n
+            let head = self.inc_head[b]
+            if head < 0:
+                head = self.inc_n
+                self.inc_head[b] = head
             else:
-                while self.inc_next[last] >= 0:
-                    last = self.inc_next[last]
-                self.inc_next[last] = self.inc_n
+                self.inc_next[self.inc_tail[head]] = self.inc_n
+            self.inc_tail[head] = self.inc_n
             self.inc_n = self.inc_n + 1
-            self.write_var(v, b, p)
+            self.d_insert(key, slot, p)
             return p
         let e = self.pe_head[b]
         let val = -1
         if e < 0:
             val = self.f.undef(rep)
         elif self.pe_next[e] < 0:
+            let capacity = len(self.dk)
             val = self.read_var(v, self.f.efrom[e])
+            # A predecessor may resize the table or take our empty slot.
+            if len(self.dk) != capacity or self.dk[slot] != 0:
+                self.d_set(v, b, val)
+                return val
         else:
             # A back edge can read this very definition while filling it.
             let p = self.f.param(b, rep, -1)
-            self.write_var(v, b, p)
+            self.d_insert(key, slot, p)
             self.fill(v, b)
             return p
-        self.write_var(v, b, val)
+        self.d_insert(key, slot, val)
         return val
 
     # Passes the value of `v` along every edge into `b`, for the parameter just made.
@@ -4135,4 +4148,4 @@ def reader_lower() -> Lower:
     return lw
 
 def make_lower(take storage: Lib) -> Lower:
-    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=storage, cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_par=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)
+    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=storage, cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_tail=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)

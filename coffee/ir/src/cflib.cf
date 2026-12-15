@@ -77,11 +77,17 @@ def put_u32(t: &mut Txt, v: int) -> void:
 # either the previous row (2), -1 (3) or zero (4).
 def put_col(t: &mut Txt, c: &buf<int>, from: int, n: int, mode: int) -> void:
     if mode < 2:
+        let at = t.n
         for k in 0..n:
-            let v = c[from + k]
-            if mode == 1:
-                v -= k
-            put_var(t, v)
+            let v = c[from + k] - k * mode
+            if v >= -64 and v < 64 and at < len(t.b):
+                t.b[at] = (v << 1) ^ (v >> 63)
+                at += 1
+            else:
+                t.n = at
+                put_var(t, v)
+                at = t.n
+        t.n = at
         return
     let base = 0
     if mode == 3:
@@ -152,6 +158,12 @@ def put_funs(t: &mut Txt, lw: &Lower) -> void:
             ne += lib.f_ne[n]
             np += lib.f_np[n]
             nn += lib.f_nn[n]
+    # Estimate one byte per retained column entry (13 per instruction,
+    # 5 per block and 4 per edge). Sparse masks and long varints make
+    # this a hint only. Normal growth still handles larger records.
+    let reserve = t.n + 7 * count + 13 * ni + 5 * nb + 4 * ne + np + nn
+    if reserve > len(t.b):
+        t.b = buf_resize(t.b, reserve)
     put_var(t, count)
     put_var(t, ni)
     put_var(t, nb)

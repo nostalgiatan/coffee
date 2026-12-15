@@ -1,0 +1,42 @@
+from pe_objects import *
+from coff import *
+
+# The full eight-byte inline name is immediately followed by the value.
+# A longer name with the same prefix must occupy a different global slot.
+def name_object() -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let start = o.sym(&txt_of("main"))
+    let short = o.sym(&txt_of("abcdefgh"))
+    let long = o.sym(&txt_of("abcdefghi"))
+    a.call_sym(short)
+    a.call_sym(long)
+    a.ret()
+    o.define(start, 0, a.pos())
+    let at = a.pos()
+    a.ret()
+    o.define(short, at, 1)
+    at = a.pos()
+    a.ret()
+    o.define(long, at, 1)
+    return write_coff(&o, &a)
+
+def main() -> int:
+    let objects = new_buf(Txt, 1)
+    objects[0] = name_object()
+    if pe_link_objects(&objects, 1, 0x8664).n == 0:
+        return 1
+    let field = rd32(&objects[0], 8) + 4 * 18 + 4
+    let offset = rd32(&objects[0], field)
+    wr32(&mut objects[0], field, 3)
+    if pe_link_objects(&objects, 1, 0x8664).n != 0:
+        return 2
+    wr32(&mut objects[0], field, 0xffffffff)
+    if pe_link_objects(&objects, 1, 0x8664).n != 0:
+        return 3
+    wr32(&mut objects[0], field, offset)
+    let last = objects[0].n - 1
+    objects[0].b[last] = 65
+    if pe_link_objects(&objects, 1, 0x8664).n != 0:
+        return 4
+    return 0

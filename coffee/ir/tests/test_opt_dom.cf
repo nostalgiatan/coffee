@@ -71,16 +71,41 @@ def check_redirect() -> bool:
     let pre = f.nb
     set_strength(5)
     strength_start()
-    if not graph_passes(&mut f):
+    let pending = False
+    let graph = new_buf(DomInfo, 1)
+    if not graph_round(&mut f, &mut pending, &mut graph, True) or not pending:
         return False
     if f.nb != pre + 1 or f.eto[edge] != pre or f.npar[header] != 2 or f.follow(mul) == mul:
         return False
-    let dom = dominators(&f)
-    if dom.idom[via] != -1 or dom.idom[header] != pre or not dom.cyclic:
+    if graph[0].idom[via] != -1 or graph[0].idom[header] != pre or not graph[0].cyclic:
         return False
-    cfg_cleanup(&mut f)
+    # Cleanup compacts the hole. Later value rounds may carry only the
+    # resulting topology, including all predecessor rows in the same order.
+    for round in 0..3:
+        let changed = cleanup_round(&mut f, &mut pending)
+        if round == 0 and not changed:
+            return False
+        graph_round(&mut f, &mut pending, &mut graph, changed)
+        if not same_graph(&graph[0], &dominators(&f), f.nb):
+            return False
+    if pending:
+        return False
     let after = verify(&f)
     return after.n == 0
+
+def same_graph(a: &DomInfo, b: &DomInfo, nb: int) -> bool:
+    if a.np != b.np or a.cyclic != b.cyclic or a.pc[nb] != b.pc[nb]:
+        return False
+    for i in 0..nb:
+        if a.idom[i] != b.idom[i] or a.pc[i] != b.pc[i]:
+            return False
+    for i in 0..a.np:
+        if a.rpo[i] != b.rpo[i]:
+            return False
+    for i in 0..a.pc[nb]:
+        if a.pl[i] != b.pl[i]:
+            return False
+    return True
 
 def main() -> int:
     if not check_dag():

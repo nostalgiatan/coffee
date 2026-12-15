@@ -1,0 +1,65 @@
+from tree_shape import *
+from say import *
+
+# Isolate the frame decision. The scheduler test supplies real factory bodies.
+def factory_case(src: str, allowed: bool) -> int:
+    let a = parse(src)
+    if allowed and a.err_count == 0:
+        return 0
+    if not allowed and a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal):
+        return 0
+    say(f"unexpected factory diagnostic count {a.err_count} for\n{src}")
+    return 1
+
+def main() -> int:
+    let head = "async def job(mut task: Task) -> int:\n"
+    let wait = "    await wait()\n"
+    let end = wait + "    return len(b)\n"
+    let call = "    let b = make()\n"
+    let job = ":\n    return build()\n" + head
+    let item = "class Item:\n    id: int\n    def __drop__(self):\n        return\n"
+    let row = item + "def make() -> [Item; 2]" + job
+    let grid = item + "def make() -> [[Item; 2]; 1]" + job
+    let buf = item + "def make() -> buf<[[Item; 2]; 1]>" + job
+    let m = factory_case(row + call + end, True)
+    m += factory_case(grid + "    let b: [[Item; 2]; 1] = make()\n" + end, True)
+    m += factory_case(grid + call + wait + "    b[0][0].id += 1\n" + end, True)
+    m += factory_case(buf + call + wait + "    b[0][0][0].id += 1\n" + end, True)
+    m += factory_case(row + "    with make() as b:\n        await wait()\n        return len(b)\n", True)
+    m += factory_case("def make() -> [str; 0]" + job + call + end, True)
+    m += factory_case("def make() -> [[[u8; 2]; 3]; 4]" + job + call + end, True)
+
+    # Neither the outer representation nor any dimension can be changed.
+    m += factory_case(grid + "    let b: [[Item; 1]; 2] = make()\n" + end, False)
+    m += factory_case(grid + "    let b: [[Item; 2]; 3] = make()\n" + end, False)
+    m += factory_case(grid + "    let b: [[int; 2]; 1] = make()\n" + end, False)
+    m += factory_case(grid + "    let b: buf<[[Item; 2]; 1]> = make()\n" + end, False)
+    m += factory_case(buf + "    let b: [[Item; 2]; 1] = make()\n" + end, False)
+    m += factory_case(row + "    let b: [Item] = make()\n" + end, False)
+    m += factory_case(head + "    let b: [int; 2] = new_buf(int, 2)\n" + end, False)
+
+    # An owning annotation cannot turn borrowed storage into a factory.
+    let get = "def make() -> "
+    let typed = "    let b: [int; 2] = make()\n"
+    m += factory_case(get + "&[int; 2]" + job + typed + end, False)
+    m += factory_case(get + "&mut [int; 2]" + job + call + end, False)
+    m += factory_case(get + "[int]" + job + typed + end, False)
+    m += factory_case(get + "[[&int; 2]; 1]" + job + call + end, False)
+    m += factory_case(get + "buf<[[&mut int; 2]; 1]>" + job + call + end, False)
+    m += factory_case(get + "[[int]; 1]" + job + call + end, False)
+    m += factory_case(get + "buf<[[int; 2]; N]>" + job + call + end, False)
+    m += factory_case(get + "[[int; N]; 2]" + job + call + end, False)
+    m += factory_case(get + "[buf<int>; 2]" + job + call + end, False)
+    m += factory_case("class View:\n    p: &int\n" + get + "[View; 1]" + job + call + end, False)
+    m += factory_case("type Row: [int; 2]\n" + get + "Row" + job + call + end, False)
+    m += factory_case("def make<T>() -> [int; 2]" + job + call + end, False)
+    m += factory_case(get + "[int; 2] raises Error" + job + call + end, False)
+    m += factory_case(head + typed + end + get + "[int; 2]:\n    return [1, 2]\n", False)
+    m += factory_case(row + "    let make = task.f\n" + call + end, False)
+    m += factory_case(row + call + "    b = make()\n" + end, False)
+
+    # A borrow begun after restoration still ends at the next boundary.
+    m += factory_case(grid + call + wait + "    let p = &b[0][0]\n" + wait + "    return p.id\n", False)
+    m += factory_case(buf + call + wait + "    let p = &mut b[0][0][1]\n" + wait + "    return p.id\n", False)
+    m += factory_case(grid + call + wait + "    let v = b[0][0..1]\n" + wait + "    return len(v)\n", False)
+    return m

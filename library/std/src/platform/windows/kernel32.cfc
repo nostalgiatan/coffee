@@ -15,3 +15,4 @@ c def GetLastError() -> int(4):
 c def GetFileAttributesW(path: object) -> int(4):
 c def DeleteFileW(path: object) -> int(4)+
 c def CreateDirectoryW(path: object, attributes: object) -> int(4)+
+c def RemoveDirectoryW(path: object) -> int(4)+

@@ -1,0 +1,75 @@
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def publish_edge(name: str, src: str) -> bool:
+    write_file(&txt_of("provider.cf"), &txt_of(&src))
+    return system(f"coffee2 provider.cf --emit-lib --verify -j 1 -o {name}.cflib") == 0
+
+def occurrences(log: &Txt, phrase: &str) -> int:
+    let count = 0
+    let pos = find_in(log, 0, log.n, phrase)
+    while pos >= 0:
+        count += 1
+        pos = find_in(log, pos + len(phrase), log.n, phrase)
+    return count
+
+def build_edge(hits: int, decoded: int, compiled: int) -> bool:
+    let rc = system("coffee2 client.cf -I wire.cflib -I base.cflib --static --incremental obj --time --verify -j 1 -o client > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    if rc != 0 or find_in(&log, 0, log.n, &f"incremental: {compiled} compiled, {1 - compiled} reused") < 0 or occurrences(&log, "cflib: native cache hit") != hits or occurrences(&log, "functions decoded") != decoded:
+        say(txt_str(&log))
+        return False
+    return system("./client") == 42 * 256
+
+def main() -> int:
+    let ready = False
+    for attempt in 0..1024:
+        let dir = f"layout-edges-{getpid()}-{attempt}"
+        if mkdir(dir, 493) == 0:
+            ready = chdir(dir) == 0
+            break
+    if not ready:
+        return 1
+    let other = "class Base:\n    n: int\nc def base_value(take x: Base) -> int:\n    return x.n\n"
+    if not publish_edge("base", other):
+        return 2
+    let client = "from wire import Packet, Body, Cell, update, finish of c\nfrom base import Base, base_value of c\ndef main() -> int:\n"
+    client += "    let p = Packet(body=Body(cell=Cell(active=False, code=u8(201), text=\"ab\" + \"cd\")))\n"
+    client += "    if update(p) != 201 or not p.body.cell.active or p.body.cell.code != u8(255):\n        return 1\n"
+    client += "    return finish(p) + base_value(Base(n=38))\n"
+    write_file(&txt_of("client.cf"), &txt_of(&client))
+    let prefix = "class Packet:\n    body: Body\nclass Body:\n    cell: Cell\nclass Cell:\n"
+    let first = "    active: bool\n    code: u8\n"
+    let second = "    code: u8\n    active: bool\n"
+    let tail = "    text: str\nc def update(mut p: Packet) -> int:\n    let old = int(p.body.cell.code)\n    p.body.cell.code = u8(255)\n    p.body.cell.active = True\n    return old\n"
+    tail += "c def finish(take p: Packet) -> int:\n    if p.body.cell.active and p.body.cell.code == u8(255):\n        return len(p.body.cell.text)\n    return 0\n"
+    if not publish_edge("wire", prefix + first + tail) or not build_edge(0, 2, 1) or not build_edge(2, 0, 0):
+        return 3
+    # Only the two byte fields trade places. The wire provider and the
+    # client must agree on the new offsets, even with identical block sizes.
+    if not publish_edge("wire", prefix + second + tail) or not build_edge(1, 1, 1) or not build_edge(2, 0, 0):
+        return 4
+    let readonly = "from wire import Packet, update of c\ndef misuse(p: Packet) -> int:\n    return update(p)\ndef main() -> int:\n    return 0\n"
+    write_file(&txt_of("readonly.cf"), &txt_of(&readonly))
+    if system("coffee2 readonly.cf -I wire.cflib --static --verify -j 1 -o bad > readonly.log 2>&1") != 256:
+        return 9
+    let diag = read_file(&txt_of("readonly.log"))
+    if find_in(&diag, 0, diag.n, "E303") < 0:
+        say(txt_str(&diag))
+        return 10
+    # Reverting the provider restores the original native cache entry.
+    if not publish_edge("wire", prefix + first + tail) or not build_edge(2, 0, 1):
+        return 11
+    # A different export with a conflicting nested class must fail even
+    # when the other two providers are warm and this export is unused.
+    if not publish_edge("extra", "class Cell:\n    code: int\nc def extra_value(c: Cell) -> int:\n    return c.code\n"):
+        return 5
+    if system("coffee2 client.cf -I wire.cflib -I base.cflib -I extra.cflib --static --incremental obj --verify -j 1 -o bad > bad.log 2>&1") != 256:
+        return 6
+    let log = read_file(&txt_of("bad.log"))
+    if find_in(&log, 0, log.n, "duplicate portable class 'Cell'") < 0:
+        say(txt_str(&log))
+        return 7
+    return 0

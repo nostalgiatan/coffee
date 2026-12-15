@@ -1,6 +1,6 @@
 # Each round cleans up the CFG, then uses a linked walk to fold constants
-# and schedule value, graph and ownership passes. A round owns its graph
-# analysis. Module effects, inlining and loop transforms live in modopt.
+# and schedule value, graph and ownership passes. One optimizer entry owns
+# the CFG snapshot. Module effects, inlining and loop transforms live in modopt.
 from opt_cfg import *
 from opt_own import *
 from opt_analysis import *
@@ -139,9 +139,10 @@ def reassoc_adds(f: &mut Fun) -> bool:
 # Return whether another round is needed, including the final CFG cleanup.
 def value_round(f: &mut Fun, rs: &Reps, split: bool) -> bool:
     let pending = True
-    return run_value_round(f, rs, split, &mut pending)
+    let graph = new_buf(DomInfo, 1)
+    return run_value_round(f, rs, split, &mut pending, &mut graph, True)
 
-def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool) -> bool:
+def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool, graph: &mut buf<DomInfo>, rebuild: bool) -> bool:
     # Only linked instructions can reach the aggregate and ownership passes.
     # Folding unlinks integer operations and creates only constants.
     let has_add = False
@@ -182,7 +183,7 @@ def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool) -> 
         changed = True
     if split and insert and split_stores(f, rs):
         changed = True
-    if f.nb >= 2 and graph_round(f, pending):
+    if f.nb >= 2 and graph_round(f, pending, graph, rebuild):
         changed = True
     if alloc:
         if own_opt(f):
@@ -199,35 +200,36 @@ def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool) -> 
         changed = True
     return changed
 
-# Keep the graph local to one round. CSE and range analysis only replace
-# values (including branch conditions). CFG cleanup runs between rounds.
+# Standalone callers start a new analysis lifetime.
 def graph_passes(f: &mut Fun) -> bool:
     let pending = True
-    return graph_round(f, &mut pending)
+    let graph = new_buf(DomInfo, 1)
+    return graph_round(f, &mut pending, &mut graph, True)
 
-# Invalidate the cleanup result at both graph rebuilds. A redirect need
-# not change either count, and it may strand a formerly reachable block.
-def graph_round(f: &mut Fun, pending: &mut bool) -> bool:
-    let dom = dominators(f)
-    let changed = cse_branches(f, &dom)
+# Rebuild immediately after threading, even for a redirect that
+# preserves both edge and block counts. Keep value facts local to each pass.
+def graph_round(f: &mut Fun, pending: &mut bool, graph: &mut buf<DomInfo>, rebuild: bool) -> bool:
+    if rebuild:
+        graph[0] = dominators(f)
+    let changed = cse_branches(f, &graph[0])
     let redirected = thread_forward(f)
     if thread_const_params(f):
         redirected = True
     if redirected:
         *pending = True
         changed = True
-        dom = dominators(f)
-    if range_checks(f, &dom):
+        graph[0] = dominators(f)
+    if range_checks(f, &graph[0]):
         changed = True
-    if dom.cyclic:
+    if graph[0].cyclic:
         let nb = f.nb
-        if hoist_invariants(f, &dom):
+        if hoist_invariants(f, &graph[0]):
             changed = True
             # LICM only redirects edges when inserting a preheader.
             if f.nb != nb:
                 *pending = True
-                dom = dominators(f)
-        if strength_reduce(f, &dom):
+                graph[0] = dominators(f)
+        if strength_reduce(f, &graph[0]):
             changed = True
     return changed
 
@@ -251,9 +253,13 @@ def optimize_entry(f: &mut Fun, rs: &Reps, split: bool, work: ExtractWork) -> vo
     let pending = True
     let round = 0
     let changed = True
+    # Only CFG cleanup can change edges between graph rounds. DCE, ownership,
+    # splitting aggregate values and deleting parameters preserve topology.
+    # A fresh optimizer entry (including after inlining) owns a fresh slot.
+    let graph = new_buf(DomInfo, 1)
     while changed and round < 3:
-        cleanup_round(f, &mut pending)
-        changed = run_value_round(f, rs, split, &mut pending)
+        let rewritten = cleanup_round(f, &mut pending)
+        changed = run_value_round(f, rs, split, &mut pending, &mut graph, round == 0 or rewritten)
         round = round + 1
     # Both exits end with dead_code and dead_params. The former recounts
     # uses first and both decrement them as they remove operands.

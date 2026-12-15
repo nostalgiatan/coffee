@@ -272,8 +272,33 @@ def detached_write(test: &mut Trials) -> void:
     test.summary(&hot, bump, -1, False, True)
     test.findings(&cold, &hot, 303)
 
+# Restore a two-origin summary without the conditional body. Only a and b
+# can reach the result, even though the third reference has the same type.
+def conditional_mut(test: &mut Trials, tail: str, want: int) -> void:
+    let lib = "def select_ref(flag: bool, a: &mut int, b: &mut int, other: &mut int) -> &mut int:\n    if flag:\n        return a\n    return b\n"
+    let old = parse(clone lib)
+    let saved = test.full(&mut old)
+    let prev = old.child[old.root]
+    test.expect(saved.diags.n == 0, "conditional library")
+    test.summary(&saved, prev, 6, True, False)
+    let src = lib + "def set_one(x: &mut int) -> void:\n    *x = 1\ndef run(flag: bool, r: &mut int, s: &mut int, t: &mut int) -> int:\n    let x = r\n    let y = s\n    let z = t\n    set_one(select_ref(flag, x, y, z))\n" + tail
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let a = parse(src)
+    let n = a.child[a.root]
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    known[n] = 1
+    masks[n] = own_result(&saved, prev)
+    a.pc[n] = -1
+    let hot = test.run(&mut a, &known, &masks)
+    test.summary(&hot, n, 6, True, True)
+    test.findings(&cold, &hot, want)
+
 def main() -> int:
     let test = Trials(failures=0)
+    conditional_mut(&mut test, "    return *r + *s\n", 401)
+    conditional_mut(&mut test, "    return *x + *y + *t\n", 0)
     chain(&mut test, False, False)
     chain(&mut test, True, True)
     methods(&mut test)
