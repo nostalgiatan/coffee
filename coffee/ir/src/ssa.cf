@@ -48,19 +48,23 @@ def simplify_params(f: &mut Fun) -> void:
     if first_block >= f.nb:
         return
     # the edges into each block: `inl[inf[b] .. inf[b + 1]]`
-    let inf: buf<int> = new_buf(int, f.nb + 2)
-    for e in 0..f.ne:
-        if f.eto[e] >= 0:
-            inf[f.eto[e] + 1] = inf[f.eto[e] + 1] + 1
-    for b in 0..f.nb + 1:
-        inf[b + 1] = inf[b + 1] + inf[b]
-    let fill: buf<int> = new_buf(int, f.nb + 1)
-    let inl: buf<int> = new_buf(int, f.ne + 1)
+    # Accumulate exclusive ends, then fill backwards in edge order.
+    # Each end becomes its block's start, with inf[nb] left as the sentinel.
+    let inf: buf<int> = new_buf(int, f.nb + 1)
     for e in 0..f.ne:
         let t = f.eto[e]
         if t >= 0:
-            inl[inf[t] + fill[t]] = e
-            fill[t] = fill[t] + 1
+            inf[t] = inf[t] + 1
+    for b in 0..f.nb:
+        inf[b + 1] = inf[b + 1] + inf[b]
+    let inl: buf<int> = new_buf(int, inf[f.nb] + 1)
+    let e = f.ne
+    while e > 0:
+        e = e - 1
+        let t = f.eto[e]
+        if t >= 0:
+            inf[t] = inf[t] - 1
+            inl[inf[t]] = e
     let changed = True
     while changed:
         changed = False
@@ -79,27 +83,41 @@ def simplify_params(f: &mut Fun) -> void:
                 p = f.nx[p]
                 k = k + 1
     for b in first_block..f.nb:
-        let dead = 0
         let p = f.pfirst[b]
         while p >= 0:
             if f.fwd[p] >= 0:
-                dead = dead + 1
+                drop_params(f, &inf, &inl, b)
+                break
             p = f.nx[p]
-        if dead > 0:
-            drop_params(f, &inf, &inl, b)
 
 # Takes the forwarded parameters out of block `b` and their arguments off its edges.
 def drop_params(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int) -> void:
     let n = f.npar[b]
     let keep: buf<int> = new_buf(int, n + 1)
-    let p = f.pfirst[b]
+    # Record original argument positions while relinking survivors.
     let k = 0
-    while p >= 0:
-        keep[k] = 0
-        if f.fwd[p] < 0:
+    let first = -1
+    let last = -1
+    let q = f.pfirst[b]
+    let cnt = 0
+    while q >= 0:
+        let nxt = f.nx[q]
+        if f.fwd[q] < 0:
             keep[k] = 1
-        p = f.nx[p]
+            f.pv[q] = last
+            f.nx[q] = -1
+            if last >= 0:
+                f.nx[last] = q
+            else:
+                first = q
+            last = q
+            f.aux[q] = cnt
+            cnt = cnt + 1
         k = k + 1
+        q = nxt
+    f.pfirst[b] = first
+    f.plast[b] = last
+    f.npar[b] = cnt
     # The incoming index still has the original edge order.
     for pos in inf[b]..inf[b + 1]:
         let e = inl[pos]
@@ -115,23 +133,3 @@ def drop_params(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int) -> void:
                 out = out + 1
         f.eargs[e] = start
         f.eargn[e] = out
-    let first = -1
-    let last = -1
-    let q = f.pfirst[b]
-    let cnt = 0
-    while q >= 0:
-        let nxt = f.nx[q]
-        if f.fwd[q] < 0:
-            f.pv[q] = last
-            f.nx[q] = -1
-            if last >= 0:
-                f.nx[last] = q
-            else:
-                first = q
-            last = q
-            f.aux[q] = cnt
-            cnt = cnt + 1
-        q = nxt
-    f.pfirst[b] = first
-    f.plast[b] = last
-    f.npar[b] = cnt

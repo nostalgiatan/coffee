@@ -4,6 +4,7 @@
 from opt_cfg import *
 from opt_own import *
 from opt_analysis import *
+from opt_work import *
 from opt_cse import *
 from opt_range import *
 from opt_licm import *
@@ -143,8 +144,17 @@ def value_round(f: &mut Fun, rs: &Reps, split: bool) -> bool:
     return run_value_round(f, rs, split, &mut pending, &mut graph, True)
 
 def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool, graph: &mut buf<DomInfo>, rebuild: bool) -> bool:
+    return scheduled_value_round(f, rs, split, pending, graph, rebuild, True)
+
+def scheduled_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool, graph: &mut buf<DomInfo>, rebuild: bool, use_work: bool) -> bool:
     # Only linked instructions can reach the aggregate and ownership passes.
     # Folding unlinks integer operations and creates only constants.
+    # One forward walk already exhausts a straight-line SSA chain. Only
+    # pay for an index after a real fold, with possible earlier consumers
+    # or a join. Count linked instructions, not dead rows or constants.
+    let large = use_work and f.ni >= 256 and f.nb > 1 and integer_work_fits(f)
+    let late = False
+    let linked = 0
     let has_add = False
     let agg_load = False
     let insert = False
@@ -152,8 +162,11 @@ def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool, gra
     let alloc = False
     let changed = False
     for b in 0..f.nb:
+        if large and b > 0 and f.npar[b] > 0:
+            late = True
         let i = f.bfirst[b]
         while i >= 0:
+            linked = linked + 1
             let nxt = f.nx[i]
             let o = f.op[i]
             if o == int(Op.Load) and f.rep[i] >= rp_first_agg():
@@ -168,12 +181,18 @@ def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool, gra
             if o >= int(Op.Add) and o <= int(Op.LShr) and f.fwd[i] < 0 and rp_is_int(f.rep[i]):
                 let x = f.follow(f.a[i])
                 let y = f.follow(f.b[i])
-                if f.is_const(x) and f.is_const(y) and f.can_fold(o, f.rep[i], f.cval(x), f.cval(y)):
-                    replace_inst(f, i, f.cint(f.rep[i], f.fold2(o, f.rep[i], f.cval(x), f.cval(y))))
+                if fold_integer(f, i, x, y):
                     changed = True
-                elif o == int(Op.Add):
-                    has_add = True
+                else:
+                    if large and not late and (f.blk[x] > b or f.blk[y] > b):
+                        late = True
+                    if o == int(Op.Add):
+                        has_add = True
             i = nxt
+    if changed and late and linked >= 256:
+        # Only constants are introduced. The normal passes and next scan
+        # still run on a miss, a budget exit or an unsupported consumer.
+        integer_work(f, f.ni)
     # Finish all forwarding before inspecting nested adds.
     if has_add and reassoc_adds(f):
         changed = True
@@ -245,6 +264,10 @@ def optimize_rs(f: &mut Fun, rs: &Reps, split: bool) -> void:
     optimize_entry(f, rs, split, ExtractWork.FoldAndHoist)
 
 def optimize_entry(f: &mut Fun, rs: &Reps, split: bool, work: ExtractWork) -> void:
+    optimize_scheduled(f, rs, split, work, True)
+
+# Keep the scan-only path available for controlled comparisons.
+def optimize_scheduled(f: &mut Fun, rs: &Reps, split: bool, work: ExtractWork, use_work: bool) -> void:
     if work == ExtractWork.FoldAndHoist:
         fold_extracts(f)
     if work == ExtractWork.Hoist or work == ExtractWork.FoldAndHoist:
@@ -261,7 +284,7 @@ def optimize_entry(f: &mut Fun, rs: &Reps, split: bool, work: ExtractWork) -> vo
     let graph = new_buf(DomInfo, 1)
     while changed and round < 3:
         let rewritten = cleanup_round(f, &mut pending)
-        changed = run_value_round(f, rs, split, &mut pending, &mut graph, round == 0 or rewritten)
+        changed = scheduled_value_round(f, rs, split, &mut pending, &mut graph, round == 0 or rewritten, use_work)
         round = round + 1
     # Both exits end with dead_code and dead_params. The former recounts
     # uses first and both decrement them as they remove operands.

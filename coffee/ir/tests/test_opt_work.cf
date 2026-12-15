@@ -1,0 +1,253 @@
+from opt import *
+
+# Blocks run n..1 but the linked walk visits them in the opposite order.
+# Independent, effectful guards keep the graph intact across all rounds.
+def reverse_values(n: int) -> Fun:
+    let r = int(Rp.I64)
+    let f = new_fun("reverse", r)
+    for j in 0..n + 2:
+        f.new_block()
+    f.set_block(0)
+    let gate = f.param(0, int(Rp.I8), -1)
+    f.condbr(gate, f.mk_edge(n), f.mk_edge(n + 1))
+    let x = f.cint(r, 1000)
+    let one = f.cint(r, 1)
+    for j in 0..n:
+        let b = n - j
+        f.set_block(b)
+        x = f.raw(int(Op.Sub), r, -1, x, one, -1, 0)
+        if b > 1:
+            let test = f.ccall(int(Rp.I8), -1, j, 0)
+            f.condbr(test, f.mk_edge(b - 1), f.mk_edge(n + 1))
+        else:
+            f.ret_v(x)
+    f.set_block(n + 1)
+    f.ret_v(f.cint(r, 0))
+    return f
+
+def reverse_result(f: &Fun, n: int, expected: int) -> bool:
+    if verify(f).n != 0 or f.nb != n + 2:
+        return False
+    let x = f.follow(f.a[f.blast[1]])
+    let remaining = 0
+    while f.op[x] == int(Op.Sub):
+        if f.cval(f.follow(f.b[x])) != 1:
+            return False
+        x = f.follow(f.a[x])
+        remaining = remaining + 1
+    for b in 2..n + 1:
+        let t = f.blast[b]
+        if f.op[t] != int(Op.CondBr) or f.op[f.follow(f.a[t])] != int(Op.CCall):
+            return False
+        if f.eto[f.b[t]] != b - 1 or f.eto[f.c[t]] != n + 1:
+            return False
+    return f.is_const(x) and f.cval(x) - remaining == 1000 - n and remaining == expected
+
+def reverse_test(n: int, queue: bool, expected: int) -> bool:
+    let f = reverse_values(n)
+    if verify(&f).n != 0:
+        return False
+    if queue:
+        optimize(&mut f)
+    else:
+        let rs = new_reps()
+        optimize_scheduled(&mut f, &rs, False, ExtractWork.FoldAndHoist, False)
+    return reverse_result(&f, n, expected)
+
+def isolated() -> bool:
+    let f = reverse_values(85)
+    let limit = f.ni
+    let s = integer_work(&mut f, limit)
+    say(f"index visits={s.visits} operands={s.operands} arcs={s.arcs} queued={s.queued} popped={s.pops} folded={s.folds}\n")
+    if s.limited or s.visits != 256 or s.arcs != 170 or s.pops != 85 or s.folds != 85:
+        return False
+    if not reverse_result(&f, 85, 0):
+        return False
+    let again = integer_work(&mut f, limit)
+    return again.queued == 0 and again.folds == 0 and reverse_result(&f, 85, 0)
+
+# A shared producer, repeated operands, parallel live edges, a dead edge,
+# and call operands still naming a previously forwarded instruction.
+def pooled(budget: int) -> bool:
+    let r = int(Rp.I8)
+    let f = new_fun("pooled", r)
+    let entry = f.new_block()
+    let join = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let two = f.cint(r, 2)
+    let zero = f.cint(r, 0)
+    let sum = f.raw(int(Op.Add), r, -1, f.cint(r, 127), one, -1, 0)
+    let alias = f.raw(int(Op.Add), r, -1, sum, zero, -1, 0)
+    let both = f.raw(int(Op.Add), r, -1, alias, alias, -1, 0)
+    f.arg(alias)
+    f.arg(both)
+    let c = f.ccall(r, -1, 2, 0)
+    f.arg(both)
+    let call = f.call(r, -1, 3)
+    let ptr = f.fnaddr(4)
+    f.arg(alias)
+    let indirect = f.calli(r, -1, ptr)
+    f.arg(both)
+    f.arg(one)
+    let a = f.mk_edge(join)
+    f.arg(zero)
+    f.arg(two)
+    let b = f.mk_edge(join)
+    f.arg(one)
+    f.arg(one)
+    let dead = f.mk_edge(join)
+    f.kill_edge(dead)
+    f.condbr(gate, a, b)
+    f.set_block(join)
+    let p = f.param(join, r, -1)
+    let q = f.param(join, r, -1)
+    let out = f.raw(int(Op.Sub), r, -1, p, one, -1, 0)
+    f.arg(q)
+    f.ccall(r, -1, 5, 0)
+    f.ret_v(out)
+    replace_inst(&mut f, alias, sum)
+    recount_uses(&mut f)
+    if verify(&f).n != 0:
+        return False
+    let s = integer_work(&mut f, budget)
+    if verify(&f).n != 0 or s.params != 1 or s.queued != 5 or s.limited != (budget == 4):
+        return False
+    if f.npar[join] != 1 or f.pfirst[join] != q or f.aux[q] != 0 or f.follow(p) != zero:
+        return False
+    if f.eargn[a] != 1 or f.eargn[b] != 1 or f.pool[f.eargs[a]] != one or f.pool[f.eargs[b]] != two:
+        return False
+    let narrow = f.follow(sum)
+    if f.cval(narrow) != -128 or f.uses[narrow] != 2 or f.follow(f.val_at(c, 0)) != narrow:
+        return False
+    if f.val_at(indirect, 0) != ptr or f.follow(f.val_at(indirect, 1)) != narrow:
+        return False
+    if f.follow(f.val_at(c, 1)) != zero or f.follow(f.val_at(call, 0)) != zero:
+        return False
+    if s.limited:
+        if f.fwd[out] >= 0 or f.uses[zero] != 3:
+            return False
+        optimize(&mut f)
+    return verify(&f).n == 0 and f.cval(f.follow(out)) == -1 and f.uses[zero] == 2
+
+# Rejected operations are held live through a call. Do not execute them.
+def width_test(r: int) -> bool:
+    let f = new_fun("width", r)
+    f.set_block(f.new_block())
+    let width = rp_bits(r)
+    let minval = f.cint(r, 1 << (width - 1))
+    let neg = f.cint(r, -1)
+    let one = f.cint(r, 1)
+    let zero = f.cint(r, 0)
+    let big = f.cint(r, width)
+    f.arg(f.raw(int(Op.SDiv), r, -1, minval, neg, -1, 0))
+    f.arg(f.raw(int(Op.SRem), r, -1, minval, neg, -1, 0))
+    f.arg(f.raw(int(Op.UDiv), r, -1, one, zero, -1, 0))
+    f.arg(f.raw(int(Op.URem), r, -1, one, zero, -1, 0))
+    f.arg(f.raw(int(Op.Shl), r, -1, one, big, -1, 0))
+    f.arg(f.raw(int(Op.AShr), r, -1, one, neg, -1, 0))
+    if width == 64:
+        f.arg(f.raw(int(Op.SDiv), r, -1, minval, f.cint(r, 2), -1, 0))
+        f.arg(f.raw(int(Op.SRem), r, -1, minval, f.cint(r, 3), -1, 0))
+        f.arg(f.raw(int(Op.LShr), r, -1, neg, one, -1, 0))
+        f.arg(f.raw(int(Op.UDiv), r, -1, neg, one, -1, 0))
+    let c = f.ccall(r, -1, 2, 0)
+    let maxval = f.raw(int(Op.Sub), r, -1, minval, one, -1, 0)
+    let wrapped = f.raw(int(Op.Add), r, -1, maxval, one, -1, 0)
+    f.ret_v(wrapped)
+    if verify(&f).n != 0:
+        return False
+    let limit = f.ni
+    let s = integer_work(&mut f, limit)
+    let expected = 2
+    if width == 64:
+        expected += 2
+        if tdiv(1 << 63, -3) != 3074457345618258602 or tdiv(1 << 63, 1) != (1 << 63) or tdiv(1 << 63, 1 << 63) != 1 or tdiv(-5, 1 << 63) != 0:
+            return False
+    for k in 0..f.nval(c):
+        if width == 64 and (k == 6 or k == 7):
+            let v = f.follow(f.val_at(c, k))
+            if not f.is_const(v) or (k == 6 and f.cval(v) != -(1 << 62)) or (k == 7 and f.cval(v) != -2):
+                return False
+            continue
+        if f.fwd[f.val_at(c, k)] >= 0:
+            return False
+    return not s.limited and s.folds == expected and f.follow(wrapped) == minval and verify(&f).n == 0
+
+# A self input does not establish a value by itself. The other argument
+# changes each trip, so it and the branch must remain live.
+def loop_input() -> bool:
+    let r = int(Rp.I32)
+    let f = new_fun("loop", r)
+    let entry = f.new_block()
+    let body = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    f.arg(one)
+    f.arg(x)
+    f.br(body)
+    f.set_block(body)
+    let fixed = f.param(body, r, -1)
+    let counter = f.param(body, r, -1)
+    let two = f.raw(int(Op.Add), r, -1, fixed, fixed, -1, 0)
+    let step = f.raw(int(Op.Add), r, -1, counter, two, -1, 0)
+    f.arg(fixed)
+    f.arg(step)
+    let back = f.mk_edge(body)
+    f.condbr(f.ccall(int(Rp.I8), -1, 0, 0), back, f.mk_edge(done))
+    f.set_block(done)
+    f.ret_v(step)
+    if verify(&f).n != 0:
+        return False
+    let s = integer_work(&mut f, 8)
+    if s.limited or s.queued != 2 or s.params != 1 or s.folds != 1 or verify(&f).n != 0:
+        return False
+    if f.pfirst[body] != counter or f.eargn[back] != 1 or f.pool[f.eargs[back]] != step:
+        return False
+    return f.follow(fixed) == one and f.cval(f.follow(two)) == 2 and f.uses[step] == 2
+
+# Reuse a legal argument range: the total live operand count may exceed
+# 2*ni + np. Reject the whole index before popping even a ready seed.
+def crowded() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("crowded", r)
+    f.set_block(f.new_block())
+    let one = f.cint(r, 1)
+    let sum = f.raw(int(Op.Add), r, -1, one, one, -1, 0)
+    for k in 0..32:
+        f.arg(sum)
+    let c = f.call(r, -1, 1)
+    f.raw(int(Op.Call), r, -1, f.a[c], f.b[c], -1, 2)
+    f.ret_v(sum)
+    if verify(&f).n != 0:
+        return False
+    let s = integer_work(&mut f, 64)
+    if not s.limited or s.pops != 0 or f.fwd[sum] >= 0:
+        return False
+    optimize(&mut f)
+    return verify(&f).n == 0 and f.cval(f.follow(sum)) == 2 and f.uses[f.follow(sum)] == 65
+
+def main() -> int:
+    if not isolated():
+        return 1
+    if not reverse_test(85, False, 82):
+        return 2
+    if not reverse_test(85, True, 0):
+        return 3
+    if not reverse_test(84, True, 81):
+        return 4
+    if not pooled(64):
+        return 5
+    if not pooled(4):
+        return 6
+    for r in int(Rp.I8)..int(Rp.I64) + 1:
+        if not width_test(r):
+            return 7
+    if not loop_input():
+        return 8
+    if not crowded():
+        return 9
+    return 0

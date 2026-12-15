@@ -273,7 +273,20 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                 elif active > 0 and fold_on_edge(f, i, &facts):
                     changed = True
                 else:
-                    operands(f, i, &mut ka)
+                    # Most unary and binary operands are already roots.
+                    # Fall back for aliases and the full three-operand form.
+                    let x = f.a[i]
+                    let y = f.b[i]
+                    if f.c[i] == -1 and x >= 0 and f.fwd[x] < 0 and (y == -1 or (y >= 0 and f.fwd[y] < 0)):
+                        if x > y and commutes(f.op[i]):
+                            ka[0] = y
+                            ka[1] = x
+                        else:
+                            ka[0] = x
+                            ka[1] = y
+                        ka[2] = -1
+                    else:
+                        operands(f, i, &mut ka)
                     let h = cse_key_hash(f, i, &ka) & mask
                     let found = -1
                     while tab[h] != 0 and found < 0:
@@ -328,9 +341,16 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                 # the resolved limit once before walking the dominators.
                 let upper = f.op[c] == int(Op.Cmp) and f.aux[c] == int(Pr.ULt) and f.is_const(f.follow(f.b[c]))
                 if not f.is_const(c) and (f.blk[c] != b or upper):
+                    # A dominating branch must itself be dominated by the
+                    # tested value. Stop before looking above its definition.
+                    # A signed guard can precede the unsigned comparison, but
+                    # both checks still need the same resolved index.
+                    let stop = f.blk[c]
+                    if upper:
+                        stop = f.blk[f.follow(f.a[c])]
                     let x = b
                     let known = -1
-                    while known < 0:
+                    while known < 0 and x != stop:
                         let pb = cse_single_pred(&dom.pc, &dom.pl, x)
                         if pb >= 0:
                             let pt = f.blast[pb]

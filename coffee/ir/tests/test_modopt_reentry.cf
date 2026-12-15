@@ -1,0 +1,114 @@
+from modopt import *
+
+# The same external row changes from read-only to writing, then back.
+# Keep its body above the inlining threshold so dead_calls must consult
+# the current callee summary. An unknown call always remains in order.
+def effects(mode: int) -> int:
+    set_strength(mode)
+    set_vector_loops(True)
+    let ptr = int(Rp.Ptr)
+    let v = int(Rp.Void)
+    let lib = layout_lib(64, 8, 8, 32, 64, 4)
+    let rs = new_reps()
+    let f = new_fun("", v)
+    let ext = new_buf(int, 2)
+    ext[0] = 1
+    let caller = new_fun("caller", v)
+    caller.set_block(caller.new_block())
+    let p = caller.param(0, ptr, -1)
+    let addr = caller.field(p, 8)
+    caller.arg(addr)
+    let call = caller.call(ptr, -1, 10)
+    let side = caller.call(ptr, -1, 99)
+    let s = caller.slot(8)
+    caller.store(s, side)
+    caller.ret_void()
+    for round in 0..3:
+        let write = round == 1
+        let body = new_fun("external", ptr)
+        body.set_block(body.new_block())
+        let arg = body.param(0, ptr, -1)
+        let x = arg
+        for j in 0..13:
+            x = body.load(ptr, -1, x)
+        if write:
+            body.store(arg, x)
+        body.ret_v(x)
+        lib.save(&body, 0, 10)
+        lib.save(&caller, 1, 11)
+        optimize_selected(&mut lib, &mut f, &rs, False, &ext)
+        lib.restore(1, &mut f)
+        if verify(&f).n != 0 or not module_cleanup_only(&f):
+            return 1
+        if ((lib.f_fx[0] & fx_writes()) != 0) != write or (lib.f_fx[1] & fx_unknown()) == 0:
+            return 2
+        if f.nx[side] != f.blast[0] or f.uses[side] != 0 or f.op[side] != int(Op.Call) or f.aux[side] != 99:
+            return 3
+        if write:
+            if f.bfirst[0] != addr or f.nx[addr] != call or f.nx[call] != side or f.uses[p] != 1 or f.uses[addr] != 1:
+                return 4
+        elif f.bfirst[0] != side or f.uses[p] != 0 or f.uses[addr] != 0:
+            return 5
+    return 0
+
+# A just-forwarded load can expose a fold. A new block can expose a
+# merge. Neither decision may depend on an earlier shape of the scratch.
+def fallback() -> int:
+    let rs = new_reps()
+    let r = int(Rp.I64)
+    let f = new_fun("fold", r)
+    f.set_block(f.new_block())
+    let slot = f.slot(8)
+    f.store(slot, f.cint(r, 40))
+    let x = f.load(r, -1, slot)
+    let y = f.bin(int(Op.Add), x, f.cint(r, 2))
+    let ret = f.ret_v(y)
+    if not private_storage(&mut f, &rs) or module_cleanup_only(&f):
+        return 6
+    module_reentry(&mut f, &rs)
+    let result = f.follow(f.a[ret])
+    if not f.is_const(result) or f.cval(result) != 42 or verify(&f).n != 0 or not module_cleanup_only(&f):
+        return 7
+    let g = new_fun("cfg", r)
+    g.set_block(g.new_block())
+    let exit = g.new_block()
+    g.br(exit)
+    g.set_block(exit)
+    g.ret_v(g.cint(r, 42))
+    if module_cleanup_only(&g):
+        return 8
+    module_reentry(&mut g, &rs)
+    if g.nb != 1 or verify(&g).n != 0:
+        return 9
+    return 0
+
+# Private forwarding can also expose an insert to an existing extract.
+def aggregate_fallback() -> int:
+    let rs = new_reps()
+    let r = int(Rp.I64)
+    let fields = new_buf(int, 2)
+    fields[0] = r
+    fields[1] = r
+    let pair = rs.agg(&fields, 2)
+    let f = new_fun("aggregate", r)
+    f.set_block(f.new_block())
+    let x = f.param(0, pair, -1)
+    let v = f.param(0, r, -1)
+    let slot = f.slot(16)
+    f.store(slot, f.insert(x, v, 1))
+    let y = f.load(pair, -1, slot)
+    let ret = f.ret_v(f.extract(r, y, 1))
+    if not private_storage(&mut f, &rs) or module_cleanup_only(&f):
+        return 10
+    module_reentry(&mut f, &rs)
+    if f.follow(f.a[ret]) != v or f.uses[v] != 1 or verify(&f).n != 0:
+        return 11
+    return 0
+
+def main() -> int:
+    let a = effects(0)
+    let b = effects(7)
+    let c = fallback()
+    let d = aggregate_fallback()
+    say(f"module reentry default={a} strength7={b} fallback={c} aggregate={d}\n")
+    return a + b + c + d

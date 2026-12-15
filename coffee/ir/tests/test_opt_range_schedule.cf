@@ -1,0 +1,110 @@
+from opt_range import *
+from verify import *
+
+def check_branch(f: &mut Fun, t: int, expected: bool) -> bool:
+    let original = f.a[t]
+    if verify(f).n != 0:
+        return False
+    let dom = dominators(f)
+    if range_checks(f, &dom) != expected or verify(f).n != 0:
+        return False
+    if expected:
+        return f.is_const(f.a[t]) and f.cval(f.a[t]) == 1 and f.uses[original] == 0
+    return f.a[t] == original
+
+# Reverse demand crosses the full chain. The signed guard's other
+# operand is used only as a fact, never directly by the unsigned check.
+def chain(depth: int, reversed: bool, unknown: bool, size: int, expected: bool) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("range_chain", r)
+    let entry = f.new_block()
+    let yes = f.new_block()
+    let body = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let input = f.param(entry, r, -1)
+    let other = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let x = f.bin(int(Op.And), input, f.cint(r, 63))
+    let cap = other
+    if not unknown:
+        cap = f.bin(int(Op.And), other, f.cint(r, 7))
+    for j in 0..depth:
+        cap = f.raw(int(Op.Add), r, -1, cap, one, -1, 0)
+        x = f.raw(int(Op.Add), r, -1, x, one, -1, 0)
+    if reversed:
+        f.condbr(f.cmp(int(Pr.SGt), cap, x), f.mk_edge(body), f.mk_edge(no))
+    else:
+        f.condbr(f.cmp(int(Pr.SLt), x, cap), f.mk_edge(body), f.mk_edge(no))
+    f.set_block(body)
+    let check = f.cmp(int(Pr.ULt), x, f.cint(r, depth + size))
+    let t = f.condbr(check, f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(yes)
+    f.ret_v(x)
+    f.set_block(no)
+    f.ret_v(input)
+    return check_branch(&mut f, t, expected)
+
+# The second header parameter must read slot 1 on both incoming edges.
+# The exit bound requires widening then narrowing. An unknown backedge
+# must invalidate the initially safe range even when the guard is known.
+def backedge(noise: int, unknown: bool, size: int, expected: bool) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("range_backedge", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let body = f.new_block()
+    let out = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let input = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let unused = input
+    for j in 0..noise:
+        unused = f.raw(int(Op.Add), r, -1, unused, one, -1, 0)
+    # A stable entry chain sets a trip count of 31 or 32. Its range need
+    # not be re-evaluated on each change of the loop-carried value.
+    let limit = f.bin(int(Op.And), input, one)
+    for j in 0..31:
+        limit = f.raw(int(Op.Add), r, -1, limit, one, -1, 0)
+    f.arg(input)
+    f.arg(f.cint(r, 0))
+    f.br(head)
+    f.set_block(head)
+    let other = f.param(head, r, -1)
+    let i = f.param(head, r, -1)
+    # This unguarded user of i must run again when widening or narrowing
+    # changes the header range, even after several solver rounds.
+    let observed = f.bin(int(Op.Add), i, one)
+    f.condbr(f.cmp(int(Pr.SLt), i, limit), f.mk_edge(body), f.mk_edge(out))
+    f.set_block(body)
+    let next = other
+    if not unknown:
+        next = f.bin(int(Op.Add), i, one)
+    f.arg(other)
+    f.arg(next)
+    f.br(head)
+    f.set_block(out)
+    let check = f.cmp(int(Pr.ULt), observed, f.cint(r, size + 1))
+    let t = f.condbr(check, f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(yes)
+    f.ret_v(i)
+    f.set_block(no)
+    f.ret_v(unused)
+    return check_branch(&mut f, t, expected)
+
+def main() -> int:
+    let depths = [2, 96, 1024]
+    for j in 0..3:
+        let n = depths[j]
+        if not chain(n, False, False, 7, True) or not chain(n, True, False, 7, True):
+            say(f"missed fact dependency at depth {n}\n")
+            return 1
+        if not chain(n, True, False, 6, False) or not chain(n, False, True, 7, False):
+            say(f"unsound chain bound at depth {n}\n")
+            return 2
+        if not backedge(n, False, 33, True) or not backedge(n, False, 32, False) or not backedge(n, True, 33, False):
+            say(f"backedge range mismatch with {n} unrelated values\n")
+            return 3
+    return 0

@@ -148,29 +148,31 @@ def last_clones(f: &mut Fun) -> buf<int>:
     if not found:
         return new_buf(int, 0)
     let releases: buf<int> = new_buf(int, f.ni + 1)
-    let root: buf<int> = new_buf(int, f.ni + 1)
-    let left: buf<int> = new_buf(int, f.ni + 1)
+    # Field/Index can never be clone roots. Their slots hold the local
+    # root id plus one (zero if unknown). All other slots hold the change
+    # to the original use count, so neither table needs an identity fill.
+    let state = new_buf(int, f.ni + 1)
     recount_uses(f)
-    for i in 0..f.ni:
-        root[i] = i
-        left[i] = f.uses[i]
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
             let o = f.op[i]
             if o == int(Op.Clone):
                 let x = f.follow(f.a[i])
-                if f.blk[x] == b and left[x] == 2 and root[x] == x and f.rep[x] == int(Rp.Ptr):
+                if f.blk[x] == b and f.rep[x] == int(Rp.Ptr):
                     if f.op[x] == int(Op.Alloc) or f.op[x] == int(Op.Param) or f.op[x] == int(Op.Clone) or f.op[x] == int(Op.Call):
-                        releases[i] = clone_release(f, i, x) + 1
+                        if f.uses[x] + state[x] == 2:
+                            releases[i] = clone_release(f, i, x) + 1
             elif o == int(Op.Field) or o == int(Op.Index) or o == int(Op.Load) or o == int(Op.Store):
-                let x = root[f.follow(f.a[i])]
-                if f.blk[x] == b:
+                let x = f.follow(f.a[i])
+                if f.op[x] == int(Op.Field) or f.op[x] == int(Op.Index):
+                    x = state[x] - 1
+                if x >= 0 and f.blk[x] == b:
                     if o == int(Op.Field) or o == int(Op.Index):
-                        root[i] = x
-                        left[x] = left[x] - 1 + f.uses[i]
+                        state[i] = x + 1
+                        state[x] += f.uses[i] - 1
                     elif o == int(Op.Store) or rp_is_int(f.rep[i]) or rp_is_float(f.rep[i]):
-                        left[x] = left[x] - 1
+                        state[x] -= 1
             i = f.nx[i]
     return releases
 

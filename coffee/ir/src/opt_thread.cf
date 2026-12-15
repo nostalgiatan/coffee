@@ -147,133 +147,124 @@ def tc_extend(f: &mut Fun, b: int, e2: int, t: int) -> bool:
     let dirty = True
     return tc_extend_graph(f, b, e2, t, &mut graph, &mut dirty)
 
+# Live parameters of b have dense argument indices. Follow forwarded values
+# before checking their defining block, including operands stored in the pool.
+def tc_slot(f: &Fun, b: int, v: int) -> int:
+    if v >= 0 and f.blk[v] == b and f.op[v] == int(Op.Param):
+        return f.aux[v]
+    return -1
+
 def tc_extend_graph(f: &mut Fun, b: int, e2: int, t: int, graph: &mut buf<DomInfo>, dirty: &mut bool) -> bool:
     let to = f.eto[e2]
-    let nin = 0
-    for e in 0..f.ne:
-        if f.eto[e] == to:
-            nin = nin + 1
     let eo = f.b[t]
     if eo == e2:
         eo = f.c[t]
     let to2 = f.eto[eo]
+    if to <= 0 or to2 <= 0 or to == b or to2 == b:
+        return False
+    let nin = 0
     let nin2 = 0
     for e in 0..f.ne:
+        if f.eto[e] == to:
+            nin += 1
+            if nin > 1:
+                return False
         if f.eto[e] == to2:
-            nin2 = nin2 + 1
-    if nin != 1 or to <= 0 or to2 <= 0 or to2 == b:
+            nin2 += 1
+    if nin != 1:
         return False
-    let nb = f.nb
     if *dirty:
         graph[0] = dominators(f)
         *dirty = False
-    # the blocks `to` dominates
-    let inr: buf<int> = new_buf(int, nb + 1)
-    let inr2: buf<int> = new_buf(int, nb + 1)
-    for r in 0..nb:
-        if r == b:
-            continue
-        if dominates(&graph[0].idom, to, r):
-            inr[r] = 1
-        elif dominates(&graph[0].idom, to2, r):
-            inr2[r] = 1
-    # every use of a parameter of `b` outside `b` must be in that region
+
+    # Count each operand once for all parameters. The three rows are uses
+    # in b, in the taken region, and in the other region, respectively.
     let np = f.npar[b]
-    let want: buf<int> = new_buf(int, np + 1)
-    let nw = 0
-    let q = 0
-    let p = f.pfirst[b]
-    while p >= 0:
-        let inside = 0
-        let i = f.bfirst[b]
+    let counts = new_buf(int, 3 * np)
+    let taken = new_buf(int, f.nb)
+    let ntaken = 0
+    for r in 0..f.nb:
+        let base = 0
+        if r != b:
+            if dominates(&graph[0].idom, to, r):
+                base = np
+                taken[ntaken] = r
+                ntaken += 1
+            elif dominates(&graph[0].idom, to2, r):
+                base = 2 * np
+            else:
+                continue
+        let i = f.bfirst[r]
         while i >= 0:
             for u in 0..f.nval(i):
-                let v = f.val_at(i, u)
-                if v >= 0 and f.follow(v) == p:
-                    inside = inside + 1
+                let slot = tc_slot(f, b, f.follow(f.val_at(i, u)))
+                if slot >= 0:
+                    counts[base + slot] += 1
             i = f.nx[i]
-        for k in 0..f.nsucc(b):
-            let e3 = f.succ_edge(b, k)
-            for u in 0..f.eargn[e3]:
-                if f.follow(f.pool[f.eargs[e3] + u]) == p:
-                    inside = inside + 1
-        if f.uses[p] > inside:
-            # count the uses in the region
-            let inreg = 0
-            for r in 0..nb:
-                if inr[r] == 1:
-                    let j = f.bfirst[r]
-                    while j >= 0:
-                        for u in 0..f.nval(j):
-                            let v = f.val_at(j, u)
-                            if v >= 0 and f.follow(v) == p:
-                                inreg = inreg + 1
-                        j = f.nx[j]
-                    for k in 0..f.nsucc(r):
-                        let e3 = f.succ_edge(r, k)
-                        for u in 0..f.eargn[e3]:
-                            if f.follow(f.pool[f.eargs[e3] + u]) == p:
-                                inreg = inreg + 1
-            # and in the region of the side not taken, which `b` still leads to alone
-            let inreg2 = 0
-            for r in 0..nb:
-                if inr2[r] == 1:
-                    let j = f.bfirst[r]
-                    while j >= 0:
-                        for u in 0..f.nval(j):
-                            let v = f.val_at(j, u)
-                            if v >= 0 and f.follow(v) == p:
-                                inreg2 = inreg2 + 1
-                        j = f.nx[j]
-                    for k in 0..f.nsucc(r):
-                        let e3 = f.succ_edge(r, k)
-                        for u in 0..f.eargn[e3]:
-                            if f.follow(f.pool[f.eargs[e3] + u]) == p:
-                                inreg2 = inreg2 + 1
-            if inside + inreg + inreg2 != f.uses[p] or (inreg2 > 0 and nin2 != 1):
-                return False
-            if inreg > 0:
-                want[nw] = p
-                nw = nw + 1
+        for k in 0..f.nsucc(r):
+            let e = f.succ_edge(r, k)
+            for u in 0..f.eargn[e]:
+                let slot = tc_slot(f, b, f.follow(f.pool[f.eargs[e] + u]))
+                if slot >= 0:
+                    counts[base + slot] += 1
+
+    # Reject before mutating the signature, edges or uses. Only b may
+    # supply the other successor if that region still reads a parameter.
+    let nw = 0
+    let p = f.pfirst[b]
+    while p >= 0:
+        let q = f.aux[p]
+        let other = counts[2 * np + q]
+        if counts[q] + counts[np + q] + other != f.uses[p] or (other > 0 and nin2 != 1):
+            return False
+        if counts[np + q] > 0:
+            nw += 1
         p = f.nx[p]
-        q = q + 1
     if nw == 0:
         return True
-    # the new parameters, their arguments on `e2`, and the uses
+
+    # Preserve the old arguments and their use counts. Append in parameter
+    # order, reusing the first row as the old slot -> new parameter map.
     let at = f.np
     for k in 0..f.eargn[e2]:
         f.pool_put(f.follow(f.pool[f.eargs[e2] + k]))
-    for k in 0..nw:
-        f.pool_put(want[k])
-        f.uses[want[k]] = f.uses[want[k]] + 1
-    for k in 0..f.eargn[e2]:
-        let x = f.follow(f.pool[f.eargs[e2] + k])
-        f.uses[x] = f.uses[x] - 1
+    p = f.pfirst[b]
+    while p >= 0:
+        let q = f.aux[p]
+        counts[q] = -1
+        if counts[np + q] > 0:
+            f.pool_put(p)
+            f.uses[p] += 1
+            counts[q] = f.param(to, f.rep[p], f.ty[p])
+        p = f.nx[p]
     f.eargs[e2] = at
-    f.eargn[e2] = f.eargn[e2] + nw
-    for k in 0..f.eargn[e2] - nw:
-        let x = f.follow(f.pool[f.eargs[e2] + k])
-        f.uses[x] = f.uses[x] + 1
-    for k in 0..nw:
-        let pn = f.param(to, f.rep[want[k]], f.ty[want[k]])
-        for r in 0..nb:
-            if inr[r] == 1:
-                let j = f.bfirst[r]
-                while j >= 0:
-                    for u in 0..f.nval(j):
-                        let v = f.val_at(j, u)
-                        if v >= 0 and f.follow(v) == want[k]:
-                            f.set_val_at(j, u, pn)
-                            f.uses[want[k]] = f.uses[want[k]] - 1
-                            f.uses[pn] = f.uses[pn] + 1
-                    j = f.nx[j]
-                for u2 in 0..f.nsucc(r):
-                    let e3 = f.succ_edge(r, u2)
-                    for u in 0..f.eargn[e3]:
-                        if f.follow(f.pool[f.eargs[e3] + u]) == want[k]:
-                            f.pool[f.eargs[e3] + u] = pn
-                            f.uses[want[k]] = f.uses[want[k]] - 1
-                            f.uses[pn] = f.uses[pn] + 1
+    f.eargn[e2] += nw
+
+    # Rewrite all selected parameters in a single walk of the taken side.
+    for index in 0..ntaken:
+        let r = taken[index]
+        let i = f.bfirst[r]
+        while i >= 0:
+            for u in 0..f.nval(i):
+                let v = f.follow(f.val_at(i, u))
+                let slot = tc_slot(f, b, v)
+                if slot >= 0 and counts[slot] >= 0:
+                    let pn = counts[slot]
+                    f.set_val_at(i, u, pn)
+                    f.uses[v] -= 1
+                    f.uses[pn] += 1
+            i = f.nx[i]
+        for k in 0..f.nsucc(r):
+            let e = f.succ_edge(r, k)
+            for u in 0..f.eargn[e]:
+                let pos = f.eargs[e] + u
+                let v = f.follow(f.pool[pos])
+                let slot = tc_slot(f, b, v)
+                if slot >= 0 and counts[slot] >= 0:
+                    let pn = counts[slot]
+                    f.pool[pos] = pn
+                    f.uses[v] -= 1
+                    f.uses[pn] += 1
     return True
 
 # Edge `e` into block `b` is made a copy of edge `e2` out of it: the arguments of `e2` that are parameters of `b` are what `e` passes.

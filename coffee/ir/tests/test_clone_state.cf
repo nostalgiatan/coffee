@@ -1,0 +1,66 @@
+from drive import *
+
+# Root zero, shared derived address, and an independent clone of a clone.
+def chain(escape: bool) -> int:
+    let f = new_fun("chain", int(Rp.Ptr))
+    f.set_block(f.new_block())
+    let x = f.alloc(32)
+    let r = int(Rp.I64)
+    let addr = f.index(f.field(x, 8), f.cint(r, 1), 8)
+    f.store(addr, f.cint(r, 7))
+    f.load(r, -1, addr)
+    if escape:
+        f.arg(addr)
+        f.call(int(Rp.Void), -1, 90)
+    let y = f.clone_of(x, 10)
+    let fx = f.free_n(x, 32)
+    let z = f.clone_of(y, 10)
+    let fy = f.free_n(y, 32)
+    f.ret_v(z)
+    let releases = last_clones(&mut f)
+    if x != 0 or verify(&f).n != 0 or releases[z] != fy + 1:
+        return 1
+    let want = fx + 1
+    if escape:
+        want = 0
+    if releases[y] != want:
+        return 1
+    for i in 0..f.ni:
+        if i != y and i != z and releases[i] != 0:
+            return 1
+    return 0
+
+# A failure exit destroys both owners in reverse order. A derived address
+# passed to that exit must still count as a use of the original.
+def failure_exit() -> int:
+    let f = new_fun("failure", int(Rp.I64))
+    f.set_block(f.new_block())
+    let cond = f.param(0, int(Rp.I8), -1)
+    let x = f.alloc(16)
+    let a = f.field(x, 8)
+    let y = f.clone_of(x, 10)
+    let err = f.new_block()
+    let ok = f.new_block()
+    f.arg(a)
+    f.condbr(cond, f.mk_edge(err), f.mk_edge(ok))
+    f.set_block(err)
+    let alias = f.param(err, int(Rp.Ptr), -1)
+    let code = f.load(int(Rp.I64), -1, alias)
+    let dy = f.drop_of(y, 11)
+    let dx = f.drop_of(x, 11)
+    f.ret_v(code)
+    f.set_block(ok)
+    f.drop_of(y, 11)
+    f.drop_of(x, 11)
+    f.ret_v(f.cint(int(Rp.I64), 0))
+    let lib = new_lib()
+    if verify(&f).n != 0 or last_clones(&mut f)[y] != 0 or optimize_clones(&mut f, &mut lib, False):
+        return 1
+    if f.nx[code] != dy or f.nx[dy] != dx or f.uses[a] != 1 or verify(&f).n != 0:
+        return 1
+    return 0
+
+def main() -> int:
+    let n = chain(False) + chain(True) + failure_exit()
+    say(f"clone state failures {n}\n")
+    return n

@@ -1,0 +1,54 @@
+from opt import *
+
+# A switch loses one incoming edge to left_exit. The number of live
+# edges and blocks is unchanged until the new merge is discovered.
+def redirected() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("redirect", r)
+    let entry = f.new_block()
+    let left = f.new_block()
+    let right = f.new_block()
+    let left_exit = f.new_block()
+    let right_exit = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let e = f.mk_edge(left_exit)
+    f.sw_case(1, e)
+    f.sw_case(2, f.mk_edge(right))
+    f.sw_case(3, f.mk_edge(right_exit))
+    f.switch(x, f.mk_edge(left))
+    f.set_block(left)
+    f.bin(int(Op.Add), x, one)
+    let jump = f.ne
+    f.br(left_exit)
+    f.set_block(right)
+    f.bin(int(Op.Sub), x, one)
+    f.br(right_exit)
+    f.set_block(left_exit)
+    let ret = f.ret_v(x)
+    f.set_block(right_exit)
+    f.ret_v(one)
+    let nb = f.nb
+    let ne = f.ne
+    let pending = True
+    if verify(&f).n != 0 or cleanup_round(&mut f, &mut pending) or pending:
+        return 1
+    if dominators(&f).idom[left_exit] != entry:
+        return 2
+    f.eto[e] = right_exit
+    pending = True
+    if verify(&f).n != 0 or f.nb != nb or f.ne != ne or pred_count(&f, right_exit) != 3:
+        return 3
+    if dominators(&f).idom[left_exit] != left or drop_unreachable(&mut f):
+        return 4
+    if not cleanup_round(&mut f, &mut pending) or pending or verify(&f).n != 0:
+        return 5
+    if f.nb != nb - 1 or f.ne != ne or f.eto[jump] != -1 or f.eto[e] != 3 or f.blk[ret] != left:
+        return 6
+    if pred_count(&f, 3) != 3 or cleanup_round(&mut f, &mut pending) or cfg_cleanup(&mut f):
+        return 7
+    return 0
+
+def main() -> int:
+    return redirected()

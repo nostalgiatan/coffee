@@ -1,5 +1,9 @@
 # Coffee 如何安排优化顺序
 
+[整数传播队列](optimizer.md#propagating-constants-to-earlier-users)保留三轮上限。多块函数在本轮已完成折叠、访问至少 256 条链上指令且存在后置定义或非入口块参数时，才为剩余指令建立反向使用索引。重复操作数分别计数，块参数要求所有有效的非自身输入都为同宽同值常量，且至少有一个。超限时继续常规扫描和清理，索引只在本轮有效。[边界回归](../../coffee/ir/tests/test_opt_work.cf)覆盖了最小有符号整数的除法折叠。
+
+独立微测中，混合顺序的优化耗时中位数由 158.52 降至 125.09 微秒。完全逆序时多折叠 82 条指令，耗时从 90.17 增至 129.08 微秒。[整编实测](performance-paths.md#warm-sessions)单独记录。
+
 [本轮联合验证](optimizer.md#combining-optimizations-without-another-whole-function-pass)覆盖动态上界的支配树查询、相邻下标、分支汇合后的字符串返回，以及循环不变量的窄值填充。x86-64 可合并栈槽偏移和立即数写入，AArch64 简化低位掩码，RV64 根据目标扩展选择移位和变址指令。跨架构测试同时检查结果和析构次数。
 
 [跨阶段优化](optimizer.md#sharing-work-without-widening-the-proof)让同地址的整型加载复用前一次写入，倒序遍历复用同一个减法结果，定长窗口简化向量循环入口。内联后，两个分支在同一处释放私有对象时可消除部分复制。每项优化都保留独立的退出条件。

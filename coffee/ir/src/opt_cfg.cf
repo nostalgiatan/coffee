@@ -101,28 +101,35 @@ def thread_jumps(f: &mut Fun) -> bool:
 
 # Removes the blocks no path from the entry reaches, and renumbers the rest.
 def drop_unreachable(f: &mut Fun) -> bool:
-    let seen: buf<int> = new_buf(int, f.nb + 1)
-    let stack: buf<int> = new_buf(int, f.nb + 1)
-    let sp = 0
-    seen[0] = 1
-    stack[0] = 0
-    let reached = 1
-    sp = 1
-    while sp > 0:
-        sp = sp - 1
-        let b = stack[sp]
-        for q in 0..f.nsucc(b):
-            let e = f.succ_edge(b, q)
-            let to = f.eto[e]
-            if to >= 0 and seen[to] == 0:
-                reached = reached + 1
-                seen[to] = 1
-                stack[sp] = to
-                sp = sp + 1
-    if reached == f.nb:
+    if f.nb <= 1:
         return False
-    for b in 0..f.nb:
-        if seen[b] == 0:
+    # Each discovered block links to the next block on the DFS stack.
+    # Entry is popped first and never pushed again, so all links are
+    # positive or -1. A zero link still means undiscovered after a pop.
+    let link = new_buf(int, f.nb)
+    let top = 0
+    link[0] = -1
+    let remaining = f.nb - 1
+    while top >= 0:
+        let b = top
+        top = link[b]
+        for q in 0..f.nsucc(b):
+            let to = f.eto[f.succ_edge(b, q)]
+            if to >= 0 and link[to] == 0:
+                remaining -= 1
+                if remaining == 0:
+                    return False
+                link[to] = top
+                top = to
+    # Compact in block order. Reuse the links for the old-to-new map.
+    # Moving a live block down cannot overwrite an unvisited block.
+    # At least one block was never reached. Leave the live prefix alone.
+    let first = 1
+    while link[first] != 0:
+        first += 1
+    let n = first
+    for b in first..f.nb:
+        if link[b] == 0:
             let i = f.blast[b]
             while i >= 0:
                 let p = f.pv[i]
@@ -130,19 +137,11 @@ def drop_unreachable(f: &mut Fun) -> bool:
                 i = p
             f.bfirst[b] = -1
             f.blast[b] = -1
-    # renumber
-    let map: buf<int> = new_buf(int, f.nb + 1)
-    let n = 0
-    for b in 0..f.nb:
-        map[b] = -1
-        if seen[b] == 1:
-            map[b] = n
-            n = n + 1
-    for b in 0..f.nb:
-        if seen[b] == 1:
-            let nb = map[b]
-            if nb == b:
-                continue
+            link[b] = -1
+        else:
+            let nb = n
+            link[b] = nb
+            n += 1
             f.bfirst[nb] = f.bfirst[b]
             f.blast[nb] = f.blast[b]
             f.pfirst[nb] = f.pfirst[b]
@@ -158,10 +157,10 @@ def drop_unreachable(f: &mut Fun) -> bool:
                 p = f.nx[p]
     f.set_blocks(n)
     for e in 0..f.ne:
-        if f.eto[e] >= 0:
-            f.eto[e] = map[f.eto[e]]
-        if f.efrom[e] >= 0:
-            f.efrom[e] = map[f.efrom[e]]
+        if f.eto[e] >= first:
+            f.eto[e] = link[f.eto[e]]
+        if f.efrom[e] >= first:
+            f.efrom[e] = link[f.efrom[e]]
     return True
 
 # ---- merging blocks ------------------------------------------------------
@@ -184,24 +183,38 @@ def pred_first(f: &Fun, b: int) -> int:
 # A block that only one block enters, by a plain jump, joins that block.
 def merge_blocks(f: &mut Fun) -> bool:
     let changed = False
-    # how many edges enter each block, and the first: joining blocks changes neither for the others
-    let pcn: buf<int> = new_buf(int, f.nb + 1)
-    let pfe: buf<int> = new_buf(int, f.nb + 1)
+    if f.nb <= 1 or f.ne == 0:
+        return False
+    # Conditional and switch edges alone can never trigger a merge.
+    # Avoid indexing every edge when no plain predecessor exists.
+    let plain = False
+    for b in 0..f.nb:
+        let t = f.blast[b]
+        if t >= 0 and f.op[t] == int(Op.Br):
+            plain = True
+            break
+    if not plain:
+        return False
+    # Index only the current targets. A redirect may leave nb and ne
+    # unchanged. Zero means no predecessor, -1 multiple, e+1 a unique edge.
+    let into = new_buf(int, f.nb)
     for e in 0..f.ne:
         let t = f.eto[e]
-        if t >= 0:
-            if pcn[t] == 0:
-                pfe[t] = e
-            pcn[t] = pcn[t] + 1
-    # the block a joined block went into; the edges that leave it are renamed at the end
-    let into: buf<int> = new_buf(int, f.nb + 1)
-    for b in 0..f.nb:
-        into[b] = b
+        if t > 0:
+            if into[t] == 0:
+                into[t] = e + 1
+            else:
+                into[t] = -1
+    # Joining a block preserves incoming edges to every other block.
+    # Reuse the processed prefix [0, b) as the parent map. Entry is
+    # already its own root. An unprocessed predecessor is still a root.
     for b in 1..f.nb:
-        if f.bfirst[b] >= 0 and pcn[b] == 1:
-            let e = pfe[b]
+        let edge = into[b]
+        into[b] = b
+        if edge > 0 and f.bfirst[b] >= 0:
+            let e = edge - 1
             let a = f.efrom[e]
-            while a >= 0 and into[a] != a:
+            while a >= 0 and a < b and into[a] != a:
                 a = into[a]
             let t = -1
             if a >= 0:
@@ -258,8 +271,7 @@ def merge_blocks(f: &mut Fun) -> bool:
         for q in 0..f.ne:
             let x = f.efrom[q]
             if x >= 0 and into[x] != x:
-                x = into[x]
-            f.efrom[q] = x
+                f.efrom[q] = into[x]
     return changed
 
 # ---- dead code -----------------------------------------------------------

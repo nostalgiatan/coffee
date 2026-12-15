@@ -1,0 +1,337 @@
+from opt import *
+
+# Check the public use counts without repairing them. Count operand occurrences,
+# including duplicates, through the actual successors, never through stale pool rows.
+def sound(f: &Fun) -> bool:
+    let d = verify(f)
+    if d.n != 0:
+        say(f"verifier {d.code[0]} in block {d.blk[0]}\n")
+        return False
+    let uses = new_buf(int, f.ni)
+    let linked = new_buf(int, f.ni)
+    for b in 0..f.nb:
+        let p = f.pfirst[b]
+        while p >= 0:
+            linked[p] = 1
+            p = f.nx[p]
+        let i = f.bfirst[b]
+        while i >= 0:
+            linked[i] = 1
+            for k in 0..f.nval(i):
+                let x = f.follow(f.val_at(i, k))
+                uses[x] = uses[x] + 1
+            i = f.nx[i]
+        for s in 0..f.nsucc(b):
+            let e = f.succ_edge(b, s)
+            for k in 0..f.eargn[e]:
+                let x = f.follow(f.pool[f.eargs[e] + k])
+                uses[x] = uses[x] + 1
+    for i in 0..f.ni:
+        if uses[i] > 0 and linked[i] == 0 and not f.is_const(i):
+            say(f"use of detached value {i}\n")
+            return False
+        if f.uses[i] != uses[i]:
+            say(f"value {i} has {f.uses[i]} uses, expected {uses[i]}\n")
+            return False
+    return True
+
+# Small, acyclic fixtures only. Observe results and ordered effects, independent
+# of instruction numbers, block layout and the optimizer's choice of rewrites.
+# Entry flags come from the low bits of input. Pointer arguments name cells.
+def observe(f: &Fun, input: int) -> Txt:
+    let out = new_txt()
+    let v = new_buf(int, f.ni)
+    let mem = new_buf(int, f.npar[0] + 1)
+    for i in 0..f.ni:
+        if f.is_const(i):
+            v[i] = f.cval(i)
+    for k in 0..f.npar[0]:
+        let p = f.param_at(0, k)
+        v[p] = (input >> k) & 1
+        if f.rep[p] == int(Rp.Ptr):
+            v[p] = k + 1
+    let b = 0
+    for step in 0..f.nb:
+        let i = f.bfirst[b]
+        while i != f.blast[b]:
+            let o = f.op[i]
+            if f.nval(i) == 0:
+                return new_txt()
+            let x = v[f.follow(f.val_at(i, 0))]
+            if o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul):
+                let y = v[f.follow(f.b[i])]
+                if o == int(Op.Add):
+                    v[i] = x + y
+                elif o == int(Op.Sub):
+                    v[i] = x - y
+                else:
+                    v[i] = x * y
+            elif o == int(Op.Store):
+                mem[x] = v[f.follow(f.b[i])]
+                out.put(&f"store({x},{mem[x]}) ")
+            elif o == int(Op.Load):
+                v[i] = mem[x]
+            elif o == int(Op.CCall):
+                out.put(&f"call{f.aux[i]}(")
+                for k in 0..f.nval(i):
+                    let arg = v[f.follow(f.val_at(i, k))]
+                    if k > 0:
+                        out.put(",")
+                    out.put_int(arg)
+                out.put(") ")
+                # The first argument escapes. The callee mutates its cell.
+                mem[x] = mem[x] + 5
+            elif o == int(Op.Drop):
+                out.put(&f"drop{f.aux[i]}({x}) ")
+            else:
+                return new_txt()
+            i = f.nx[i]
+        if f.op[i] == int(Op.Ret):
+            out.put_int(v[f.follow(f.a[i])])
+            return out
+        if f.op[i] == int(Op.Unreachable):
+            out.put("trap")
+            return out
+        let s = 0
+        if f.op[i] == int(Op.CondBr):
+            if v[f.follow(f.a[i])] == 0:
+                s = 1
+        elif f.op[i] != int(Op.Br):
+            return new_txt()
+        let e = f.succ_edge(b, s)
+        b = f.eto[e]
+        for k in 0..f.eargn[e]:
+            v[f.param_at(b, k)] = v[f.follow(f.pool[f.eargs[e] + k])]
+    return new_txt()
+
+def compare(f: &mut Fun, cases: int) -> bool:
+    if not sound(f):
+        return False
+    let before = new_buf(Txt, cases)
+    for input in 0..cases:
+        before[input] = observe(f, input)
+        if before[input].n == 0:
+            return False
+    optimize(f)
+    if not sound(f):
+        return False
+    for input in 0..cases:
+        let after = observe(f, input)
+        if not after.same(&before[input]):
+            say(f"input {input} changed: ")
+            for k in 0..before[input].n:
+                say_byte(before[input].b[k])
+            say(" -> ")
+            for k in 0..after.n:
+                say_byte(after.b[k])
+            say("\n")
+            return False
+    return True
+
+# Construct the consumers first. Forwarding the parameter exposes a definition
+# numbered after all its users, including two uses in the same instruction.
+def backwards() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("backwards", r)
+    let entry = f.new_block()
+    let tail = f.new_block()
+    f.set_block(tail)
+    let p = f.param(tail, r, -1)
+    let one = f.cint(r, 1)
+    let x = p
+    for k in 0..513:
+        x = f.raw(int(Op.Add), r, -1, x, one, -1, 0)
+    let twice = f.bin(int(Op.Add), x, x)
+    let product = f.bin(int(Op.Mul), x, p)
+    f.bin(int(Op.Mul), product, twice)
+    f.ret_v(f.bin(int(Op.Sub), product, twice))
+    f.set_block(entry)
+    f.arg(f.raw(int(Op.Sub), r, -1, f.cint(r, 8), one, -1, 0))
+    f.br(tail)
+    return compare(&mut f, 1) and observe(&f, 0).is("2600")
+
+# The two graphs differ in one target only. In the first, test dominates hit.
+# In the second it does not. A zero passed directly to hit must still reach it.
+# The dynamic sibling can take either exit. The unused middle slot tests pool
+# compaction with duplicate arguments and parallel edges.
+def redirect(direct: bool) -> bool:
+    let r = int(Rp.I64)
+    let flag = int(Rp.I8)
+    let f = new_fun("redirect", r)
+    let entry = f.new_block()
+    let hit = f.new_block()
+    let test = f.new_block()
+    let miss = f.new_block()
+    f.set_block(entry)
+    let choose = f.param(entry, flag, -1)
+    let other = f.param(entry, flag, -1)
+    let one = f.cint(flag, 1)
+    let zero = f.raw(int(Op.Sub), flag, -1, one, one, -1, 0)
+    let x = f.raw(int(Op.Mul), r, -1, f.cint(r, 6), f.cint(r, 7), -1, 0)
+    let y = f.bin(int(Op.Add), x, x)
+    f.arg(zero)
+    f.arg(y)
+    f.arg(y)
+    f.arg(x)
+    let left = f.mk_edge(test)
+    if direct:
+        f.eto[left] = hit
+    f.arg(other)
+    f.arg(x)
+    f.arg(x)
+    f.arg(y)
+    f.condbr(choose, left, f.mk_edge(test))
+    f.set_block(test)
+    let pred = f.param(test, flag, -1)
+    let a = f.param(test, r, -1)
+    f.param(test, r, -1)
+    let b = f.param(test, r, -1)
+    f.arg(pred)
+    f.arg(a)
+    f.arg(b)
+    f.arg(b)
+    let yes = f.mk_edge(hit)
+    f.condbr(pred, yes, f.mk_edge(miss))
+    f.set_block(hit)
+    f.param(hit, flag, -1)
+    let u = f.param(hit, r, -1)
+    f.param(hit, r, -1)
+    let w = f.param(hit, r, -1)
+    f.ret_v(f.bin(int(Op.Sub), u, w))
+    f.set_block(miss)
+    let twice = f.bin(int(Op.Add), a, a)
+    f.ret_v(f.bin(int(Op.Add), twice, b))
+    if not compare(&mut f, 4):
+        return False
+    if not observe(&f, 0).is("168") or not observe(&f, 2).is("-42"):
+        return False
+    if direct:
+        return observe(&f, 1).is("42")
+    return observe(&f, 1).is("210")
+
+# A folded condition discards an effectful arm. The surviving call may
+# invalidate the earlier load. Both exits must still clean up in order.
+def effects() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("effects", r)
+    let entry = f.new_block()
+    let live = f.new_block()
+    let dead = f.new_block()
+    let ok = f.new_block()
+    let error = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    let p = f.param(entry, int(Rp.Ptr), -1)
+    let q = f.param(entry, int(Rp.Ptr), -1)
+    let x = f.raw(int(Op.Add), r, -1, f.cint(r, 20), f.cint(r, 22), -1, 0)
+    f.store(p, x)
+    let prior = f.load(r, -1, p)
+    let bit = int(Rp.I8)
+    let cond = f.raw(int(Op.Sub), bit, -1, f.cint(bit, 2), f.cint(bit, 1), -1, 0)
+    f.condbr(cond, f.mk_edge(live), f.mk_edge(dead))
+    f.set_block(dead)
+    f.store(p, f.cint(r, 99))
+    f.unreachable()
+    f.set_block(live)
+    f.arg(p)
+    f.arg(x)
+    f.arg(f.bin(int(Op.Add), prior, x))
+    f.arg(x)
+    f.ccall(int(Rp.Void), -1, 7, 0)
+    let delta = f.bin(int(Op.Sub), f.load(r, -1, p), prior)
+    f.condbr(gate, f.mk_edge(ok), f.mk_edge(error))
+    f.set_block(ok)
+    f.drop_of(q, 11)
+    f.drop_of(p, 12)
+    f.ret_v(delta)
+    f.set_block(error)
+    f.drop_of(q, 11)
+    f.drop_of(p, 12)
+    f.unreachable()
+    if not compare(&mut f, 2):
+        return False
+    return observe(&f, 1).is("store(2,42) call7(2,42,84,42) drop11(3) drop12(2) 5")
+
+# Compare eager builder folding with a deferred operation whose divisor or
+# shift count only becomes constant during optimization. Check the arithmetic
+# against literals too. Never execute a potentially trapping host operation.
+def integer_case(r: int, op: int, a: int, b: int, want: int, guarded: bool) -> bool:
+    for deferred in 0..2:
+        let f = new_fun("integer", r)
+        let entry = f.new_block()
+        f.set_block(entry)
+        let x = f.cint(r, a)
+        let y = f.cint(r, b)
+        if deferred == 1:
+            y = f.raw(int(Op.Sub), r, -1, f.cint(r, b + 1), f.cint(r, 1), -1, 0)
+        f.ret_v(f.bin(op, x, y))
+        if not sound(&f):
+            return False
+        if deferred == 1:
+            optimize(&mut f)
+            if not sound(&f):
+                return False
+        if f.op[f.blast[0]] != int(Op.Ret):
+            return False
+        let v = f.follow(f.a[f.blast[0]])
+        if guarded:
+            if f.op[v] != op:
+                say(f"lost guarded op {op} on {a}, {b}, deferred={deferred}\n")
+                return False
+            let lhs = f.follow(f.a[v])
+            let rhs = f.follow(f.b[v])
+            if not f.is_const(lhs) or not f.is_const(rhs) or f.cval(lhs) != a or f.cval(rhs) != b:
+                return False
+        elif not f.is_const(v) or f.cval(v) != want:
+            say(f"expected op {op} on {a}, {b} to fold to {want}, deferred={deferred}\n")
+            return False
+    return True
+
+def widths(r: int) -> bool:
+    let n = rp_bits(r)
+    let low = 1 << (n - 1)
+    if r != int(Rp.I64):
+        low = 0 - low
+    let high = 0 - (low + 1)
+    if not integer_case(r, int(Op.Add), high, 1, low, False):
+        return False
+    if not integer_case(r, int(Op.AShr), low, n - 1, -1, False):
+        return False
+    if r != int(Rp.I64) and not integer_case(r, int(Op.LShr), low, n - 1, 1, False):
+        return False
+    if r != int(Rp.I64):
+        if not integer_case(r, int(Op.UDiv), -1, 2, high, False):
+            return False
+        if not integer_case(r, int(Op.URem), -1, 2, 1, False):
+            return False
+    if not integer_case(r, int(Op.SDiv), -7, 3, -2, False):
+        return False
+    if not integer_case(r, int(Op.SRem), -7, 3, -1, False):
+        return False
+    for op in int(Op.SDiv)..int(Op.URem) + 1:
+        if not integer_case(r, op, 7, 0, 0, True):
+            return False
+        if op == int(Op.SDiv) or op == int(Op.SRem):
+            if not integer_case(r, op, low, -1, 0, True):
+                return False
+    for op in int(Op.Shl)..int(Op.LShr) + 1:
+        if not integer_case(r, op, 3, -1, 0, True) or not integer_case(r, op, 3, n, 0, True):
+            return False
+    return True
+
+def main() -> int:
+    if not backwards():
+        say("reverse uses or long chain\n")
+        return 1
+    set_strength(4)
+    if not redirect(False) or not redirect(True):
+        say("edge arguments or redirection\n")
+        return 2
+    if not effects():
+        say("effects or cleanup\n")
+        return 3
+    for r in int(Rp.I8)..int(Rp.I64) + 1:
+        if not widths(r):
+            say(f"integer folding at {rp_bits(r)} bits\n")
+            return 4
+    return 0

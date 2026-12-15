@@ -1,0 +1,186 @@
+# Integer propagation within ONE value round. No index survives a CFG
+# rewrite, reassociation, module restore or even another call on the same Fun.
+from opt_analysis import *
+
+# Both schedulers use the builder's exact width and trap policy.
+def fold_integer(f: &mut Fun, i: int, x: int, y: int) -> bool:
+    let r = f.rep[i]
+    let o = f.op[i]
+    if not f.is_const(x) or not f.is_const(y) or f.rep[x] != r or f.rep[y] != r:
+        return False
+    if not f.can_fold(o, r, f.cval(x), f.cval(y)):
+        return False
+    replace_inst(f, i, f.cint(r, f.fold2(o, r, f.cval(x), f.cval(y))))
+    return True
+
+def integer_work_fits(f: &Fun) -> bool:
+    return f.ni <= 65536 and f.nb <= f.ni and f.ne <= 65536 and f.np <= 131072
+
+class FoldStats:
+    visits: int
+    operands: int
+    arcs: int
+    queued: int
+    pops: int
+    folds: int
+    params: int
+    limited: bool
+
+# Only a transition to a constant is supported. Count operand occurrences,
+# including duplicates. Each producer fires once, so a consumer becomes
+# ready at most once, when its last nonconstant input becomes constant.
+# No in-queue bitmap, sorting, or indexing by newly made constant ids.
+class FoldQueue:
+    head: buf<int>
+    tail: buf<int>
+    user: buf<int>
+    link: buf<int>
+    left: buf<int>
+    fifo: buf<int>
+    stats: FoldStats
+
+    def push(mut self, i: int) -> void:
+        self.fifo[self.stats.queued] = i
+        self.stats.queued = self.stats.queued + 1
+
+    # Append in block/list order, then incoming edge order. Links are
+    # one-based. Calls and other opaque consumers are sinks (left stays 0).
+    def use_of(mut self, f: &Fun, x: int, i: int, candidate: bool) -> void:
+        if x < 0 or f.is_const(x):
+            return
+        if candidate:
+            self.left[i] = self.left[i] + 1
+        if not rp_is_int(f.rep[x]):
+            return
+        let a = self.stats.arcs + 1
+        self.stats.arcs = a
+        self.user[a] = i
+        if self.tail[x] == 0:
+            self.head[x] = a
+        else:
+            self.link[self.tail[x]] = a
+        self.tail[x] = a
+
+    def wake(mut self, v: int) -> void:
+        let a = self.head[v]
+        while a != 0:
+            let u = self.user[a]
+            if self.left[u] > 0:
+                self.left[u] = self.left[u] - 1
+                if self.left[u] == 0:
+                    self.push(u)
+            a = self.link[a]
+
+# inf/inl also let us compact the affected signatures with drop_params
+# after draining the queue. Keep all parallel edges and skip killed edges.
+def index_integer_uses(f: &Fun, q: &mut FoldQueue, inf: &mut buf<int>, inl: &mut buf<int>) -> bool:
+    let cap = len(q.user) - 1
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            q.stats.visits = q.stats.visits + 1
+            let o = f.op[i]
+            let binary = o >= int(Op.Add) and o <= int(Op.LShr) and f.fwd[i] < 0 and rp_is_int(f.rep[i])
+            let n = f.nval(i)
+            q.stats.operands = q.stats.operands + n
+            if q.stats.operands > cap:
+                return False
+            for k in 0..n:
+                q.use_of(f, f.follow(f.val_at(i, k)), i, binary)
+            if binary and q.left[i] == 0:
+                q.push(i)
+            i = f.nx[i]
+    for e in 0..f.ne:
+        let b = f.eto[e]
+        if b >= 0:
+            if b >= f.nb or f.eargn[e] != f.npar[b]:
+                return False
+            q.stats.operands = q.stats.operands + f.eargn[e]
+            if q.stats.operands > cap:
+                return False
+            inf[b + 1] = inf[b + 1] + 1
+    for b in 0..f.nb:
+        inf[b + 1] = inf[b + 1] + inf[b]
+    let fill = new_buf(int, f.nb)
+    for e in 0..f.ne:
+        let b = f.eto[e]
+        if b >= 0:
+            inl[inf[b] + fill[b]] = e
+            fill[b] = fill[b] + 1
+    for b in 1..f.nb:
+        for pos in inf[b]..inf[b + 1]:
+            let e = inl[pos]
+            let p = f.pfirst[b]
+            for k in 0..f.eargn[e]:
+                if p < 0 or f.aux[p] != k:
+                    return False
+                let x = f.follow(f.pool[f.eargs[e] + k])
+                if x != p:
+                    q.use_of(f, x, p, rp_is_int(f.rep[p]))
+                p = f.nx[p]
+            if p >= 0:
+                return False
+        let p = f.pfirst[b]
+        while p >= 0:
+            if f.fwd[p] >= 0:
+                return False
+            if rp_is_int(f.rep[p]) and q.left[p] == 0:
+                q.push(p)
+            p = f.nx[p]
+    return True
+
+# Require at least one real input and agreement on every non-self edge.
+# No inference from undef, an entry argument or a backedge alone.
+def constant_input(f: &Fun, p: int, inf: &buf<int>, inl: &buf<int>) -> int:
+    let b = f.blk[p]
+    let same = -1
+    for pos in inf[b]..inf[b + 1]:
+        let e = inl[pos]
+        let x = f.follow(f.pool[f.eargs[e] + f.aux[p]])
+        if x == p:
+            continue
+        if not f.is_const(x) or f.rep[x] != f.rep[p]:
+            return -1
+        if same >= 0 and f.cval(x) != f.cval(same):
+            return -1
+        same = x
+    return same
+
+def integer_work(f: &mut Fun, limit: int) -> FoldStats:
+    let stats = FoldStats(visits=0, operands=0, arcs=0, queued=0, pops=0, folds=0, params=0, limited=True)
+    if limit <= 0 or not integer_work_fits(f):
+        return stats
+    let n = f.ni
+    # Ordinary operands plus pool slots. Check the actual count too, as
+    # repeated ranges need not be disjoint. Index failure leaves f untouched.
+    let cap = 2 * n + f.np + 1
+    let q = FoldQueue(head=new_buf(int, n), tail=new_buf(int, n), user=new_buf(int, cap), link=new_buf(int, cap), left=new_buf(int, n), fifo=new_buf(int, n), stats=stats)
+    let inf = new_buf(int, f.nb + 1)
+    let inl = new_buf(int, f.ne)
+    if not index_integer_uses(f, &mut q, &mut inf, &mut inl):
+        return clone q.stats
+    let dirty = new_buf(int, f.nb)
+    while q.stats.pops < q.stats.queued and q.stats.pops < limit:
+        let i = q.fifo[q.stats.pops]
+        q.stats.pops = q.stats.pops + 1
+        if f.op[i] == int(Op.Param):
+            let v = constant_input(f, i, &inf, &inl)
+            if v < 0:
+                continue
+            f.fwd[i] = v
+            dirty[f.blk[i]] = 1
+            q.stats.params = q.stats.params + 1
+        else:
+            if not fold_integer(f, i, f.follow(f.a[i]), f.follow(f.b[i])):
+                continue
+            q.stats.folds = q.stats.folds + 1
+        q.wake(i)
+    # Even a budget exit commits whole replacements. Recount canonical
+    # uses because drop_params decrements the original pool ids.
+    if q.stats.params > 0:
+        for b in 1..f.nb:
+            if dirty[b] != 0:
+                drop_params(f, &inf, &inl, b)
+        recount_uses(f)
+    q.stats.limited = q.stats.pops < q.stats.queued
+    return clone q.stats

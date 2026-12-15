@@ -245,6 +245,143 @@ def rg_eval(c: &mut RgCtx, f: &Fun, dom: &DomInfo, i: int) -> void:
                 c.rl = 0 - (1 << (bits - 1))
                 c.rh = (1 << (bits - 1)) - 1
 
+# First collect dependencies in discovery order. Each value is enqueued at
+# most once. Reuse the queue for the solver in reverse post-order.
+let rg_plan_min = 64
+
+class RgPlan:
+    values: buf<int>
+    slot: buf<int>
+    n: int
+    tick: int
+
+    def mark(mut self, c: &mut RgCtx, v: int) -> void:
+        if c.need[v] == 0:
+            c.need[v] = 1
+            self.values[self.n] = v
+            self.n += 1
+
+# These are the operations whose transfer function reads operand ranges.
+# Extensions only read the immutable operand width. Unknowns stay at top.
+def rg_binary(op: int) -> bool:
+    if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul):
+        return True
+    if op == int(Op.SRem) or op == int(Op.SDiv) or op == int(Op.And):
+        return True
+    return op == int(Op.AShr) or op == int(Op.LShr) or op == int(Op.Shl)
+
+def rg_collect(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, plan: &mut RgPlan) -> void:
+    # Before the first round c.lo is zero-filled scratch for one-based
+    # adjacency heads. Each fact links both operands, including constants.
+    let link = new_buf(int, 2 * f.nb + 1)
+    for b in 0..f.nb:
+        if c.fcmp[b] >= 0:
+            let x = c.lhs[b]
+            let y = c.rhs[b]
+            let j = 2 * b + 1
+            link[j] = c.lo[x]
+            c.lo[x] = j
+            link[j + 1] = c.lo[y]
+            c.lo[y] = j + 1
+        if b != 0 and dom.idom[b] >= 0:
+            let p = f.pfirst[b]
+            let k = 0
+            while p >= 0:
+                plan.slot[p] = k
+                k += 1
+                p = f.nx[p]
+    let pos = 0
+    while pos < plan.n:
+        let v = plan.values[pos]
+        pos += 1
+        let j = c.lo[v]
+        while j != 0:
+            let fact = (j - 1) // 2
+            if (j & 1) != 0:
+                plan.mark(c, c.rhs[fact])
+            else:
+                plan.mark(c, c.lhs[fact])
+            j = link[j]
+        let b = f.blk[v]
+        if b < 0 or b >= f.nb or dom.idom[b] < 0:
+            continue
+        if f.op[v] == int(Op.Param) and b != 0:
+            let k = plan.slot[v]
+            let e = inh[b]
+            while e >= 0:
+                if k < f.eargn[e]:
+                    plan.mark(c, f.follow(f.pool[f.eargs[e] + k]))
+                e = innext[e]
+        elif f.fwd[v] < 0 and rg_binary(f.op[v]):
+            plan.mark(c, f.follow(f.a[v]))
+            plan.mark(c, f.follow(f.b[v]))
+
+    # Small functions can keep the sequential round without another scan.
+    if f.ni < rg_plan_min:
+        return
+    plan.n = 0
+    for r in 0..dom.np:
+        let b = dom.rpo[r]
+        if b != 0:
+            let p = f.pfirst[b]
+            while p >= 0:
+                if c.need[p] != 0 and f.rep[p] == int(Rp.I64) and f.fwd[p] < 0:
+                    plan.values[plan.n] = p
+                    plan.n += 1
+                p = f.nx[p]
+        let i = f.bfirst[b]
+        while i >= 0:
+            if c.need[i] != 0 and f.fwd[i] < 0 and f.rep[i] == int(Rp.I64) and not f.is_const(i):
+                plan.values[plan.n] = i
+                plan.n += 1
+            i = f.nx[i]
+
+def rg_incoming(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, p: int, k: int, mode: int) -> bool:
+    let nl = rg_inf
+    let nh = 0 - rg_inf
+    let e = inh[f.blk[p]]
+    while e >= 0:
+        if k < f.eargn[e]:
+            rg_at(c, f, dom, f.pool[f.eargs[e] + k], f.efrom[e])
+            nl = rg_min(nl, c.rl)
+            nh = rg_max(nh, c.rh)
+        else:
+            nl = 0 - rg_inf
+            nh = rg_inf
+        e = innext[e]
+    return rg_set(c, p, nl, nh, mode)
+
+# After collection need[v] doubles as a dirty stamp. A change in round t
+# stays visible through t+1, including consumers visited before the change.
+# Parameters and branch facts have implicit inputs. Always revisit them.
+def rg_plan_round(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, plan: &mut RgPlan, mode: int) -> bool:
+    if f.ni < rg_plan_min:
+        return rg_round(c, f, dom, inh, innext, mode)
+    plan.tick += 1
+    c.narrow = False
+    let changed = False
+    for j in 0..plan.n:
+        let v = plan.values[j]
+        if f.op[v] == int(Op.Param):
+            if rg_incoming(c, f, dom, inh, innext, v, plan.slot[v], mode):
+                changed = True
+                c.need[v] = plan.tick + 1
+            continue
+        if c.need[v] < plan.tick and c.fact[f.blk[v]] < 0:
+            if not rg_binary(f.op[v]):
+                continue
+            if c.need[f.follow(f.a[v])] < plan.tick and c.need[f.follow(f.b[v])] < plan.tick:
+                continue
+        rg_eval(c, f, dom, v)
+        if rg_set(c, v, c.rl, c.rh, mode):
+            changed = True
+            c.need[v] = plan.tick + 1
+        elif c.rl <= c.rh and (c.rl != c.lo[v] or c.rh != c.hi[v]):
+            # A stable join can hide a tighter proposal. It must still
+            # request narrowing on the last unchanged round.
+            c.need[v] = plan.tick + 1
+    return changed
+
 # One round over the values in reverse post-order; `mode` 0 joins the new range into the old one, 1 widens
 # (a bound that moved goes to no bound), 2 takes the new range (narrowing, from a state that is already sound).
 # Returns whether a range changed.
@@ -257,19 +394,7 @@ def rg_round(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf
         let k = 0
         while p >= 0:
             if f.rep[p] == int(Rp.I64) and f.fwd[p] < 0 and b != 0 and c.need[p] == 1:
-                let nl = rg_inf
-                let nh = 0 - rg_inf
-                let e = inh[b]
-                while e >= 0:
-                    if k < f.eargn[e]:
-                        rg_at(c, f, dom, f.pool[f.eargs[e] + k], f.efrom[e])
-                        nl = rg_min(nl, c.rl)
-                        nh = rg_max(nh, c.rh)
-                    else:
-                        nl = 0 - rg_inf
-                        nh = rg_inf
-                    e = innext[e]
-                if rg_set(c, p, nl, nh, mode):
+                if rg_incoming(c, f, dom, inh, innext, p, k, mode):
                     changed = True
             p = f.nx[p]
             k = k + 1
@@ -560,14 +685,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     # Reuse the incoming-edge scratch space. Forwarding links stay fixed
     # throughout range analysis, so all rounds can share the resolved pair.
     let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), fact=upper, narrow=False, rl=0, rh=0)
-    for v in 0..f.ni:
-        c.lo[v] = rg_inf
-        c.hi[v] = 0 - rg_inf
-    let ep = f.pfirst[0]
-    while ep >= 0:
-        c.lo[ep] = 0 - rg_inf
-        c.hi[ep] = rg_inf
-        ep = f.nx[ep]
+    let plan = RgPlan(values=new_buf(int, f.ni), slot=new_buf(int, f.ni), n=0, tick=0)
     # only the values the checks depend on get a range: the operands of the checked pairs, what those are
     # computed from, and the other side of the branches that narrow them
     for b in 0..nb:
@@ -583,8 +701,8 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
         if t >= 0 and f.op[t] == int(Op.CondBr):
             let cm = f.follow(f.a[t])
             if f.op[cm] == int(Op.Cmp) and f.aux[cm] == int(Pr.ULt) and not f.is_const(cm):
-                c.need[f.follow(f.a[cm])] = 1
-                c.need[f.follow(f.b[cm])] = 1
+                plan.mark(&mut c, f.follow(f.a[cm]))
+                plan.mark(&mut c, f.follow(f.b[cm]))
     # Now reuse the ranks for the nearest comparison on each reachable
     # idom path (including the block itself). Only cache locations, since
     # the operand ranges can still change in every round.
@@ -596,57 +714,25 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             c.fact[b] = -1
         else:
             c.fact[b] = c.fact[dom.idom[b]]
-    let grew = True
-    while grew:
-        grew = False
-        for b in 0..nb:
-            let fc = c.fcmp[b]
-            if fc >= 0:
-                let x1 = c.lhs[b]
-                let x2 = c.rhs[b]
-                if (c.need[x1] == 1) != (c.need[x2] == 1):
-                    c.need[x1] = 1
-                    c.need[x2] = 1
-                    grew = True
-            if dom.idom[b] >= 0:
-                let p = f.pfirst[b]
-                let k = 0
-                while p >= 0:
-                    if c.need[p] == 1 and b != 0:
-                        let e = inh[b]
-                        while e >= 0:
-                            if k < f.eargn[e]:
-                                let av = f.follow(f.pool[f.eargs[e] + k])
-                                if c.need[av] == 0:
-                                    c.need[av] = 1
-                                    grew = True
-                            e = innext[e]
-                    p = f.nx[p]
-                    k = k + 1
-                let i = f.bfirst[b]
-                while i >= 0:
-                    if c.need[i] == 1 and f.fwd[i] < 0:
-                        let o = f.op[i]
-                        if o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul) or o == int(Op.SRem) or o == int(Op.SDiv) or o == int(Op.And) or o == int(Op.AShr) or o == int(Op.LShr) or o == int(Op.Shl):
-                            let o1 = f.follow(f.a[i])
-                            let o2 = f.follow(f.b[i])
-                            if c.need[o1] == 0:
-                                c.need[o1] = 1
-                                grew = True
-                            if c.need[o2] == 0:
-                                c.need[o2] = 1
-                                grew = True
-                    i = f.nx[i]
+    rg_collect(&mut c, f, dom, &inh, &innext, &mut plan)
+    for v in 0..f.ni:
+        c.lo[v] = rg_inf
+        c.hi[v] = 0 - rg_inf
+    let ep = f.pfirst[0]
+    while ep >= 0:
+        c.lo[ep] = 0 - rg_inf
+        c.hi[ep] = rg_inf
+        ep = f.nx[ep]
     # A stable join contains every proposal, so widening would be a no-op.
     # Keep the original five join attempts and twelve-update bailout.
     let changed_round = True
     for q in 0..5:
-        changed_round = rg_round(&mut c, f, dom, &inh, &innext, 0)
+        changed_round = rg_plan_round(&mut c, f, dom, &inh, &innext, &mut plan, 0)
         if not changed_round:
             break
     let wide = 0
     while changed_round:
-        changed_round = rg_round(&mut c, f, dom, &inh, &innext, 1)
+        changed_round = rg_plan_round(&mut c, f, dom, &inh, &innext, &mut plan, 1)
         if changed_round:
             wide = wide + 1
             if wide >= 12:
@@ -654,7 +740,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     # Only the last, unchanged round certifies the current state.
     if c.narrow:
         for q in 0..3:
-            if not rg_round(&mut c, f, dom, &inh, &innext, 2):
+            if not rg_plan_round(&mut c, f, dom, &inh, &innext, &mut plan, 2):
                 break
     let changed = False
     for r in 0..dom.np:

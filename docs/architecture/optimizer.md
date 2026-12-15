@@ -2,6 +2,32 @@
 
 [Architecture](README.md) · [简体中文](optimizer.zh-CN.md) · [Validation](validation.md) · [Edit latency](performance-paths.md)
 
+## Propagating constants to earlier users
+
+The [scheduler](../../coffee/ir/src/opt.cf) keeps the forward scan and the
+three-round limit. A successful fold can leave constant inputs in blocks
+already visited. If a multi-block function has at least 256 linked
+instructions and a later producer or a non-entry block parameter, build a
+[reverse-use index](../../coffee/ir/src/opt_work.cf) for this round only.
+Skip it without a fold. Each newly constant value wakes its users in
+stable order. Count repeated operands separately. Forward a block parameter
+only if all live non-self inputs agree on width and value and there is
+at least one such input. Calls are endpoints.
+
+The index allows up to 65,536 instruction rows, 65,536 edges and 131,072
+pool slots. A budget exit leaves the regular passes and cleanup enabled.
+No queue survives a graph rewrite. The [differential check](../../coffee/ir/tests/test_opt_schedule_diff.cf)
+runs both schedules. [Boundary cases](../../coffee/ir/tests/test_opt_work.cf)
+also check the shared signed division helper. It handles the minimum
+signed integer without negating it. Division by zero and signed division
+overflow remain excluded from folding.
+
+In an isolated scheduling experiment, 31 paired samples on a mixed-order
+chain took 158.52 µs with scans and 125.09 µs with the queue (medians).
+A fully reversed chain took **90.17 → 129.08 µs** and folded 82 more
+operations. This measures optimizer work only. Use [whole-build timings](performance-paths.md#warm-sessions)
+to judge the cost on the compiler.
+
 ## Combining optimizations without another whole-function pass
 
 Use [the combined program](../../coffee/ir/tests/test_component_pipeline.cf)

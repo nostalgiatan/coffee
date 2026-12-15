@@ -1079,6 +1079,30 @@ def tail_recursion(f: &mut Fun, self_id: int) -> bool:
     recount_uses(f)
     return True
 
+# Recheck the linked body after each rewrite. With no edges and only
+# scalar memory operations, calls and a return, optimize_entry can only
+# remove dead producers. Reverse DCE recounts uses and retains calls
+# regardless of their summaries. Any other opcode takes the full path.
+def module_cleanup_only(f: &Fun) -> bool:
+    if f.nb != 1 or f.ne != 0:
+        return False
+    let i = f.bfirst[0]
+    while i >= 0:
+        let o = f.op[i]
+        if o == int(Op.Load):
+            if f.rep[i] >= rp_first_agg():
+                return False
+        elif o != int(Op.Slot) and o != int(Op.Field) and o != int(Op.Index) and o != int(Op.Store) and o != int(Op.Call) and o != int(Op.Ret):
+            return False
+        i = f.nx[i]
+    return True
+
+def module_reentry(f: &mut Fun, rs: &Reps) -> void:
+    if module_cleanup_only(f):
+        dead_code(f)
+    else:
+        optimize_rs(f, rs, True)
+
 # Optimizes every function of `lib`, callees first. `f` is the working function.
 def module_opt(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool) -> void:
     let none = new_buf(int, 0)
@@ -1096,7 +1120,7 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
         let initial = inline_cached(f, lib, lib.f_id[n], &mut bodies)
         optimize_entry(f, rs, True, initial)
         if dead_calls(f, lib):
-            optimize_rs(f, rs, True)
+            module_reentry(f, rs)
         if tail_recursion(f, lib.f_id[n]):
             optimize_rs(f, rs, True)
         if optimize_clones(f, lib, debug_slots):
@@ -1112,14 +1136,16 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
             for layer in 0..3:
                 if not private_storage(f, rs):
                     break
-                optimize_rs(f, rs, True)
+                module_reentry(f, rs)
         let jammed = jam_columns(f)
         let vectorized = 0
         while vectorized < 4 and vectorize(f):
             vectorized = vectorized + 1
         set_strength_on(True)
-        if jammed or vectorized > 0 or strength_late():
+        if jammed or vectorized > 0:
             optimize_rs(f, rs, True)
+        elif strength_late():
+            module_reentry(f, rs)
         let inverted = 0
         while inverted < 8 and invert_loops(f):
             inverted = inverted + 1
