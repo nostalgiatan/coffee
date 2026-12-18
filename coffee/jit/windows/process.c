@@ -348,6 +348,27 @@ int64_t cfjit_worker_spawn_basic(const void *data, int64_t n, const char *name,
                               NULL, 0, "", 0, 0);
 }
 
+#ifdef CFJIT_PORTABLE
+int64_t cfjit_win_pending(int64_t ctx) {
+    (void)ctx;
+    return 0;
+}
+
+void cfjit_win_snapshot_register(int64_t ctx, const char *name, void *fn_addr) {
+    (void)ctx; (void)name; (void)fn_addr;
+}
+
+void cfjit_win_snapshot_record(int64_t ctx, int64_t mod_h, const void *data,
+                               int64_t len, int64_t base, int64_t data_at,
+                               int64_t rw_size) {
+    (void)ctx; (void)mod_h; (void)data; (void)len; (void)base; (void)data_at; (void)rw_size;
+}
+
+void cfjit_win_snapshot_drop(int64_t ctx, int64_t mod_h) {
+    (void)ctx; (void)mod_h;
+}
+#endif
+
 /* Match the UTF-8 paths of __wrap_open on failed publication. */
 int __wrap_remove(const char *path) {
     wchar_t wide[32768];
