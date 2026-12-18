@@ -28,6 +28,7 @@ class CfjitClient:
         else:
             host, port = tcp
             self._sock = socket.create_connection((host, int(port)), timeout=timeout)
+        self._callbacks = {}
 
     def __enter__(self):
         return self
@@ -55,17 +56,30 @@ class CfjitClient:
     def _request(self, payload):
         raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self._sock.sendall(struct.pack("<I", len(raw)) + raw)
-        (resp_len,) = struct.unpack("<I", self._recv_exact(4))
-        resp = json.loads(self._recv_exact(resp_len).decode("utf-8"))
-        if not resp.get("ok"):
-            raise HostError(resp.get("code", -1), resp.get("error", "unknown error"))
-        return resp
+        while True:
+            (resp_len,) = struct.unpack("<I", self._recv_exact(4))
+            resp = json.loads(self._recv_exact(resp_len).decode("utf-8"))
+            if resp.get("op") == "callback":
+                fn = self._callbacks.get(resp["name"])
+                val = int(fn(*resp.get("args", []))) if fn else 0
+                cb_raw = json.dumps({"op": "callback_ret", "value": val}, separators=(",", ":")).encode("utf-8")
+                self._sock.sendall(struct.pack("<I", len(cb_raw)) + cb_raw)
+                continue
+            if not resp.get("ok"):
+                raise HostError(resp.get("code", -1), resp.get("error", "unknown error"))
+            return resp
 
     def ping(self) -> bool:
         return bool(self._request({"op": "ping"}).get("pong"))
 
     def caps(self) -> int:
         return int(self._request({"op": "caps"})["caps"])
+
+    def register(self, name: str, fn, arity: int = 1) -> int:
+        if not callable(fn):
+            raise TypeError("callback must be callable")
+        self._callbacks[name] = fn
+        return int(self._request({"op": "register_cb", "name": name, "arity": int(arity)})["slot"])
 
     def list_modules(self) -> list[int]:
         return [int(x) for x in self._request({"op": "list_modules"})["modules"]]

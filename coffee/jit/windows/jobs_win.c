@@ -1,6 +1,6 @@
 /* Win32 async job table for cfjit_submit_i64v, cfjit_submit_void,
  * cfjit_wait, cfjit_cancel and cfjit_cancel_all.
- * Runs submitted calls on dedicated Win32 threads (trusted, non-fork).
+ * Runs submitted calls in isolated child processes (supervised by Win32 threads).
  * Enforces 16 live jobs per context and strictly monotonic handles. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -83,10 +83,10 @@ static DWORD WINAPI job_worker(void *param) {
         j->status = -6;
         copy_err(j->err, sizeof(j->err), "job cancelled");
     } else if (j->is_void) {
-        j->status = cfjit_call_void(j->ctx, j->name, j->args, j->argc,
+        j->status = cfjit_call_void_isolated(j->ctx, j->name, j->args, j->argc,
                                     j->err, (int64_t)sizeof(j->err));
     } else {
-        j->status = cfjit_call_i64v(j->ctx, j->name, j->args, j->argc,
+        j->status = cfjit_call_i64v_isolated(j->ctx, j->name, j->args, j->argc,
                                     &j->result, j->err, (int64_t)sizeof(j->err));
     }
     SetEvent(j->done);

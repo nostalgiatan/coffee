@@ -15,6 +15,7 @@ export class CfjitClient {
   #socket;
   #pending = [];
   #buf = Buffer.alloc(0);
+  #callbacks = new Map();
 
   constructor(socket) {
     this.#socket = socket;
@@ -44,10 +45,26 @@ export class CfjitClient {
       if (this.#buf.length < 4 + len) return;
       const payload = this.#buf.subarray(4, 4 + len).toString("utf8");
       this.#buf = this.#buf.subarray(4 + len);
+      let resp;
+      try {
+        resp = JSON.parse(payload);
+      } catch (err) {
+        const waiter = this.#pending.shift();
+        if (waiter) waiter.reject(err);
+        continue;
+      }
+      if (resp.op === "callback") {
+        const fn = this.#callbacks.get(resp.name);
+        const value = fn ? Number(fn(...(resp.args ?? []))) : 0;
+        const body = Buffer.from(JSON.stringify({ op: "callback_ret", value }), "utf8");
+        const hdr = Buffer.allocUnsafe(4);
+        hdr.writeUInt32LE(body.length, 0);
+        this.#socket.write(Buffer.concat([hdr, body]));
+        continue;
+      }
       const waiter = this.#pending.shift();
       if (!waiter) continue;
       try {
-        const resp = JSON.parse(payload);
         if (!resp.ok) {
           waiter.reject(new HostError(resp.code ?? -1, resp.error ?? "unknown error"));
         } else {
@@ -79,6 +96,12 @@ export class CfjitClient {
 
   async caps() {
     return Number((await this.#request({ op: "caps" })).caps);
+  }
+
+  async register(name, fn, arity = 1) {
+    if (typeof fn !== "function") throw new TypeError("callback must be a function");
+    this.#callbacks.set(name, fn);
+    return Number((await this.#request({ op: "register_cb", name, arity })).slot);
   }
 
   async listModules() {
