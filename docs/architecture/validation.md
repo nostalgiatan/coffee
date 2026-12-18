@@ -8,6 +8,15 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## 0.12.2 release · 2026-12-18
+
+This release unifies the cross-platform JIT C API (`cfjit.h` with 0 `_WIN32` branches, 31 symbols, runtime `cfjit_caps()` probing), brings Windows JIT parity to `caps == 127` (including Job Object `CFJIT_SANDBOX`, 32x8 host callback RPC, process-isolated async jobs via `cfjit_call_*_isolated`, and strict UTF-8 path/argument handling), adds tiered bidirectional bindings (Rust, Python, zero-`node-gyp` JS/TS), and introduces the zero-dependency `cfjit-host` cross-process broker with Unix Socket, TCP, Windows Named Pipe (`--pipe`), and reverse callback support.
+
+- On Linux x86-64, `build-lib.sh`, `embed_abi.c` (`-std=c11 -Wall -Wextra -Werror -O2`), Python `cfjit.caps() == 127`, Python `test_register.py` (`host_scale` callback `compute(7) == 22`), and `node --check` passed.
+- On Wine (Win64), `host.exe` passed with exit code `0` (`ok`), covering `cfjit_caps() == 127`, `CFJIT_SANDBOX` rejection of `noisy` (`-8`) and execution of `eight` (`204`, `heap_mb = 64`), 32x8 callback RPC, process-isolated async jobs, unreaped-job guards on `close`/`free`, and UTF-8 plugin loading (`测试插件.cflib`).
+- Portable cross-builds passed for `x86_64-macos`, `aarch64-macos`, and `aarch64-windows` (`CFJIT_PORTABLE` MSVC compatibility and `cfjit_worker_spawn_basic` 8-arg wrapper).
+- GitHub Actions (`jit-unified.yml`) exercises native Linux (including `cargo test` and `cfjit-host` end-to-end integration tests with `first_linux.cflib`), native Windows, and native macOS (arm64 and x86_64). Compiler seed binaries (`coffee/driver/seed/coffee2-*.gz`) remain from 0.12.1 as the compiler driver was unchanged.
+
 ## 0.12.1 release candidate · 2026-12-15
 
 The [previous Windows ARM64 run](https://github.com/nostalgiatan/coffee/actions/runs/49569352831/job/152630802629)

@@ -11,7 +11,7 @@ the selected graph, even when the exports differ. See [Tea's example](../../coff
 ## Check an installation
 
 Use `tea --version` and `coffee2 --version` to compare tools. The current
-release candidate reports `0.12.1`. The Linux SDK's `cfjit`, `cfld`, `cflsp` and
+release candidate reports `0.12.2`. The Linux SDK's `cfjit`, `cfld`, `cflsp` and
 `cfprof` also print their name and version with `--version`. For a list of commands on this host,
 run `tea --help`. Both `tea help build` and `tea build --help` describe one
 command. Options after `tea run --` belong to the program.

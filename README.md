@@ -75,9 +75,9 @@ queued draft
 running index
 ```
 
-### Try the 0.12.1 release candidate
+### Try the 0.12.2 release candidate
 
-The commands above work with v0.10.1. In a packaged **0.12.1** Linux
+The commands above work with v0.10.1. In a packaged **0.12.2** Linux
 build, put the extracted `bin` on `PATH` and keep `library` beside `bin`.
 You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`.
 To start a project, run these commands in an empty directory.
@@ -100,7 +100,7 @@ run project tasks in a trusted workspace. For live diagnostics, point your
 The [sensor preview](library/std/examples/sensor_preview.cf) reads a JSON batch,
 rejects out-of-range `u16` samples and caps a `clone` of the buffer. The original
 remains available. Its generic byte counter uses `sizeof(T)`. In a checkout with
-the 0.12.1 tools on `PATH`, run the following commands.
+the 0.12.2 tools on `PATH`, run the following commands.
 
 ```bash
 coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
@@ -153,7 +153,7 @@ It reads the guest executable before compiling.
 **Current limits.** Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT sandbox require Linux. The Windows preview supports selected
 system imports. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly. The macOS linker handles writable globals and [49 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
-### Limits in the 0.12.1 release candidate
+### Limits in the 0.12.2 release candidate
 
 | Area | What to expect |
 |---|---|

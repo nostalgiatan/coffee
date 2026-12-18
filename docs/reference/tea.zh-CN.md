@@ -6,7 +6,7 @@
 
 ## 检查安装
 
-用 `tea --version` 和 `coffee2 --version` 核对版本，当前候选版报告 `0.12.1`。Linux SDK 中的 `cfjit`、`cfld`、`cflsp` 和 `cfprof` 也支持 `--version`。`tea --help` 列出本机可用命令，`tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
+用 `tea --version` 和 `coffee2 --version` 核对版本，当前候选版报告 `0.12.2`。Linux SDK 中的 `cfjit`、`cfld`、`cflsp` 和 `cfprof` 也支持 `--version`。`tea --help` 列出本机可用命令，`tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
 
 Linux 和 macOS 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录或实际 `coffee2` 所在 SDK 的标准库入口 `std.cf` 是否可读。Linux 会解析编译器符号链接。Windows 在 `tea.exe` 同目录查找编译器，再检查项目或 SDK 的标准库。缺少编译器或标准库时返回 1，其他工具可选。检查过程不会启动编译器或读取 `coffee.toml`。项目依赖和 `-I` 可以另选标准库。
 

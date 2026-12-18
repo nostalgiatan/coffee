@@ -66,9 +66,9 @@ queued draft
 running index
 ```
 
-### 试用 0.12.1 候选版 SDK
+### 试用 0.12.2 候选版 SDK
 
-上面的命令适用于 v0.10.1。使用 Linux **0.12.1** 候选版压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`。此后从任意目录执行 `coffee2 job.cf -o job` 即可。也可以在空目录里新建项目。
+上面的命令适用于 v0.10.1。使用 Linux **0.12.2** 候选版压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`。此后从任意目录执行 `coffee2 job.cf -o job` 即可。也可以在空目录里新建项目。
 
 ```bash
 tea doctor
@@ -83,7 +83,7 @@ tea run
 
 ### 在主分支试用新功能
 
-[传感器示例](library/std/examples/sensor_preview.cf)从 JSON 读取数据，拒绝超出 `u16` 范围的读数。程序在 `clone` 生成的独立缓冲区中限制峰值，保留原始数据，用泛型函数里的 `sizeof(T)` 计算字节数。在源码目录中使用已加入 `PATH` 的 0.12.1 工具链运行。
+[传感器示例](library/std/examples/sensor_preview.cf)从 JSON 读取数据，拒绝超出 `u16` 范围的读数。程序在 `clone` 生成的独立缓冲区中限制峰值，保留原始数据，用泛型函数里的 `sizeof(T)` 计算字节数。在源码目录中使用已加入 `PATH` 的 0.12.2 工具链运行。
 
 ```bash
 coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
@@ -125,7 +125,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 **当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows x64 和 ARM64 已可直接生成 EXE 和[单对象 DLL](coffee/ld/tests/pe-shared.md)，macOS 可直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
-### 0.12.1 候选版的使用边界
+### 0.12.2 候选版的使用边界
 
 | 范围 | 当前行为 |
 |---|---|
