@@ -37,10 +37,12 @@ def main():
             assert c.caps() == 127
             assert c.list_modules() == []
 
+            assert c.register("host_scale", lambda x: 3 * x, arity=1) == 0
             mod = c.load(plugin)
             assert mod > 0
             assert c.list_modules() == [mod]
             assert c.call_i64("eight", 1, 2, 3, 4, 5, 6, 7, 8) == 204
+            assert c.call_i64("compute", 7) == 22
             c.call_void("clear")
 
             # Hot replace via owner_replace
