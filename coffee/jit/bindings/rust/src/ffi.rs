@@ -1,7 +1,8 @@
-// Linux POSIX subset of jit/include/cfjit.h. Never export pointers to callers.
+// Cross-platform subset of jit/include/cfjit.h. Never export pointers to callers.
 use std::ffi::{c_char, c_void};
 
 unsafe extern "C" {
+    pub fn cfjit_caps() -> i64;
     pub fn cfjit_new() -> i64;
     pub fn cfjit_owner_new() -> i64;
     pub fn cfjit_owner_replace(

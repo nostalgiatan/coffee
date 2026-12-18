@@ -1,6 +1,7 @@
 /* MinGW-w64, no import library. Run host.exe cfjit.dll first.cflib second.cflib. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,16 +19,38 @@
 } while (0)
 
 /* Borrow signatures from the public header without linking any cfjit symbol. */
-#define API(X) X(new) X(close) X(free) X(register) X(register_parallel) X(load) \
-               X(unload) X(replace) X(call_i64v) X(call_void) X(map_i64) X(unsafe_sym)
+#define API(X) X(caps) X(new) X(owner_new) X(owner_replace) X(owner_drain) \
+               X(close) X(free) X(register) X(register_parallel) X(load) \
+               X(unload) X(replace) X(swap) X(call_i64v) X(call_void) X(map_i64) X(unsafe_sym) \
+               X(run) X(run_i64v_worker) X(run_void_worker) \
+               X(call_i64v_isolated) X(run_i64_isolated) X(run_i64v_isolated) X(run_void_isolated) \
+               X(submit_i64v) X(submit_void) X(wait) X(cancel) X(cancel_all)
 #define DECLARE(name) static __typeof__(&cfjit_##name) jit_##name;
 API(DECLARE)
 #undef DECLARE
 
+static wchar_t *utf8_to_wide(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    CHECK(n > 0);
+    wchar_t *w = malloc((size_t)n * sizeof(*w));
+    CHECK(w && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) == n);
+    return w;
+}
+
+static char *wide_to_utf8(const wchar_t *w) {
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, -1, NULL, 0, NULL, NULL);
+    CHECK(n > 0);
+    char *s = malloc((size_t)n);
+    CHECK(s && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, -1, s, n, NULL, NULL) == n);
+    return s;
+}
+
 static HMODULE open_jit(const char *path) {
-    HMODULE dll = LoadLibraryA(path);
+    wchar_t *wpath = utf8_to_wide(path);
+    HMODULE dll = LoadLibraryW(wpath);
+    free(wpath);
     if (!dll) {
-        fprintf(stderr, "LoadLibraryA(%s) failed: %lu\n", path, GetLastError());
+        fprintf(stderr, "LoadLibraryW(%s) failed: %lu\n", path, GetLastError());
         _Exit(1);
     }
 #define BIND(name) do { \
@@ -44,7 +67,9 @@ static HMODULE open_jit(const char *path) {
 struct artifact { void *data; int64_t size; };
 
 static struct artifact read_cflib(const char *path) {
-    FILE *file = fopen(path, "rb");
+    wchar_t *wpath = utf8_to_wide(path);
+    FILE *file = _wfopen(wpath, L"rb");
+    free(wpath);
     CHECK(file && fseek(file, 0, SEEK_END) == 0);
     long n = ftell(file);
     CHECK(n > 3 && fseek(file, 0, SEEK_SET) == 0);
@@ -241,11 +266,166 @@ static void check_replace(cfjit_ctx a, cfjit_ctx b, int64_t old, struct artifact
     call(a, "compute", &x, 1, -2);
 }
 
+static void check_swap_and_owner(struct artifact first, struct artifact second) {
+    char err[200] = {0};
+    int64_t x = 11;
+
+    /* cfjit_swap on an ordinary context unmaps the old generation atomically. */
+    cfjit_ctx s = jit_new();
+    CHECK(s > 0);
+    EXPECT(jit_register_parallel(s, "host_scale", (void *)host_scale), 0);
+    int64_t m1 = load_module(s, first);
+    int64_t (*old_fn)(int64_t) = jit_unsafe_sym(s, "compute");
+    CHECK(old_fn);
+    MEMORY_BASIC_INFORMATION page;
+    CHECK(VirtualQuery((void *)old_fn, &page, sizeof page));
+    CHECK(page.State == MEM_COMMIT && page.Protect == PAGE_EXECUTE_READ);
+    int64_t m2 = jit_swap(s, m1, second.data, second.size, err, sizeof err);
+    if (m2 <= 0) fprintf(stderr, "swap: %.200s\n", err);
+    CHECK(m2 > 0 && m2 != m1);
+    EXPECT(jit_unload(s, m1), -1);
+    CHECK(VirtualQuery((void *)old_fn, &page, sizeof page) && page.State == MEM_FREE);
+    EXPECT(call(s, "compute", &x, 1, 0), 3 * x + 100);
+    EXPECT(jit_close(s), 0);
+
+    /* cfjit_owner_* managed context: no raw symbol access, deferred replace. */
+    cfjit_ctx o = jit_owner_new();
+    CHECK(o > 0);
+    EXPECT(jit_register_parallel(o, "host_scale", (void *)host_scale), 0);
+    int64_t om1 = load_module(o, first);
+    CHECK(!jit_unsafe_sym(o, "compute"));
+    EXPECT(jit_owner_drain(o), 0);
+    EXPECT(jit_owner_drain(s), -1);
+
+    struct parked p = {.ctx = o, .arg = 9};
+    park(&p);
+    /* Deferred replacement must not block on the active checked call. */
+    int64_t om2 = jit_owner_replace(o, om1, second.data, second.size, err, sizeof err);
+    if (om2 <= 0) fprintf(stderr, "owner_replace: %.200s\n", err);
+    CHECK(om2 > 0 && om2 != om1);
+    EXPECT(jit_owner_drain(o), -6);
+    EXPECT(call(o, "compute", &x, 1, 0), 3 * x + 100);
+    finish(&p);
+    EXPECT(jit_owner_drain(o), 0);
+    EXPECT(jit_close(o), 0);
+}
+
+static void check_worker_api(const char *exe, struct artifact plugin, struct artifact first) {
+    char err[200] = {0};
+    int64_t args[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int64_t out = INT64_MIN;
+
+    /* Sandbox rejects exports with imports (-8) and runs pure exports (0). */
+    int64_t one_arg = 5;
+    EXPECT(jit_run(exe, plugin.data, plugin.size, "noisy", &one_arg, 1, &out,
+                   CFJIT_SANDBOX, 5000, 0, err, sizeof err), -8);
+    EXPECT(out, INT64_MIN);
+    CHECK(err[0] && memchr(err, 0, sizeof err));
+
+    int64_t sbx_rc = jit_run(exe, plugin.data, plugin.size, "eight", args, 8, &out,
+                             CFJIT_SANDBOX, 5000, 64, err, sizeof err);
+    if (sbx_rc != 0) fprintf(stderr, "sandbox eight: %.200s\n", err);
+    EXPECT(sbx_rc, 0);
+    EXPECT(out, 204);
+    CHECK(!err[0]);
+
+    /* Native worker via cfjit_run and cfjit_run_i64v_worker. */
+    int64_t wrc = jit_run(exe, plugin.data, plugin.size, "eight", args, 8, &out,
+                          CFJIT_WORKER, 5000, 0, err, sizeof err);
+    if (wrc != 0) fprintf(stderr, "jit_run: %.200s\n", err);
+    EXPECT(wrc, 0);
+    EXPECT(out, 204);
+    CHECK(!err[0]);
+
+    out = INT64_MIN;
+    EXPECT(jit_run_i64v_worker(exe, plugin.data, plugin.size, "missing", NULL, 0,
+                               &out, 5000, err, sizeof err), -2);
+    EXPECT(out, INT64_MIN);
+
+    /* Early exit maps to -4. */
+    int64_t code = 7;
+    EXPECT(jit_run_i64v_worker(exe, plugin.data, plugin.size, "quit", &code, 1,
+                               &out, 5000, err, sizeof err), -4);
+
+    /* Void worker entry. */
+    EXPECT(jit_run_void_worker(exe, plugin.data, plugin.size, "clear", NULL, 0,
+                               5000, err, sizeof err), 0);
+    CHECK(!err[0]);
+
+    /* Fresh process run_*_isolated auto-locates sibling cfjit.exe. */
+    out = INT64_MIN;
+    EXPECT(jit_run_i64_isolated(0, plugin.data, plugin.size, "noisy", 99, &out,
+                                err, sizeof err), 0);
+    EXPECT(out, 99);
+    out = INT64_MIN;
+    EXPECT(jit_run_i64v_isolated(0, plugin.data, plugin.size, "eight", args, 8,
+                                 &out, err, sizeof err), 0);
+    EXPECT(out, 204);
+    EXPECT(jit_run_void_isolated(0, plugin.data, plugin.size, "clear", NULL, 0,
+                                 err, sizeof err), 0);
+
+    /* Real state-snapshot cfjit_call_i64v_isolated on a loaded module. */
+    cfjit_ctx iso = jit_new();
+    CHECK(iso > 0);
+    EXPECT(jit_register(iso, "host_scale", (void *)host_scale), 0);
+    CHECK(load_module(iso, plugin) > 0);
+    out = INT64_MIN;
+    int64_t irc = jit_call_i64v_isolated(iso, "eight", args, 8, &out, err, sizeof err);
+    if (irc != 0) fprintf(stderr, "call_i64v_isolated: %.200s\n", err);
+    EXPECT(irc, 0);
+    EXPECT(out, 204);
+    int64_t exit_code = 9;
+    EXPECT(jit_call_i64v_isolated(iso, "quit", &exit_code, 1, &out, err, sizeof err), -4);
+    EXPECT(jit_close(iso), 0);
+
+    /* Cross-process host callback RPC: first.cflib compute(7) calls host_scale(7). */
+    cfjit_ctx rpc_ctx = jit_new();
+    CHECK(rpc_ctx > 0);
+    EXPECT(jit_register(rpc_ctx, "host_scale", (void *)host_scale), 0);
+    CHECK(load_module(rpc_ctx, first) > 0);
+    int64_t rx = 7;
+    out = INT64_MIN;
+    int64_t rrc = jit_call_i64v_isolated(rpc_ctx, "compute", &rx, 1, &out, err, sizeof err);
+    if (rrc != 0) fprintf(stderr, "rpc call_i64v_isolated: %.200s\n", err);
+    EXPECT(rrc, 0);
+    EXPECT(out, 3 * rx + 1);
+    EXPECT(jit_close(rpc_ctx), 0);
+}
+
+static void check_async_jobs(cfjit_ctx ctx) {
+    char err[200] = {0};
+    int64_t args[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int64_t out = INT64_MIN;
+
+    int64_t j1 = jit_submit_i64v(ctx, "eight", args, 8, err, sizeof err);
+    CHECK(j1 > 0);
+    /* Wrong result pointer kind keeps the job pending. */
+    EXPECT(jit_wait(ctx, j1, NULL, 5000, err, sizeof err), -1);
+    EXPECT(jit_wait(ctx, j1, &out, 5000, err, sizeof err), 0);
+    EXPECT(out, 204);
+    EXPECT(jit_wait(ctx, j1, &out, 5000, err, sizeof err), -1);
+
+    int64_t j2 = jit_submit_void(ctx, "clear", NULL, 0, err, sizeof err);
+    CHECK(j2 > 0 && j2 != j1);
+    EXPECT(jit_wait(ctx, j2, NULL, 5000, err, sizeof err), 0);
+
+    int64_t j3 = jit_submit_i64v(ctx, "state", NULL, 0, err, sizeof err);
+    CHECK(j3 > 0);
+    /* Unreaped jobs must block cfjit_close and cfjit_free. */
+    EXPECT(jit_close(ctx), -6);
+    jit_free(ctx);
+    EXPECT(jit_cancel(ctx, j3), 0);
+    EXPECT(jit_cancel(ctx, j3), -1);
+    EXPECT(jit_cancel_all(ctx), 0);
+}
+
 static DWORD WINAPI run_tests(void *arg) {
     char **argv = arg;
     HMODULE dll = open_jit(argv[1]);
-    CHECK(!GetProcAddress(dll, "cfjit_run_i64v_isolated"));
-    CHECK(!GetProcAddress(dll, "cfjit_run"));
+    /* Verify unified capability bitmask (127: all 7 capabilities enabled). */
+    EXPECT(jit_caps(), CFJIT_CAP_THREADED | CFJIT_CAP_OWNER | CFJIT_CAP_SWAP |
+                       CFJIT_CAP_WORKER | CFJIT_CAP_SANDBOX |
+                       CFJIT_CAP_FORK_ISOLATED | CFJIT_CAP_ASYNC_JOBS);
     struct artifact first = read_cflib(argv[2]), second = read_cflib(argv[3]);
     char err[200] = {0};
     cfjit_ctx a = jit_new(), b = jit_new();
@@ -261,9 +441,16 @@ static DWORD WINAPI run_tests(void *arg) {
     EXPECT(jit_unload(b, ma), -1);
 
     check_vectors(a, b);
+    check_async_jobs(a);
     check_map(a);
     check_overlap(a, b, ma, second);
     check_replace(a, b, ma, second);
+    check_swap_and_owner(first, second);
+    if (argv[4] && argv[5]) {
+        struct artifact worker_mod = read_cflib(argv[5]);
+        check_worker_api(argv[4], worker_mod, first);
+        free(worker_mod.data);
+    }
 
     EXPECT(jit_close(a), 0);
     EXPECT(jit_close(a), -1);
@@ -286,15 +473,25 @@ static DWORD WINAPI run_tests(void *arg) {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    if (argc != 4) {
-        fprintf(stderr, "usage: host.exe cfjit.dll first.cflib second.cflib\n");
+int main(void) {
+    int argc = 0;
+    LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    CHECK(wargv);
+    if (argc != 4 && argc != 6) {
+        LocalFree(wargv);
+        fprintf(stderr, "usage: host.exe cfjit.dll first.cflib second.cflib [cfjit.exe worker_plugin.cflib]\n");
         return 2;
     }
+    char **argv = calloc((size_t)argc + 1, sizeof(*argv));
+    CHECK(argv);
+    for (int i = 0; i < argc; ++i) argv[i] = wide_to_utf8(wargv[i]);
+    LocalFree(wargv);
     /* Bound even a deadlock inside the DLL, including load, map and close. */
     HANDLE suite = CreateThread(NULL, 0, run_tests, argv, 0, NULL);
     CHECK(suite);
     join(suite, 60000);
+    for (int i = 0; i < argc; ++i) free(argv[i]);
+    free(argv);
     puts("ok");
     return 0;
 }

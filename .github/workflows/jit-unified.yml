@@ -1,0 +1,158 @@
+name: Unified JIT Matrix
+
+on:
+  push:
+    paths:
+      - "coffee/jit/**"
+      - ".github/workflows/jit-unified.yml"
+  pull_request:
+    paths:
+      - "coffee/jit/**"
+      - ".github/workflows/jit-unified.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: jit-unified-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-jit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Extract seed compiler
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          chmod +x "$RUNNER_TEMP/bin/coffee2"
+      - name: Build libcfjit and verify C ABI
+        run: |
+          coffee/jit/tools/build-lib.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/linux-jit"
+          gcc -std=c11 -Wall -Wextra -Werror -O2 -I coffee/jit/include \
+            -c coffee/jit/tests/embed_abi.c -o "$RUNNER_TEMP/linux-jit/embed_abi.o"
+      - name: Verify Python binding caps
+        run: |
+          CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" python3 -B - <<'EOF'
+          import sys
+          sys.path.insert(0, "coffee/jit/bindings/python")
+          import cfjit
+          caps = cfjit.caps()
+          print("linux python caps:", caps)
+          assert caps == 127, f"expected 127, got {caps}"
+          EOF
+      - name: Check Rust binding compilation
+        run: |
+          CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" \
+            cargo check --offline --locked -j 1 \
+            --manifest-path coffee/jit/bindings/rust/Cargo.toml
+      - name: Check JS SDK syntax
+        run: |
+          if command -v node >/dev/null 2>&1; then
+            node --check coffee/jit/bindings/js/cfjit.mjs
+          else
+            echo "node not installed; skipping JS syntax check"
+          fi
+
+  win64-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Cross-build cfjit.dll, cfjit.exe, host.exe and UTF-8 fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/win64-jit"
+          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          chmod +x "$RUNNER_TEMP/bin/coffee2"
+          C="$RUNNER_TEMP/bin/coffee2"
+          O="$RUNNER_TEMP/win64-jit"
+          coffee/jit/tools/build-win64.sh "$C" "$O"
+          for f in first second worker_plugin; do
+            "$C" "coffee/jit/tests/win64/$f.cf" -I coffee/jit/tests/win64 \
+              --target=x86_64-windows -j 1 --verify --emit-lib=runtime \
+              -o "$O/$f.cflib"
+          done
+          cp "$O/worker_plugin.cflib" "$O/测试插件.cflib"
+          x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
+            -I coffee/jit/include coffee/jit/tests/win64/host.c -lshell32 \
+            -o "$O/host.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win64-jit
+          path: ${{ runner.temp }}/win64-jit/*
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-native:
+    needs: win64-build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: win64-jit
+          path: win64-jit
+      - name: Run native Windows JIT host suite (sandbox, RPC 32x8, async jobs, UTF-8)
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path win64-jit).Path
+          & "$out\host.exe" "$out\cfjit.dll" "$out\first.cflib" "$out\second.cflib" "$out\cfjit.exe" "$out\测试插件.cflib"
+          if ($LASTEXITCODE -ne 0) { throw "host.exe failed with exit code $LASTEXITCODE" }
+      - name: Verify Python binding caps on Windows
+        shell: pwsh
+        run: |
+          $env:CFJIT_LIB_DIR = (Resolve-Path win64-jit).Path
+          python -B -c "import sys; sys.path.insert(0, 'coffee/jit/bindings/python'); import cfjit; c = cfjit.caps(); print('windows python caps:', c); assert c == 127"
+          if ($LASTEXITCODE -ne 0) { throw "python binding check failed with exit code $LASTEXITCODE" }
+
+  macos-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cross-build macOS JIT objects and fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/macos-jit"
+          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          chmod +x "$RUNNER_TEMP/bin/coffee2"
+          coffee/jit/portable/build.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/macos-jit" x86_64-macos aarch64-macos
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-jit-objects
+          path: ${{ runner.temp }}/macos-jit/*
+          if-no-files-found: error
+          retention-days: 3
+
+  macos-native:
+    needs: macos-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            host: arm64
+            cpu: aarch64
+          - runner: macos-15-intel
+            host: x86_64
+            cpu: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-jit-objects
+          path: objects
+      - name: Run native macOS JIT test suite
+        run: |
+          test "$(uname -m)" = "${{ matrix.host }}"
+          target=${{ matrix.cpu }}-macos
+          coffee/jit/portable/test-macos.sh "objects/cfjit.$target.o" "objects/first.$target.cflib" "objects/second.$target.cflib"

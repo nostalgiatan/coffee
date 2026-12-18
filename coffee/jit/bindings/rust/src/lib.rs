@@ -1,10 +1,11 @@
-//! Linux POSIX bindings for libcfjit. Use [`run_i64`] or [`run_void`] to keep
+//! Cross-platform bindings for libcfjit/cfjit.dll. Use [`run_i64`] or [`run_void`] to keep
 //! loading and execution in a fresh process. Only [`Mode::Sandbox`] requests
 //! sandbox policy. [`Context`] executes trusted code inside the host.
 
 mod ffi;
 
 use std::ffi::{CString, c_char};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -35,6 +36,20 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Runtime capability flags matching `CFJIT_CAP_*` in `cfjit.h`.
+pub const CAP_THREADED: i64 = 1 << 0;
+pub const CAP_OWNER: i64 = 1 << 1;
+pub const CAP_SWAP: i64 = 1 << 2;
+pub const CAP_WORKER: i64 = 1 << 3;
+pub const CAP_SANDBOX: i64 = 1 << 4;
+pub const CAP_FORK_ISOLATED: i64 = 1 << 5;
+pub const CAP_ASYNC_JOBS: i64 = 1 << 6;
+
+/// Returns the capability bitmask reported by the linked `cfjit` library.
+pub fn caps() -> i64 {
+    unsafe { ffi::cfjit_caps() }
+}
 
 fn checked(invoke: impl FnOnce(*mut c_char, i64) -> i64) -> Result<i64> {
     let mut err = [0u8; 4096];
@@ -283,8 +298,15 @@ fn run(
     timeout_ms: i64,
     out: Option<&mut i64>,
 ) -> Result<()> {
+    #[cfg(unix)]
     let exe = CString::new(exe.as_os_str().as_bytes())
         .map_err(|_| Error::new(-1, "NUL in executable path"))?;
+    #[cfg(not(unix))]
+    let exe = CString::new(
+        exe.to_str()
+            .ok_or_else(|| Error::new(-1, "non-UTF-8 executable path"))?,
+    )
+    .map_err(|_| Error::new(-1, "NUL in executable path"))?;
     let name = entry(name)?;
     let (mode, heap_mb) = match mode {
         Mode::Worker => (0, 0),

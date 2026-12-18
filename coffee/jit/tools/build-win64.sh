@@ -13,7 +13,7 @@ export TMPDIR="$work" TMP="$work" TEMP="$work"
 
 # Coffee searches beside each importer first. Stage complete source files so
 # the Win32 platform and thread gates replace only their Linux counterparts.
-cp "$D/src/"{embed_core,embed_config,loader,batch}.cf "$work/"
+cp "$D/src/"{embed_core,embed_owner,embed_config,loader,batch}.cf "$work/"
 cp "$D/windows/"{library.cf,embed_gate.cf,batch_gate.cf,jit_win.cfc} "$work/"
 cp "$P/"{image_host.cf,kernel32.cfc} "$work/"
 inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
@@ -21,7 +21,7 @@ inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
     -I "$R/parser/src" -I "$R/lexer/src" --target=x86_64-windows -j 1 --verify --emit-obj)
 "$C" "$work/library.cf" "${inc[@]}" -o "$work/core.obj"
 x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared \
-    "$work/core.obj" "$D/windows/gates.c" "$D/windows/cfjit.def" \
+    "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/cfjit.def" \
     -Wl,--no-insert-timestamp,--out-implib,"$work/libcfjit.dll.a" -o "$work/cfjit.dll"
 "$C" "$D/windows/main.cf" "${inc[@]}" -o "$work/main.obj"
 x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \

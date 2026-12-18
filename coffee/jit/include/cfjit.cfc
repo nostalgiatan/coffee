@@ -1,3 +1,4 @@
+c def cfjit_caps() -> int:
 c def cfjit_new() -> int:
 # Managed contexts require the Linux pthread library. Standalone cfjit.o returns 0.
 c def cfjit_owner_new() -> int:
@@ -34,3 +35,7 @@ c def cfjit_cancel(h: int, job: int) -> int:
 c def cfjit_cancel_all(h: int) -> int:
 # Trusted unary integer map, available in the packaged cfjit.o. No callbacks.
 c def cfjit_map_i64(h: int, name: str, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
+# Cross-platform worker process API (Linux POSIX libraries and Windows x86-64 DLL).
+c def cfjit_run(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, mode: int, timeout_ms: int, heap_mb: int, err: object, errn: int) -> int:
+c def cfjit_run_i64v_worker(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
+c def cfjit_run_void_worker(exe: str, data: object, n: int, name: str, args: object, argc: int, timeout_ms: int, err: object, errn: int) -> int:

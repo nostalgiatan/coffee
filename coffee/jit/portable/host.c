@@ -1,7 +1,7 @@
 /* Trusted embedding probe. Use the target .cflib pair from build.sh. */
 #include "worker.h"
 #ifdef CFJIT_THREADED
-#include "owner.h"
+#include "cfjit.h"
 #endif
 #include <inttypes.h>
 #include <stdio.h>

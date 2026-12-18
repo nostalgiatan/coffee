@@ -1,13 +1,42 @@
-"""Linux POSIX binding for libcfjit. Only use Context with trusted .cflib modules."""
+"""Cross-platform binding for libcfjit/cfjit.dll. Only use Context with trusted .cflib modules."""
 
 import ctypes as C
 import os
+import sys
 import threading
 import weakref
 
-__all__ = ["Context", "JitError", "run_i64", "run_void"]
+__all__ = [
+    "CAP_ASYNC_JOBS",
+    "CAP_FORK_ISOLATED",
+    "CAP_OWNER",
+    "CAP_SANDBOX",
+    "CAP_SWAP",
+    "CAP_THREADED",
+    "CAP_WORKER",
+    "Context",
+    "JitError",
+    "caps",
+    "run_i64",
+    "run_void",
+]
 
-_lib = C.CDLL(os.path.join(os.environ["CFJIT_LIB_DIR"], "libcfjit.so"))
+CAP_THREADED = 1 << 0
+CAP_OWNER = 1 << 1
+CAP_SWAP = 1 << 2
+CAP_WORKER = 1 << 3
+CAP_SANDBOX = 1 << 4
+CAP_FORK_ISOLATED = 1 << 5
+CAP_ASYNC_JOBS = 1 << 6
+
+if os.name == "nt":
+    _LIB_NAME = "cfjit.dll"
+elif sys.platform == "darwin":
+    _LIB_NAME = "libcfjit.dylib"
+else:
+    _LIB_NAME = "libcfjit.so"
+
+_lib = C.CDLL(os.path.join(os.environ["CFJIT_LIB_DIR"], _LIB_NAME))
 _i64 = C.c_int64
 _vec = C.POINTER(_i64)
 _err = C.POINTER(C.c_char), _i64
@@ -20,7 +49,14 @@ def _bind(name, *types):
     return fn
 
 
+_caps = _bind("caps")
 _new = _bind("new")
+
+
+def caps():
+    """Return the runtime CFJIT_CAP_* capability bitmask."""
+    return _caps()
+
 _owner_new = _bind("owner_new")
 _owner_replace = _bind("owner_replace", _i64, _i64, C.c_void_p, _i64, *_err)
 _owner_drain = _bind("owner_drain", _i64)

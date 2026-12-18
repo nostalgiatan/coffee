@@ -120,7 +120,7 @@ The [Windows SDK](../platform/windows/README.md) includes `cfjit.exe` and
 with `--target=x86_64-windows --emit-lib=runtime`. The loader rejects a mismatched OS.
 The [C host](tests/win64/host.c) loads the DLL dynamically. The
 [Coffee host](tests/win64/coffee_host.cf) links the DLL with the built-in PE linker.
-The DLL exports [12 trusted in-process functions](windows/cfjit.def).
+The DLL exports the full unified [31-function C API](windows/cfjit.def), matching Linux.
 It shares instance management, signature checks, concurrent calls, batch
 execution and module replacement with Linux. Host callbacks must be
 registered explicitly. A fault can terminate the host.
@@ -406,7 +406,7 @@ after pinning the middle image and retries with a different export row.
 Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and validate imports from other modules, including retired ones. They rebind those imports at publication, except for slots held by an active [managed call](#managed-contexts-on-linux). If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
 
 - `cfjit_replace` keeps the old mapping and its imports alive. Previously obtained addresses can still call the old code. Use `cfjit_unload` on the old handle once those uses have stopped, or let context close reclaim it.
-- `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Reap even finished jobs with `cfjit_wait`, `cfjit_cancel` or `cfjit_cancel_all` before retrying.
+- `cfjit_swap` atomically rebinds imports and unmaps the old module before returning on Linux, macOS and Windows. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Reap even finished jobs with `cfjit_wait`, `cfjit_cancel` or `cfjit_cancel_all` before retrying.
 
 In an ordinary context the host can look up data with `cfjit_unsafe_sym`. Modules share data through `c def` accessors. Unloading a module also unmaps its data. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
 
@@ -509,7 +509,7 @@ if (next > 0) {
   Retry a busy close after all calls have returned and jobs are reaped.
 
 The standalone Coffee object has one coordinator and returns 0 from
-`cfjit_owner_new()`. The Windows x64 DLL omits these entry points.
+`cfjit_owner_new()`. Use `cfjit_caps()` to query platform capabilities at runtime.
 The threaded [portable objects](portable/build.sh) share this owner protocol
 through [owner.h](portable/owner.h). Their C probe parks a callback across
 publication, checks both shared and stateful calls and races a reader against

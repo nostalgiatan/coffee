@@ -28,6 +28,7 @@ built with `--emit-lib` and selects the kind from the CFL2 header.
 | Native mode | `CFJIT_WORKER` | `Mode::Worker` | `mode="worker"` |
 | Checked sandbox | `CFJIT_SANDBOX` | `Mode::Sandbox { heap_mb: 8 }` | `mode="sandbox", heap_mb=8` |
 | Persistent context | `cfjit_new`, `cfjit_close` | `Context::new()`, `close`, `Drop` | `with Context() as ctx` |
+| Capabilities | `cfjit_caps` | `caps()` | `caps()` |
 | Managed context | `cfjit_owner_new` | `Context::owner_new()` | `with Context.owner_new() as ctx` |
 | Publish and poll for reclamation | `cfjit_owner_replace`, `cfjit_owner_drain` | `owner_replace`, `owner_drain` | `owner_replace`, `owner_drain` |
 | Trusted calls | `cfjit_call_i64v`, `cfjit_call_void` | `call_i64`, `call_void` | `call_i64`, `call_void` |

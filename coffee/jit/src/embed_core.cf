@@ -437,6 +437,7 @@ class Ctx:
         self.unlink_handle(id)
         let base = self.mods[id][0].base
         let size = self.mods[id][0].size
+        drop_snapshot(self.handle, self.mods[id][0].handle)
         self.ex.drop_range(base, base + size)
         image_release(base, size)
         self.mods[id] = new_buf(LoadedModule, 0)
@@ -633,12 +634,13 @@ c def cfjit_close(h: int) -> int:
     let s = ctx_slot(h)
     if s < 0:
         return -1
-    if ctxs[s][0].busy() or ctxs[s][0].pending != 0:
+    if ctxs[s][0].busy() or ctxs[s][0].pending != 0 or ctx_pending(h) != 0:
         return -6
     let c = &ctxs[s][0]
     for id in 0..len(c.mods):
         if len(c.mods[id]) > 0:
             let m = &c.mods[id][0]
+            drop_snapshot(h, m.handle)
             image_release(m.base, m.size)
     ctxs[s] = new_buf(Ctx, 0)
     return 0
@@ -677,6 +679,7 @@ def register_host(h: int, name: object, fn_addr: object, parallel: bool) -> int:
     ctxs[s][0].ex.add(&w, int(fn_addr))
     if parallel:
         ctxs[s][0].safe_hosts.add_bytes(&w)
+    record_host_fn(h, name, fn_addr)
     return 0
 
 enum ModuleEdit:
@@ -746,6 +749,9 @@ def rebind(c: &mut Ctx, old: int, lo: int, hi: int, apply: bool, err: object, er
 c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: int) -> int:
     return edit_module(h, ModuleEdit.Replace, n, data, len_, err, errn)
 
+c def cfjit_caps() -> int:
+    return platform_caps()
+
 c def cfjit_swap(h: int, n: int, data: object, len_: int, err: object, errn: int) -> int:
     return edit_module(h, ModuleEdit.Swap, n, data, len_, err, errn)
 
@@ -763,7 +769,7 @@ def reserve_edit(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err:
     if c.publishing or (not deferred and c.busy()):
         put_err_lit(err, errn, "context is busy")
         return -6
-    if (deferred or edit == ModuleEdit.Swap) and c.pending != 0:
+    if (deferred or edit == ModuleEdit.Swap) and (c.pending != 0 or ctx_pending(h) != 0):
         put_err_lit(err, errn, "context is busy: unreaped jobs")
         return -6
     if edit != ModuleEdit.Load:
@@ -827,7 +833,9 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
         if added < 0:
             put_err(err, errn, &why)
             return added
-        return ctxs[s][0].mods[added][0].handle
+        let mh = ctxs[s][0].mods[added][0].handle
+        record_snapshot(ctxs[s][0].handle, mh, data, len_, ctxs[s][0].mods[added][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
+        return mh
     let c = &ctxs[s][0]
     let old = c.index_of(n)
     let lo = c.mods[old][0].base
@@ -849,6 +857,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # Keep publication and reclamation under the same guard. Removal may
     # compact the table, so save the public handle before dropping the owner.
     let handle = c.mods[id][0].handle
+    record_snapshot(c.handle, handle, data, len_, c.mods[id][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
     if edit == ModuleEdit.Replace:
         ctxs[s][0].mods[old][0].retire(ModuleState.Retained)
     elif c.mods[old][0].pins > 0:

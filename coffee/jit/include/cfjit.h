@@ -26,13 +26,27 @@ extern "C" {
  * is valid only in the context which loaded that module. */
 typedef int64_t cfjit_ctx;   /* 0 is no context */
 
+/* Runtime capability flags returned by cfjit_caps(). */
+enum {
+    CFJIT_CAP_THREADED      = 1 << 0, /* concurrent checked calls across/within contexts */
+    CFJIT_CAP_OWNER         = 1 << 1, /* cfjit_owner_new / replace / drain */
+    CFJIT_CAP_SWAP          = 1 << 2, /* atomic cfjit_swap */
+    CFJIT_CAP_WORKER        = 1 << 3, /* cfjit_run (CFJIT_WORKER) / cfjit_run_*_worker */
+    CFJIT_CAP_SANDBOX       = 1 << 4, /* cfjit_run (CFJIT_SANDBOX) */
+    CFJIT_CAP_FORK_ISOLATED = 1 << 5, /* cfjit_*_isolated */
+    CFJIT_CAP_ASYNC_JOBS    = 1 << 6, /* cfjit_submit_* / wait / cancel / cancel_all */
+};
+
+/* Returns a bitmask of CFJIT_CAP_* supported by this linked library. */
+int64_t cfjit_caps(void);
+
 /* At most 16 live contexts. Returns 0 on capacity or handle exhaustion. */
 cfjit_ctx cfjit_new(void);
-#ifndef _WIN32
-/* Linux pthread libraries only. Creates a managed context with the same
- * capacity and handle rules. Use register/load, checked calls and close as
- * usual. unsafe_sym always returns NULL and registrations reject all JIT
- * addresses. The single-coordinator cfjit.o returns 0 (unsupported). */
+/* Threaded libraries (Linux pthread, macOS, Windows x64/ARM64). Creates a
+ * managed context with the same capacity and handle rules. Use register/load,
+ * checked calls and close as usual. unsafe_sym always returns NULL and
+ * registrations reject all JIT addresses. Single-coordinator cfjit.o returns
+ * 0 (unsupported). */
 cfjit_ctx cfjit_owner_new(void);
 
 /* Managed contexts only. Publish the replacement and reclaim n on the
@@ -52,7 +66,6 @@ int64_t cfjit_owner_replace(cfjit_ctx, int64_t n, const void *data, int64_t len,
  * invalid or ordinary contexts. Excludes live calls and mappings kept
  * explicitly by cfjit_replace. Never spin on this from a callback. */
 int64_t cfjit_owner_drain(cfjit_ctx);
-#endif
 
 /* Unmaps live and retired modules and drops their metadata. Stop all direct
  * uses of module addresses first. Returns 0 on success, -1 for an invalid
@@ -115,7 +128,6 @@ int64_t cfjit_call_void(cfjit_ctx ctx, const char *name, const int64_t *args, in
 int64_t cfjit_map_i64(cfjit_ctx, const char *name, const int64_t *inputs, int64_t n,
                        int64_t *outputs, int64_t workers, char *err, int64_t errn);
 
-#ifndef _WIN32
 /* Synchronous child process. The two unary forms take int64_t(int64_t). All forms return 0 on
  * normal return. Optional err[0..errn) gets a NUL-terminated diagnostic on failure or an empty
  * string on success. -1 invalid argument/context, -2 no matching module entry, -3 module load failed,
@@ -169,34 +181,34 @@ int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job);
  * jobs may have been reaped). Does not close the context or unload code. */
 int64_t cfjit_cancel_all(cfjit_ctx ctx);
 
-/* One named call in a fresh Linux process. Link the POSIX library and
- * supply the matching cfjit executable. NULL out requests a void entry.
- * CFJIT_WORKER runs native code and requires heap_mb == 0. CFJIT_SANDBOX
- * requires machine-code verification, no imports and no standard streams.
- * heap_mb is a sandbox allocator ceiling in MiB (0 = default, 1..4096
- * capped at the image limit). It does not constrain process RSS.
- * Status codes match the workers below, plus -8 for sandbox rejection.
- * No request falls back to a less restrictive execution mode. */
+/* One named call in a fresh worker process (Linux POSIX libraries and Windows
+ * x86-64 DLL). Supply the matching cfjit/cfjit.exe executable. NULL out
+ * requests a void entry. CFJIT_WORKER runs native code and requires
+ * heap_mb == 0. CFJIT_SANDBOX requires machine-code verification, no imports
+ * and no standard streams (returns -8 on platforms without sandbox support).
+ * heap_mb is a sandbox allocator ceiling in MiB (0 = default, 1..4096 capped
+ * at the image limit). It does not constrain process RSS. Status codes match
+ * the workers below, plus -8 for sandbox rejection. No request falls back to
+ * a less restrictive execution mode. */
 enum { CFJIT_WORKER = 0, CFJIT_SANDBOX = 1 };
 int64_t cfjit_run(const char *exe, const void *data, int64_t n, const char *name,
                   const int64_t *args, int64_t argc, int64_t *out, int64_t mode,
                   int64_t timeout_ms, int64_t heap_mb, char *err, int64_t errn);
 
-/* POSIX libcfjit.a and libcfjit.so only. Multithreaded hosts may call these
- * concurrently. Pass the explicit path to a native cfjit executable in exe.
- * Each call uses posix_spawn to start a fresh process that loads the supplied
+/* Multithreaded hosts may call these concurrently (Linux POSIX libraries and
+ * Windows x86-64 DLL). Pass the explicit path to a native cfjit/cfjit.exe
+ * executable in exe. Each call starts a fresh process that loads the supplied
  * .cflib without inheriting any context, modules or host registrations.
- * timeout_ms accepts 0 (unlimited) or 1..2147483647. Status codes match
- * cfjit_run_*_isolated (0, -1 through -6), plus -7 for timeout. Keep SIGCHLD
- * waitable and let this call reap its child. No permission sandbox. */
+ * timeout_ms accepts 0 (unlimited) or 1..2147483647. Status codes: 0 success,
+ * -1 invalid input, -2 entry mismatch, -3 load failure, -4 early exit,
+ * -5 crash/fatal signal, -6 launch/supervision failure, -7 timeout.
+ * On POSIX keep SIGCHLD waitable. No permission sandbox. */
 int64_t cfjit_run_i64v_worker(const char *exe, const void *data, int64_t n, const char *name,
                               const int64_t *args, int64_t argc, int64_t *out, int64_t timeout_ms,
                               char *err, int64_t errn);
 int64_t cfjit_run_void_worker(const char *exe, const void *data, int64_t n, const char *name,
                               const int64_t *args, int64_t argc, int64_t timeout_ms,
                               char *err, int64_t errn);
-
-#endif /* !_WIN32 */
 
 /* Unmap module n and drop its metadata. 0 on success, -1 invalid context
  * or module, -2 the context is busy or another live or retired module
@@ -210,14 +222,12 @@ int64_t cfjit_unload(cfjit_ctx, int64_t n);
  * dependency (bindings unchanged), -6 a busy context. Imported names must keep their ABI. */
 int64_t cfjit_replace(cfjit_ctx, int64_t n, const void *data, int64_t len, char *err, int64_t errn);
 
-#ifndef _WIN32
 /* Like cfjit_replace, but atomically rebinds all importers (including retired
  * ones) and unmaps n before returning the new handle. Stop all direct uses of
  * raw addresses in the affected modules first. Imported names must keep their
  * ABI. Returns -6 while any call, edit or unreaped job occupies this context.
  * On any failure the old module and its bindings remain unchanged. */
 int64_t cfjit_swap(cfjit_ctx, int64_t n, const void *data, int64_t len, char *err, int64_t errn);
-#endif
 
 #ifdef __cplusplus
 }

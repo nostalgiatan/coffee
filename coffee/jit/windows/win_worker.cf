@@ -2,10 +2,10 @@ from embed_config import configure_embed
 from image_host import image_release
 from entry_call import *
 from worker_io import *
-from process import cfjit_worker_spawn, cfjit_worker_child of c
+from process import cfjit_worker_spawn, cfjit_worker_child, cfjit_rpc_bind of c
 
 # Only the fresh process decodes the .cflib from the shared request.
-c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, argc: int, is_void: int, out: object) -> int:
+c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, argc: int, is_void: int, out: object, snap: object, snap_n: int, sandbox: int, heap_mb: int) -> int:
     let artifact = Txt(b=new_buf(int, n + 1), n=n)
     for i in 0..n:
         artifact.b[i] = peek8((int(data) + i) as object)
@@ -41,10 +41,20 @@ c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, ar
     let at = im.find(&name)
     if im.err != 0 or at < 0 or at >= im.text_n:
         return 13
+    if sandbox != 0 and im.nimp > 0:
+        return 18
     let crt = system_library("msvcrt.dll")
     let base = cli_link(&im, &crt, True)
     if base == 0:
         return 13
+    if snap_n > 0:
+        let rw_size = im.slot_at - im.data_at
+        if snap_n != rw_size:
+            image_release(base, page_round(im.total + 1))
+            return 13
+        let dst = base + im.data_at
+        for i in 0..snap_n:
+            poke8((dst + i) as object, peek8((int(snap) + i) as object))
     let value = isolated_dispatch(base + at, int(args), argc)
     image_release(base, page_round(im.total + 1))
     if is_void == 0:
@@ -52,10 +62,14 @@ c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, ar
     return 0
 
 def win_worker(raw: &Txt, child: bool) -> int:
-    let usage = "usage: cfjit.exe --worker [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]"
+    let usage = "usage: cfjit.exe --worker [--timeout-ms=N] [--snap=FILE] MODULE.cflib ENTRY i64|void RESULT [ARG ...]"
     let words = new_buf(str, 6 + isolated_arg_limit())
     let count = 0
     let timeout_ms = 0
+    let snap_path = ""
+    let rpc_tag = ""
+    let sandbox = 0
+    let heap_mb = 0
     let start = 0
     for i in 0..raw.n:
         if raw.b[i] != 0:
@@ -65,10 +79,39 @@ def win_worker(raw: &Txt, child: bool) -> int:
         let word = span_str(raw, start, i)
         start = i + 1
         if count == 2 and has_prefix(&txt_of(&word), "--"):
-            if child or timeout_ms != 0 or not has_prefix(&txt_of(&word), "--timeout-ms="):
+            if child:
                 return worker_error(64, &usage)
-            timeout_ms = worker_limit(&word, "--timeout-ms=", 2147483647)
-            if timeout_ms == 0:
+            if has_prefix(&txt_of(&word), "--timeout-ms="):
+                if timeout_ms != 0:
+                    return worker_error(64, &usage)
+                timeout_ms = worker_limit(&word, "--timeout-ms=", 2147483647)
+                if timeout_ms == 0:
+                    return worker_error(64, &usage)
+            elif has_prefix(&txt_of(&word), "--snap="):
+                if len(snap_path) > 0:
+                    return worker_error(64, &usage)
+                let wt = txt_of(&word)
+                if wt.n <= 7:
+                    return worker_error(64, &usage)
+                snap_path = span_str(&wt, 7, wt.n)
+            elif has_prefix(&txt_of(&word), "--rpc="):
+                if len(rpc_tag) > 0:
+                    return worker_error(64, &usage)
+                let wt = txt_of(&word)
+                if wt.n <= 6 or wt.n > 69:
+                    return worker_error(64, &usage)
+                rpc_tag = span_str(&wt, 6, wt.n)
+            elif word == "--sandbox":
+                if sandbox != 0:
+                    return worker_error(64, &usage)
+                sandbox = 1
+            elif has_prefix(&txt_of(&word), "--mem="):
+                if heap_mb != 0:
+                    return worker_error(64, &usage)
+                heap_mb = worker_limit(&word, "--mem=", 4096)
+                if heap_mb == 0:
+                    return worker_error(64, &usage)
+            else:
                 return worker_error(64, &usage)
         else:
             words[count] = word
@@ -91,7 +134,20 @@ def win_worker(raw: &Txt, child: bool) -> int:
     let is_void = 0
     if words[4] == "void":
         is_void = 1
-    rc = cfjit_worker_spawn(buf_ptr(input.data), input.n, words[3], buf_ptr(args), count - 6, is_void, timeout_ms, buf_ptr(out))
+    let snap_data = new_buf(i8, 0)
+    let snap_n = 0
+    if len(snap_path) > 0:
+        let snap_txt = read_file(&txt_of(&snap_path))
+        if snap_txt.n < 0:
+            return worker_error(66, "cfjit worker: cannot read snapshot file")
+        snap_n = snap_txt.n
+        if snap_n > 0:
+            snap_data = new_buf(i8, snap_n)
+            for i in 0..snap_n:
+                snap_data[i] = i8(snap_txt.b[i])
+    if (sandbox == 0 and heap_mb != 0) or (sandbox != 0 and len(rpc_tag) > 0):
+        return worker_error(64, &usage)
+    rc = cfjit_worker_spawn(buf_ptr(input.data), input.n, words[3], buf_ptr(args), count - 6, is_void, timeout_ms, buf_ptr(out), buf_ptr(snap_data), snap_n, rpc_tag, sandbox, heap_mb)
     if rc == 12:
         return worker_error(rc, "cfjit worker: no matching module entry")
     if rc == 13:
@@ -100,6 +156,8 @@ def win_worker(raw: &Txt, child: bool) -> int:
         return worker_error(rc, "cfjit worker: plugin exited without returning")
     if rc == 15:
         return worker_error(rc, "cfjit worker: plugin crashed")
+    if rc == 18:
+        return worker_error(rc, "cfjit worker: sandbox policy rejected execution")
     if rc == 124:
         return worker_error(rc, "cfjit worker: execution timed out")
     if rc != 0:
