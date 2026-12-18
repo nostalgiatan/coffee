@@ -108,9 +108,14 @@ int64_t cfjit_rpc_bind(const char *name) {
 }
 
 
+#ifdef CFJIT_PORTABLE
+extern int64_t cfjit_worker_invoke(const void *, int64_t, const char *,
+                                   const int64_t *, int64_t, int64_t, int64_t *);
+#else
 extern int64_t cfjit_worker_invoke(const void *, int64_t, const char *,
                                    const int64_t *, int64_t, int64_t, int64_t *,
                                    const void *, int64_t, int64_t, int64_t);
+#endif
 
 /* JIT code lacks Win64 unwind tables, so an unhandled exception filter
    alone may never run. Report fatal hardware faults before unwinding, in
@@ -199,10 +204,15 @@ int64_t cfjit_worker_child(int64_t mapping, int64_t size) {
         UnmapViewOfFile(r);
         return SYSTEM_ERROR;
     }
+#ifdef CFJIT_PORTABLE
+    int64_t rc = cfjit_worker_invoke(r->bytes, r->n, r->bytes + r->n,
+                                     r->args, r->argc, r->is_void, &r->value);
+#else
     const char *snap_ptr = r->snap_n > 0 ? r->bytes + r->n + name_area : NULL;
     int64_t rc = cfjit_worker_invoke(r->bytes, r->n, r->bytes + r->n,
                                      r->args, r->argc, r->is_void, &r->value,
                                      snap_ptr, r->snap_n, r->sandbox, r->heap_mb);
+#endif
     close_rpc_channel();
     r->status = rc ? rc : RETURNED;
     UnmapViewOfFile(r);
@@ -329,6 +339,13 @@ int64_t cfjit_worker_spawn(const void *data, int64_t n, const char *name,
     }
     CloseHandle(mapping);
     return rc;
+}
+
+int64_t cfjit_worker_spawn_basic(const void *data, int64_t n, const char *name,
+                                 const int64_t *args, int64_t argc, int64_t is_void,
+                                 int64_t timeout_ms, int64_t *out) {
+    return cfjit_worker_spawn(data, n, name, args, argc, is_void, timeout_ms, out,
+                              NULL, 0, "", 0, 0);
 }
 
 /* Match the UTF-8 paths of __wrap_open on failed publication. */
