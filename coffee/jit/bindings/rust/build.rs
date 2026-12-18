@@ -1,8 +1,31 @@
 use std::{env, path::PathBuf};
 
 fn main() {
+    let target = env::var("TARGET").unwrap_or_default();
+    let target_key = if target.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "CFJIT_LIB_DIR_{}",
+            target.to_ascii_uppercase().replace('-', "_")
+        ))
+    };
+
+    if let Some(ref key) = target_key {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
     println!("cargo:rerun-if-env-changed=CFJIT_LIB_DIR");
-    let dir = PathBuf::from(env::var_os("CFJIT_LIB_DIR").expect("set CFJIT_LIB_DIR"))
+
+    let raw_dir = target_key
+        .as_deref()
+        .and_then(|key| env::var_os(key))
+        .or_else(|| env::var_os("CFJIT_LIB_DIR"))
+        .unwrap_or_else(|| match target_key {
+            Some(ref key) => panic!("set {key} or CFJIT_LIB_DIR"),
+            None => panic!("set CFJIT_LIB_DIR"),
+        });
+
+    let dir = PathBuf::from(raw_dir)
         .canonicalize()
         .expect("cannot resolve CFJIT_LIB_DIR");
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
