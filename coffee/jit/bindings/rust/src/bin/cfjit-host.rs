@@ -1,0 +1,752 @@
+//! Zero-dependency cross-process JIT broker holding a single `owner_new()` context.
+//! Clients (Rust, Python, JS/TS, Go, etc.) share one Coffee JIT instance over a
+//! Unix domain socket (Unix) or TCP loopback using 4-byte LE length-prefixed JSON.
+//!
+//! Usage:
+//!   cfjit-host --socket /tmp/cfjit.sock   (Unix only)
+//!   cfjit-host --tcp 127.0.0.1:7878       (Linux, macOS, Windows; port 0 allowed)
+
+use cfjit::{Context, Mode, Module};
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONNECTIONS: usize = 64;
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Array(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn as_obj(&self) -> Option<&BTreeMap<String, Json>> {
+        match self {
+            Json::Object(m) => Some(m),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::Array(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_full(mut self) -> Result<Json, &'static str> {
+        self.skip_ws();
+        let val = self.parse_value(0)?;
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return Err("trailing characters after JSON value");
+        }
+        Ok(val)
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<Json, &'static str> {
+        if depth > 32 {
+            return Err("JSON nesting too deep");
+        }
+        self.skip_ws();
+        match self.peek().ok_or("unexpected end of JSON")? {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string().map(Json::Str),
+            b't' => self.expect(b"true", Json::Bool(true)),
+            b'f' => self.expect(b"false", Json::Bool(false)),
+            b'n' => self.expect(b"null", Json::Null),
+            b'-' | b'0'..=b'9' => self.parse_int().map(Json::Int),
+            _ => Err("invalid JSON token"),
+        }
+    }
+
+    fn expect(&mut self, lit: &[u8], out: Json) -> Result<Json, &'static str> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(out)
+        } else {
+            Err("invalid JSON literal")
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, &'static str> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or("truncated \\u escape")?;
+        let s = std::str::from_utf8(slice).map_err(|_| "invalid \\u escape")?;
+        let v = u16::from_str_radix(s, 16).map_err(|_| "invalid hex in \\u escape")?;
+        self.pos += 4;
+        Ok(v)
+    }
+
+    fn parse_string(&mut self) -> Result<String, &'static str> {
+        if self.peek() != Some(b'"') {
+            return Err("expected '\"'");
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self.bytes.get(self.pos).ok_or("truncated escape")?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\x08'),
+                    b'f' => out.push('\x0c'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hi = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&hi) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err("missing low surrogate");
+                            }
+                            self.pos += 2;
+                            let lo = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&lo) {
+                                return Err("invalid low surrogate");
+                            }
+                            let cp = 0x10000 + (((hi - 0xD800) as u32) << 10) + ((lo - 0xDC00) as u32);
+                            out.push(char::from_u32(cp).ok_or("invalid surrogate pair")?);
+                        } else {
+                            out.push(char::from_u32(hi as u32).ok_or("invalid unicode scalar")?);
+                        }
+                    }
+                    _ => return Err("unknown escape sequence"),
+                }
+            } else if b < 0x20 {
+                return Err("unescaped control character");
+            } else {
+                let s = std::str::from_utf8(&self.bytes[self.pos..])
+                    .map_err(|_| "invalid UTF-8 in string")?;
+                let ch = s.chars().next().ok_or("unexpected end of string")?;
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        Err("unterminated string")
+    }
+
+    fn parse_int(&mut self) -> Result<i64, &'static str> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let digits_start = self.pos;
+        while let Some(b'0'..=b'9') = self.peek() {
+            self.pos += 1;
+        }
+        if self.pos == digits_start {
+            return Err("invalid integer");
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid integer bytes")?;
+        s.parse::<i64>().map_err(|_| "integer out of i64 range")
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<Json, &'static str> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Array(items));
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Json::Array(items));
+                }
+                _ => return Err("expected ',' or ']' in array"),
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<Json, &'static str> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err("expected ':' after object key");
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Json::Object(map));
+                }
+                _ => return Err("expected ',' or '}' in object"),
+            }
+        }
+    }
+}
+
+struct HostState {
+    ctx: Context,
+    modules: Mutex<BTreeMap<i64, Module>>,
+    next_id: Mutex<i64>,
+    shutdown: AtomicBool,
+    active_conns: AtomicUsize,
+}
+
+impl HostState {
+    fn new() -> cfjit::Result<Self> {
+        Ok(Self {
+            ctx: Context::owner_new()?,
+            modules: Mutex::new(BTreeMap::new()),
+            next_id: Mutex::new(1),
+            shutdown: AtomicBool::new(false),
+            active_conns: AtomicUsize::new(0),
+        })
+    }
+
+    fn insert_module(&self, m: Module) -> Result<i64, &'static str> {
+        let mut next = self.next_id.lock().map_err(|_| "lock poisoned")?;
+        let id = *next;
+        *next += 1;
+        drop(next);
+        self.modules.lock().map_err(|_| "lock poisoned")?.insert(id, m);
+        Ok(id)
+    }
+
+    fn get_module(&self, id: i64) -> Option<Module> {
+        self.modules.lock().ok()?.get(&id).copied()
+    }
+
+    fn replace_handle(&self, id: i64, new_m: Module) {
+        if let Ok(mut map) = self.modules.lock() {
+            map.insert(id, new_m);
+        }
+    }
+
+    fn remove_module(&self, id: i64) -> Option<Module> {
+        self.modules.lock().ok()?.remove(&id)
+    }
+
+    fn list_modules(&self) -> Vec<i64> {
+        self.modules
+            .lock()
+            .map(|m| m.keys().copied().collect())
+            .unwrap_or_default()
+    }
+}
+
+fn read_frame<R: Read>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut hdr = [0u8; 4];
+    match r.read_exact(&mut hdr) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes(hdr) as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame exceeds maximum size",
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)?;
+    Ok(Some(buf))
+}
+
+fn write_frame<W: Write>(w: &mut W, payload: &str) -> io::Result<()> {
+    let bytes = payload.as_bytes();
+    let len = u32::try_from(bytes.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "response too large"))?;
+    w.write_all(&len.to_le_bytes())?;
+    w.write_all(bytes)?;
+    w.flush()
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn ok_json(body: &str) -> String {
+    format!("{{\"ok\":true,{body}}}")
+}
+
+fn err_json(code: i64, msg: &str) -> String {
+    format!(
+        "{{\"ok\":false,\"code\":{code},\"error\":\"{}\"}}",
+        json_escape(msg)
+    )
+}
+
+fn format_i64_array(vals: &[i64]) -> String {
+    let mut out = String::from("[");
+    for (i, v) in vals.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&v.to_string());
+    }
+    out.push(']');
+    out
+}
+
+fn parse_i64_vec(obj: &BTreeMap<String, Json>, key: &str, max_len: Option<usize>) -> Result<Vec<i64>, &'static str> {
+    let Some(val) = obj.get(key) else {
+        return Ok(Vec::new());
+    };
+    let arr = val.as_array().ok_or("expected integer array")?;
+    if let Some(limit) = max_len {
+        if arr.len() > limit {
+            return Err("too many integer arguments");
+        }
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(item.as_i64().ok_or("array element must be an integer")?);
+    }
+    Ok(out)
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 4 != 0 {
+        return Err("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or("invalid base64 char")?;
+        let b = val(chunk[1]).ok_or("invalid base64 char")?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).ok_or("invalid base64 char")?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).ok_or("invalid base64 char")?;
+                out.push((c << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return Err("invalid base64 padding");
+        }
+    }
+    Ok(out)
+}
+
+fn parse_mode(obj: &BTreeMap<String, Json>) -> Result<Mode, &'static str> {
+    match obj.get("mode").and_then(Json::as_str).unwrap_or("worker") {
+        "worker" => Ok(Mode::Worker),
+        "sandbox" => {
+            let heap_mb = obj.get("heap_mb").and_then(Json::as_i64).unwrap_or(0);
+            if !(0..=4096).contains(&heap_mb) {
+                return Err("heap_mb must be in 0..=4096");
+            }
+            Ok(Mode::Sandbox { heap_mb })
+        }
+        _ => Err("mode must be 'worker' or 'sandbox'"),
+    }
+}
+
+fn handle_request(state: &HostState, req: &str) -> String {
+    let parsed = match JsonParser::new(req).parse_full() {
+        Ok(v) => v,
+        Err(e) => return err_json(-1, e),
+    };
+    let Some(obj) = parsed.as_obj() else {
+        return err_json(-1, "request must be a JSON object");
+    };
+    let Some(op) = obj.get("op").and_then(Json::as_str) else {
+        return err_json(-1, "missing op");
+    };
+    match op {
+        "ping" => ok_json("\"pong\":true"),
+        "caps" => ok_json(&format!("\"caps\":{}", cfjit::caps())),
+        "list_modules" => ok_json(&format!(
+            "\"modules\":{}",
+            format_i64_array(&state.list_modules())
+        )),
+        "shutdown" => {
+            state.shutdown.store(true, Ordering::Release);
+            ok_json("\"shutting_down\":true")
+        }
+        "load" => {
+            let Some(b64) = obj.get("data").and_then(Json::as_str) else {
+                return err_json(-1, "missing base64 data");
+            };
+            let bytes = match base64_decode(b64) {
+                Ok(b) => b,
+                Err(e) => return err_json(-1, e),
+            };
+            match unsafe { state.ctx.load(&bytes) } {
+                Ok(m) => match state.insert_module(m) {
+                    Ok(id) => ok_json(&format!("\"module\":{id}")),
+                    Err(e) => err_json(-1, e),
+                },
+                Err(e) => err_json(e.code, &e.message),
+            }
+        }
+        "replace" => {
+            let Some(id) = obj.get("module").and_then(Json::as_i64) else {
+                return err_json(-1, "missing module id");
+            };
+            let Some(old) = state.get_module(id) else {
+                return err_json(-1, "unknown module id");
+            };
+            let Some(b64) = obj.get("data").and_then(Json::as_str) else {
+                return err_json(-1, "missing base64 data");
+            };
+            let bytes = match base64_decode(b64) {
+                Ok(b) => b,
+                Err(e) => return err_json(-1, e),
+            };
+            match unsafe { state.ctx.owner_replace(old, &bytes) } {
+                Ok(new_m) => {
+                    state.replace_handle(id, new_m);
+                    ok_json(&format!("\"module\":{id}"))
+                }
+                Err(e) => err_json(e.code, &e.message),
+            }
+        }
+        "drain" => match state.ctx.owner_drain() {
+            Ok(()) => ok_json("\"drained\":true"),
+            Err(e) => err_json(e.code, &e.message),
+        },
+        "unload" => {
+            let Some(id) = obj.get("module").and_then(Json::as_i64) else {
+                return err_json(-1, "missing module id");
+            };
+            let Some(m) = state.remove_module(id) else {
+                return err_json(-1, "unknown module id");
+            };
+            match state.ctx.unload(m) {
+                Ok(()) => ok_json(&format!("\"module\":{id}")),
+                Err(e) => {
+                    if let Ok(mut map) = state.modules.lock() {
+                        map.insert(id, m);
+                    }
+                    err_json(e.code, &e.message)
+                }
+            }
+        }
+        "call_i64" => {
+            let Some(name) = obj.get("name").and_then(Json::as_str) else {
+                return err_json(-1, "missing entry name");
+            };
+            let args = match parse_i64_vec(obj, "args", Some(8)) {
+                Ok(v) => v,
+                Err(e) => return err_json(-1, e),
+            };
+            match unsafe { state.ctx.call_i64(name, &args) } {
+                Ok(v) => ok_json(&format!("\"value\":{v}")),
+                Err(e) => err_json(e.code, &e.message),
+            }
+        }
+        "call_void" => {
+            let Some(name) = obj.get("name").and_then(Json::as_str) else {
+                return err_json(-1, "missing entry name");
+            };
+            let args = match parse_i64_vec(obj, "args", Some(8)) {
+                Ok(v) => v,
+                Err(e) => return err_json(-1, e),
+            };
+            match unsafe { state.ctx.call_void(name, &args) } {
+                Ok(()) => ok_json("\"done\":true"),
+                Err(e) => err_json(e.code, &e.message),
+            }
+        }
+        "map_i64" => {
+            let Some(name) = obj.get("name").and_then(Json::as_str) else {
+                return err_json(-1, "missing entry name");
+            };
+            let inputs = match parse_i64_vec(obj, "inputs", None) {
+                Ok(v) if !v.is_empty() => v,
+                Ok(_) => return err_json(-1, "map inputs must be nonempty"),
+                Err(e) => return err_json(-1, e),
+            };
+            let workers = obj.get("workers").and_then(Json::as_i64).unwrap_or(1);
+            if !(1..=16).contains(&workers) {
+                return err_json(-1, "workers must be in 1..=16");
+            }
+            match unsafe { state.ctx.map_i64(name, &inputs, workers) } {
+                Ok(values) => ok_json(&format!("\"values\":{}", format_i64_array(&values))),
+                Err(e) => err_json(e.code, &e.message),
+            }
+        }
+        "run_i64" | "run_void" => {
+            let Some(exe) = obj.get("exe").and_then(Json::as_str) else {
+                return err_json(-1, "missing exe path");
+            };
+            let Some(name) = obj.get("name").and_then(Json::as_str) else {
+                return err_json(-1, "missing entry name");
+            };
+            let Some(b64) = obj.get("data").and_then(Json::as_str) else {
+                return err_json(-1, "missing base64 data");
+            };
+            let bytes = match base64_decode(b64) {
+                Ok(b) => b,
+                Err(e) => return err_json(-1, e),
+            };
+            let args = match parse_i64_vec(obj, "args", Some(8)) {
+                Ok(v) => v,
+                Err(e) => return err_json(-1, e),
+            };
+            let mode = match parse_mode(obj) {
+                Ok(m) => m,
+                Err(e) => return err_json(-1, e),
+            };
+            let timeout_ms = obj.get("timeout_ms").and_then(Json::as_i64).unwrap_or(0);
+            if op == "run_i64" {
+                match cfjit::run_i64(exe, &bytes, name, &args, mode, timeout_ms) {
+                    Ok(v) => ok_json(&format!("\"value\":{v}")),
+                    Err(e) => err_json(e.code, &e.message),
+                }
+            } else {
+                match cfjit::run_void(exe, &bytes, name, &args, mode, timeout_ms) {
+                    Ok(()) => ok_json("\"done\":true"),
+                    Err(e) => err_json(e.code, &e.message),
+                }
+            }
+        }
+        _ => err_json(-1, "unknown op"),
+    }
+}
+
+fn serve_stream<S: Read + Write>(state: Arc<HostState>, mut stream: S) {
+    while let Ok(Some(frame)) = read_frame(&mut stream) {
+        let reply = match std::str::from_utf8(&frame) {
+            Ok(req) => handle_request(&state, req),
+            Err(_) => err_json(-1, "invalid UTF-8 frame"),
+        };
+        if write_frame(&mut stream, &reply).is_err() {
+            break;
+        }
+        if state.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    state.active_conns.fetch_sub(1, Ordering::AcqRel);
+}
+
+fn try_spawn_client<S: Read + Write + Send + 'static>(state: &Arc<HostState>, mut stream: S) {
+    if state.active_conns.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+        state.active_conns.fetch_sub(1, Ordering::AcqRel);
+        let _ = write_frame(&mut stream, &err_json(-6, "too many concurrent clients"));
+        return;
+    }
+    let st = Arc::clone(state);
+    thread::spawn(move || serve_stream(st, stream));
+}
+
+#[cfg(unix)]
+fn serve_unix(state: Arc<HostState>, path: &str) {
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path).expect("failed to bind unix socket");
+    listener.set_nonblocking(true).expect("set_nonblocking failed");
+    println!("listening unix:{path}");
+    let _ = io::stdout().flush();
+    while !state.shutdown.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                try_spawn_client(&state, stream);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
+    }
+    if Path::new(path).exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn serve_tcp(state: Arc<HostState>, addr: &str) {
+    let listener = TcpListener::bind(addr).expect("failed to bind tcp address");
+    let local = listener.local_addr().expect("failed to read local addr");
+    listener.set_nonblocking(true).expect("set_nonblocking failed");
+    println!("listening tcp:{local}");
+    let _ = io::stdout().flush();
+    while !state.shutdown.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_nodelay(true);
+                try_spawn_client(&state, stream);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _touch_tcp_type(_: TcpStream) {}
+#[cfg(unix)]
+#[allow(dead_code)]
+fn _touch_unix_type(_: UnixStream) {}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 3 {
+        eprintln!("usage: cfjit-host --socket <path> | --tcp <addr:port>");
+        std::process::exit(2);
+    }
+    let state = Arc::new(HostState::new().expect("failed to create owner JIT context"));
+
+    match args[1].as_str() {
+        #[cfg(unix)]
+        "--socket" => serve_unix(state, &args[2]),
+        "--tcp" => serve_tcp(state, &args[2]),
+        other => {
+            eprintln!("unsupported flag: {other}");
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn json_parser_handles_decoys_escapes_and_utf8() {
+        let j = r#"{"msg":"\"op\":\"fake\"","op":"call_i64","name":"eight","args":[1,-2,3,42],"u":"\u6d4b\u8bd5"}"#;
+        let val = JsonParser::new(j).parse_full().unwrap();
+        let obj = val.as_obj().unwrap();
+        assert_eq!(obj.get("op").and_then(Json::as_str), Some("call_i64"));
+        assert_eq!(obj.get("name").and_then(Json::as_str), Some("eight"));
+        assert_eq!(obj.get("u").and_then(Json::as_str), Some("测试"));
+        assert_eq!(parse_i64_vec(obj, "args", Some(8)).unwrap(), vec![1, -2, 3, 42]);
+    }
+
+    #[test]
+    fn json_parser_rejects_malformed_and_bad_args() {
+        assert!(JsonParser::new(r#"{"op":"ping"} trailing"#).parse_full().is_err());
+        assert!(JsonParser::new(r#"{"op":"ping""#).parse_full().is_err());
+        let val = JsonParser::new(r#"{"args":[1,"two"]}"#).parse_full().unwrap();
+        assert!(parse_i64_vec(val.as_obj().unwrap(), "args", Some(8)).is_err());
+    }
+
+    #[test]
+    fn base64_decode_valid_and_invalid() {
+        assert_eq!(base64_decode("Y2ZsaWI=").unwrap(), b"cflib");
+        assert_eq!(base64_decode("YQ==\n").unwrap(), b"a");
+        assert_eq!(base64_decode("YWJj").unwrap(), b"abc");
+        assert!(base64_decode("abc").is_err());
+        assert!(base64_decode("ab*d").is_err());
+        assert!(base64_decode("YQ=a").is_err());
+    }
+
+    #[test]
+    fn frame_round_trip() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, r#"{"ok":true}"#).unwrap();
+        let mut cur = Cursor::new(buf);
+        assert_eq!(read_frame(&mut cur).unwrap().unwrap(), br#"{"ok":true}"#.to_vec());
+        assert!(read_frame(&mut cur).unwrap().is_none());
+    }
+
+    #[test]
+    fn json_escape_handles_specials() {
+        assert_eq!(json_escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+}

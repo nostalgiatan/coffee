@@ -44,15 +44,39 @@ jobs:
           print("linux python caps:", caps)
           assert caps == 127, f"expected 127, got {caps}"
           EOF
-      - name: Check Rust binding compilation
+      - name: Compile Linux .cflib fixtures for binding tests
+        run: |
+          C="$RUNNER_TEMP/bin/coffee2"
+          O="$RUNNER_TEMP/linux-jit"
+          for f in first worker_plugin; do
+            "$C" "coffee/jit/tests/win64/$f.cf" -I coffee/jit/tests/win64 \
+              --target=x86_64-linux -j 1 --verify --emit-lib=runtime \
+              -o "$O/${f}_linux.cflib"
+          done
+      - name: Run Python bidirectional callback test
         run: |
           CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" \
-            cargo check --offline --locked -j 1 \
-            --manifest-path coffee/jit/bindings/rust/Cargo.toml
+          CFJIT_FIRST_CFLIB="$RUNNER_TEMP/linux-jit/first_linux.cflib" \
+            python3 -B coffee/jit/bindings/python/test_register.py
+      - name: Run Rust unit tests and build cfjit-host
+        run: |
+          CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" \
+            cargo test --offline --locked -j 1 \
+            --manifest-path coffee/jit/bindings/rust/Cargo.toml --bin cfjit-host
+          CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" \
+            cargo build --offline --locked -j 1 \
+            --manifest-path coffee/jit/bindings/rust/Cargo.toml --bin cfjit-host
+      - name: Run cfjit-host cross-process integration tests (Python + optional JS)
+        run: |
+          CFJIT_HOST_BIN="coffee/jit/bindings/rust/target/debug/cfjit-host" \
+          CFJIT_WORKER_PLUGIN="$RUNNER_TEMP/linux-jit/worker_plugin_linux.cflib" \
+            python3 -B coffee/jit/bindings/test_host_integration.py
       - name: Check JS SDK syntax
         run: |
           if command -v node >/dev/null 2>&1; then
             node --check coffee/jit/bindings/js/cfjit.mjs
+            node --check coffee/jit/bindings/js/cfjit_client.mjs
+            node --check coffee/jit/bindings/js/test_client.mjs
           else
             echo "node not installed; skipping JS syntax check"
           fi
