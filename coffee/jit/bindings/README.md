@@ -66,3 +66,14 @@ runs offline with a temporary debug target under the JIT project. The
 fixtures include the [sample](../tests/isolated/sample.cf), the
 [stateful plugin](../tests/isolated/plugin.cf) and an import that the
 sandbox must reject. Rebuild the C fixture after changing the JIT.
+
+## Bidirectional host callbacks (tiered by runtime)
+
+| Binding | `register` | `register_parallel` | Lifetime / safety |
+| --- | --- | --- | --- |
+| C / C++ | Native | Native | Caller keeps function pointer alive |
+| Rust | `unsafe fn register` | `unsafe fn register_parallel` | `extern "C" fn`, no panic across FFI |
+| Python | `ctx.register(name, fn, arity=1)` | Intentionally omitted (GIL) | `ctypes.CFUNCTYPE` retained until `close()` succeeds |
+| JS / TS | `ctx.register(name, fn, arity = 1)` | Intentionally omitted (single-threaded) | Bun `JSCallback` / Deno `UnsafeCallback` / Node `koffi` retained until `close()` succeeds |
+
+Sandboxed worker runs (`CFJIT_SANDBOX`) reject modules with imports. On Windows non-sandboxed `call_*_isolated`, callback RPC supports up to 32 callbacks and 8 `int64_t` arguments per callback.

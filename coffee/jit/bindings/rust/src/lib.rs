@@ -4,7 +4,7 @@
 
 mod ffi;
 
-use std::ffi::{CString, c_char};
+use std::ffi::{CString, c_char, c_void};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -105,6 +105,34 @@ impl Context {
             }
             -6 => Err(Error::new(-6, "context is busy")),
             rc => Err(Error::new(rc, "invalid or closed context")),
+        }
+    }
+
+    /// Register a host callback pointer for module imports matching `name`.
+    ///
+    /// # Safety
+    /// `func` must be a valid host function pointer with the exact C ABI expected
+    /// by importing modules, must not panic/unwind across FFI, and must remain
+    /// valid until this context is closed. Rejected in sandboxed workers.
+    pub unsafe fn register(&self, name: &str, func: *mut c_void) -> Result<()> {
+        let name = entry(name)?;
+        match unsafe { ffi::cfjit_register(self.handle(), name.as_ptr(), func) } {
+            0 => Ok(()),
+            rc => Err(Error::new(rc, "failed to register host callback")),
+        }
+    }
+
+    /// Same contract as [`Self::register`], with an additional host guarantee that
+    /// `func` is thread-safe and reentrant (eligible for parallel `map_i64` calls).
+    ///
+    /// # Safety
+    /// Meet [`Self::register`]'s requirements. `func` must be safe to call
+    /// concurrently from multiple native threads and must not point into any JIT module.
+    pub unsafe fn register_parallel(&self, name: &str, func: *mut c_void) -> Result<()> {
+        let name = entry(name)?;
+        match unsafe { ffi::cfjit_register_parallel(self.handle(), name.as_ptr(), func) } {
+            0 => Ok(()),
+            rc => Err(Error::new(rc, "failed to register parallel host callback")),
         }
     }
 

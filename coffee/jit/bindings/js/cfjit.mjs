@@ -72,7 +72,7 @@ async function _loadApi() {
   _apiPromise = (async () => {
     const path = _libPath();
     if (typeof Bun !== "undefined") {
-      const { dlopen, FFIType } = await import("bun:ffi");
+      const { dlopen, FFIType, JSCallback } = await import("bun:ffi");
       const { symbols } = dlopen(path, {
         cfjit_caps: { args: [], returns: FFIType.i64 },
         cfjit_new: { args: [], returns: FFIType.i64 },
@@ -80,6 +80,7 @@ async function _loadApi() {
         cfjit_owner_replace: { args: [FFIType.i64, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_owner_drain: { args: [FFIType.i64], returns: FFIType.i64 },
         cfjit_close: { args: [FFIType.i64], returns: FFIType.i64 },
+        cfjit_register: { args: [FFIType.i64, FFIType.ptr, FFIType.ptr], returns: FFIType.i64 },
         cfjit_load: { args: [FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_replace: { args: [FFIType.i64, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_swap: { args: [FFIType.i64, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
@@ -89,7 +90,16 @@ async function _loadApi() {
         cfjit_map_i64: { args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_run: { args: [FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.i64, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
       });
-      return symbols;
+      return {
+        ...symbols,
+        _makeCallback(fn, arity) {
+          const cb = new JSCallback(fn, {
+            args: Array(arity).fill(FFIType.i64),
+            returns: FFIType.i64,
+          });
+          return { ptr: cb.ptr, release: () => cb.close() };
+        },
+      };
     }
     if (typeof Deno !== "undefined") {
       const { symbols } = Deno.dlopen(path, {
@@ -99,6 +109,7 @@ async function _loadApi() {
         cfjit_owner_replace: { parameters: ["i64", "i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
         cfjit_owner_drain: { parameters: ["i64"], result: "i64" },
         cfjit_close: { parameters: ["i64"], result: "i64" },
+        cfjit_register: { parameters: ["i64", "buffer", "pointer"], result: "i64" },
         cfjit_load: { parameters: ["i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
         cfjit_replace: { parameters: ["i64", "i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
         cfjit_swap: { parameters: ["i64", "i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
@@ -108,7 +119,16 @@ async function _loadApi() {
         cfjit_map_i64: { parameters: ["i64", "buffer", "buffer", "i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
         cfjit_run: { parameters: ["buffer", "buffer", "i64", "buffer", "buffer", "i64", "buffer", "i64", "i64", "i64", "buffer", "i64"], result: "i64" },
       });
-      return symbols;
+      return {
+        ...symbols,
+        _makeCallback(fn, arity) {
+          const cb = new Deno.UnsafeCallback(
+            { parameters: Array(arity).fill("i64"), result: "i64" },
+            fn,
+          );
+          return { ptr: cb.pointer, release: () => cb.close() };
+        },
+      };
     }
     const koffi = (await import("koffi")).default;
     const lib = koffi.load(path);
@@ -119,6 +139,7 @@ async function _loadApi() {
       cfjit_owner_replace: lib.func("int64_t cfjit_owner_replace(int64_t, int64_t, void*, int64_t, void*, int64_t)"),
       cfjit_owner_drain: lib.func("int64_t cfjit_owner_drain(int64_t)"),
       cfjit_close: lib.func("int64_t cfjit_close(int64_t)"),
+      cfjit_register: lib.func("int64_t cfjit_register(int64_t, void*, void*)"),
       cfjit_load: lib.func("int64_t cfjit_load(int64_t, void*, int64_t, void*, int64_t)"),
       cfjit_replace: lib.func("int64_t cfjit_replace(int64_t, int64_t, void*, int64_t, void*, int64_t)"),
       cfjit_swap: lib.func("int64_t cfjit_swap(int64_t, int64_t, void*, int64_t, void*, int64_t)"),
@@ -127,6 +148,19 @@ async function _loadApi() {
       cfjit_call_void: lib.func("int64_t cfjit_call_void(int64_t, void*, void*, int64_t, void*, int64_t)"),
       cfjit_map_i64: lib.func("int64_t cfjit_map_i64(int64_t, void*, void*, int64_t, void*, int64_t, void*, int64_t)"),
       cfjit_run: lib.func("int64_t cfjit_run(void*, void*, int64_t, void*, void*, int64_t, void*, int64_t, int64_t, int64_t, void*, int64_t)"),
+      _makeCallback: (() => {
+        const protos = new Map();
+        return (fn, arity) => {
+          let proto = protos.get(arity);
+          if (!proto) {
+            const params = Array(arity).fill("int64_t").join(", ");
+            proto = koffi.pointer(koffi.proto(`int64_t cfjit_cb_${arity}(${params})`));
+            protos.set(arity, proto);
+          }
+          const cb = koffi.register(fn, proto);
+          return { ptr: cb, release: () => koffi.unregister(cb) };
+        };
+      })(),
     };
   })();
   return _apiPromise;
@@ -140,6 +174,7 @@ export async function caps() {
 export class Context {
   #api;
   #handle;
+  #callbacks = [];
 
   constructor(api, handle) {
     this.#api = api;
@@ -178,7 +213,27 @@ export class Context {
     if (rc !== 0n) {
       throw new JitError("cfjit_close", rc, rc === -6n ? "context is busy" : "invalid context");
     }
+    for (const cb of this.#callbacks) cb.release();
+    this.#callbacks = [];
     this.#handle = 0n;
+  }
+
+  // Synchronous-stack-only host callback registration. Intentionally does not
+  // expose registerParallel because JS runtimes are single-threaded.
+  register(name, fn, arity = 1) {
+    if (typeof fn !== "function") throw new TypeError("callback must be a function");
+    if (!Number.isInteger(arity) || arity < 0 || arity > 8) {
+      throw new RangeError("arity must be an integer in 0..8");
+    }
+    const h = this.#open();
+    const cname = _cstr(name);
+    const cb = this.#api._makeCallback(fn, arity);
+    const rc = BigInt(this.#api.cfjit_register(h, cname, cb.ptr));
+    if (rc !== 0n) {
+      cb.release();
+      throw new JitError("cfjit_register", rc, "failed to register host callback");
+    }
+    this.#callbacks.push(cb);
   }
 
   load(data) {

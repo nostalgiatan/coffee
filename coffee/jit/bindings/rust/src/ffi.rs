@@ -15,6 +15,8 @@ unsafe extern "C" {
     ) -> i64;
     pub fn cfjit_owner_drain(ctx: i64) -> i64;
     pub fn cfjit_close(ctx: i64) -> i64;
+    pub fn cfjit_register(ctx: i64, name: *const c_char, func: *mut c_void) -> i64;
+    pub fn cfjit_register_parallel(ctx: i64, name: *const c_char, func: *mut c_void) -> i64;
     pub fn cfjit_load(ctx: i64, data: *const c_void, n: i64, err: *mut c_char, errn: i64) -> i64;
     pub fn cfjit_replace(
         ctx: i64,

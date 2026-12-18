@@ -30,6 +30,8 @@ export class Context {
   constructor();
   static ownerNew(): Context;
   close(): void;
+  /** Register a synchronous-stack-only host callback `i64(i64 * arity)`. */
+  register(name: string, fn: (...args: bigint[]) => bigint, arity?: number): void;
   load(data: Uint8Array): bigint;
   replace(module: bigint, data: Uint8Array): bigint;
   ownerReplace(module: bigint, data: Uint8Array): bigint;

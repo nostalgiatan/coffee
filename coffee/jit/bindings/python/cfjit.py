@@ -61,6 +61,7 @@ _owner_new = _bind("owner_new")
 _owner_replace = _bind("owner_replace", _i64, _i64, C.c_void_p, _i64, *_err)
 _owner_drain = _bind("owner_drain", _i64)
 _close = _bind("close", _i64)
+_register = _bind("register", _i64, C.c_char_p, C.c_void_p)
 _load = _bind("load", _i64, C.c_void_p, _i64, *_err)
 _replace = _bind("replace", _i64, _i64, C.c_void_p, _i64, *_err)
 _swap = _bind("swap", _i64, _i64, C.c_void_p, _i64, *_err)
@@ -134,6 +135,7 @@ class Context:
 
     def _initialize(self, create):
         self._close_lock = threading.Lock()
+        self._callbacks = []
         self._handle = create()
         if not self._handle:
             raise JitError(create.__name__, 0, "context capacity or handles exhausted")
@@ -163,7 +165,24 @@ class Context:
             if rc:
                 raise JitError("cfjit_close", rc, "context busy" if rc == -6 else "invalid context")
             self._handle = 0
+            self._callbacks.clear()
             self._cleanup.detach()
+
+    def register(self, name, fn, arity=1):
+        """Register a single-threaded host callback i64(i64 * arity).
+
+        Retains the ctypes trampoline until close() succeeds. Intentionally
+        does not expose register_parallel due to the Python GIL and reentrancy.
+        """
+        if not callable(fn):
+            raise TypeError("callback must be callable")
+        arity = _integer(arity, "arity", 0, 8)
+        cb_type = C.CFUNCTYPE(_i64, *([_i64] * arity))
+        cb = cb_type(fn)
+        rc = _register(self._open(), _name(name), C.cast(cb, C.c_void_p))
+        if rc:
+            raise JitError("cfjit_register", rc, "failed to register host callback")
+        self._callbacks.append(cb)
 
     def load(self, data):
         """Load a trusted .cflib and return its module handle."""
