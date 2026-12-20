@@ -22,7 +22,7 @@ Coffee 将类 Python 的缩进语法与编译期所有权检查、确定性资�
 
 把下面的代码保存为 `job.cf`。看函数签名就能知道调用会读取、修改还是接管资源，正常返回和传播可恢复错误时编译器会自动插入清理代码。
 
-```
+```coffee
 class Job:
     name: str
 
@@ -41,7 +41,6 @@ def main() -> int:
     job.rename("index")
     run(job)
     return 0
-
 ```
 
 | 调用 | 签名允许做什么 | 调用后能否继续用 `job` | 
@@ -90,10 +89,9 @@ coffee/driver/tools/build-from-seed.sh "$W"
 
 两端输出均为：
 
-```
+```text
 queued draft
 running index
-
 ```
 
 ### 3. 试用 0.12.2 候选版 SDK
