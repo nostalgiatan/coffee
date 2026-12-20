@@ -1,4 +1,4 @@
-&lt;a href=&quot;https://github.com/nostalgiatan/coffee/tree/master/assets/brand&quot;&gt;&lt;img align=&quot;right&quot; src=&quot;assets/brand/coffee-icon.svg&quot; width=&quot;104&quot; height=&quot;104&quot; alt=&quot;Coffee 图标与头像&quot;&gt;&lt;/a&gt;
+<a href="https://github.com/nostalgiatan/coffee/tree/master/assets/brand"><img align="right" src="assets/brand/coffee-icon.svg" width="104" height="104" alt="Coffee 图标与头像"></a>
 
 # Coffee
 
