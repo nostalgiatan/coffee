@@ -4,7 +4,7 @@
 
 **A self-hosted, zero-LLVM language with a 500 KB embeddable native JIT.**
 
-[Download v0.10.1](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.1) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.12.2](https://github.com/nostalgiatan/coffee/releases/tag/v0.12.2) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee pairs Python-like indentation syntax with compile-time ownership checks and deterministic cleanup—**no tracing GC, no LLVM, and no Rust or C compiler required to bootstrap on Linux**. Ship a standalone native executable, or embed [`cfjit`](coffee/jit/include/cfjit.h) into C, Rust, Python, or JS hosts to compile and hot-swap `.cflib` plugins at runtime.
 
