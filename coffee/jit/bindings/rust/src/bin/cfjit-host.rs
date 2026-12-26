@@ -16,6 +16,7 @@ use std::io::{self, IoSlice, Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,9 @@ use std::time::Duration;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "cfjit-host/readiness.rs"]
+mod readiness;
+#[cfg(windows)]
+#[path = "cfjit-host/readiness_windows.rs"]
 mod readiness;
 
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -356,7 +360,7 @@ struct HostState {
     modules: Mutex<BTreeMap<i64, Module>>,
     next_id: Mutex<i64>,
     shutdown: AtomicBool,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     wake: readiness::Wake,
     active_conns: AtomicUsize,
     cb_slots: Mutex<Vec<CbSlot>>,
@@ -369,8 +373,8 @@ impl HostState {
             modules: Mutex::new(BTreeMap::new()),
             next_id: Mutex::new(1),
             shutdown: AtomicBool::new(false),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            wake: readiness::Wake::new().expect("failed to create listener wakeup pair"),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            wake: readiness::Wake::new().expect("failed to create listener wakeup"),
             active_conns: AtomicUsize::new(0),
             cb_slots: Mutex::new(vec![CbSlot::default(); MAX_CB_SLOTS]),
         })
@@ -790,7 +794,7 @@ fn serve_stream<S: Read + Write>(state: Arc<HostState>, mut stream: S) {
         let sent = write_frame(&mut stream, &reply);
         if stop {
             state.shutdown.store(true, Ordering::Release);
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             state.wake.signal();
             break;
         }
@@ -847,12 +851,20 @@ fn serve_tcp(state: Arc<HostState>, addr: &str) {
     let listener = TcpListener::bind(addr).expect("failed to bind tcp address");
     let local = listener.local_addr().expect("failed to read local addr");
     listener.set_nonblocking(true).expect("set_nonblocking failed");
+    #[cfg(windows)]
+    state.wake.register(&listener).expect("listener registration failed");
     println!("listening tcp:{local}");
     let _ = io::stdout().flush();
     while !state.shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = stream.set_nonblocking(false);
+                #[cfg(windows)]
+                if readiness::detach(&stream).is_err() {
+                    continue;
+                }
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 let _ = stream.set_nodelay(true);
@@ -860,11 +872,11 @@ fn serve_tcp(state: Arc<HostState>, addr: &str) {
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 if !state.wake.wait(&listener).expect("listener poll failed") {
                     break;
                 }
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                 thread::sleep(Duration::from_millis(20));
             }
             Err(_) => break,
