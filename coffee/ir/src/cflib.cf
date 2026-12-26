@@ -465,13 +465,27 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
         return cfl_bad_section()
     let r = Rd(at=29, end=reps, bad=0)
     let nnames = r.count(t, 1)
-    lw.names = new_names()
+    if r.bad != 0:
+        return cfl_bad_section()
+    # reader_lower supplies empty tables. A frontend Lower may already
+    # contain runtime symbols, which must not affect the decoded ordinals.
+    if lw.names.cnt != 0:
+        lw.names = new_names()
     # Each name needs at least one length byte. Reserve only the possible payload.
     let capacity = r.left() - nnames
     if capacity > len(lw.names.b):
         lw.names.b = new_buf(int, capacity)
     if nnames + 1 > len(lw.names.off):
         lw.names.off = new_buf(int, nnames + 1)
+    # Reserve the chains once, using the same load factor as Names.reg.
+    if nnames > len(lw.names.nn):
+        lw.names.nn = new_buf(int, nnames)
+        lw.names.hs = new_buf(int, nnames)
+    if 2 * nnames > len(lw.names.nh):
+        let buckets = len(lw.names.nh)
+        while buckets < 2 * nnames:
+            buckets *= 2
+        lw.names.nh = new_buf(int, buckets)
     for q in 0..nnames:
         let nl = r.count(t, 1)
         # count bounds the source span. Check the destination independently
@@ -491,7 +505,8 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
     # aggregate representations
     r = Rd(at=reps, end=strings, bad=0)
     let nreps = r.count(t, 1)
-    lw.rs = new_reps()
+    if lw.rs.n != 0:
+        lw.rs = new_reps()
     for q in 0..nreps:
         let ik = r.count(t, 1)
         let items: buf<int> = new_buf(int, ik + 1)
@@ -507,7 +522,9 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
         return cfl_bad_section()
     # Length-prefixed literal data can be copied as a single span.
     let slen = globals - strings
-    lw.sbytes = Txt(b=new_buf(int, slen), n=slen)
+    if slen > len(lw.sbytes.b):
+        lw.sbytes.b = new_buf(int, slen)
+    lw.sbytes.n = slen
     cp_ints(int(buf_ptr(lw.sbytes.b)), 0, int(buf_ptr(t.b)), strings, slen)
     let off = 0
     while off < slen:
@@ -523,8 +540,9 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
     # globals
     r = Rd(at=globals, end=functions, bad=0)
     let ng = r.count(t, 2)
-    lw.gl_name = new_buf(int, ng + 1)
-    lw.gl_size = new_buf(int, ng + 1)
+    if ng + 1 > len(lw.gl_name):
+        lw.gl_name = new_buf(int, ng + 1)
+        lw.gl_size = new_buf(int, ng + 1)
     for k in 0..ng:
         lw.gl_name[k] = r.var(t)
         lw.gl_size[k] = r.var(t)
@@ -544,7 +562,8 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
     if r.bad != 0 or count * 7 + ni * 6 + nb * 5 + ne * 4 + np + nn > r.left():
         return cfl_bad_section()
     lw.lib = layout_lib(ni, nb, ne, np, nn, count)
-    lw.ext_slot = new_buf(int, count)
+    if count > len(lw.ext_slot):
+        lw.ext_slot = new_buf(int, count)
     let fe = get_funs(&mut r, t, lw, nnames, nreps, count, True)
     if fe != 0:
         return fe

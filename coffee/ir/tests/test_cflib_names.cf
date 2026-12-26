@@ -1,5 +1,27 @@
 from cflib import *
 
+# Force several hash-table growth boundaries, then append after decoding.
+# Both fresh readers and frontend destinations must use the file's ordinals.
+def indexed_names() -> int:
+    let src = reader_lower()
+    for i in 0..257:
+        src.names.add(&f"item_{i}")
+    let t = write_runtime_lib(&src, 1)
+    for pass in 0..2:
+        let dst = reader_lower()
+        if pass == 1:
+            dst.names.add("old")
+        if read_cflib(&t, &mut dst) != 0 or dst.names.cnt != 257:
+            return 7
+        if dst.names.find(&txt_word("old")) >= 0:
+            return 8
+        if dst.names.add("next") != 257 or dst.names.find(&txt_word("next")) != 257:
+            return 9
+        for i in 0..257:
+            if dst.names.find(&txt_word(f"item_{i}")) != i:
+                return 10
+    return 0
+
 def main() -> int:
     let src = reader_lower()
     let word = txt_word("duplicate")
@@ -39,4 +61,4 @@ def main() -> int:
     let target = reader_lower()
     if read_cflib(&missing, &mut target) != cfl_bad_section():
         return 6
-    return 0
+    return indexed_names()
