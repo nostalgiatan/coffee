@@ -154,6 +154,13 @@ static void check_entries(cfjit_ctx c) {
     /* Non-identity also catches a skipped in-place map or a plain copy. */
     check_map(c, "cf_dshift", in, 3, in, 2, 0);
     CHECK(in[0] == 3 && in[1] == 6 && in[2] == 9);
+    int64_t shifted[] = {1, 2, 3, 4, 5};
+    check_map(c, "cf_dshift", shifted, 4, shifted + 1, 1, 0);
+    CHECK(!memcmp(shifted, (int64_t[]){1, 3, 6, 9, 12}, sizeof shifted));
+    check_map(c, "cf_dshift", shifted + 1, 4, shifted, 1, 0);
+    CHECK(!memcmp(shifted, (int64_t[]){9, 18, 27, 36, 12}, sizeof shifted));
+    check_map(c, "cf_dshift", shifted, 4, shifted, 1, 0);
+    CHECK(!memcmp(shifted, (int64_t[]){27, 54, 81, 108, 12}, sizeof shifted));
 }
 
 static void *repeat(void *arg) {

@@ -154,6 +154,14 @@ static void check_map(cfjit_ctx ctx) {
         }
     }
     EXPECT(out[N], INT64_MIN);
+    memcpy(out, in, sizeof in);
+    EXPECT(jit_map_i64(ctx, "transform", out, N, out + 1, 1, err, sizeof err), 0);
+    EXPECT(out[0], in[0]);
+    for (int i = 0; i < N; ++i) EXPECT(out[i + 1], 7 * in[i] - 11);
+    EXPECT(jit_map_i64(ctx, "transform", out + 1, N, out, 1, err, sizeof err), 0);
+    for (int i = 0; i < N; ++i) EXPECT(out[i], 7 * (7 * in[i] - 11) - 11);
+    EXPECT(jit_map_i64(ctx, "transform", out, N, out, 1, err, sizeof err), 0);
+    for (int i = 0; i < N; ++i) EXPECT(out[i], 7 * (7 * (7 * in[i] - 11) - 11) - 11);
 }
 
 /* Each calling thread signals its own event from inside the JIT callback.

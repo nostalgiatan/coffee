@@ -37,6 +37,19 @@ def run_ranges(addr: int, inputs: int, n: int, results: int, workers: int) -> bo
         range_join(rt + k * 16)
     return spawned == workers - 1
 
+# A single range cannot fail to start. Once the pure entry is pinned, write
+# directly in memmove order so even a shifted output never clobbers an input
+# that the next call still needs.
+def map_serial(addr: int, src: int, n: int, dst: int) -> void:
+    if dst > src and dst - src < n * 8:
+        let i = n
+        while i > 0:
+            i -= 1
+            poke64(dst + 8 * i, call_addr(addr, peek64(src + 8 * i)))
+    else:
+        for i in 0..n:
+            poke64(dst + 8 * i, call_addr(addr, peek64(src + 8 * i)))
+
 c def cfjit_map_i64(h: int, name: object, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
     if n <= 0 or n > 1152921504606846974 or int(inputs) == 0 or int(outputs) == 0 or workers < 1 or workers > 16:
         return isolated_failure(JitCall.Invalid, err, errn, "expected nonempty i64 vectors and 1 to 16 workers")
@@ -47,14 +60,17 @@ c def cfjit_map_i64(h: int, name: object, inputs: object, n: int, outputs: objec
     let count = workers
     if count > n:
         count = n
-    # Stage output for aliasing and partial thread creation failure.
-    let results = new_buf(int, n)
-    let ok = run_ranges(pin.addr, int(inputs), n, int(buf_ptr(results)), count)
-    if not ok:
-        unpin_entry(slot, &pin)
-        return isolated_failure(JitCall.System, err, errn, "cannot start map worker")
-    for i in 0..n:
-        poke64(int(outputs) + i * 8, results[i])
+    if count == 1:
+        map_serial(pin.addr, int(inputs), n, int(outputs))
+    else:
+        # Parallel ranges still need staging for aliasing and partial starts.
+        let results = new_buf(int, n)
+        let ok = run_ranges(pin.addr, int(inputs), n, int(buf_ptr(results)), count)
+        if not ok:
+            unpin_entry(slot, &pin)
+            return isolated_failure(JitCall.System, err, errn, "cannot start map worker")
+        for i in 0..n:
+            poke64(int(outputs) + i * 8, results[i])
     if int(err) != 0 and errn > 0:
         poke8(int(err), 0)
     unpin_entry(slot, &pin)

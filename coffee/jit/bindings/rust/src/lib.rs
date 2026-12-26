@@ -284,7 +284,7 @@ impl Context {
     /// be pure and safe to run on multiple native threads.
     pub unsafe fn map_i64(&self, name: &str, inputs: &[i64], workers: i64) -> Result<Vec<i64>> {
         let name = entry(name)?;
-        let mut outputs = vec![0; inputs.len()];
+        let mut outputs = Vec::with_capacity(inputs.len());
         checked(|err, n| unsafe {
             ffi::cfjit_map_i64(
                 self.handle(),
@@ -297,6 +297,9 @@ impl Context {
                 n,
             )
         })?;
+        // SAFETY: the synchronous map initializes every i64 on success and
+        // joins all workers before returning. On error the length stays zero.
+        unsafe { outputs.set_len(inputs.len()) };
         Ok(outputs)
     }
 }
