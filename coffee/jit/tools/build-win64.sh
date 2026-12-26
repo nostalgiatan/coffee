@@ -21,7 +21,7 @@ inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
     -I "$R/parser/src" -I "$R/lexer/src" --target=x86_64-windows -j 1 --verify --emit-obj)
 "$C" "$work/library.cf" "${inc[@]}" -o "$work/core.obj"
 x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared \
-    "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/cfjit.def" \
+    "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/unload.c" "$D/windows/cfjit.def" \
     -Wl,--no-insert-timestamp,--out-implib,"$work/libcfjit.dll.a" -o "$work/cfjit.dll"
 "$C" "$D/windows/main.cf" "${inc[@]}" -o "$work/main.obj"
 x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \

@@ -101,9 +101,25 @@ void cfjit_win_snapshot_record(int64_t ctx, int64_t mod_h, const void *data,
 }
 
 void cfjit_win_snapshot_drop(int64_t ctx, int64_t mod_h) {
-    if (ctx <= 0 || mod_h <= 0)
+    if (ctx <= 0 || mod_h < 0)
         return;
     AcquireSRWLockExclusive(&snap_lock);
+    if (mod_h == 0) {
+        /* Context close. Readers copy names under this same lock before RPC. */
+        HostFnEntry **link = &host_head;
+        while (*link) {
+            HostFnEntry *entry = *link;
+            if (entry->ctx == ctx) {
+                *link = entry->next;
+                free(entry->name);
+                free(entry);
+            } else {
+                link = &entry->next;
+            }
+        }
+        ReleaseSRWLockExclusive(&snap_lock);
+        return;
+    }
     SnapEntry **pp = &snap_head;
     while (*pp) {
         if ((*pp)->ctx == ctx && (*pp)->mod_h == mod_h) {

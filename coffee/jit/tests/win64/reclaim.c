@@ -1,0 +1,58 @@
+/* Build with cl /O2 /std:c11 reclaim.c. Do not link the DLL into this
+ * executable, as that would keep it mapped across FreeLibrary calls. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); \
+} } while (0)
+
+static SIZE_T busy_bytes(void) {
+    HANDLE heap = GetProcessHeap();
+    PROCESS_HEAP_ENTRY entry = {0};
+    SIZE_T bytes = 0;
+    CHECK(HeapLock(heap));
+    while (HeapWalk(heap, &entry)) {
+        if (entry.wFlags & PROCESS_HEAP_ENTRY_BUSY)
+            bytes += entry.cbData;
+    }
+    DWORD error = GetLastError();
+    CHECK(HeapUnlock(heap));
+    CHECK(error == ERROR_NO_MORE_ITEMS);
+    return bytes;
+}
+
+static int64_t identity(int64_t x) { return x; }
+
+static void cycle(const char *path, int registrations) {
+    HMODULE dll = LoadLibraryA(path);
+    CHECK(dll && !GetProcAddress(dll, "cfjit_release_globals"));
+    int64_t (*create)(void) = (void *)GetProcAddress(dll, "cfjit_owner_new");
+    int64_t (*offer)(int64_t, const char *, void *) =
+        (void *)GetProcAddress(dll, "cfjit_register");
+    int64_t (*close_ctx)(int64_t) = (void *)GetProcAddress(dll, "cfjit_close");
+    CHECK(create && offer && close_ctx);
+    int64_t prev = 0;
+    for (int i = 0; i < registrations; ++i) {
+        int64_t ctx = create();
+        CHECK(ctx > prev && !offer(ctx, "identity", (void *)identity));
+        CHECK(!close_ctx(ctx) && close_ctx(ctx) == -1);
+        prev = ctx;
+    }
+    CHECK(FreeLibrary(dll));
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    cycle(argv[1], 0); /* Unload before first context. */
+    for (int i = 0; i < 32; ++i) cycle(argv[1], 32);
+    SIZE_T before = busy_bytes();
+    for (int i = 0; i < 256; ++i) cycle(argv[1], 32);
+    SIZE_T after = busy_bytes();
+    printf("256 reloads, 8192 registrations: heap %zu -> %zu\n", before, after);
+    CHECK(after <= before + 65536);
+    return 0;
+}
