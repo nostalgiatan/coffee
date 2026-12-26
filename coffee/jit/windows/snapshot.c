@@ -103,6 +103,8 @@ void cfjit_win_snapshot_record(int64_t ctx, int64_t mod_h, const void *data,
 void cfjit_win_snapshot_drop(int64_t ctx, int64_t mod_h) {
     if (ctx <= 0 || mod_h < 0)
         return;
+    HostFnEntry *hosts = NULL;
+    SnapEntry *images = NULL;
     AcquireSRWLockExclusive(&snap_lock);
     if (mod_h == 0) {
         /* Context close. Readers copy names under this same lock before RPC. */
@@ -111,28 +113,41 @@ void cfjit_win_snapshot_drop(int64_t ctx, int64_t mod_h) {
             HostFnEntry *entry = *link;
             if (entry->ctx == ctx) {
                 *link = entry->next;
-                free(entry->name);
-                free(entry);
+                entry->next = hosts;
+                hosts = entry;
             } else {
                 link = &entry->next;
             }
         }
-        ReleaseSRWLockExclusive(&snap_lock);
-        return;
     }
     SnapEntry **pp = &snap_head;
     while (*pp) {
-        if ((*pp)->ctx == ctx && (*pp)->mod_h == mod_h) {
+        if ((*pp)->ctx == ctx && (!mod_h || (*pp)->mod_h == mod_h)) {
             SnapEntry *e = *pp;
             *pp = e->next;
-            ReleaseSRWLockExclusive(&snap_lock);
-            free(e->cflib);
-            free(e);
-            return;
+            e->next = images;
+            images = e;
+            if (mod_h)
+                break;
+        } else {
+            pp = &(*pp)->next;
         }
-        pp = &(*pp)->next;
     }
     ReleaseSRWLockExclusive(&snap_lock);
+    /* No list entry escapes the shared reader lock. Free detached storage
+     * without blocking unrelated snapshot readers on the allocator. */
+    while (images) {
+        SnapEntry *next = images->next;
+        free(images->cflib);
+        free(images);
+        images = next;
+    }
+    while (hosts) {
+        HostFnEntry *next = hosts->next;
+        free(hosts->name);
+        free(hosts);
+        hosts = next;
+    }
 }
 
 static int64_t call_isolated_snapshot(cfjit_ctx ctx, const char *name,

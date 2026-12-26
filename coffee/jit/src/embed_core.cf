@@ -642,15 +642,14 @@ c def cfjit_close(h: int) -> int:
         return -1
     if ctxs[s][0].busy() or ctxs[s][0].pending != 0 or ctx_pending(h) != 0:
         return -6
+    # Zero selects all snapshots and callbacks for this context. Detach them
+    # together before unmapping any data that a snapshot reader could copy.
+    drop_snapshot(h, 0)
     let c = &ctxs[s][0]
     for id in 0..len(c.mods):
         if len(c.mods[id]) > 0:
             let m = &c.mods[id][0]
-            drop_snapshot(h, m.handle)
             image_release(m.base, m.size)
-    # Module handles are positive. Zero drops the context's host callbacks
-    # only on successful close, including contexts that never loaded a module.
-    drop_snapshot(h, 0)
     ctxs[s] = new_buf(Ctx, 0)
     return 0
 

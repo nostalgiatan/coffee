@@ -391,6 +391,13 @@ static void check_worker_api(const char *exe, struct artifact plugin, struct art
     CHECK(rpc_ctx > 0);
     EXPECT(jit_register(rpc_ctx, "host_scale", (void *)host_scale), 0);
     CHECK(load_module(rpc_ctx, first) > 0);
+    /* Closing a peer with multiple snapshots must not unlink this callback. */
+    cfjit_ctx peer = jit_new();
+    CHECK(peer > 0);
+    EXPECT(jit_register(peer, "host_scale", (void *)host_scale), 0);
+    CHECK(load_module(peer, first) > 0);
+    CHECK(load_module(peer, plugin) > 0);
+    EXPECT(jit_close(peer), 0);
     int64_t rx = 7;
     out = INT64_MIN;
     int64_t rrc = jit_call_i64v_isolated(rpc_ctx, "compute", &rx, 1, &out, err, sizeof err);
