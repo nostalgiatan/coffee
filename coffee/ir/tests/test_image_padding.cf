@@ -1,0 +1,42 @@
+# Check the actual bytes of an unlinked image, including all page gaps.
+from image import *
+
+def zero_span(t: &Txt, lo: int, hi: int) -> bool:
+    for i in lo..hi:
+        if t.b[i] != 0:
+            return False
+    return True
+
+def check_layout(size: int, imports: int) -> int:
+    let o = new_obj()
+    let a = new_asm()
+    for i in 0..size:
+        a.c.put_byte(165)
+    for i in 0..imports:
+        let w = new_txt()
+        w.put("import_")
+        w.put_int(i)
+        o.sym(&w)
+    let prefix = o.ro.n
+    o.ro.put("abc")
+    o.data.put_byte(77)
+    let im = make_image(&o, &a)
+    if im.err != 0 or im.nimp != imports or im.b.n != im.total or im.total != im.slot_at + 8 * imports:
+        return 1
+    let text = im.ro_at + prefix
+    if im.b.b[size - 1] != 165 or im.b.b[text] != 97 or im.b.b[text + 2] != 99 or im.b.b[im.data_at] != 77:
+        return 2
+    let stride = 16
+    if target_arch == arch_x86_64():
+        stride = 8
+    if not zero_span(&im.b, size, im.stub_at) or not zero_span(&im.b, im.stub_at + stride * imports, im.ro_at):
+        return 3
+    if not zero_span(&im.b, text + 3, im.data_at) or not zero_span(&im.b, im.data_at + 1, im.total):
+        return 4
+    for i in 0..imports:
+        if im.imp_slot[i] != im.slot_at + 8 * i:
+            return 5
+    return 0
+
+def main() -> int:
+    return check_layout(1, 0) + check_layout(4096, 0) + check_layout(4095, 3) + check_layout(16385, 1)

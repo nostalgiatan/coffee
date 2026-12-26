@@ -136,8 +136,9 @@ def make_image(o: &Obj, a: &Asm) -> Image:
             im.sym_at[im.nsym] = o.s_def[k]
             im.nsym = im.nsym + 1
     im.b.put_all(&a.c)
-    while im.b.n < im.stub_at:
-        im.b.put_byte(0)
+    # new_buf zeroes the full image. Advance over untouched alignment gaps
+    # and import slots without writing every byte of each page a second time.
+    im.b.n = im.stub_at
     for k in 0..im.nimp:
         let at = im.stub_at + ssz * k
         if target_arch == arch_riscv64():
@@ -163,18 +164,14 @@ def make_image(o: &Obj, a: &Asm) -> Image:
             im.b.put_byte(204)
             im.b.put_byte(204)
     if sys_sym >= 0:
-        while im.b.n < sys_at:
-            im.b.put_byte(0)
+        im.b.n = sys_at
         for q in 0..len(code):
             im.b.put_byte(code[q])
-    while im.b.n < im.ro_at:
-        im.b.put_byte(0)
+    im.b.n = im.ro_at
     im.b.put_all(&o.ro)
-    while im.b.n < im.data_at:
-        im.b.put_byte(0)
+    im.b.n = im.data_at
     im.b.put_all(&o.data)
-    while im.b.n < im.total:
-        im.b.put_byte(0)
+    im.b.n = im.total
     for r in 0..a.nrl:
         let at = a.rl_at[r]
         let sym = a.rl_sym[r]
