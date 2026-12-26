@@ -52,8 +52,11 @@ def host(binary, record):
                 start = clock()
                 check(client.shutdown(), "shutdown failed")
             # Popen.wait(timeout) uses a polling backoff on older Python.
-            with os.fdopen(os.pidfd_open(proc.pid), "rb", buffering=0) as pid:
+            pid = os.pidfd_open(proc.pid)
+            try:
                 check(select.select([pid], [], [], 5)[0], "host exit timeout")
+            finally:
+                os.close(pid)
             check(proc.wait() == 0, "host exit")
             record("host_shutdown", clock() - start)
         finally:
