@@ -312,6 +312,16 @@ Prefer the [Coffee host](tests/isolated/host.cf) for calls by name. The existing
 
 ### Instance lifetime
 
+For repeated trusted calls, keep the library and context open and load each
+module once. Checked calls borrow the entry name only for lookup. The caller
+must keep the NUL-terminated bytes valid and unchanged for the call.
+Finish callbacks, join calling threads, reap jobs and close all contexts
+successfully before unloading the library. Never carry a handle or symbol
+across an unload. Closing the last context preserves the handle sequence
+and compiler state for the next context in the same library. The Linux
+shared library reclaims its global buffers on unload. Static hosts have
+no unload hook.
+
 Both handles are opaque positive integers. Keep the exact values returned by the library. Each context has its own registrations, imports, exports and module table. Two contexts can offer different implementations of the same name. Passing a module handle to another context fails. Registration also rejects addresses inside another context's JIT mappings. Handles are never reused during the lifetime of this library in one process, even when a slot is reused. A stale free is harmless.
 
 With `libcfjit.a` or `libcfjit.so`, different contexts can load and execute concurrently. Use a thread-safe host allocator. A registry mutex protects initialization, handle allocation, mapping changes and publication. Compilation and plugin execution happen outside it. The library configures native code generation once. x86-64 compilations have independent working state. Other targets serialize code generation. [Coffee source hosts](src/embed_config.cf) still save and restore their compiler options on each load.
@@ -608,6 +618,38 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 - Each call forks a fresh snapshot. Updates to private module globals, heap data and host callback state disappear with the child. Only the reply uses a dedicated shared page. Inherited open files, sockets, shared mappings and external effects can persist. The child inherits host privileges and can issue system calls. Use separate security controls for hostile code.
 
 [Coffee declarations](include/cfjit.cfc) and a [standalone Coffee host](tests/isolated/host.cf) show the calling convention. With `coffee2` on PATH, run `tea test -j 1 tests/test_isolated.cf` in this directory.
+
+## Measuring startup and dispatch on Linux
+
+Use [bench-lifecycle.c](tools/bench-lifecycle.c) with a trusted, repeatable
+integer export that does not need host imports. Run from the repository
+root after building the [shared library](#as-a-library-for-other-languages).
+
+```sh
+cc -std=c11 -O2 coffee/jit/tools/bench-lifecycle.c -ldl -pthread -o target/bench-lifecycle
+coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-lib=runtime -o target/sample.cflib
+target/bench-lifecycle -r 30 -n 10000 target/jit-lib/libcfjit.so target/sample.cflib two 42 20 22
+```
+
+The first number after the export is the expected return value. The next
+zero to eight integers are its arguments. Add `-b path/to/other/libcfjit.so`
+before the positional arguments to alternate the two libraries in each
+round. A is the positional library and B is the comparison library. Each
+call must return the expected value. Any error invalidates the run.
+
+The tool reads the module once, warms up for two rounds and prints one CSV
+row per library per measured round. Each row times a new library handle,
+symbol lookup, context creation, load, first call, steady calls, close and
+unload. The steady call column is a per-round average. To compare elapsed
+time to first result, sum the first five duration columns in each row
+before calculating percentiles. The filesystem cache can be warm. This
+measurement excludes process startup, transport and application checks.
+
+Timed Linux child calls use `pidfd_open` and `ppoll` where supported, with
+`wait4` retaining responsibility for status and reaping. If a descriptor
+or syscall is unavailable the caller checks the deadline in a sleep loop
+with at most 1 ms per sleep. Calls without deadlines still block in
+`wait4`. Benchmark isolated calls separately from in-process dispatch.
 
 ## Debugging aids
 

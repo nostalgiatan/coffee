@@ -31,3 +31,36 @@ def drop_snapshot(ctx: int, mod_h: int) -> void:
 
 def record_host_fn(ctx: int, name: object, fn_addr: object) -> void:
     return
+
+# Only the shared library's finalizer calls this, after the host has stopped
+# using the library. cf_init owns these globals for the entire load, across
+# any number of empty registries. Coffee globals cannot be moved or deleted.
+def release_global_text(t: &Txt) -> void:
+    free(buf_ptr(t.b))
+    free(t as object)
+
+c def cfjit_release_globals() -> void:
+    if booted == 0:
+        return
+    for i in 0..len(ctxs):
+        if len(ctxs[i]) != 0:
+            return
+    # A successful close can leave a zero-length allocation in its slot.
+    for i in 0..len(ctxs):
+        free(buf_ptr(ctxs[i]))
+    free(buf_ptr(ctxs))
+
+    # The compiler also initializes its line, diagnostic and statistics
+    # buffers when those features are disabled in the embedded compiler.
+    release_global_text(&lines_txt)
+    release_global_text(&last_finding)
+    free(buf_ptr(fstats.v))
+    free(buf_ptr(fstats.nm_at))
+    release_global_text(&fstats.nm)
+    free(fstats as object)
+    release_global_text(&lint_txt)
+    release_global_text(&dbg_dir)
+    release_global_text(&dbg_units)
+    free(buf_ptr(dbg_seg_unit))
+    free(buf_ptr(dbg_seg_src))
+    free(buf_ptr(dbg_seg_line))

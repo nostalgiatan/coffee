@@ -68,7 +68,7 @@ def parallel_value(f: &Fun, v: int) -> bool:
             return False
     return rp_is_int(f.rep[x]) and (f.blk[x] >= 0 or f.op[x] == int(Op.Const))
 
-def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &Names, imports: &Names, calls: &mut ParallelCalls) -> bool:
+def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<Names>, imports: &buf<Names>, calls: &mut ParallelCalls) -> bool:
     if f.nb == 0 or (f.ret != int(Rp.Void) and not rp_is_int(f.ret)):
         return False
     # At -O0 even a plain return may leave an unreachable continuation.
@@ -121,9 +121,9 @@ def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &Names
                     calls.depend(fn, target - 1)
                 elif target < 0 or op != int(Op.CCall):
                     return False
-                elif safe.find(&w) >= 0:
+                elif len(safe) > 0 and safe[0].find(&w) >= 0:
                     calls.host[fn] = True
-                elif imports.find(&w) >= 0:
+                elif len(imports) > 0 and imports[0].find(&w) >= 0:
                     calls.linked[fn] = True
                 else:
                     return False
@@ -160,10 +160,11 @@ enum AccessMode:
     Reentrant
     Linked  # requires checking and pinning providers under the registry lock
 
-def parallel_entries(lw: &mut Lower, safe: &Names) -> buf<int>:
-    return analyze_entries(lw, safe, &new_names())
+def parallel_entries(lw: &mut Lower, safe: &buf<Names>) -> buf<int>:
+    let imports = new_buf(Names, 0)
+    return analyze_entries(lw, safe, &imports)
 
-def analyze_entries(lw: &mut Lower, safe: &Names, imports: &Names) -> buf<int>:
+def analyze_entries(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>) -> buf<int>:
     let nf = lw.lib.nf
     let flags = new_buf(int, nf)
     let defs = parallel_symbols(lw)

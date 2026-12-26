@@ -71,12 +71,15 @@ class LoadedModule:
     # The registry lock keeps both name arenas stable. Compare whole names
     # in place, including the terminator check for prefix collisions.
     def export_named(self, k: int, name: &Txt, lo: int, hi: int) -> bool:
+        return self.export_bytes(k, &name.b, lo, hi)
+
+    def export_bytes(self, k: int, name: &buf<int>, lo: int, hi: int) -> bool:
         let at = self.exp_name[k]
         let size = hi - lo
         if size <= 0 or at + size >= self.arena.n or self.arena.b[at + size] != 0:
             return False
         for i in 0..size:
-            if self.arena.b[at + i] != name.b[lo + i] or self.arena.b[at + i] == 0:
+            if self.arena.b[at + i] != name[lo + i] or self.arena.b[at + i] == 0:
                 return False
         return True
 
@@ -148,7 +151,7 @@ class Ctx:
     exclusive: bool
     frozen: buf<int>  # generation handles owned by one exclusive invocation
     readers: int
-    safe_hosts: Names
+    safe_hosts: buf<Names>  # one table after the first parallel registration
     jobs: buf<JobSlot>
     pending: int
     handle: int
@@ -273,7 +276,7 @@ class Ctx:
             if symbol < 0:
                 return False
             if self.ex.generation[symbol] == 0:
-                if self.safe_hosts.find_span(&m.arena, lo, hi) < 0:
+                if len(self.safe_hosts) == 0 or self.safe_hosts[0].find_span(&m.arena, lo, hi) < 0:
                     return False
                 continue
             let child = self.provider_slot(symbol)
@@ -602,12 +605,15 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
     m.trim_index()
     return c.install(m)
 
-# The bytes at `p`, `n` of them.
+# Txt stores each input byte in an int. Reject unrepresentable buffer sizes
+# before allocating, and fill the final buffer without geometric growth.
 def bytes_txt(p: object, n: int) -> Txt:
-    let t = new_txt()
+    if int(p) == 0 or n <= 0 or n >= 9223372036854775807 // sizeof(int):
+        return new_txt()
+    let t = Txt(b=new_buf(int, n), n=n)
     let a = int(p)
     for i in 0..n:
-        t.put_byte(peek8((a + i) as object))
+        t.b[i] = peek8((a + i) as object)
     return t
 
 c def cfjit_new() -> int:
@@ -622,7 +628,7 @@ def new_context(managed: bool) -> int:
             if key == 0:
                 return 0
             ctxs[s] = new_buf(Ctx, 1)
-            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), handles=new_buf(int, 8), nm=0, walk=graph_walk(0))
+            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_buf(Names, 0), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), handles=new_buf(int, 8), nm=0, walk=graph_walk(0))
             return key
     return 0
 
@@ -678,7 +684,10 @@ def register_host(h: int, name: object, fn_addr: object, parallel: bool) -> int:
         return -1
     ctxs[s][0].ex.add(&w, int(fn_addr))
     if parallel:
-        ctxs[s][0].safe_hosts.add_bytes(&w)
+        if len(ctxs[s][0].safe_hosts) == 0:
+            ctxs[s][0].safe_hosts = new_buf(Names, 1)
+            ctxs[s][0].safe_hosts[0] = new_names()
+        ctxs[s][0].safe_hosts[0].add_bytes(&w)
     record_host_fn(h, name, fn_addr)
     return 0
 
@@ -798,6 +807,16 @@ def edit_module(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
         return finish_edit(s, edit, n, data, len_, err, errn)
     return finish_edit(s, edit, n, data, len_, err, errn)
 
+# Only managed modules with imports need a table for linked-call analysis.
+def linked_imports(managed: bool, im: &Image) -> buf<Names>:
+    if not managed or im.nimp == 0:
+        return new_buf(Names, 0)
+    let imports = new_buf(Names, 1)
+    imports[0] = new_names()
+    for k in 0..im.nimp:
+        imports[0].add_bytes(&name_txt(&im.names, im.imp_name[k]))
+    return imports
+
 def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int) -> int:
     # x86-64 keeps its working state per compilation. Serialize only the
     # remaining backends, independently of registry and execution.
@@ -813,10 +832,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # This reservation keeps host registrations immutable during analysis.
     let flags = new_buf(int, 0)
     if status == 0:
-        let imports = new_names()
-        if ctxs[s][0].managed:
-            for k in 0..images[0].nimp:
-                imports.add_bytes(&name_txt(&images[0].names, images[0].imp_name[k]))
+        let imports = linked_imports(ctxs[s][0].managed, &images[0])
         flags = analyze_entries(&mut lw, &ctxs[s][0].safe_hosts, &imports)
     let guard = lock_registry()
     # The target stayed live, but older generations could have drained and

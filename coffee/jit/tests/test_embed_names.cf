@@ -1,0 +1,41 @@
+# The borrowed C spelling must identify the same symbol as a Txt lookup.
+from embed import *
+
+def main() -> int:
+    let names = new_names()
+    if find_c_name(&names, "missing" as object) != -1:
+        return 1
+    for i in 0..257:
+        names.add(&f"long_common_prefix_over_thirty_two_bytes_{i}")
+    for i in 0..257:
+        let word = f"long_common_prefix_over_thirty_two_bytes_{i}"
+        if find_c_name(&names, word as object) != names.find(&txt_of(&word)):
+            return 2
+    if find_c_name(&names, "long_common_prefix_over_thirty_two_bytes_" as object) != -1:
+        return 3
+    if find_c_name(&names, "long_common_prefix_over_thirty_two_bytes_0x" as object) != -1:
+        return 4
+
+    # Simulate an equal-length hash collision ahead of the real match.
+    let target = names.add("abc")
+    let other = names.add("abd")
+    names.hs[other] = names.hs[target]
+    names.nn[other] = target + 1
+    names.nh[names.hs[target] % len(names.nh)] = other + 1
+    if find_c_name(&names, "abc" as object) != target:
+        return 5
+
+    # A module is a byte span, including embedded NULs and high bytes.
+    let data = new_buf(u8, 513)
+    for i in 0..len(data):
+        data[i] = u8(i & 255)
+    let p = buf_ptr(&data)
+    let t = bytes_txt(p, len(data))
+    if t.n != len(data) or len(t.b) != t.n:
+        return 6
+    for i in 0..t.n:
+        if t.b[i] != int(data[i]):
+            return 7
+    if bytes_txt(p, -1).n != 0 or bytes_txt(p, 9223372036854775807).n != 0:
+        return 8
+    return 0

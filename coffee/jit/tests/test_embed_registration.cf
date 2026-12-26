@@ -1,0 +1,25 @@
+# A rejected or ordinary registration must never authorize a concurrent call.
+from embed import *
+
+def main() -> int:
+    boot_native()
+    let h = new_context(True)
+    let s = ctx_slot(h)
+    if s < 0 or len(ctxs[s][0].safe_hosts) != 0:
+        return 1
+    if cfjit_register(h, "ordinary" as object, 1 as object) != 0:
+        return 2
+    if cfjit_register_parallel(h, "ordinary" as object, 2 as object) != -1 or len(ctxs[s][0].safe_hosts) != 0:
+        return 3
+    if cfjit_register_parallel(h, "first" as object, 1 as object) != 0 or cfjit_register_parallel(h, "second" as object, 2 as object) != 0:
+        return 4
+    if len(ctxs[s][0].safe_hosts) != 1 or ctxs[s][0].safe_hosts[0].cnt != 2:
+        return 5
+    if ctxs[s][0].safe_hosts[0].find(&txt_of("first")) < 0 or ctxs[s][0].safe_hosts[0].find(&txt_of("ordinary")) != -1:
+        return 6
+    if cfjit_close(h) != 0:
+        return 7
+    let next = new_context(True)
+    if ctx_slot(next) != s or len(ctxs[s][0].safe_hosts) != 0:
+        return 8
+    return cfjit_close(next)

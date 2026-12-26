@@ -4,13 +4,16 @@
 #include "cfjit.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -125,6 +128,39 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* Leave a slot for the request memfd but none for pidfd_open. The two
+ * close-on-exec descriptors keep the worker free to open its own files. */
+static void no_pidfd_slot(int before) {
+    struct rlimit saved;
+    CHECK(getrlimit(RLIMIT_NOFILE, &saved) == 0);
+    int a = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int b = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int slot = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    CHECK(a >= 0 && b >= 0 && slot >= 3);
+    struct rlimit limited = saved;
+    limited.rlim_cur = (rlim_t)slot + 1;
+    CHECK(setrlimit(RLIMIT_NOFILE, &limited) == 0 && close(slot) == 0);
+    VOID("clear", NULL, 0, 5000, 0);
+    VOID("spin", NULL, 0, 50, -7);
+    CHECK(setrlimit(RLIMIT_NOFILE, &saved) == 0);
+    CHECK(close(a) == 0 && close(b) == 0);
+    check_cleanup(before);
+}
+
+static atomic_int wait_done;
+static volatile sig_atomic_t interrupted;
+static void interrupt_wait(int sig) { interrupted = sig; }
+
+/* A wait that restarts its full duration on EINTR will hit the watchdog. */
+static void *interrupts(void *arg) {
+    const struct timespec tick = {0, 10000000};
+    while (!atomic_load(&wait_done)) {
+        nanosleep(&tick, NULL);
+        CHECK(pthread_kill(*(pthread_t *)arg, SIGUSR1) == 0);
+    }
+    return NULL;
+}
+
 static void failures_and_recovery(int before) {
     const int64_t zero = 0, machine = MACHINE;
     int64_t negative = -1;
@@ -135,9 +171,17 @@ static void failures_and_recovery(int before) {
     VOID("check_six", wrong, 6, 5000, -4);
     check_cleanup(before);
     VOID("spin", NULL, 0, 1, -7);
+    struct sigaction action = {.sa_handler = interrupt_wait}, previous;
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    CHECK(sigaction(SIGUSR1, &action, &previous) == 0);
+    pthread_t waiter = pthread_self(), sender;
+    CHECK(pthread_create(&sender, NULL, interrupts, &waiter) == 0);
     int64_t start = now_ms();
     VOID("spin", NULL, 0, 500, -7);
     int64_t elapsed = now_ms() - start;
+    atomic_store(&wait_done, 1);
+    CHECK(pthread_join(sender, NULL) == 0 && interrupted == SIGUSR1);
+    CHECK(sigaction(SIGUSR1, &previous, NULL) == 0);
     CHECK(elapsed >= 500 && elapsed < 10000);
     check_cleanup(before);
     I64(exe, artifact, size, "zero", NULL, 0, 0, 0, -INT64_C(9000000001));
@@ -189,6 +233,7 @@ int main(int argc, char **argv) {
     sigset_t alarms;
     CHECK(signal(SIGALRM, SIG_DFL) != SIG_ERR);
     CHECK(sigemptyset(&alarms) == 0 && sigaddset(&alarms, SIGALRM) == 0);
+    CHECK(sigaddset(&alarms, SIGUSR1) == 0);
     CHECK(pthread_sigmask(SIG_UNBLOCK, &alarms, NULL) == 0);
     alarm(60);  /* A broken deadline or thread deadlock must fail the test. */
     CHECK(prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0);
@@ -204,6 +249,7 @@ int main(int argc, char **argv) {
     bad_inputs();
     check_cleanup(before);
     failures_and_recovery(before);
+    no_pidfd_slot(before);
     concurrent_calls();
     check_cleanup(before);
     I64(exe, artifact, size, "eight", digits, 8, 0, 0, 12345678);

@@ -29,7 +29,7 @@ def check_module(level: &str) -> int:
     if lw.mc_err != 0 or lw.ver_err != 0 or im.err != 0 or im.find(&txt_of("compute")) < 0 or im.import_of(&txt_of("host_scale")) < 0:
         say("MISS plugin image\n")
         return 1
-    let safe = new_names()
+    let safe = new_buf(Names, 0)
     let flags = parallel_entries(&mut lw, &safe)
     if len(flags) != lw.lib.nf:
         return 1
@@ -41,9 +41,11 @@ def check_module(level: &str) -> int:
     m += check_entry(&mut lw, &flags, "branch_call", False)
     # Matching host at index zero. Neither the internal definition nor the
     # image's special syscall stub can be authorized by host registration.
-    safe.add("host_scale")
-    safe.add("bump")
-    safe.add("cf_syscall")
+    safe = new_buf(Names, 1)
+    safe[0] = new_names()
+    safe[0].add("host_scale")
+    safe[0].add("bump")
+    safe[0].add("cf_syscall")
     flags = parallel_entries(&mut lw, &safe)
     m += check_entry(&mut lw, &flags, "compute", True)
     m += check_entry(&mut lw, &flags, "caller", True)

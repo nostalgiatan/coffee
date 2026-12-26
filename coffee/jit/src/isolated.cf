@@ -60,6 +60,32 @@ def isolated_wait4(pid: int, status: int, options: int) -> int:
         got = syscall(wait4_nr, pid, status, options, 0, 0, 0)
     return got
 
+# Linux 5.3+ can wake us on child exit without polling the clock. The
+# caller still uses wait4 for status, deadline races and child ownership.
+# If pidfd_open or ppoll is unavailable, return to the bounded sleep loop.
+def isolated_watch(pid: int, deadline: int, ptr: int) -> void:
+    let fd = syscall(434, pid, 0, 0, 0, 0, 0)
+    if fd < 0:
+        return
+    let ppoll_nr = 73
+    let close_nr = 57
+    if loader_arch() == arch_x86_64():
+        ppoll_nr = 271
+        close_nr = 3
+    # A timespec followed by one little-endian pollfd (fd, POLLIN, 0).
+    poke64(ptr + 16, fd | (1 << 32))
+    while True:
+        let now = isolated_now_ns(ptr)
+        if now < 0 or now >= deadline:
+            break
+        # Raw ppoll may overwrite the timeout. Recompute after EINTR.
+        let left = deadline - now
+        poke64(ptr, left // 1000000000)
+        poke64(ptr + 8, left % 1000000000)
+        if syscall(ppoll_nr, ptr + 16, 1, ptr, 0, 0, 0) != -4:
+            break
+    syscall(close_nr, fd, 0, 0, 0, 0, 0)
+
 # Workers and asynchronous waits may have a deadline. No signal handlers or shared timers.
 # A waitable child wins the race at the deadline. Otherwise discard its
 # reply even if it exits between WNOHANG and SIGKILL.
@@ -71,24 +97,27 @@ def isolated_reap(pid: int, status: int, deadline: int, err: object, errn: int) 
     let sleep_nr = 101
     if loader_arch() == arch_x86_64():
         sleep_nr = 35
-    let ts = new_buf(int, 2)
+    let ts = new_buf(int, 3)
     let ptr = int(buf_ptr(ts))
     let expired = False
+    let watch = True
     while True:
+        let now = isolated_now_ns(ptr)
         let got = isolated_wait4(pid, status, 1)
         if got == pid:
             return 0
         if got == -10:  # ECHILD: we no longer own this PID
             return isolated_failure(JitCall.System, err, errn, "wait4: no child")
-        if got != 0:
-            break
-        let now = isolated_now_ns(ptr)
-        if now < 0:
+        if got != 0 or now < 0:
             break
         if now >= deadline:
             expired = True
             break
-        # Sleep for at most 1 ms. Recheck the clock after interruptions.
+        if watch:
+            watch = False
+            isolated_watch(pid, deadline, ptr)
+            continue
+        # Fallback only. Sleep for at most 1 ms and recheck on interruption.
         ts[0] = 0
         ts[1] = deadline - now
         if ts[1] > 1000000:

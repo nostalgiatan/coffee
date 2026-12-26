@@ -28,7 +28,9 @@ cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/jit_posix.c" -o "$work/gate.o
 cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/spawn.c" -o "$work/spawn.o"
 cc -nostdlib -r "$work/core.o" "$work/gate.o" "$work/spawn.o" -o "$work/threaded.o"
 "${OBJCOPY:-objcopy}" --localize-hidden "$work/threaded.o"
+# Only the shared library needs the private finalizer in unload.c.
+cc -fPIC -pthread -shared -Wl,-z,defs -o "$work/libcfjit.so" "$work/threaded.o" "$D/posix/unload.c"
+"${OBJCOPY:-objcopy}" --localize-symbol=cfjit_release_globals "$work/threaded.o"
 ar rcs "$work/libcfjit.a" "$work/threaded.o"
-cc -pthread -shared -Wl,-z,defs -o "$work/libcfjit.so" "$work/threaded.o"
 mv "$work/cfjit.o" "$work/libcfjit.a" "$work/libcfjit.so" "$O/"
 cp "$D/include/cfjit.h" "$D/include/cfjit.cfc" "$O/"

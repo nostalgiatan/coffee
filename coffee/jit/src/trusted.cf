@@ -23,14 +23,39 @@ class EntryPin:
 def entry_pin() -> EntryPin:
     return EntryPin(addr=0, mode=0, generation=0, graph=new_buf(int, 0), importers=0)
 
+# Match Names.find_span directly against the caller's NUL-terminated bytes.
+# The caller has validated the pointer. Keep no reference after lookup.
+def find_c_name(names: &Names, name: object) -> int:
+    let a = int(name)
+    let n = 0
+    let h = 1469598103934665603
+    let b = peek8(name)
+    while b != 0:
+        if n >= names.n:
+            return -1
+        h = (h ^ b) * 1099511628211
+        n += 1
+        b = peek8((a + n) as object)
+    h = h & 4611686018427387903
+    let id = names.nh[h % len(names.nh)] - 1
+    while id >= 0:
+        let lo = names.off[id]
+        if names.hs[id] == h and names.off[id + 1] - lo == n:
+            let i = 0
+            while i < n and names.b[lo + i] == peek8((a + i) as object):
+                i += 1
+            if i == n:
+                return id
+        id = names.nn[id] - 1
+    return -1
+
 # For a one-shot load, only accept a new export of that exact module.
 def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> bool:
-    return find_entry_slot(c, module_id, name, argc, ret, pin) >= 0
+    return find_entry_slot(c, module_id, c.ex.names.find(name), argc, ret, pin) >= 0
 
 # The slot is valid only until the registry unlocks. Keep the generation
 # handle in the pin so a return can still find it after table compaction.
-def find_entry_slot(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> int:
-    let symbol = c.ex.names.find(name)
+def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, pin: &mut EntryPin) -> int:
     if symbol < 0 or symbol >= len(c.ex.generation) or c.ex.addr[symbol] == 0:
         return -1
     let id = c.index_of(c.ex.generation[symbol])
@@ -42,7 +67,8 @@ def find_entry_slot(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pi
         return -1
     if m.exp_addr[k] != c.ex.addr[symbol] or m.exp_arity[k] != argc or m.exp_ret[k] != ret:
         return -1
-    if not m.export_named(k, name, 0, name.n):
+    let names = &c.ex.names
+    if not m.export_bytes(k, &names.b, names.off[symbol], names.off[symbol + 1]):
         return -1
     pin.generation = m.handle
     pin.addr = m.exp_addr[k]
@@ -82,8 +108,8 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
     let invalid = check_call(slot, name, args, argc, ret == int(Rp.I64) and int(out) == 0, err, errn)
     if invalid != 0:
         return invalid
-    let w = c_txt(name)
-    let root = find_entry_slot(&ctxs[slot][0], -1, &w, argc, ret, pin)
+    let symbol = find_c_name(&ctxs[slot][0].ex.names, name)
+    let root = find_entry_slot(&ctxs[slot][0], -1, symbol, argc, ret, pin)
     if root < 0:
         return entry_mismatch(argc, int(out) == 0, err, errn)
     if pure and pin.mode != int(AccessMode.Pure):
