@@ -4,7 +4,8 @@
 
 mod ffi;
 
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::mem::MaybeUninit;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -63,6 +64,37 @@ fn checked(invoke: impl FnOnce(*mut c_char, i64) -> i64) -> Result<i64> {
 
 fn entry(name: &str) -> Result<CString> {
     CString::new(name).map_err(|_| Error::new(-1, "NUL in entry name"))
+}
+
+/// # Safety
+/// Only for the synchronous call_i64v / call_void ABI. On every negative
+/// status the callee must write a terminated diagnostic within the buffer.
+/// Neither pointer may be retained after the call.
+#[inline]
+unsafe fn invoke_entry(
+    name: &str,
+    invoke: impl FnOnce(*const c_char, *mut c_char, i64) -> i64,
+) -> Result<()> {
+    let mut local = [0u8; 64];
+    let owned;
+    let ptr = if name.len() < local.len() {
+        if name.as_bytes().contains(&0) {
+            return Err(Error::new(-1, "NUL in entry name"));
+        }
+        local[..name.len()].copy_from_slice(name.as_bytes());
+        local.as_ptr().cast()
+    } else {
+        owned = entry(name)?;
+        owned.as_ptr()
+    };
+    let mut err = [MaybeUninit::<u8>::uninit(); 4096];
+    let rc = invoke(ptr, err.as_mut_ptr().cast(), err.len() as i64);
+    if rc < 0 {
+        // SAFETY: read only the initialized prefix through the first NUL.
+        let msg = unsafe { CStr::from_ptr(err.as_ptr().cast()) };
+        return Err(Error::new(rc, msg.to_string_lossy()));
+    }
+    Ok(())
 }
 
 /// A module belongs to its loading context. Copies do not extend its lifetime.
@@ -242,19 +274,21 @@ impl Context {
     /// Account for any concurrent replacement of the named entry. In a managed
     /// context, even an integer result must not carry a module address.
     pub unsafe fn call_i64(&self, name: &str, args: &[i64]) -> Result<i64> {
-        let name = entry(name)?;
         let mut out = 0;
-        checked(|err, n| unsafe {
-            ffi::cfjit_call_i64v(
-                self.handle(),
-                name.as_ptr(),
-                args.as_ptr(),
-                args.len() as i64,
-                &mut out,
-                err,
-                n,
-            )
-        })?;
+        // SAFETY: cfjit_call_i64v follows the synchronous diagnostic contract.
+        unsafe {
+            invoke_entry(name, |name, err, n| {
+                ffi::cfjit_call_i64v(
+                    self.handle(),
+                    name,
+                    args.as_ptr(),
+                    args.len() as i64,
+                    &mut out,
+                    err,
+                    n,
+                )
+            })?;
+        }
         Ok(out)
     }
 
@@ -263,18 +297,19 @@ impl Context {
     /// # Safety
     /// See [`Self::call_i64`]. The same trust and thread-safety requirements apply.
     pub unsafe fn call_void(&self, name: &str, args: &[i64]) -> Result<()> {
-        let name = entry(name)?;
-        checked(|err, n| unsafe {
-            ffi::cfjit_call_void(
-                self.handle(),
-                name.as_ptr(),
-                args.as_ptr(),
-                args.len() as i64,
-                err,
-                n,
-            )
-        })?;
-        Ok(())
+        // SAFETY: cfjit_call_void follows the same contract as cfjit_call_i64v.
+        unsafe {
+            invoke_entry(name, |name, err, n| {
+                ffi::cfjit_call_void(
+                    self.handle(),
+                    name,
+                    args.as_ptr(),
+                    args.len() as i64,
+                    err,
+                    n,
+                )
+            })
+        }
     }
 
     /// Map a pure unary entry over nonempty inputs using 1 to 16 workers.

@@ -101,6 +101,11 @@ coffee/jit/tools/bench-embed.sh "$W" 100
 coffee/driver/tools/measure-bootstrap.sh
 ```
 
+For reproducible Linux A/B runs, follow the
+[runtime comparison guide](coffee/jit/tools/perf/README.md).
+Two independent jobs build from source and record latency distributions,
+CPU, peak RSS and live heap using Coffee's own modules and bindings.
+
 The [Windows tests](coffee/platform/windows/tests/native.ps1) also exercise
 both embedding examples, offline packaging, directory junctions, a locked
 build and nonblocking sockets. Run them from a checkout with an unused

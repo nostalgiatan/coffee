@@ -30,6 +30,7 @@ build() {
     (cd "$dst" && sha256sum coffee2 cfjit libcfjit.so libcfjit.a cfjit-host perf > "$out/$rev.sha256")
 }
 build candidate HEAD
+build intermediate d002131f63fff094855a3f39b201166a10237234
 build previous 6c64d5f2be826985a7db4f351345e153b9a61f5e
 if [[ $round == 1 ]]; then build original cff8eb5d343df05d04224d18762e38081b4a6dd2; fi
 export PATH="$work/candidate:$PATH"

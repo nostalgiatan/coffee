@@ -20,6 +20,16 @@ def check(ok, reason):
         raise RuntimeError(reason)
 
 
+def wait_exit(proc, timeout):
+    # Popen.wait(timeout) uses a polling backoff on older Python.
+    pid = os.pidfd_open(proc.pid)
+    try:
+        check(select.select([pid], [], [], timeout)[0], "process exit timeout")
+        check(proc.wait() == 0, f"{proc.args[0]} exited with {proc.returncode}")
+    finally:
+        os.close(pid)
+
+
 def host(binary, record):
     start = clock()
     with subprocess.Popen([binary, "--tcp", "127.0.0.1:0"], stdout=subprocess.PIPE,
@@ -51,13 +61,7 @@ def host(binary, record):
                 client.unload(module)
                 start = clock()
                 check(client.shutdown(), "shutdown failed")
-            # Popen.wait(timeout) uses a polling backoff on older Python.
-            pid = os.pidfd_open(proc.pid)
-            try:
-                check(select.select([pid], [], [], 5)[0], "host exit timeout")
-            finally:
-                os.close(pid)
-            check(proc.wait() == 0, "host exit")
+            wait_exit(proc, 5)
             record("host_shutdown", clock() - start)
         finally:
             if proc.poll() is None:
@@ -78,8 +82,13 @@ def sample(side, log, source):
 
     for _ in range(8):
         start = clock()
-        subprocess.run([side / "coffee2", source, "-j", "1", "--verify",
-                        "--emit-lib=runtime", "-o", "compiled.cflib"], check=True, timeout=30)
+        with subprocess.Popen([side / "coffee2", source, "-j", "1", "--verify",
+                               "--emit-lib=runtime", "-o", "compiled.cflib"]) as proc:
+            try:
+                wait_exit(proc, 30)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
         record("compile_sample", clock() - start)
         check(Path("compiled.cflib").stat().st_size > 0, "empty module")
     rows = capture(["./lifecycle", "-r", "32", "-n", "16384", side / "libcfjit.so",
@@ -146,3 +155,4 @@ if __name__ == "__main__":
     if not reverse:
         compare("original", "previous", output, reverse, fixture)
     compare("previous", "candidate", output, reverse, fixture)
+    compare("intermediate", "candidate", output, reverse, fixture)

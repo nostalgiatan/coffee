@@ -11,6 +11,32 @@ use std::thread;
 
 // Only use the trusted test modules and known invalid test vectors in this host.
 #[test]
+fn call_names_and_diagnostics() -> Result<()> {
+    let ctx = Context::owner_new()?;
+    unsafe {
+        ctx.load(&fixture("CFJIT_SAMPLE"))?;
+        for len in [1, 62, 63, 64, 65, 8192] {
+            let name = "x".repeat(len);
+            let err = ctx.call_i64(&name, &[]).unwrap_err();
+            assert_eq!(err.code, -2);
+            assert_eq!(err.message, "no matching module entry () -> int");
+            let err = ctx.call_void(&name, &[1, 2]).unwrap_err();
+            assert_eq!(err.code, -2);
+            assert_eq!(err.message, "no matching module entry (int, int) -> void");
+            fails(ctx.call_i64(&format!("two\0{name}"), &[1, 2]), -1);
+            fails(ctx.call_void(&format!("clear\0{name}"), &[]), -1);
+        }
+        assert_eq!(ctx.call_i64("two", &[19, 23])?, 42);
+        ctx.call_void("clear", &[])?;
+        ctx.close()?;
+        let err = ctx.call_i64("two", &[19, 23]).unwrap_err();
+        assert_eq!(err.code, -1);
+        assert_eq!(err.message, "invalid context, name or result pointer");
+    }
+    Ok(())
+}
+
+#[test]
 fn checked_entries_and_map() -> Result<()> {
     let ctx = Context::new()?;
     unsafe {
