@@ -619,6 +619,44 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 
 [Coffee declarations](include/cfjit.cfc) and a [standalone Coffee host](tests/isolated/host.cf) show the calling convention. With `coffee2` on PATH, run `tea test -j 1 tests/test_isolated.cf` in this directory.
 
+## Building and checking the Win64 JIT locally
+
+Use an x64 MSVC Developer PowerShell, a matching Windows Coffee SDK and
+an unused output directory. The optional Host requires Rust 2024. Run from
+the repository root. The build leaves the staged sources, objects and import
+library in the output directory for inspection.
+
+```powershell
+$cc = (Resolve-Path "$env:COFFEE_SDK/coffee2.exe").Path
+$out = Join-Path $env:TEMP ("coffee-win64-" + [guid]::NewGuid())
+./coffee/jit/tools/build-win64.ps1 -Compiler $cc -Output $out -WithHost
+$tests = (Resolve-Path coffee/jit/tests/win64).Path
+$include = (Resolve-Path coffee/jit/include).Path
+Push-Location $out
+try {
+    foreach ($module in 'first', 'second', 'worker_plugin') {
+        & $cc "$tests/$module.cf" -j 1 --verify --emit-lib=runtime -o "$module.cflib"
+        if ($LASTEXITCODE) { throw "Module build failed for $module" }
+    }
+    cl.exe /nologo /O2 /std:clatest /D__typeof__=typeof /D_CRT_SECURE_NO_WARNINGS "/I$include" "$tests/host.c" shell32.lib /Fe:suite.exe
+    if ($LASTEXITCODE) { throw 'Host test build failed' }
+    ./suite.exe "$out/cfjit.dll" first.cflib second.cflib "$out/cfjit.exe" worker_plugin.cflib
+    if ($LASTEXITCODE) { throw 'Host test failed' }
+    cl.exe /nologo /O2 /std:c11 "$tests/reclaim.c"
+    if ($LASTEXITCODE) { throw 'Reclamation test build failed' }
+    ./reclaim.exe cfjit.dll
+    if ($LASTEXITCODE) { throw 'Reclamation test failed' }
+} finally {
+    Pop-Location
+}
+```
+
+Finish calls, reap jobs and close contexts before unloading the DLL. A
+successful close removes the context's callback records and snapshots before
+unmapping any module. A busy close retains them. The private unload hook
+reclaims compiler globals only at explicit DLL detach with an empty registry.
+See the [Win64 performance baseline](tools/bench-win64.md) for measurements.
+
 ## Measuring startup and dispatch on Linux
 
 Use [bench-lifecycle.c](tools/bench-lifecycle.c) with a trusted, repeatable
