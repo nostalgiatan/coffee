@@ -1,0 +1,35 @@
+name: Linux runtime performance
+on:
+  workflow_dispatch:
+  push:
+    branches: ['perf/**']
+    paths:
+      - 'coffee/jit/tools/perf/**'
+      - 'coffee/jit/bindings/rust/src/**'
+      - 'coffee/jit/src/**'
+      - 'coffee/ir/src/**'
+      - '.github/workflows/runtime-performance.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and compare trusted revisions
+        run: bash coffee/jit/tools/perf/run.sh "$RUNNER_TEMP/results" ${{ matrix.round }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runtime-${{ matrix.round }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: error
