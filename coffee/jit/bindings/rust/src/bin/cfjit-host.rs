@@ -8,10 +8,11 @@
 //!   cfjit-host --pipe \\.\pipe\cfjit-host   (Windows native Named Pipe)
 
 use cfjit::{Context, Mode, Module};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -21,22 +22,28 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "cfjit-host/readiness.rs"]
+mod readiness;
+
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
+type Object<'a> = BTreeMap<Cow<'a, str>, Json<'a>>;
+
 #[derive(Clone, Debug, PartialEq)]
-enum Json {
+enum Json<'a> {
     Null,
     Bool(bool),
     Int(i64),
-    Str(String),
-    Array(Vec<Json>),
-    Object(BTreeMap<String, Json>),
+    Str(Cow<'a, str>),
+    Array(Vec<Json<'a>>),
+    Object(Object<'a>),
 }
 
-impl Json {
-    fn as_obj(&self) -> Option<&BTreeMap<String, Json>> {
+impl<'a> Json<'a> {
+    fn as_obj(&self) -> Option<&Object<'a>> {
         match self {
             Json::Object(m) => Some(m),
             _ => None,
@@ -44,7 +51,7 @@ impl Json {
     }
     fn as_str(&self) -> Option<&str> {
         match self {
-            Json::Str(s) => Some(s.as_str()),
+            Json::Str(s) => Some(s.as_ref()),
             _ => None,
         }
     }
@@ -54,7 +61,7 @@ impl Json {
             _ => None,
         }
     }
-    fn as_array(&self) -> Option<&[Json]> {
+    fn as_array(&self) -> Option<&[Json<'a>]> {
         match self {
             Json::Array(a) => Some(a.as_slice()),
             _ => None,
@@ -63,39 +70,39 @@ impl Json {
 }
 
 struct JsonParser<'a> {
-    bytes: &'a [u8],
+    input: &'a str,
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(input: &'a str) -> Self {
         Self {
-            bytes: input.as_bytes(),
+            input,
             pos: 0,
         }
     }
 
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
+        while self.pos < self.input.len() && matches!(self.input.as_bytes()[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
             self.pos += 1;
         }
     }
 
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.input.as_bytes().get(self.pos).copied()
     }
 
-    fn parse_full(mut self) -> Result<Json, &'static str> {
+    fn parse_full(mut self) -> Result<Json<'a>, &'static str> {
         self.skip_ws();
         let val = self.parse_value(0)?;
         self.skip_ws();
-        if self.pos != self.bytes.len() {
+        if self.pos != self.input.len() {
             return Err("trailing characters after JSON value");
         }
         Ok(val)
     }
 
-    fn parse_value(&mut self, depth: usize) -> Result<Json, &'static str> {
+    fn parse_value(&mut self, depth: usize) -> Result<Json<'a>, &'static str> {
         if depth > 32 {
             return Err("JSON nesting too deep");
         }
@@ -112,8 +119,8 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn expect(&mut self, lit: &[u8], out: Json) -> Result<Json, &'static str> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+    fn expect(&mut self, lit: &[u8], out: Json<'a>) -> Result<Json<'a>, &'static str> {
+        if self.input.as_bytes().get(self.pos..self.pos + lit.len()) == Some(lit) {
             self.pos += lit.len();
             Ok(out)
         } else {
@@ -123,7 +130,7 @@ impl<'a> JsonParser<'a> {
 
     fn parse_hex4(&mut self) -> Result<u16, &'static str> {
         let slice = self
-            .bytes
+            .input.as_bytes()
             .get(self.pos..self.pos + 4)
             .ok_or("truncated \\u escape")?;
         let s = std::str::from_utf8(slice).map_err(|_| "invalid \\u escape")?;
@@ -132,61 +139,71 @@ impl<'a> JsonParser<'a> {
         Ok(v)
     }
 
-    fn parse_string(&mut self) -> Result<String, &'static str> {
+    fn parse_string(&mut self) -> Result<Cow<'a, str>, &'static str> {
         if self.peek() != Some(b'"') {
             return Err("expected '\"'");
         }
         self.pos += 1;
+        // The frame is already UTF-8. ASCII delimiters are always at code
+        // point boundaries. Borrow entire plain strings (including modules)
+        // and only allocate when an escape actually needs decoding.
         let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = *self.bytes.get(self.pos).ok_or("truncated escape")?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\x08'),
-                    b'f' => out.push('\x0c'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let hi = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&hi) {
-                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                return Err("missing low surrogate");
-                            }
-                            self.pos += 2;
-                            let lo = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&lo) {
-                                return Err("invalid low surrogate");
-                            }
-                            let cp = 0x10000 + (((hi - 0xD800) as u32) << 10) + ((lo - 0xDC00) as u32);
-                            out.push(char::from_u32(cp).ok_or("invalid surrogate pair")?);
-                        } else {
-                            out.push(char::from_u32(hi as u32).ok_or("invalid unicode scalar")?);
-                        }
-                    }
-                    _ => return Err("unknown escape sequence"),
+        loop {
+            let start = self.pos;
+            while let Some(b) = self.peek() {
+                if b < 0x20 || b == b'"' || b == b'\\' {
+                    break;
                 }
-            } else if b < 0x20 {
-                return Err("unescaped control character");
-            } else {
-                let s = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "invalid UTF-8 in string")?;
-                let ch = s.chars().next().ok_or("unexpected end of string")?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                self.pos += 1;
+            }
+            let span = &self.input[start..self.pos];
+            match self.peek() {
+                Some(b'"') => {
+                    self.pos += 1;
+                    if out.is_empty() {
+                        return Ok(Cow::Borrowed(span));
+                    }
+                    out.push_str(span);
+                    return Ok(Cow::Owned(out));
+                }
+                Some(b'\\') => {
+                    out.push_str(span);
+                    self.pos += 1;
+                }
+                Some(_) => return Err("unescaped control character"),
+                None => return Err("unterminated string"),
+            }
+            let esc = *self.input.as_bytes().get(self.pos).ok_or("truncated escape")?;
+            self.pos += 1;
+            match esc {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'b' => out.push('\x08'),
+                b'f' => out.push('\x0c'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' => {
+                    let hi = self.parse_hex4()?;
+                    if (0xD800..=0xDBFF).contains(&hi) {
+                        if self.input.as_bytes().get(self.pos..self.pos + 2) != Some(b"\\u") {
+                            return Err("missing low surrogate");
+                        }
+                        self.pos += 2;
+                        let lo = self.parse_hex4()?;
+                        if !(0xDC00..=0xDFFF).contains(&lo) {
+                            return Err("invalid low surrogate");
+                        }
+                        let cp = 0x10000 + (((hi - 0xD800) as u32) << 10) + ((lo - 0xDC00) as u32);
+                        out.push(char::from_u32(cp).ok_or("invalid surrogate pair")?);
+                    } else {
+                        out.push(char::from_u32(hi as u32).ok_or("invalid unicode scalar")?);
+                    }
+                }
+                _ => return Err("unknown escape sequence"),
             }
         }
-        Err("unterminated string")
     }
 
     fn parse_int(&mut self) -> Result<i64, &'static str> {
@@ -201,12 +218,12 @@ impl<'a> JsonParser<'a> {
         if self.pos == digits_start {
             return Err("invalid integer");
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+        let s = std::str::from_utf8(&self.input.as_bytes()[start..self.pos])
             .map_err(|_| "invalid integer bytes")?;
         s.parse::<i64>().map_err(|_| "integer out of i64 range")
     }
 
-    fn parse_array(&mut self, depth: usize) -> Result<Json, &'static str> {
+    fn parse_array(&mut self, depth: usize) -> Result<Json<'a>, &'static str> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
@@ -228,7 +245,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_object(&mut self, depth: usize) -> Result<Json, &'static str> {
+    fn parse_object(&mut self, depth: usize) -> Result<Json<'a>, &'static str> {
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -339,6 +356,8 @@ struct HostState {
     modules: Mutex<BTreeMap<i64, Module>>,
     next_id: Mutex<i64>,
     shutdown: AtomicBool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    wake: readiness::Wake,
     active_conns: AtomicUsize,
     cb_slots: Mutex<Vec<CbSlot>>,
 }
@@ -350,6 +369,8 @@ impl HostState {
             modules: Mutex::new(BTreeMap::new()),
             next_id: Mutex::new(1),
             shutdown: AtomicBool::new(false),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            wake: readiness::Wake::new().expect("failed to create listener wakeup pair"),
             active_conns: AtomicUsize::new(0),
             cb_slots: Mutex::new(vec![CbSlot::default(); MAX_CB_SLOTS]),
         })
@@ -430,8 +451,19 @@ fn write_frame<W: Write>(w: &mut W, payload: &str) -> io::Result<()> {
     let bytes = payload.as_bytes();
     let len = u32::try_from(bytes.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "response too large"))?;
-    w.write_all(&len.to_le_bytes())?;
-    w.write_all(bytes)?;
+    // One scatter/gather write for small replies on sockets. Named pipes
+    // and other writers may consume only the header or a partial slice.
+    let header = len.to_le_bytes();
+    let mut parts = [IoSlice::new(&header), IoSlice::new(bytes)];
+    let mut pending = if bytes.is_empty() { &mut parts[..1] } else { &mut parts[..] };
+    while !pending.is_empty() {
+        match w.write_vectored(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => IoSlice::advance_slices(&mut pending, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
     w.flush()
 }
 
@@ -474,7 +506,7 @@ fn format_i64_array(vals: &[i64]) -> String {
     out
 }
 
-fn parse_i64_vec(obj: &BTreeMap<String, Json>, key: &str, max_len: Option<usize>) -> Result<Vec<i64>, &'static str> {
+fn parse_i64_vec(obj: &Object<'_>, key: &str, max_len: Option<usize>) -> Result<Vec<i64>, &'static str> {
     let Some(val) = obj.get(key) else {
         return Ok(Vec::new());
     };
@@ -502,7 +534,11 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
             _ => None,
         }
     }
-    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let clean: Cow<'_, [u8]> = if input.as_bytes().iter().any(u8::is_ascii_whitespace) {
+        Cow::Owned(input.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
+    } else {
+        Cow::Borrowed(input.as_bytes())
+    };
     if clean.len() % 4 != 0 {
         return Err("invalid base64 length");
     }
@@ -525,7 +561,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
-fn parse_mode(obj: &BTreeMap<String, Json>) -> Result<Mode, &'static str> {
+fn parse_mode(obj: &Object<'_>) -> Result<Mode, &'static str> {
     match obj.get("mode").and_then(Json::as_str).unwrap_or("worker") {
         "worker" => Ok(Mode::Worker),
         "sandbox" => {
@@ -539,7 +575,7 @@ fn parse_mode(obj: &BTreeMap<String, Json>) -> Result<Mode, &'static str> {
     }
 }
 
-fn handle_request<S: Read + Write>(state: &HostState, req: &str, stream: &mut S) -> String {
+fn handle_request<S: Read + Write>(state: &HostState, req: &str, stream: &mut S, stop: &mut bool) -> String {
     let parsed = match JsonParser::new(req).parse_full() {
         Ok(v) => v,
         Err(e) => return err_json(-1, e),
@@ -571,7 +607,7 @@ fn handle_request<S: Read + Write>(state: &HostState, req: &str, stream: &mut S)
             format_i64_array(&state.list_modules())
         )),
         "shutdown" => {
-            state.shutdown.store(true, Ordering::Release);
+            *stop = true;
             ok_json("\"shutting_down\":true")
         }
         "load" => {
@@ -744,14 +780,21 @@ fn handle_request<S: Read + Write>(state: &HostState, req: &str, stream: &mut S)
 
 fn serve_stream<S: Read + Write>(state: Arc<HostState>, mut stream: S) {
     while let Ok(Some(frame)) = read_frame(&mut stream) {
+        let mut stop = false;
         let reply = match std::str::from_utf8(&frame) {
-            Ok(req) => handle_request(&state, req, &mut stream),
+            Ok(req) => handle_request(&state, req, &mut stream, &mut stop),
             Err(_) => err_json(-1, "invalid UTF-8 frame"),
         };
-        if write_frame(&mut stream, &reply).is_err() {
+        // The accept loop owns process exit. Finish the acknowledgement
+        // before waking it, even when the requesting peer has gone away.
+        let sent = write_frame(&mut stream, &reply);
+        if stop {
+            state.shutdown.store(true, Ordering::Release);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            state.wake.signal();
             break;
         }
-        if state.shutdown.load(Ordering::Acquire) {
+        if sent.is_err() || state.shutdown.load(Ordering::Acquire) {
             break;
         }
     }
@@ -783,7 +826,13 @@ fn serve_unix(state: Arc<HostState>, path: &str) {
                 let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 try_spawn_client(&state, stream);
             }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if !state.wake.wait(&listener).expect("listener poll failed") {
+                    break;
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 thread::sleep(Duration::from_millis(20));
             }
             Err(_) => break,
@@ -809,7 +858,13 @@ fn serve_tcp(state: Arc<HostState>, addr: &str) {
                 let _ = stream.set_nodelay(true);
                 try_spawn_client(&state, stream);
             }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if !state.wake.wait(&listener).expect("listener poll failed") {
+                    break;
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 thread::sleep(Duration::from_millis(20));
             }
             Err(_) => break,
@@ -995,6 +1050,40 @@ mod tests {
         assert!(base64_decode("abc").is_err());
         assert!(base64_decode("ab*d").is_err());
         assert!(base64_decode("YQ=a").is_err());
+    }
+
+    #[test]
+    fn json_borrows_module_text_and_decodes_only_escapes() {
+        let data = "QUJD".repeat(65536);
+        let frame = format!(r#"{{"data":"{data}","name":"研究🍵\tα\u03b2!"}}"#);
+        let parsed = JsonParser::new(&frame).parse_full().unwrap();
+        let obj = parsed.as_obj().unwrap();
+        assert!(matches!(&obj["data"], Json::Str(Cow::Borrowed(text)) if *text == data));
+        assert_eq!(obj["name"].as_str(), Some("研究🍵\tαβ!"));
+        assert!(JsonParser::new("\"é\n\"").parse_full().is_err());
+        assert!(JsonParser::new("\"☕").parse_full().is_err());
+    }
+
+    #[test]
+    fn frame_retries_interruptions_and_short_writes() {
+        #[derive(Default)]
+        struct Short(Vec<u8>, bool);
+        impl Write for Short {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.1 = !self.1;
+                if self.1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.0.write(&bytes[..bytes.len().min(2)])
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let mut sink = Short::default();
+        write_frame(&mut sink, "hello").unwrap();
+        write_frame(&mut sink, "").unwrap();
+        let mut cur = Cursor::new(sink.0);
+        assert_eq!(read_frame(&mut cur).unwrap().unwrap(), b"hello");
+        assert_eq!(read_frame(&mut cur).unwrap().unwrap(), b"");
     }
 
     #[test]

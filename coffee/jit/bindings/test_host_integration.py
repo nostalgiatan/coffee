@@ -12,8 +12,31 @@ sys.path.insert(0, os.path.join(HERE, "python"))
 from cfjit_client import CfjitClient, HostError
 
 
+def test_tcp_shutdown(host_bin):
+    """Wake an idle accept loop only after the final reply has been sent."""
+    with subprocess.Popen(
+        [host_bin, "--tcp", "127.0.0.1:0"], stdout=subprocess.PIPE, text=True
+    ) as proc:
+        try:
+            ready = proc.stdout.readline().strip()
+            assert ready.startswith("listening tcp:127.0.0.1:"), ready
+            address = ("127.0.0.1", int(ready.rsplit(":", 1)[1]))
+            with CfjitClient(tcp=address) as idle:
+                assert idle.ping()
+                for _ in range(8):
+                    with CfjitClient(tcp=address) as peer:
+                        assert peer.ping()
+                assert idle.shutdown()
+                # No new client is required to get the accept loop unstuck.
+                assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def main():
     host_bin = os.environ["CFJIT_HOST_BIN"]
+    test_tcp_shutdown(host_bin)
     plugin_path = os.environ["CFJIT_WORKER_PLUGIN"]
     with open(plugin_path, "rb") as f:
         plugin = f.read()
@@ -74,6 +97,7 @@ def main():
                 t.start()
             for t in threads:
                 t.join(timeout=10)
+                assert not t.is_alive(), "client thread did not finish"
             assert not errors, f"concurrent client errors: {errors}"
 
             # Optional JS client end-to-end check

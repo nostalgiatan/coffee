@@ -67,6 +67,23 @@ fixtures include the [sample](../tests/isolated/sample.cf), the
 [stateful plugin](../tests/isolated/plugin.cf) and an import that the
 sandbox must reject. Rebuild the C fixture after changing the JIT.
 
+## Local broker latency
+
+Keep a client connected to `cfjit-host` for repeated calls. On Linux and
+macOS the socket listener waits for a connection or shutdown without a
+periodic timer. The shutdown handler finishes the acknowledgement attempt
+before waking the listener. Plain JSON strings borrow the incoming UTF-8
+frame until the request ends. Escapes are decoded into owned strings.
+The four-byte length prefix and JSON wire format stay the same.
+
+Measure connection plus first reply, module loading and calls on an
+existing connection separately. The [library benchmark](../README.md#measuring-startup-and-dispatch-on-linux)
+measures the native path without the broker. Run
+[test_host_integration.py](test_host_integration.py) with `CFJIT_HOST_BIN`
+set to the broker executable and `CFJIT_WORKER_PLUGIN` set to the compiled
+[callback fixture](../tests/win64/first.cf) to check both loopback TCP and
+Unix sockets on Linux.
+
 ## Bidirectional host callbacks (tiered by runtime)
 
 | Binding | `register` | `register_parallel` | Lifetime / safety |
