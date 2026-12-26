@@ -78,6 +78,34 @@ struct JsonParser<'a> {
     pos: usize,
 }
 
+// Scan whole words of an already validated UTF-8 frame. A byte below the
+// threshold sets its high bit on subtraction if it started below 0x80.
+// A borrow between lanes can only cause an earlier scalar recheck.
+fn plain_prefix(bytes: &[u8]) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES * 0x80;
+    let mut n = 0;
+    while let Some(chunk) = bytes[n..].first_chunk::<8>() {
+        let word = u64::from_ne_bytes(*chunk);
+        let quote = word ^ (ONES * u64::from(b'"'));
+        let slash = word ^ (ONES * u64::from(b'\\'));
+        let special = (word.wrapping_sub(ONES * 32) & !word)
+            | (quote.wrapping_sub(ONES) & !quote)
+            | (slash.wrapping_sub(ONES) & !slash);
+        if special & HIGH != 0 {
+            break;
+        }
+        n += 8;
+    }
+    while let Some(&b) = bytes.get(n) {
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
 impl<'a> JsonParser<'a> {
     fn new(input: &'a str) -> Self {
         Self {
@@ -154,12 +182,7 @@ impl<'a> JsonParser<'a> {
         let mut out = String::new();
         loop {
             let start = self.pos;
-            while let Some(b) = self.peek() {
-                if b < 0x20 || b == b'"' || b == b'\\' {
-                    break;
-                }
-                self.pos += 1;
-            }
+            self.pos += plain_prefix(&self.input.as_bytes()[start..]);
             let span = &self.input[start..self.pos];
             match self.peek() {
                 Some(b'"') => {
@@ -1034,6 +1057,26 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn word_scan_matches_each_byte_at_every_alignment() {
+        for len in 0..=25 {
+            let mut input = vec![b'a'; len];
+            assert_eq!(plain_prefix(&input), len);
+            for i in 0..len {
+                for b in 0..=255 {
+                    input[i] = b;
+                    let expected = input.iter().position(|&c| c < 32 || c == b'"' || c == b'\\');
+                    assert_eq!(plain_prefix(&input), expected.unwrap_or(len));
+                }
+                input[i] = b'a';
+            }
+        }
+        let value = "☕é".repeat(19);
+        let frame = format!("\"{value}\\n{value}\"");
+        assert_eq!(JsonParser::new(&frame).parse_full().unwrap().as_str().unwrap(),
+                   format!("{value}\n{value}"));
+    }
 
     #[test]
     fn json_parser_handles_decoys_escapes_and_utf8() {
