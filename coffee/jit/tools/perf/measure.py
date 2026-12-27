@@ -31,6 +31,7 @@ def wait_exit(proc, timeout):
 
 
 def host(binary, record):
+    image = Path("sample.cflib").read_bytes()
     start = clock()
     with subprocess.Popen([binary, "--tcp", "127.0.0.1:0"], stdout=subprocess.PIPE,
                           text=True) as proc:
@@ -42,6 +43,14 @@ def host(binary, record):
             with CfjitClient(tcp=addr) as client:
                 check(client.ping(), "first ping failed")
                 record("host_to_ping", clock() - start)
+                before_load = clock()
+                module = client.load(image)
+                ready = clock()
+                check(client.call_i64("two", 20, 22) == 42, "first RPC result")
+                returned = clock()
+                record("tcp_load", ready - before_load)
+                record("tcp_first_call", returned - ready)
+                record("host_to_result", returned - start)
                 for _ in range(12):
                     start = clock()
                     with CfjitClient(tcp=addr) as peer:
@@ -53,7 +62,6 @@ def host(binary, record):
                     check(client.ping(), "ping failed")
                     record("tcp_ping", clock() - start)
                 record("tcp_stream_per_request", (clock() - loop) / 128)
-                module = client.load(Path("sample.cflib").read_bytes())
                 for i in range(64):
                     start = clock()
                     check(client.call_i64("two", i, 3) == i + 3, "RPC result")
@@ -137,6 +145,7 @@ def sample(side, log, source, pair):
         record("dynamic_to_first", sum(float(row[k]) for k in (
             "dlopen_ns", "dlsym_ns", "owner_new_ns", "load_ns", "first_ns")))
         record("dynamic_teardown", int(row["close_ns"]) + int(row["dlclose_ns"]))
+        record("dynamic_cycle", data["dynamic_to_first"][-1] + data["dynamic_teardown"][-1])
     result = capture([side / "perf", side / "cfjit"], str(log) + "-rust.time")
     for line in result.splitlines():
         name, ns = line.split()
@@ -153,7 +162,8 @@ def sample(side, log, source, pair):
             check(len(data[f"{label}_{task}"]) == 16, "missing kernel samples")
     for name, n in [("hot_ns_per_call", 32), ("rust_map_64k", 32), ("worker", 16),
                     ("sandbox", 16), ("callback_cycle", 32), ("tcp_ping", 128),
-                    ("wide_load", 12), ("wide_close", 12),
+                    ("wide_load", 12), ("wide_close", 12), ("wide_load_close", 12),
+                    ("rust_callback_hot", 32), ("host_to_result", 1),
                     ("rust_first_callback", 32), ("payload_load", 12)]:
         check(len(data[name]) == n, f"incomplete {name}")
     return data
@@ -196,8 +206,10 @@ if __name__ == "__main__":
     reverse = int(sys.argv[2]) - 1
     fixture = sys.argv[3]
     check(len(os.sched_getaffinity(0)) == 1, "pin one logical CPU")
-    for side in ["previous", "candidate"]:
+    for side in sys.argv[4:]:
         result = capture(["./reload", side + "/libcfjit.so"], output / (side + ".time"))
         check("512 cfjit reloads: heap before=" in result, "missing glibc heap counters")
         (output / (side + ".heap")).write_text(result)
     compare("previous", "candidate", output, reverse, fixture)
+    if "series" in sys.argv[4:]:
+        compare("series", "candidate", output, not reverse, fixture)

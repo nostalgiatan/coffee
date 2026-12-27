@@ -165,7 +165,7 @@ class Ctx:
     def busy(self) -> bool:
         return self.publishing or self.exclusive or self.readers != 0
 
-    def publish(mut self, im: &Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
+    def publish(mut self, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
         return publish_image(self, im, lw, flags, why)
 
     def bind_imports(mut self, old: int, lo: int, hi: int, apply: bool, err: object, errn: int) -> bool:
@@ -553,7 +553,7 @@ def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>,
 
 # Publish under the registry lock. The caller turns this private slot
 # into an opaque handle only after checking all imports.
-def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
+def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
     let missing = new_txt()
     let base = link_compiled_image(im, &c.ex, 0, &mut missing, &lw.mc.o)
     if base == 0:
@@ -564,6 +564,10 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
             return 0 - 4
         why.put("out of memory")
         return 0 - 3
+    # Linking has copied and sealed all bytes. Release the temporary page
+    # image before allocating the longer-lived symbol tables. Rollback only
+    # needs the live mapping, and snapshots read from that mapping.
+    im.b = Txt(b=new_buf(int, 0), n=0)
     let handle = fresh_handle()
     if handle == 0:
         image_release(base, page_round(im.total + 1))
@@ -858,7 +862,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
         put_err(err, errn, &why)
         return status
     if edit == ModuleEdit.Load:
-        let added = ctxs[s][0].publish(&images[0], &mut lw, &flags, &mut why)
+        let added = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why)
         if added < 0:
             put_err(err, errn, &why)
             return added
@@ -873,7 +877,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # link without depending on the definitions it is replacing.
     let original = clone c.ex
     ctxs[s][0].ex.drop_range(lo, hi)
-    let id = ctxs[s][0].publish(&images[0], &mut lw, &flags, &mut why)
+    let id = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why)
     if id < 0:
         ctxs[s][0].ex = original
         put_err(err, errn, &why)

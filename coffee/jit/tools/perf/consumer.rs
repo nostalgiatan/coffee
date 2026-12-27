@@ -68,6 +68,7 @@ fn wide_module(trace: bool) -> Result<()> {
         if round >= 2 {
             println!("wide_load {}", loaded.as_nanos());
             println!("wide_close {}", closed.as_nanos());
+            println!("wide_load_close {}", (loaded + closed).as_nanos());
         }
     }
     Ok(())
@@ -142,6 +143,23 @@ fn main() -> Result<()> {
         }
     }
     ctx.close()?;
+    let callback = Context::owner_new()?;
+    unsafe {
+        callback.register("host_scale", scale as *mut std::ffi::c_void)?;
+        callback.load(&imports)?;
+        assert_eq!(callback.call_i64("compute", &[2])?, 7);
+        for _ in 0..32 {
+            let start = Instant::now();
+            for x in 0..4096 {
+                assert_eq!(callback.call_i64("compute", &[x])?, x * 3 + 1);
+            }
+            println!(
+                "rust_callback_hot {}",
+                start.elapsed().as_nanos() as f64 / 4096.0
+            );
+        }
+    }
+    callback.close()?;
     for (name, mode) in [
         ("worker", Mode::Worker),
         ("sandbox", Mode::Sandbox { heap_mb: 64 }),

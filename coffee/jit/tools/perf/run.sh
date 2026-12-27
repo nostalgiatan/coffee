@@ -23,20 +23,7 @@ build() {
     git rev-parse --verify "$2^{commit}" > "$out/$rev.rev"
     git archive "$(cat "$out/$rev.rev")" coffee library | tar -x -C "$src"
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
-    # A compiler change needs a second, independent bootstrap from the
-    # regenerated seeds. Work only inside the disposable archive.
-    if [[ $rev == candidate ]] && { ! cmp -s "$dst/seed" "$dst/coffee2" ||
-        ! cmp -s "$dst/committed-aarch64" "$dst/seed-aarch64"; }; then
-        mkdir "$out/seeds"
-        gzip -9 -n -c "$dst/coffee2" > "$src/coffee/driver/seed/coffee2-x86_64.gz"
-        gzip -9 -n -c "$dst/seed-aarch64" > "$src/coffee/driver/seed/coffee2-aarch64.gz"
-        bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst/bootstrap"
-        cmp "$dst/coffee2" "$dst/bootstrap/coffee2"
-        cmp "$dst/seed-aarch64" "$dst/bootstrap/seed-aarch64"
-        cmp "$dst/bootstrap/seed" "$dst/bootstrap/coffee2"
-        cmp "$dst/bootstrap/committed-aarch64" "$dst/bootstrap/seed-aarch64"
-        cp "$src"/coffee/driver/seed/coffee2-{x86_64,aarch64}.gz "$out/seeds/"
-    elif [[ $rev == candidate ]]; then
+    if [[ $rev == candidate ]]; then
         cmp "$dst/seed" "$dst/coffee2"
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
@@ -51,6 +38,11 @@ build() {
 }
 build candidate HEAD
 build previous "$previous"
+sides=(previous candidate)
+if [[ -n ${4:-} ]]; then
+    build series "$4"
+    sides+=(series)
+fi
 export PATH="$work/candidate:$PATH"
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_image*.cf tests/test_cflib*.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_opt_{dom,graph_orders,header_edges,schedule_diff,loops,jam}.cf tests/test_modopt_reentry.cf)
@@ -59,7 +51,7 @@ bash "$jit/tools/test-bindings.sh"
 cd "$work"
 clang -std=c11 -O3 -fPIC -shared "$perf/cold.c" -o cold-clang.so
 clang -std=c11 -O2 -Wall -Wextra -Werror "$perf/first.c" -ldl -o first
-for side in previous candidate; do
+for side in "${sides[@]}"; do
     "$side/coffee2" "$perf/cold.cf" -j 1 -O1 --verify --shared -o "$side/cold.so"
     bash "$perf/kernels/build.sh" "$work/$side"
     sha256sum "$side/cold.so" "$side/kernels" "$side/work.o" "$side/work.cflib" >> "$out/$side.sha256"
@@ -93,12 +85,12 @@ test "$(wc -c < payload.cflib)" -ge 65536
 sha256sum *.cflib > "$out/modules.sha256"
 cc -std=c11 -O2 -Wall -Wextra -Werror "$jit/tools/bench-lifecycle.c" -pthread -ldl -o lifecycle
 cc -std=c11 -O2 -Wall -Wextra -Werror -DTRACE_HEAP "$jit/tools/bench-lifecycle.c" -pthread -ldl -o heap
-for side in previous candidate; do
+for side in "${sides[@]}"; do
     taskset -c "$cpu" "$side/perf" --trace-wide > "$out/$side-wide-heap.csv"
     taskset -c "$cpu" ./heap -r 32 -n 16384 "$side/libcfjit.so" sample.cflib two 42 20 22 \
         > "$out/$side-trace.csv" 2> "$out/$side-heap.csv"
 done
 cc -std=c11 -O2 -Wall -Wextra -Werror -I "$jit/include" "$jit/tests/embed_reload.c" -ldl -o reload
-taskset -c "$cpu" python3 -B "$perf/measure.py" "$out" "$round" "$jit/tests/isolated/sample.cf"
-sha256sum previous/branches.o candidate/branches.o > "$out/branches.sha256"
+taskset -c "$cpu" python3 -B "$perf/measure.py" "$out" "$round" "$jit/tests/isolated/sample.cf" "${sides[@]}"
+sha256sum */branches.o > "$out/branches.sha256"
 sha256sum --check "$out/modules.sha256"

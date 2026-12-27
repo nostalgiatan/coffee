@@ -15,15 +15,18 @@ Use fresh output directories and a trusted checkout. These tests execute
 native code from the selected commits. Each run builds the compiler from
 the committed seed, checks the fixed point, builds static and shared JIT
 libraries and builds each revision's Rust host and driver offline. The
-candidate is HEAD. The default baseline is its first parent. Pass an
-explicit trusted baseline commit as argument three to compare across
-several changes. Both jobs verify both committed compiler seeds and
+candidate is HEAD. The default baseline is the parent of the latest
+runtime or compiler source change. Argument three overrides this baseline.
+Argument four adds another comparison with its own ten pairs, starting
+in the opposite order. The workflow pins that comparison to `d3b37c5`.
+For example, use `run.sh /tmp/coffee-run 1 "" d3b37c5` with Bash.
+Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision
 comparison, use the scripts from the measured commit `c26af0b`.
 
 Run on Linux x86-64 with glibc 2.33 or newer, procfs, pidfd support, Git,
-GNU build tools, taskset, GNU time, Python 3.10+ and current stable Rust.
+Clang, GNU build tools, taskset, GNU time, Python 3.10+ and current stable Rust.
 The workflow uses Ubuntu 24.04. Each runner builds independently. Within
 a runner the measured processes inherit affinity to one allowed CPU.
 Ten process pairs alternate order, starting in opposite directions on the
@@ -39,29 +42,71 @@ two runners. Keep the two comparisons separate when hardware differs.
   both select the maximum. The reported tails of batch averages describe
   batches, not individual requests.
 * Compiler time includes launching the process, verifying and emitting a
-  small module. Runtime comparisons use the same candidate-built modules
-  on both sides. The dynamic C probe reads bytes before timing. Its
+  small module (80 samples) or a 256-function pricing workload with
+  branches (40 samples, verified object emission). The dynamic C, host
+  and Rust probes share candidate-built modules. The dynamic C probe
+  reads bytes before timing. Its
   startup total includes opening the library through the first checked
   call. Teardown includes context close and unloading the library.
+  `dynamic_cycle` adds those intervals per observation, excluding the hot loop.
 * The Rust driver links the archive, creates an owner, registers a callback,
   loads a module, checks the result and closes the owner. The separate
-  checked call timer averages 4,096 calls. The serial map includes output
+  `rust_first_callback` times the first Rust → Coffee → Rust call on each
+  loaded owner. `rust_callback_hot` reuses one owner. The steady checked
+  call and callback timers average 4,096 calls. The serial map includes output
   allocation and writing 65,536 integers. Verification of every element
   and vector destruction follow the timed section.
 * The wide module has 128 exported functions sharing a long name prefix.
   Each run checks rejection of a corrupted image and successful reuse of
   that owner. All exports are called and verified between load and close
-  timers. Each side has 120 timed observations after warm-up.
+  timers. Each side has 120 timed observations after warm-up. A second
+  module contains 64 KiB of literal data and checks three offsets. Separate
+  glibc probes record arena, live allocation and top-chunk sizes before
+  and after close. These traces are diagnostic and run outside the timers.
 * Worker and sandbox timings include process startup, transfer, execution,
   waiting and reaping. The driver checks the child list after every call
   and verifies descriptor counts at exit. Host timings use the shipped
-  Python client on TCP loopback. New connections include a ping. Persistent
+  Python client on TCP loopback. `host_to_result` starts before spawn and
+  includes readiness, connect, ping, module load and the first checked RPC.
+  New connections include a ping. Persistent
   request throughput is 1e9 divided by tcp_stream_per_request in ns.
 * Each .time file contains user CPU seconds, system CPU seconds and peak
   RSS in KiB for one command. The Rust measurement includes children.
   The .heap files compare live glibc allocations across 512 library reloads
   after 128 warm-ups. Both revisions must pass the heap gate.
   Hashes, revision IDs, tool versions and CPU details accompany the data.
+
+## C ABI and application comparisons
+
+Each side launches 120 fresh C hosts per engine, rotating the starting
+engine. The filesystem page cache can be warm. The launch clock starts in
+Python immediately before spawning the host. The first timestamp in C is
+at main entry. We time RTLD_NOW library open and symbol resolution, then
+the first call to compute `quantity * unit + 17`. JIT resolves four API
+functions and additionally reads the image, creates an owner and loads
+the module in `jit_cold_prepare`. The `first_ffi` clock starts **after**
+preparation. It includes checked dispatch for JIT and a function pointer
+call for Clang and Coffee AOT. Clock reads matter on this nanosecond scale.
+Use `exec_to_result` for the full path. Cleanup and validation follow it.
+
+The [kernel host](kernels/host.c) links each revision's Coffee object
+and a separately compiled Clang C object without LTO. Both receive
+`-O3`, which selects the current positive optimization level in Coffee.
+JIT loads that revision's own optimized module. Every engine uses the
+same deterministic column inputs. The host checks signed boundary cases,
+every scalar result and both aggregates. There are 160 samples per engine.
+
+| Suffix | Unit | Work |
+| --- | --- | --- |
+| mix | ns/call | 4,096 short integer transforms, including result stores |
+| filter | ns/batch | filter one column and sum matching rows in another |
+| branch | ns/batch | three-way scoring with two thresholds |
+
+Each batch spans 65,536 rows. Input generation, correctness checks and
+loading are outside kernel timers. Short AOT calls use the direct C ABI.
+JIT checks the symbol, signature and context on every invocation. The
+gap on a tiny call includes that cost. Inspect the two kernel disassemblies
+and the percentiles before attributing a timing change to code generation.
 
 Timing changes are diagnostic on shared runners. A failed semantic check,
 wrong result, timeout, missing probe or resource assertion fails the job.
