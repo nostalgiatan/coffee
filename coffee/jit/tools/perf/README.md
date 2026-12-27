@@ -45,6 +45,12 @@ the candidate. See `demand-order.txt` in each artifact. When comparing to
 dev1, the report merger checks that matching inputs on a given host have
 identical SHA-256 digests and byte counts.
 
+The `scales` probe measures one checked bound map over 65,536 signed
+integers with preallocated output. Factors 2, 8 and 1024 exercise shifts,
+while 7 uses ordinary multiplication. The harness verifies the complete
+output after each call, outside the timed interval. Keep these 100 samples
+per factor separate from the Rust benchmark, which allocates its output.
+
 `candidate-scope.csv` compares named, bound, scoped and batched calls within
 the candidate. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096

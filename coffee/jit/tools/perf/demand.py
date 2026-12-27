@@ -15,6 +15,7 @@ from time import perf_counter_ns as clock, process_time_ns, sleep
 I64, PTR = ct.c_int64, ct.c_void_p
 CALLS = 256
 CYCLE_SIZES = (1, 7, 32, 128, 512)
+SCALES = (2, 8, 1024, 7)
 
 
 class Binding(ct.Structure):
@@ -79,6 +80,55 @@ def compile_image(compiler, work, count, target=None, *, callback=False):
 def checked(rc, error):
     if rc:
         raise RuntimeError(f"cfjit returned {rc}: {error.value!r}")
+
+
+def prepare_scales(compiler, work, target=None):
+    with tempfile.TemporaryDirectory() as temp:
+        source = Path(temp).resolve() / "scales.cf"
+        source.write_text("".join(
+            f"c def scale_{k}(x: int) -> int: return x * {k} - 37\n"
+            for k in SCALES), encoding="ascii")
+        flags = [f"--target={target}"] if target else []
+        subprocess.run([compiler, source, "-j", "1", "-O1", "--verify", *flags,
+                        "--emit-lib=runtime", "-o", image_path(work, "scales")],
+                       cwd=temp, check=True, timeout=60)
+
+
+def measure_scales(lib, data):
+    """Keep input, output, and checked binding alive for the whole run."""
+    count = 65536
+    values = (I64 * count)(*(i * 0x123456781234567 for i in range(count)))
+    output = (I64 * count)()
+    err = ct.create_string_buffer(512)
+    image = ct.create_string_buffer(data)
+    owner = lib.create()
+    if owner <= 0:
+        raise RuntimeError("owner creation failed")
+    samples = {}
+    try:
+        if lib.load(owner, image, len(data), err, len(err)) <= 0:
+            raise RuntimeError(err.value)
+        for k in SCALES:
+            entry = Binding()
+            checked(lib.bind(owner, f"scale_{k}".encode(), 1, ct.byref(entry),
+                             err, len(err)), err)
+            expected = bytes((I64 * count)(*(x * k - 37 for x in values)))
+            args = (owner, ct.byref(entry), values, count, output, 1, err, len(err))
+            times = []
+            for i in range(101):
+                start = clock()
+                rc = lib.batch(*args)
+                elapsed = clock() - start
+                checked(rc, err)
+                if bytes(output) != expected:
+                    raise ValueError(f"incorrect column for factor {k}")
+                if i:
+                    times.append(elapsed)
+            samples[str(k)] = times
+    finally:
+        checked(lib.close(owner), err)
+    return dict(sha256=hashlib.sha256(data).hexdigest(), image_bytes=len(data),
+                samples_ns=samples, summary={k: summary(t) for k, t in samples.items()})
 
 
 def short_cycles(lib, data, count, *, callback=False):
@@ -270,6 +320,7 @@ def main():
         for count in sizes:
             compile_image(source, library, count, args.prepare)
         compile_image(source, library, 7, args.prepare, callback=True)
+        prepare_scales(source, library, args.prepare)
         return
     if not args.output:
         parser.error("expected COFFEE2_OR_DIRECTORY JITLIB OUTPUT.json")
@@ -310,6 +361,12 @@ def main():
             if hasattr(lib, "cfjit_owner_metrics"):
                 from packing import traverse
                 report["packing"] = traverse(lib, image, len(data))
+    if lib.bind:
+        with tempfile.TemporaryDirectory() as temp:
+            dest = source if source.is_dir() else Path(temp).resolve()
+            if not source.is_dir():
+                prepare_scales(source, dest)
+            report["scales"] = measure_scales(lib, image_path(dest, "scales").read_bytes())
     args.output.write_text(json.dumps(report) + "\n", encoding="utf-8")
 
 

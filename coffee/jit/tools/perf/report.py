@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import statistics
 
-from demand import CYCLE_SIZES
+from demand import CYCLE_SIZES, SCALES, summary as percentiles
 import packing
 from sparse import MATRIX
 
@@ -113,6 +113,15 @@ def summary(root, out, baseline, candidate):
                                 "delta" + q + "_pct": round(100 * (w / v - 1), 3) if v else None})
                 measurements.append(row)
 
+            if any("scales" in d for d in sides):
+                for d in sides:
+                    compare_image("scales", d["scales"])
+                for factor in map(str, SCALES):
+                    runs = [d["scales"]["samples_ns"][factor] for d in sides]
+                    if any(len(t) != 100 for t in runs):
+                        raise ValueError(f"{folder} incomplete column samples")
+                    record("bound-column-65536", "factor-" + factor,
+                           percentiles(runs[0]), percentiles(runs[1]), 100)
             if cycles:
                 for d in sides:
                     if set(d.get("cycles", {})) != cycle_shapes:

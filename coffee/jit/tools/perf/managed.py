@@ -140,16 +140,18 @@ def exercise(lib, folder):
         executable = fn("owner_executable_bytes", I64, I64)
         column = fn("map_i64", I64, PTR, PTR, I64, PTR, I64, PTR, I64)
         mod = load("columns")
-        values = [-(1 << 63), (1 << 63) - 1, -8589934599, 0, 1, -1, 8589934599]
+        values = [-(1 << 63), (1 << 63) - 1, -8589934599, 0, 1, -1, 8589934599] * 10
         for name, op in [(b"shift_mul", lambda x: 8*x + 28),
                          (b"wide_mul", lambda x: 17 - x*8589934599),
                          (b"square", lambda x: x*x + 1)]:
             key = Binding()
             assert not lib.bind(h, name, 1, ct.byref(key), err, len(err))
-            for n in range(1, len(values) + 1):
-                for offset in (-1, 0, 1, 8):
+            # Include unaligned, in-place, disjoint, and shifted overlapping
+            # ranges on both sides of the wide-vector threshold and tails.
+            for n in (*range(1, 9), 31, 32, 33, 34, 35, 63, 64, 65):
+                for offset in (-1, 0, 1, 8, len(values)):
                     for method, target in [(column, name), (lib.batch, ct.byref(key))]:
-                        buf = (I64 * 18)(99, *values)
+                        buf = (I64 * (2 * len(values) + 2))(99, *values)
                         expected = list(buf)
                         expected[1+offset:1+offset+n] = [I64(op(x)).value for x in values[:n]]
                         assert not method(h, target, ct.byref(buf, 8), n,
