@@ -20,11 +20,14 @@ class EntryPin:
     generation: int
     hint: int  # export row at lookup, module slot while pinned
     promote: int
+    affine: bool
+    multiplier: int
+    bias: int
     graph: buf<int>  # generation handles, including the linked root
     importers: int  # prefix holding module slots
 
 def entry_pin() -> EntryPin:
-    return EntryPin(addr=0, mode=0, generation=0, hint=-1, promote=0, graph=new_buf(int, 0), importers=0)
+    return EntryPin(addr=0, mode=0, generation=0, hint=-1, promote=0, affine=False, multiplier=0, bias=0, graph=new_buf(int, 0), importers=0)
 
 # Match Names.find_span directly against the caller's NUL-terminated bytes.
 # The caller has validated the pointer. Keep no reference after lookup.
@@ -138,6 +141,15 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
 def reserve_entry(slot: int, root: int, pin: &mut EntryPin, pure: bool, err: object, errn: int) -> int:
     if pure and pin.mode != int(AccessMode.Pure):
         return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
+    if pure and threaded_embed():
+        # Only map requests set pure. Copy coefficients before the row
+        # hint changes and before any concurrent replacement can publish.
+        let plan = &ctxs[slot][0].mods[root][0].affine
+        let off = pin.hint * 3
+        if off >= 0 and off < len(plan) and plan[off] == 1:
+            pin.affine = True
+            pin.multiplier = plan[off + 1]
+            pin.bias = plan[off + 2]
     if pin.mode == int(AccessMode.Linked):
         if not ctxs[slot][0].pin_graph(root, pin):
             pin.mode = int(AccessMode.Exclusive)

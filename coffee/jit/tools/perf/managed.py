@@ -20,6 +20,10 @@ def prepare(compiler, dest, target):
             f"c def value_{i}(x: int) -> int: return x + {i}\n" for i in range(512))
         sources = {
             "provider": provider,
+            "columns": """c def shift_mul(x: int) -> int: return x * 8 + 28
+c def wide_mul(x: int) -> int: return 17 - x * 8589934599
+c def square(x: int) -> int: return x * x + 1
+""" + provider,
             "neighbor": provider.replace("value_", "other_"),
             "diamond": """def shared(x: int) -> int: return x + 5
 c def left(x: int) -> int: return shared(x) * 2
@@ -127,6 +131,24 @@ def exercise(lib, folder):
 
     try:
         executable = fn("owner_executable_bytes", I64, I64)
+        column = fn("map_i64", I64, PTR, PTR, I64, PTR, I64, PTR, I64)
+        mod = load("columns")
+        values = [-(1 << 63), (1 << 63) - 1, -8589934599, 0, 1, -1, 8589934599]
+        for name, op in [(b"shift_mul", lambda x: 8*x + 28),
+                         (b"wide_mul", lambda x: 17 - x*8589934599),
+                         (b"square", lambda x: x*x + 1)]:
+            key = Binding()
+            assert not lib.bind(h, name, 1, ct.byref(key), err, len(err))
+            for n in range(1, len(values) + 1):
+                for offset in (-1, 0, 1, 8):
+                    for method, target in [(column, name), (lib.batch, ct.byref(key))]:
+                        buf = (I64 * 18)(99, *values)
+                        expected = list(buf)
+                        expected[1+offset:1+offset+n] = [I64(op(x)).value for x in values[:n]]
+                        assert not method(h, target, ct.byref(buf, 8), n,
+                                          ct.byref(buf, 8*(1+offset)), 1, err, len(err))
+                        assert list(buf) == expected, (name, n, offset, list(buf))
+        assert unload(h, mod) == 0
         mod = load("diamond")
         rx = executable(h, mod)
         work = (I64 * 8)()

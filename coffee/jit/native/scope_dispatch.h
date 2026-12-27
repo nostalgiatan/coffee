@@ -56,6 +56,18 @@ static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t c
     int64_t i = 0;
 #if defined(__SSE2__) || defined(_M_X64)
     __m128i add = _mm_set1_epi64x((int64_t)bias);
+    /* A power-of-two factor needs only one packed shift. Compute the
+     * shift count once per column. Keep the odd tail in the common loop. */
+    if (factor > 1 && !(factor & (factor - 1))) {
+        int bits = 0;
+        for (uint64_t f = factor; f > 1; f >>= 1) ++bits;
+        __m128i amount = _mm_cvtsi32_si128(bits);
+        for (; i + 1 < count; i += 2) {
+            __m128i x = _mm_loadu_si128((const __m128i *)(src + i));
+            x = _mm_add_epi64(_mm_sll_epi64(x, amount), add);
+            _mm_storeu_si128((__m128i *)(dst + i), x);
+        }
+    }
     __m128i mul = _mm_set1_epi64x((int64_t)factor);
     for (; i + 1 < count; i += 2) {
         __m128i x = _mm_loadu_si128((const __m128i *)(src + i));
@@ -84,6 +96,13 @@ static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t c
         uint64_t result = (uint64_t)src[i] * factor + bias;
         memcpy(dst + i, &result, sizeof result);
     }
+}
+
+/* Internal gate for a pinned unary map. Exact alias is safe. Shifted
+ * overlaps are handled in memmove order by the ordinary scalar path. */
+SCOPE_LOCAL void cfjit_map_affine(const int64_t *src, int64_t *dst, int64_t n,
+                                  int64_t multiplier, int64_t bias) {
+    scope_affine_rows(src, dst, n, (uint64_t)multiplier, (uint64_t)bias);
 }
 
 static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n) {

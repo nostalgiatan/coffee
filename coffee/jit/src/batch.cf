@@ -71,7 +71,11 @@ def map_i64_impl(h: int, key: object, bound: bool, inputs: object, n: int, outpu
     if count > n:
         count = n
     if count == 1:
-        map_serial(pin.addr, int(inputs), n, int(outputs))
+        let gap = int(outputs) - int(inputs)
+        if pin.affine and n >= 2 and (gap == 0 or gap >= n * 8 or gap <= 0 - n * 8):
+            map_affine(inputs, outputs, n, pin.multiplier, pin.bias)
+        else:
+            map_serial(pin.addr, int(inputs), n, int(outputs))
     else:
         # Parallel ranges still need staging for aliasing and partial starts.
         let results = new_buf(int, n)
