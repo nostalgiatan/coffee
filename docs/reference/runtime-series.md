@@ -136,9 +136,10 @@ Whole process P99 still rose by 0.59% and 3.59%.
 The two profiles have different contracts. Use a portable library for
 supported static imports and a runtime image for the richer host-specific
 module path. See [format, flags and compatibility](ir-object.md).
-The OS tag and any retained syscall CPU constrain loading. The filename
-identifies the build target. A CPU of `any` does not validate conditional
-source choices, host callbacks, native imports or ABI compatibility.
+The baseline below predates runtime v1. Its CPU label could read `any`
+for conditional sources. Starting with the 0.13 development series, every
+runtime module declares its build CPU, OS, ABI and ISA profile. A matching
+filename alone cannot establish compatibility.
 
 ```sh
 coffee2 plugin.cf -j 1 --target=x86_64-windows --verify --emit-lib=runtime

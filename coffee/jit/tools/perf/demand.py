@@ -237,6 +237,9 @@ def main():
                                           samples_ns=samples, summary=metrics)
         print(f"{count:5} functions, load to first {metrics['load_to_first']['p50']:.0f} ns",
               flush=True)
+        if count == 512:
+            from lifetime import lifecycle
+            report["closed_owners"] = lifecycle(lib, image, len(data), count, name, checked)
     args.output.write_text(json.dumps(report) + "\n", encoding="utf-8")
 
 

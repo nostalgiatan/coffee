@@ -20,6 +20,17 @@ class LazyPlan:
     promoted: int
     failures: int
 
+    # Pins keep native mappings alive. Neither retained generations nor
+    # fully compiled plans need the compiler or its scheduling indexes.
+    def discard_ir(mut self) -> void:
+        self.source = new_buf(Lower, 0)
+        self.group = new_buf(int, 0)
+        self.head = new_buf(int, 0)
+        self.next = new_buf(int, 0)
+        self.row = new_buf(int, 0)
+        self.unit = new_buf(int, 0)
+        self.heat = new_buf(int, 0)
+
 def unit_root(parent: &mut buf<int>, n: int) -> int:
     let i = n
     while parent[i] != i:
@@ -65,8 +76,17 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
         if w.n == 0 or w.b[0] == '.':
             return 0
         eager[n] = flags[n] != int(AccessMode.Pure) or isolated_arity(&lw.lib, n) < 0
+    # These helpers may be introduced during legalization. Keep their
+    # definitions in the primary image even if no explicit call exists.
+    let alloc = lw.names.find(&txt_word("malloc"))
+    let release = lw.names.find(&txt_word("free"))
+    let rem = lw.names.find(&txt_word("fmod"))
+    let rem32 = lw.names.find(&txt_word("fmodf"))
     let lib = &lw.lib
     for n in 0..nf:
+        let id = lib.f_id[n]
+        if id == alloc or id == release or id == rem or id == rem32:
+            eager[n] = True
         let at = lib.f_i0[n]
         for i in at..at + lib.f_ni[n]:
             let op = lib.op[i]
@@ -80,9 +100,8 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
                     eager[n] = True
                 if op == int(Op.FnAddr):
                     eager[n] = True
-            # Allocation and remainder can introduce implicit calls.
             elif op == int(Op.Alloc) or op == int(Op.Free) or op == int(Op.FRem):
-                return 0
+                eager[n] = True
     for n in 0..nf:
         let root = unit_root(&mut parent, n)
         if eager[n]:
@@ -92,9 +111,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let links = new_buf(int, nf)
     let count = 0
     let members = 0
-    let width = 8
-    if nf > 256:
-        width = 16
+    let width = 16
     # Bound mapping overhead for large libraries. No component is split.
     for n in 0..nf:
         if parent[n] == n and not eager[n]:
@@ -170,6 +187,7 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
             ctxs[s][0].mods[id][0].exp_mode[row] = int(AccessMode.Pure)
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
+    plans[0].group = new_buf(int, 0)
     plans[0].source[0] = lw
     ctxs[s][0].mods[id][0].lazy = plans
 
@@ -310,7 +328,7 @@ def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, bas
     else:
         ctxs[s][0].mods[id][0].lazy[0].left -= 1
     if p.left == 0 and p.eligible == p.promoted:
-        ctxs[s][0].mods[id][0].lazy[0].source = new_buf(Lower, 0)
+        ctxs[s][0].mods[id][0].lazy[0].discard_ir()
     return True
 
 def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
@@ -324,10 +342,14 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
         lw.opt = 3
         lw.optimize_module()
     lw.generate_code(False)
+    if lw.ver_err > 0 or lw.mc_err > 0:
+        if serialize:
+            codegen_unlock()
+        return -2
     let im = image_of(&mut lw)
     if serialize:
         codegen_unlock()
-    if lw.ver_err > 0 or lw.mc_err > 0 or im.err != 0 or im.nimp != 0:
+    if im.err != 0 or im.nimp != 0:
         return -2
     let missing = new_txt()
     let base = link_compiled_image(&mut im, &new_exports(), 0, &mut missing, &lw.mc.o)

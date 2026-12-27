@@ -136,6 +136,8 @@ class LoadedModule:
     # until the host unloads the image or the last pinned call returns.
     def retire(mut self, state: ModuleState) -> void:
         self.state = state
+        if len(self.lazy) > 0:
+            self.lazy[0].discard_ir()
         if self.ne > 0:
             self.arena.n = self.exp_name[0]
             self.ne = 0
@@ -364,8 +366,10 @@ class Ctx:
                 if self.mods[id][0].pins == 0 and self.mods[id][0].state == ModuleState.Draining:
                     self.remove(id)
 
-    def drop_pin(mut self, handle: int) -> void:
-        let id = self.index_of(handle)
+    def drop_pin(mut self, handle: int, hint: int) -> void:
+        let id = hint
+        if id < 0 or id >= len(self.mods) or len(self.mods[id]) == 0 or self.mods[id][0].handle != handle:
+            id = self.index_of(handle)
         self.mods[id][0].pins -= 1
         if self.mods[id][0].pins == 0 and self.mods[id][0].state == ModuleState.Draining:
             self.remove(id)
