@@ -5,6 +5,7 @@
 # can call them by name (trusted.cf) and the module calls the host's through the names
 # `cfjit_register` was given. Build: `jit/tools/build-lib.sh`.
 from cflib import *
+from module_bytes import *
 from image import *
 from ldcore import ld_target_offset
 from loader import *
@@ -536,8 +537,7 @@ def put_err_name(err: object, n: int, before: &str, name: &Txt, after: &str) -> 
 
 # Compile into private buffers. No registry references or user callbacks.
 def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt) -> int:
-    let artifact = bytes_txt(data, n)
-    if read_cflib(&artifact, lw) != 0:
+    if read_module_bytes(data, n, lw, &new_txt()) != 0:
         why.put("not a usable .cflib")
         return -1
     prune_unreached(lw)
@@ -611,17 +611,6 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
         m.ne += 1
     m.trim_index()
     return c.install(m)
-
-# Txt stores each input byte in an int. Reject unrepresentable buffer sizes
-# before allocating, and fill the final buffer without geometric growth.
-def bytes_txt(p: object, n: int) -> Txt:
-    if int(p) == 0 or n <= 0 or n >= 9223372036854775807 // sizeof(int):
-        return new_txt()
-    let t = Txt(b=new_buf(int, n), n=n)
-    let a = int(p)
-    for i in 0..n:
-        t.b[i] = peek8((a + i) as object)
-    return t
 
 c def cfjit_new() -> int:
     return new_context(False)

@@ -23,6 +23,23 @@ build() {
     git rev-parse --verify "$2^{commit}" > "$out/$rev.rev"
     git archive "$(cat "$out/$rev.rev")" coffee library | tar -x -C "$src"
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
+    # A compiler change needs a second, independent bootstrap from the
+    # regenerated seeds. Work only inside the disposable archive.
+    if [[ $rev == candidate ]] && { ! cmp -s "$dst/seed" "$dst/coffee2" ||
+        ! cmp -s "$dst/committed-aarch64" "$dst/seed-aarch64"; }; then
+        mkdir "$out/seeds"
+        gzip -9 -n -c "$dst/coffee2" > "$src/coffee/driver/seed/coffee2-x86_64.gz"
+        gzip -9 -n -c "$dst/seed-aarch64" > "$src/coffee/driver/seed/coffee2-aarch64.gz"
+        bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst/bootstrap"
+        cmp "$dst/coffee2" "$dst/bootstrap/coffee2"
+        cmp "$dst/seed-aarch64" "$dst/bootstrap/seed-aarch64"
+        cmp "$dst/bootstrap/seed" "$dst/bootstrap/coffee2"
+        cmp "$dst/bootstrap/committed-aarch64" "$dst/bootstrap/seed-aarch64"
+        cp "$src"/coffee/driver/seed/coffee2-{x86_64,aarch64}.gz "$out/seeds/"
+    elif [[ $rev == candidate ]]; then
+        cmp "$dst/seed" "$dst/coffee2"
+        cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
+    fi
     bash "$src/coffee/jit/tools/build-lib.sh" "$dst/coffee2" "$dst"
     local binding=$src/coffee/jit/bindings/rust
     mkdir -p "$binding/examples"
@@ -34,11 +51,9 @@ build() {
 }
 build candidate HEAD
 build previous "$previous"
-cmp "$work/candidate/seed" "$work/candidate/coffee2"
-cmp "$work/candidate/committed-aarch64" "$work/candidate/seed-aarch64"
 export PATH="$work/candidate:$PATH"
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_image*.cf tests/test_cflib*.cf)
-(cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf)
+(cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_module_bytes.cf)
 bash "$jit/tools/test-bindings.sh"
 cd "$work"
 clang -std=c11 -O3 -fPIC -shared "$perf/cold.c" -o cold-clang.so
