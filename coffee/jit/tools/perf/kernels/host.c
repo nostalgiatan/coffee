@@ -96,6 +96,12 @@ static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, 
 int main(int argc, char **argv) {
     if (argc != 2) fail("expected build directory");
     load(argv[1]);
+    int64_t edges[] = {INT64_MIN, -1, 8191, 8192, 32767, 32768, INT64_MAX};
+    int64_t weights[] = {1, 2, 4, 8, 16, 32, 64};
+    const int64_t bounds[] = {(intptr_t)edges, (intptr_t)weights, 7};
+    if (clang_filter(bounds[0], bounds[1], 7) != 24 ||
+        coffee_filter(bounds[0], bounds[1], 7) != 24 ||
+        checked("coffee_filter", bounds, 3) != 24) fail("filter boundaries");
     const int64_t args[] = {(intptr_t)keys, (intptr_t)values, ROWS};
     uint32_t state = 42;
     for (int s = 0; s < SAMPLES + 2; ++s) {

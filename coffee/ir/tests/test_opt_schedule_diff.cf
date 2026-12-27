@@ -319,7 +319,63 @@ def widths(r: int) -> bool:
             return False
     return True
 
+def interval(lo: int, hi: int, variant: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("interval", r)
+    let entry = f.new_block()
+    let check = f.new_block()
+    let hit = f.new_block()
+    let miss = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let p = f.param(entry, int(Rp.Ptr), -1)
+    let lower = f.cmp(int(Pr.SGe), x, f.cint(r, lo))
+    let next = f.mk_edge(check)
+    f.arg(x)
+    let t = f.condbr(lower, next, f.mk_edge(miss))
+    f.set_block(check)
+    if variant == 1:
+        f.store(p, x)
+    let upper = f.cmp(int(Pr.SLt), x, f.cint(r, hi))
+    let yes = f.mk_edge(hit)
+    if variant == 2:
+        f.arg(f.cint(r, 7))
+    else:
+        f.arg(x)
+    f.condbr(upper, yes, f.mk_edge(miss))
+    f.set_block(hit)
+    if variant == 3:
+        f.store(p, upper)
+    f.ret_v(f.cint(r, 1))
+    f.set_block(miss)
+    f.ret_v(f.param(miss, r, -1))
+    if not sound(&f):
+        return False
+    let changed = fold_branches(&mut f)
+    if changed != (variant == 0 and hi > lo) or not sound(&f):
+        return False
+    if not changed:
+        return True
+    let test = f.a[t]
+    let sub = f.a[test]
+    if f.eto[next] != hit or f.aux[test] != int(Pr.ULt) or f.op[sub] != int(Op.Sub) or f.a[sub] != x:
+        return False
+    let low = f.cval(f.b[sub])
+    let width = f.cval(f.b[test])
+    for i in 0..3:
+        let a = lo - 1 + i
+        let b = hi - 1 + i
+        if ult64(a - low, width) != (a >= lo and a < hi) or ult64(b - low, width) != (b >= lo and b < hi):
+            return False
+    optimize(&mut f)
+    return sound(&f)
+
 def main() -> int:
+    for variant in 0..4:
+        if not interval(-37, 111, variant):
+            return 5
+    if not interval(4, 4, 0) or not interval(9, 0, 0) or not interval(-9223372036854775807 - 1, 9223372036854775807, 0):
+        return 6
     if not backwards():
         say("reverse uses or long chain\n")
         return 1

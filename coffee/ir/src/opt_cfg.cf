@@ -43,11 +43,62 @@ def delete_inst(f: &mut Fun, i: int) -> void:
             cut_edge(f, f.succ_edge(f.blk[i], q))
     unlink_inst(f, i)
 
+# A short-circuit signed interval lo <= x && x < hi is equivalent to
+# unsigned(x - lo) < unsigned(hi - lo) with wrapping i64 subtraction.
+# Bypass only a single comparison. Both failures must deliver exactly
+# the same values, and no other use may need the bypassed definition.
+def fold_interval(f: &mut Fun, t: int, lower: int, counted: &mut bool) -> bool:
+    let edge = f.b[t]
+    let mid = f.eto[edge]
+    if mid <= 0 or f.npar[mid] != 0 or f.eargn[edge] != 0:
+        return False
+    let u = f.blast[mid]
+    if u < 0 or f.op[u] != int(Op.CondBr):
+        return False
+    let upper = f.follow(f.a[u])
+    if f.bfirst[mid] != upper or f.nx[upper] != u or f.op[upper] != int(Op.Cmp) or f.aux[upper] != int(Pr.SLt):
+        return False
+    let x = f.follow(f.a[lower])
+    if f.rep[x] != int(Rp.I64) or f.follow(f.a[upper]) != x:
+        return False
+    let lo = f.follow(f.b[lower])
+    let hi = f.follow(f.b[upper])
+    if not f.is_const(lo) or not f.is_const(hi) or f.cval(hi) <= f.cval(lo):
+        return False
+    let a = f.c[t]
+    let b = f.c[u]
+    if f.eto[a] != f.eto[b] or f.eargn[a] != f.eargn[b] or f.eargn[f.b[u]] != 0:
+        return False
+    for k in 0..f.eargn[a]:
+        if f.follow(f.pool[f.eargs[a] + k]) != f.follow(f.pool[f.eargs[b] + k]):
+            return False
+    # Forwarding may have left counts stale. Pay for the scan only once
+    # per cleanup pass, and only after finding an actual candidate.
+    if not *counted:
+        recount_uses(f)
+        *counted = True
+    if f.uses[upper] != 1:
+        return False
+    let cur = f.cur
+    f.set_block(f.blk[t])
+    let width = f.cint(int(Rp.I64), f.cval(hi) - f.cval(lo))
+    let offset = f.raw(int(Op.Sub), int(Rp.I64), -1, x, lo, -1, 0)
+    link_before(f, offset, t)
+    let test = f.raw(int(Op.Cmp), int(Rp.I8), -1, offset, width, -1, int(Pr.ULt))
+    link_before(f, test, t)
+    f.set_block(cur)
+    f.uses[lower] -= 1
+    f.uses[test] += 1
+    f.a[t] = test
+    f.eto[edge] = f.eto[f.b[u]]
+    return True
+
 # ---- constant branches ---------------------------------------------------
 
 # `condbr` on a constant is a `br` to the edge taken; the other edge is cut.
 def fold_branches(f: &mut Fun) -> bool:
     let changed = False
+    let counted = False
     for b in 0..f.nb:
         let t = f.blast[b]
         if t >= 0 and f.op[t] == int(Op.CondBr):
@@ -66,6 +117,9 @@ def fold_branches(f: &mut Fun) -> bool:
                 f.b[t] = -1
                 f.c[t] = -1
                 changed = True
+            elif f.op[c] == int(Op.Cmp) and f.aux[c] == int(Pr.SGe):
+                if fold_interval(f, t, c, &mut counted):
+                    changed = True
     return changed
 
 # ---- jumps to jumps ----------------------------------------------------
