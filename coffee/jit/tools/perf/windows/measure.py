@@ -26,7 +26,45 @@ def pin_cpu():
     return bit.bit_length() - 1
 
 
-def sample(directory):
+def cold_starts(directory, pair):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    freq, launch = ctypes.c_int64(), ctypes.c_int64()
+    if not kernel.QueryPerformanceFrequency(ctypes.byref(freq)) or freq.value <= 0:
+        raise ctypes.WinError(ctypes.get_last_error())
+    tick_ns = 1e9 / freq.value
+    counter = kernel.QueryPerformanceCounter
+    targets = [("clang", r".\cold-clang.dll", []), ("aot", r".\cold.dll", []),
+               ("jit", r".\cfjit.dll", ["profile-runtime.cflib"])]
+    metrics = {}
+
+    def record(name, ticks):
+        metrics.setdefault(name, []).append(ticks * tick_ns)
+
+    for i in range(12):
+        first = (pair + i) % len(targets)
+        for label, dll, extra in targets[first:] + targets[:first]:
+            cmd = [directory / "first.exe", dll, str(pair * 12 + i + 1), *extra]
+            if not counter(ctypes.byref(launch)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            output = subprocess.check_output(cmd, cwd=directory, text=True, timeout=10)
+            entered, start, opened, resolved, ready, returned = map(int, output.split())
+            # A native call may finish during the same QPC tick.
+            if not launch.value < entered <= start < opened <= resolved <= ready <= returned:
+                raise ValueError(f"invalid {label} startup timestamps: {output}")
+            record(label + "_exec_to_main", entered - launch.value)
+            record(label + "_cold_open", opened - start)
+            record(label + "_cold_resolve", resolved - opened)
+            if label == "jit":
+                record("jit_cold_prepare", ready - resolved)
+            record(label + "_first_ffi", returned - ready)
+            record(label + "_open_to_result", returned - start)
+            record(label + "_exec_to_result", returned - launch.value)
+    if len(metrics) != 19 or any(len(v) != 12 for v in metrics.values()):
+        raise ValueError("incomplete startup metrics")
+    return metrics
+
+
+def sample(directory, pair):
     metrics = {}
     resources = {}
     for program in ("lifecycle.exe", "kernels.exe"):
@@ -49,13 +87,14 @@ def sample(directory):
             keys.add(f"profile_{profile}_{op}")
     for engine in ENGINES:
         for op in ("mix", "filter", "branch", "filter_sorted", "branch_sorted",
-                   "cold_open", "cold_resolve", "first_ffi", "open_to_result",
+                   "reload_open", "reload_resolve", "reload_first_ffi", "reload_open_to_result",
                    "hot_call", "free_library"):
             keys.add(f"{engine}_{op}")
     if metrics.keys() != keys or any(len(v) != 16 for v in metrics.values()):
         raise ValueError(f"incomplete metrics: {keys ^ metrics.keys()}")
     if resources["handles_after"] != resources["handles_before"] or resources["qpc_tick_ns"] <= 0:
         raise ValueError(resources)
+    metrics.update(cold_starts(directory, pair))
     return metrics, resources
 
 
@@ -70,7 +109,7 @@ def main(root, run):
     runs = []
     for pair in range(10):
         for label in SIDES if (pair + run) % 2 else reversed(SIDES):
-            values, resources = sample(root / label)
+            values, resources = sample(root / label, pair)
             runs.append(dict(pair=pair, side=label, ns=values, resources=resources))
             print(f"round {run} pair {pair + 1}: {label}", flush=True)
     (out / "samples.json").write_text(json.dumps(dict(cpu=cpu, round=run, runs=runs)) + "\n")

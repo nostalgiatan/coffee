@@ -47,7 +47,9 @@ result including startup and the batch averages alongside single calls.
   averages of 4,096 checked calls. The JSON includes live heap and resident
   memory snapshots in bytes, process peak RSS in bytes, cumulative user and
   system CPU in microseconds and file descriptor counts. Compute end minus
-  start within one process. A resident memory change alone does not prove a
+  start within one process. After the timed phase, middle and late sample
+  another 512 and 1,024 owner lifetimes respectively, with one checked
+  call each. A resident memory change alone does not prove a
   leak. The descriptor count must balance. The probe checks for outstanding
   children, while the portable regression suite separately checks worker
   reaping.

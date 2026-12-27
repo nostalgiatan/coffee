@@ -1,4 +1,12 @@
-# Linux runtime comparisons
+# Public runtime comparisons
+
+The [Windows](windows/README.md) and [macOS](macos/README.md) suites
+run on native hosts. All platforms compare identical C and Coffee kernels
+and measure load, first call and close for both portable and runtime CFL2
+images built from `cold.cf` at `-O1`. The profile metrics use the prefixes
+`profile_portable_` and `profile_runtime_`. Compare pairs within one host.
+
+## Linux
 
 The [workflow](../../../../.github/workflows/runtime-performance.yml) uses
 only files in the public Coffee repository, system tools and the Rust standard

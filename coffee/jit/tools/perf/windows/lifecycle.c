@@ -1,35 +1,16 @@
 /* Keep all DLLs out of the executable's import table. Each cycle resolves
  * symbols, checks the first result, runs hot calls and unloads the DLL.
  * Native direct calls below QPC resolution may legitimately take zero ticks. */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "probe.h"
 #include <psapi.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-#define CHECK(expr) do { if (!(expr)) { \
-    fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); \
-} } while (0)
-
 typedef int64_t (*mix_fn)(int64_t);
-typedef int64_t (*new_fn)(void);
-typedef int64_t (*load_fn)(int64_t, const void *, int64_t, char *, int64_t);
-typedef int64_t (*call_fn)(int64_t, const char *, const int64_t *, int64_t,
-                           int64_t *, char *, int64_t);
-typedef int64_t (*close_fn)(int64_t);
 
 enum { CALLS = 4096, ROUNDS = 16 };
 extern int64_t clang_mix(int64_t);
 static double tick_ns;
 static int64_t expected[CALLS], actual[CALLS];
-
-static int64_t tick(void) {
-    LARGE_INTEGER t;
-    CHECK(QueryPerformanceCounter(&t));
-    return t.QuadPart;
-}
 
 static void cycle(const char *engine, const char *dll, const void *data, long size,
                   int emit) {
@@ -82,10 +63,10 @@ static void cycle(const char *engine, const char *dll, const void *data, long si
     CHECK(FreeLibrary(lib));
     int64_t freed = tick();
     if (!emit) return;
-    printf("%s_cold_open %.3f\n", engine, (opened - start) * tick_ns);
-    printf("%s_cold_resolve %.3f\n", engine, (resolved - opened) * tick_ns);
-    printf("%s_first_ffi %.3f\n", engine, (first - ready) * tick_ns);
-    printf("%s_open_to_result %.3f\n", engine, (first - start) * tick_ns);
+    printf("%s_reload_open %.3f\n", engine, (opened - start) * tick_ns);
+    printf("%s_reload_resolve %.3f\n", engine, (resolved - opened) * tick_ns);
+    printf("%s_reload_first_ffi %.3f\n", engine, (first - ready) * tick_ns);
+    printf("%s_reload_open_to_result %.3f\n", engine, (first - start) * tick_ns);
     printf("%s_hot_call %.6f\n", engine, (hot - begin) * tick_ns / CALLS);
     printf("%s_free_library %.3f\n", engine, (freed - closed) * tick_ns);
     if (data) {
@@ -105,12 +86,8 @@ int main(void) {
     LARGE_INTEGER freq;
     CHECK(QueryPerformanceFrequency(&freq));
     tick_ns = 1e9 / freq.QuadPart;
-    FILE *f = fopen("work.cflib", "rb");
-    CHECK(f && !fseek(f, 0, SEEK_END));
-    long bytes = ftell(f);
-    CHECK(bytes > 0 && !fseek(f, 0, SEEK_SET));
-    void *data = malloc((size_t)bytes);
-    CHECK(data && fread(data, 1, (size_t)bytes, f) == (size_t)bytes && !fclose(f));
+    long bytes;
+    void *data = read_image("work.cflib", &bytes);
     for (int i = 0; i < CALLS; ++i) expected[i] = clang_mix(i);
     const char *labels[] = {"clang", "aot", "jit"};
     const char *dlls[] = {".\\reference.dll", ".\\aot.dll", ".\\cfjit.dll"};

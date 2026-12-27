@@ -20,6 +20,12 @@ function Invoke-CheckedProgram([string]$Executable) {
     & $Executable @args
     if ($LASTEXITCODE) { throw "$Executable $args failed with $LASTEXITCODE" }
 }
+function Get-VerifiedArtifact([string]$Name) {
+    $file = "$drivers/$Name"
+    $hash = (Get-FileHash -LiteralPath $file).Hash
+    if ($manifest -notcontains "$hash  $Name") { throw "Invalid digest for $Name" }
+    return $file
+}
 # Developer PowerShell may expose both the standalone and MSVC-bundled LLVM.
 $clang = (Get-Command clang.exe -CommandType Application | Select-Object -First 1).Source
 $clang | Set-Content "$reports/compiler-path.txt"
@@ -33,9 +39,7 @@ foreach ($side in 'previous','candidate') {
     $src = (New-Item -ItemType Directory -Path "$Root/src-$side").FullName
     Invoke-CheckedProgram git archive "--output=$src/tree.tar" $sha coffee library
     Invoke-CheckedProgram tar -xf "$src/tree.tar" -C $src
-    $compiler = "$drivers/$side.exe"
-    $hash = (Get-FileHash -LiteralPath $compiler).Hash
-    if ($manifest -notcontains "$hash  $side.exe") { throw "Invalid $side compiler digest" }
+    $compiler = Get-VerifiedArtifact "$side.exe"
     $out = "$Root/$side"
     & "$src/coffee/jit/tools/build-win64.ps1" -Compiler $compiler -Output $out
     Push-Location $out
@@ -44,6 +48,11 @@ foreach ($side in 'previous','candidate') {
         Invoke-CheckedProgram $compiler "$kernels/work.cf" -O3 --verify -j 1 --emit-lib=runtime -o work.cflib
         Invoke-CheckedProgram $compiler "$kernels/../cold.cf" -O1 --verify -j 1 --emit-lib -o profile-portable.cflib
         Invoke-CheckedProgram $compiler "$kernels/../cold.cf" -O1 --verify -j 1 --emit-lib=runtime -o profile-runtime.cflib
+        Invoke-CheckedProgram $compiler "$kernels/../cold.cf" -O1 --verify -j 1 --emit-obj -o cold.obj
+        Invoke-CheckedProgram $clang -std=c11 -O3 -Wall -Wextra -Werror -c "$kernels/../cold.c" -o cold-clang.obj
+        Invoke-CheckedProgram link.exe /nologo /dll /noentry /out:cold-clang.dll /export:line_total cold-clang.obj
+        Invoke-CheckedProgram link.exe /nologo /dll /noentry /out:cold.dll /export:line_total cold.obj
+        Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/first.c" /Fe:first.exe
         # Keep Clang and Coffee AOT in separate translation units. The
         # reload probe also needs independent DLLs exporting the mix entry.
         if ($side -eq 'candidate') {
@@ -64,7 +73,13 @@ foreach ($side in 'previous','candidate') {
         # shell32.lib lives on the Windows SDK linker search path.
         Invoke-CheckedProgram $clang -std=c11 -O2 -D_CRT_SECURE_NO_WARNINGS -I . "$tests/host.c" -Xlinker shell32.lib -o host.exe
         Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" "$out/first.cflib" "$out/second.cflib" "$out/cfjit.exe" "$out/worker_plugin.cflib"
-        Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe' |
+        if ($side -eq 'candidate') {
+            $first = Get-VerifiedArtifact 'first.runtime.x86_64-windows.cflib'
+            $second = Get-VerifiedArtifact 'second.runtime.x86_64-windows.cflib'
+            $plugin = Get-VerifiedArtifact 'worker_plugin.runtime.x86_64-windows.cflib'
+            Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" $first $second "$out/cfjit.exe" $plugin
+        }
+        Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe', 'cold-clang.dll', 'cold.dll', 'first.exe' |
             ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
             Set-Content "$reports/$side.sha256"
     } finally {

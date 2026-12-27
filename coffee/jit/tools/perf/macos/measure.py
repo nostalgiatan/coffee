@@ -78,8 +78,8 @@ def sample(side, target, pair, now):
         else:
             record(key, float(fields[0]))
 
-    check(resources.keys() == {"start", "end"}, "missing resources")
-    check(resources["start"]["fd"] == resources["end"]["fd"], "descriptor leak")
+    check(resources.keys() == {"start", "end", "middle", "late"}, "missing resources")
+    check(len({r["fd"] for r in resources.values()}) == 1, "descriptor leak")
     expected = {"jit_cold_prepare": 12}
     for engine in engines:
         for op in ("exec_to_main", "cold_open", "cold_resolve", "first_ffi",

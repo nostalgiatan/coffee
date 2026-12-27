@@ -37,16 +37,25 @@ jobs:
             src="$RUNNER_TEMP/$side"
             mkdir "$src"
             git archive "$rev" coffee library | tar -x -C "$src"
-            if [[ $side == candidate ]]; then
-              bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/refresh" --refresh
-            fi
             bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/bootstrap"
             cmp "$src/bootstrap/seed" "$src/bootstrap/coffee2"
+            cmp "$src/bootstrap/committed-aarch64" "$src/bootstrap/seed-aarch64"
             bash "$src/coffee/driver/tools/build-win64.sh" "$src/bootstrap/coffee2" "$src/win64"
             cp "$src/win64/coffee2.exe" "$dest/$side.exe"
+            if [[ $side == candidate ]]; then
+              # Decode on Linux before transferring the Windows artifacts.
+              tests="$src/coffee/jit/tests/win64"
+              for name in first second worker_plugin; do
+                cp "$tests/$name.cf" "$dest/"
+                "$src/bootstrap/coffee2" "$dest/$name.cf" -I "$tests" -j 1 --verify \
+                  --target=x86_64-windows --emit-lib=runtime
+                "$src/bootstrap/coffee2" --check-lib "$dest/$name.runtime.x86_64-windows.cflib" \
+                  --target=x86_64-windows
+              done
+            fi
           done
           cd "$dest"
-          sha256sum previous.exe candidate.exe > SHA256SUMS
+          sha256sum previous.exe candidate.exe *.cflib > SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
           name: win64-drivers

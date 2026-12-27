@@ -81,6 +81,18 @@ int main(int argc, char **argv) {
                setup - start, loaded - setup, first - loaded, (double)(hot - begin) / CALLS, end - hot);
     }
     CHECK(snapshot("end") == fds);
+    /* Keep the high-churn phase separate from the timed hot calls. */
+    for (int i = 0; i < 1024; ++i) {
+        int64_t x = i, out = 0;
+        cfjit_ctx owner = cfjit_owner_new();
+        CHECK(owner > 0 && cfjit_worker_setup(owner) == 0);
+        CHECK(cfjit_load(owner, data, n, err, sizeof err) > 0);
+        CHECK(cfjit_call_i64v(owner, "compute", &x, 1, &out, err, sizeof err) == 0);
+        CHECK(out == 3 * x + 1);
+        CHECK(cfjit_close(owner) == 0);
+        if (i == 511) CHECK(snapshot("middle") == fds);
+    }
+    CHECK(snapshot("late") == fds);
     CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
     free(data);
     return fflush(stdout) || ferror(stdout);
