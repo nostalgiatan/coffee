@@ -1,9 +1,11 @@
 # coffee/tea
 
-Start with `tea --help` or `tea help check`. Use
-`tea doctor` to locate the compiler and standard library. From a package
-root, `tea fmt --check` scans `src/` and `tests/` on Linux, macOS and Windows. `tea check --json` reports source diagnostics and
-`tea test --json` reports per-test results. See the [Tea reference](../../docs/reference/tea.md#check-an-installation)
+Run `tea --help` for the command list or `tea help check` for help with
+source checks. To locate the compiler and standard library, run `tea doctor`.
+
+From a package root, `tea fmt --check` scans `src/` and `tests/` on Linux,
+macOS and Windows. For machine-readable output, use `tea check --json` for
+source diagnostics and `tea test --json` for individual test results. See the [Tea reference](../../docs/reference/tea.md#check-an-installation)
 and [VS Code commands](../../editors/vscode/README.md).
 
 On Linux, Windows and macOS, `tea build --lib` uses `coffee2 --emit-lib` to write a portable
@@ -440,9 +442,11 @@ project, runs two releases side by side and checks the relocated directory
 against both manifests. It also exercises deterministic archive round trips,
 lost execute permissions, unexpected entries, damaged archives with fresh
 checksums, substitution of a consistent release and failed publication.
+
 Two cases change the high 32 bits of a provider's program or section
 header table offset and update the digest in the client. Both `--check`
 and `--to` must reject these files even with a matching SHA-256.
+
 The test also assembles two releases from one provider directory, runs both
 after moving that directory away and compares the first archive byte for
 byte with the original. It rejects a foreign ELF machine even when the

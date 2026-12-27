@@ -2,20 +2,18 @@
 
 [English](README.md) · 简体中文 · [Coffee](../README.zh-CN.md)
 
-Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操作。编译器是自举的:`coffee/` 目录里用 Coffee 写成,支持 x86-64、AArch64 和 RV64，另有[三个实验性 Linux 目标](architecture/targets.md),自带链接器(`cc` 只是后备),另有可沙盒的 JIT。第一代 Rust 编译器的[存档源码](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38)仍可查阅。
+Coffee 用缩进划分代码块，在运行前检查类型。你可以在 Coffee 中调用 C 函数，也可以把 Coffee 函数导出给 C 程序。
 
-文档按 [Diátaxis](https://diataxis.fr) 分成四类。
+`coffee/` 里的编译器用 Coffee 编写，支持 x86-64、AArch64、RV64 和[三个实验性 Linux 目标](architecture/targets.md)。程序可以用内置链接器或 `cc` 链接。JIT 运行时可以启用沙盒。第一代 Rust 编译器的[源码](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38)已存档。
+
+文档按 [Diátaxis](https://diataxis.fr) 分为教程、操作指南、参考和设计说明。六篇操作指南都有中英文版。
 
 ## 教程
-
-跟着做,学会基本用法。
 
 - [写、编译并运行第一个程序](tutorials/first-program.zh-CN.md)
 - [了解资源管理、JSON、类型化错误和嵌入式 JIT](../GUIDE.zh-CN.md)
 
 ## 操作指南
-
-已经知道要做什么,查怎么做。
 
 - [构建自举编译器](how-to/build-the-compiler.zh-CN.md)
 - [使用本地版本约束和离线归档](reference/tea.zh-CN.md#版本与离线更新)
@@ -33,8 +31,9 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 
 ## 参考
 
-查事实。
-
+- [v0.12.2 的 SDK 下载与升级说明](releases/v0.12.2.zh-CN.md)
+- [CFL2 文件类型、目标命名和校验](reference/ir-object.md)
+- [托管 JIT、runtime v2 迁移和首次调用开销（0.13 开发分支）](reference/managed-runtime.md)
 - [命令行](reference/cli.zh-CN.md)
 - [编译流水线](reference/pipeline.zh-CN.md)
 - [IR](reference/ir.md)
@@ -46,26 +45,20 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [cfprof 采样选项和计数规则](reference/cfprof.zh-CN.md)
 - [实验目标的可重定位对象](architecture/scalar-objects.md)
 - [自举编译器语法及与第一代的差异](../SYNTAX.zh-CN.md)
-- 类型存储表:[coffee/types/STORAGE.md](../coffee/types/STORAGE.md)
-- 所有权规则:[coffee/own/RULES.md](../coffee/own/RULES.md)
+- [类型存储表（coffee/types/STORAGE.md）](../coffee/types/STORAGE.md)
+- [所有权规则（coffee/own/RULES.md）](../coffee/own/RULES.md)
 
 ## 说明
 
-理解为什么。
-
 - [总体架构与编译流程](explanation/architecture.md)
-- [架构演进与推进路线](architecture/README.zh-CN.md)收录当前代码追踪、目标数据流图、并行边界、缩短 AST 生命周期的实验和验收记录。
+- [编译器架构](architecture/README.zh-CN.md)说明数据如何流动、哪些步骤可以并行，以及提前释放 AST 的实验结果。
 - [编译器体积、构建耗时与原生运行基准](explanation/performance.md)
-
-- [固定点检查与 Rust 版的退出路线](explanation/stage0.zh-CN.md)
+- [固定点检查和 Rust 编译器的退役过程](explanation/stage0.zh-CN.md)
 - [所有权与释放怎么落到代码上](explanation/ownership-and-drop.zh-CN.md)
 - [IR 的设计](explanation/ir-design.md)
 - [机器码后端的取舍](explanation/backend-choices.md)
-- [现状:缺什么、有什么问题、有哪些局限](explanation/status.md)
+- [项目现状、已知问题和限制](explanation/status.md)
 
 ## 存档
 
-历史设计、实验和分阶段验证保留当时的命令、数值与路径。临时构建目录已清理。当前操作以[构建指南](how-to/build-the-compiler.zh-CN.md)、[测试指南](how-to/run-the-tests.zh-CN.md)和[语法参考](../SYNTAX.zh-CN.md)为准。
-
-- [docs/superpowers](superpowers):按日期记录的设计文稿和计划。
-- [docs/legacy-rust](legacy-rust/README.md):Rust 版编译器的文档,停在 0.3.9。
+Git 历史保留了[当时的计划](https://github.com/nostalgiatan/coffee/tree/0b888a57f230a9f639a94f7155e855bb46ba3d5d/docs/superpowers)和[Rust 0.3.9 文档](https://github.com/nostalgiatan/coffee/tree/0b888a57f230a9f639a94f7155e855bb46ba3d5d/docs/legacy-rust)中的旧命令和测量记录。当前操作见[构建指南](how-to/build-the-compiler.zh-CN.md)、[测试指南](how-to/run-the-tests.zh-CN.md)和[语法参考](../SYNTAX.zh-CN.md)。

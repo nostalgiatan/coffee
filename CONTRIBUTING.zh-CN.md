@@ -2,7 +2,7 @@
 
 [English](CONTRIBUTING.md) · 简体中文
 
-可以从[第一个程序](docs/tutorials/first-program.zh-CN.md)或[发行包](https://github.com/nostalgiatan/coffee/releases)开始。欢迎用中文或英文[反馈实际使用情况或报告问题](https://github.com/nostalgiatan/coffee/issues/new/choose)。某个平台无法运行的最小示例、难懂的诊断和遗漏的文档步骤都很有帮助。公开日志前请删除凭据、私有路径和未公开的源码。
+先运行[第一个程序](docs/tutorials/first-program.zh-CN.md)，或下载[发行包](https://github.com/nostalgiatan/coffee/releases)试试自己的项目。你可以用中文或英文[反馈实际使用情况或报告问题](https://github.com/nostalgiatan/coffee/issues/new/choose)。如果程序只在某个平台上失败，请附上能复现问题的最小示例。诊断信息难懂、文档漏了步骤，也可以直接反馈。公开日志前请删除凭据、私有路径和未公开的源码。
 
 ## 构建和测试
 

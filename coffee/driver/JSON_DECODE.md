@@ -22,7 +22,7 @@ def forest(text: str) -> buf<Tree<str>> raises Error:
     return Json.parse<buf<Tree<str>>>(text)?
 ```
 
-`forest` 可读取 `[{"value":"leaf","children":[]}]`。叶子必须带有空的 `children` 数组。省略字段会报 `Missing`，传入 `null` 会报 `Type`。
+`forest` 可以解析 `[{"value":"leaf","children":[]}]`。即使是叶子节点，也要把 `children` 写成空数组。省略这个字段会报 `Missing`，填 `null` 会报 `Type`。
 
 ## 生成规则
 
@@ -30,7 +30,7 @@ def forest(text: str) -> buf<Tree<str>> raises Error:
 
 `main.cf` 通过 `flatten_with_scope` 保留模块表，用 `parse_flattened` 解析展开后的程序。`specialize_calls` 先处理局部类重名，再调用 `expand_json_calls`。普通编译、CFL2、增量编译和语料检查复用同一棵树，只对追加的解码函数做词法分析和解析。`--emit-flat` 按原字节位置输出替换结果和辅助函数源码。
 
-专用化时把 `Nk.Call.pa` 从成员访问切换到已有的名字节点，将该记号指向辅助函数名并清空 `pb`。保留实参节点、错误传播标记和调用位置。复合赋值可能为同一记号创建两个调用节点，两处都要更新，拼写只替换一次。见[解析复用测试](tests/test_parse_reuse.cf)。
+生成专用解码函数时，驱动把 `Nk.Call.pa` 从成员访问切换到已有的名字节点，将该记号指向辅助函数名并清空 `pb`。实参节点、错误传播标记和调用位置保持不变。复合赋值可能为同一记号创建两个调用节点，两处都要更新，拼写只替换一次。见[解析复用测试](tests/test_parse_reuse.cf)。
 
 `json_decode.cf` 识别 `Nk.Call.pb` 中有显式类型、被调用者为 `Json.parse` 的调用。按 `Json` 定义所在的源文件，用 `ModuleScope.symbol_for` 分别取得各读取器的实际名字。支持导入别名和模块私有前缀。读取器缺失时报告原字段位置，避免误用其他模块的同名函数。
 

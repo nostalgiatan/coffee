@@ -2,8 +2,9 @@
 
 English · [简体中文](README.zh-CN.md)
 
-This Linux example serves a shipping rule on `127.0.0.1`. Reload the rule
-while the server runs and check the active generation.
+On Linux, cfrules calculates shipping charges on `127.0.0.1`. You can change
+the free shipping threshold while the server runs, then check which rule is active.
+
 Use **trusted local code only**. Each evaluation runs in a child process
 with inherited permissions and a one-second wait limit.
 

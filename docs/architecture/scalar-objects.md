@@ -1,12 +1,12 @@
 # Linux 实验目标的标量 ELF 对象
 
-[实验目标路线](targets.md#后续路线)的第一步已在三个架构上通过 Coffee 对 Coffee 的静态链接试验。给 `--target=loongarch64-linux`、`--target=ppc64le-linux` 或 `--target=mips64el-linux` 加 `--emit-obj`，驱动写出小端 ELF64 `ET_REL`，默认文件名为 `<输入路径>.o`。不加该选项仍走原有的直接执行路径。
+在[实验目标路线](targets.md#后续路线)的第一步中，三个架构都通过了 Coffee 调用 Coffee 的静态链接试验。使用 `--target=loongarch64-linux`、`--target=ppc64le-linux` 或 `--target=mips64el-linux` 时，加上 `--emit-obj` 即可生成小端 ELF64 `ET_REL` 对象。默认文件名为 `<输入路径>.o`。省略该选项时，驱动仍直接生成可执行文件。
 
 调用方和库分别编译后，在 Linux 上可直接使用[内置标量链接器](../../coffee/ld/src/scalar_link.cf)。独立验收另用 LLD 链接相同对象。两种链接器各完成 12 次 QEMU 运行，全部退出 60。编译和内置链接均无需 LLVM。
 
 ## 如何分开编译
 
-下面三个文件展示一次跨对象调用。`.cfc` 只提供签名，两份实现均为 Coffee。普通 Coffee 模块导入仍会展开到同一份编译输入中。
+跨对象调用需要两份 Coffee 实现和一个只声明签名的 `.cfc` 文件。普通 Coffee 模块导入仍会展开到同一份编译输入中。
 
 `calc.cfc`
 

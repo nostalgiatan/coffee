@@ -2,11 +2,12 @@
 
 English · [简体中文](CONTRIBUTING.zh-CN.md)
 
-Try the [first program](docs/tutorials/first-program.md) or run a real workload
+Run the [first program](docs/tutorials/first-program.md) or try your own project
 with a [release](https://github.com/nostalgiatan/coffee/releases).
 [Report a result or a bug](https://github.com/nostalgiatan/coffee/issues/new/choose)
-in English or Chinese. A small example that fails on one platform, a misleading
-diagnostic or a missing step in the documentation makes a useful first issue.
+in English or Chinese. If a program fails on one platform, include the smallest
+example that reproduces the problem. You can also report a confusing diagnostic
+or a missing step in the documentation.
 Remove credentials, private paths and proprietary input before sharing logs.
 
 ## Build and test a change

@@ -4,8 +4,8 @@
 
 [简体中文](build-the-compiler.zh-CN.md)
 
-The repository includes a statically linked Coffee compiler (the *seed*)
-for x86-64 and AArch64 Linux. It builds the toolchain without a C compiler,
+On x86-64 and AArch64 Linux, use the statically linked Coffee compiler in
+this repository as the seed. It builds the toolchain without a C compiler,
 Rust or LLVM. You'll need Bash, gzip, GNU coreutils and `cmp`. The Linux
 driver reads its arguments from `/proc/self/cmdline`.
 

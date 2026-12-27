@@ -1,14 +1,14 @@
 # Single-file edit and suite reuse
 
-The disk reader copies the untouched suffix from the original packed
-read in one pass, including native imports left in the wide prefix.
-Conditional selection and editor inputs still use their supplied text.
+In one pass, the disk reader copies the unchanged suffix of the original
+packed input, including native imports left in the wide prefix. Conditional
+selection and editor inputs continue to use the text they receive.
 
-For an unchanged unit, a sealed suite row can propose the closing
-Dedent. Check the bounds and both ends, then hash all current token
-kinds, relative positions, widths and bytes. A match avoids another
-walk to locate the Dedent. On mismatch the parser finds the actual end
-and parses the body. Ownership approval remains independent.
+For an unchanged unit, the parser can use a sealed suite row to locate
+the closing Dedent. It checks the bounds and both ends, then hashes the
+current token kinds, relative positions, widths and bytes. If the hash
+matches, the parser can skip a second scan. Otherwise it finds the end and
+parses the body. The ownership check is independent.
 
 [The regression](test_incremental_suites.cf) reseals an out-of-range
 length and a stale body digest separately. Each affected body must be

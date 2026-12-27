@@ -4,18 +4,18 @@
 
 English · [简体中文](README.zh-CN.md) · [Coffee](../../README.md) · [Documentation](../README.md)
 
-**Parse each source file once, share analysis results across stages and run
-independent tasks in parallel.** When inputs are unchanged, the shortest build
-path is to validate and reuse the existing output.
+The compiler should parse each source file once and share the analysis
+across stages. Independent tasks can run in parallel. If the inputs are
+unchanged, the fastest build checks and reuses the existing output.
 
-This directory records proposed changes, their rationale and the evidence for
-keeping them. The first analysis used `dc27ead` on 2026-12-13. For the compiler
-as it works today, see the [architecture overview](../explanation/architecture.md),
+The first analysis used `dc27ead` on 2026-12-13. Each proposal records
+why the change might help and what evidence would justify keeping it.
+For the current implementation, see the [architecture overview](../explanation/architecture.md),
 [pipeline reference](../reference/pipeline.md) and [project status](../explanation/status.md).
 
-The first seven workstreams have been integrated. The [roadmap](roadmap.md)
-tracks subsequent changes. The [performance report](performance-paths.md)
-separates source edits, source-free replay and full-link fallbacks.
+The first seven changes have landed. The [roadmap](roadmap.md) tracks
+later decisions. The [performance report](performance-paths.md) gives separate
+timings for source edits, source-free replay and full-link fallbacks.
 
 - The compiler reuses analysis results that identify where returned borrows originate and which values have their addresses taken.
 - Incremental builds can skip eligible long function bodies in unchanged files and reuse the layout of a previous static link.
@@ -91,8 +91,8 @@ other dependencies are still valid.
 3. Update mainline status only after the integrated build passes the relevant checks. Update the affected references, READMEs, tests and architecture notes together. For bootstrap changes, update and verify the seeds.
 4. When the plan changes, add the evidence, the earlier conclusion and the new decision to the [decision log](roadmap.md#决策记录). Keep the environment and scope of earlier experiments on record.
 
-**Three priorities can proceed in parallel.**
+Application tests, concurrency measurements and front-end work can proceed independently.
 
-- **Application testing.** The [C, Rust and Python hosts](../../coffee/jit/bindings/README.md) passed the same embedding examples. See the [JIT and ecosystem roadmap](jit-ecosystem.md) for applications and bindings.
-- **Concurrency performance.** The [validation record](validation.md) covers performance and resource cleanup for [concurrent calls on one instance, threaded batches and fault isolation](dataflow.md#嵌入式-jit-的并发边界).
-- **Incremental front end.** Even when the static linker reuses object digests, a single edit still requires source expansion and scope reconstruction. In a separate [comparison using identical inputs](../explanation/performance.md), IR optimization took about 450 ms in a full build.
+- The [C, Rust and Python hosts](../../coffee/jit/bindings/README.md) passed the same embedding examples. See the [JIT and ecosystem roadmap](jit-ecosystem.md) for application and binding plans.
+- The [validation record](validation.md) reports timings and resource cleanup for [concurrent calls on one instance, threaded batches and fault isolation](dataflow.md#嵌入式-jit-的并发边界).
+- Reusing object digests during static linking still leaves source expansion and scope reconstruction on each edit. In a separate [comparison using identical inputs](../explanation/performance.md), IR optimization took about 450 ms in a full build.

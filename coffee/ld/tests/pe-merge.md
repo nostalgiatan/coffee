@@ -1,8 +1,8 @@
 # Native COFF merge benchmark
 
-Run from the source root with the seed compiler on PATH and temporary
-directories on disk. Use a separate scratch directory for each build.
-For the baseline, use the same benchmark source with the original linker.
+Put the seed compiler on PATH and run the benchmark from the source root.
+Give each build a separate scratch directory on disk. To measure the
+baseline, build the same benchmark source with the original linker.
 
 ```bash
 mkdir -p work/new
@@ -17,8 +17,8 @@ Each process generates 192 Coffee COFF objects per architecture with
 6,144 reachable functions, cyclic references, global data and a shared
 CRT import. It performs 20 complete in-memory links per target, checks
 the machine and writable section size, compares each repeat against
-the first image and writes the two images. These are relocation fixtures
-with cyclic calls. Do not run the images as applications.
+the first image and writes the two images. The images contain cyclic calls for
+relocation tests. Do not run them as applications.
 
 On Linux x86-64, three runs per version gave the following process medians.
 The measurement includes object generation, both targets, comparisons and
@@ -38,7 +38,8 @@ The linker grows a section destination at most once per copied span.
 After writing the section table it uses the final padded file offset to
 size the output buffer before appending section payloads. The benchmark
 prints the retained capacity in Coffee integer slots. Each slot holds one
-PE byte. Capacity measures reserved slots, not resident memory.
+PE byte. The capacity count gives the number of reserved slots. It does not
+measure resident memory.
 
 | Target | Baseline slots | New slots | File bytes |
 | --- | ---: | ---: | ---: |

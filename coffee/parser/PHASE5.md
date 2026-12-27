@@ -12,7 +12,7 @@
 | `with expr as file:` | 直接生成 `Nk.Block`，首个子节点为 `Let(pa=file 的 token, pb=-1, pc=expr)`，其 `next` 接原块内语句。普通转换和初始化表达式中的转换保留 `Nk.Cast`。 |
 | `x = expr`、`x += expr` | `Nk.Assign.pd` 分别为 1、-1。隐式声明还需判断左侧为 `Nk.Name` 且尚未绑定，字段或索引赋值也可有 `pd=1`。 |
 
-仅当直接调用名字且首个参数为 `标识符=` 时按字段列表解析，后续参数也须命名。`User()`、`User(x)`、`f(x == y)` 保持普通调用。
+只有直接按名称调用、且首个实参以 `标识符=` 开头时，解析器才会把实参解析成字段列表。后续实参也必须命名。`User()`、`User(x)`、`f(x == y)` 仍按普通调用解析。
 显式泛型调用目前接受一个类型实参，要求名字紧接 `<`、闭合的 `>` 紧接 `(`。因此 `a < b > (c)` 仍是比较，`a<b>(c)` 解析为调用。
 嵌套类型的最后一个 `>` 与外层共用 `>>` 时，类型范围包含该 token。树形打印在被调用者和实参之间输出类型节点 `t`。
 
@@ -20,14 +20,14 @@
 
 2026-12-12 在 `target/parallel/syntax5/tree` 解开 `git archive HEAD`（`ebaf777`），仅覆盖本次改动的解析器 Coffee 源码和测试。
 `TMPDIR`、`TMP`、`TEMP` 指向仓库内 `target/parallel/syntax5` 的绝对路径。
-使用仓库现有 `target/v4/final/tea test`、`--compiler` 指向同目录 `coffee2`，两批均为 `-j 1`。
+两批测试均使用仓库现有的 `target/v4/final/tea test`，用 `--compiler` 指向同目录的 `coffee2`，并发度为 `-j 1`。
 
 | 程序 | 结果 |
 | --- | --- |
 | `test_errors`、`test_expr`、`test_modern`、`test_interfaces`、`test_exceptions`、`test_items`、`test_stmt`、`test_recover`、`test_regress` | 9/9 通过 |
 | `test_syntax5` | 1/1 通过 |
 
-证据在 `target/parallel/syntax5/tree/coffee/parser/target/test/<程序>/`，各有 `compile.log`、`run.log` 和值为 0 的 `status`。
+测试结果保存在 `target/parallel/syntax5/tree/coffee/parser/target/test/<程序>/`，各有 `compile.log`、`run.log` 和值为 0 的 `status`。
 以上是集成前的解析器结果。sema、types、own 和 IR 已接入独立的 `Nk.Block`，默认借用、静态方法解析、隐式声明、作用域清理和错误传播的运行验证见[集成记录](../../docs/explanation/status.md)。
 
 ## File 集成用例

@@ -2,7 +2,7 @@
 
 [目录](README.md) · [源码追踪](baseline.md) · [目标数据流](dataflow.md) · [函数体的生命周期](short-ast.md)
 
-**已交接直接取址的位置。** 在 `dc27ead`，前端只从 Flow 取诊断。现在 [prepare_ast](../../coffee/ir/src/drive.cf#L206) 还保留取址索引。Lower 仍识别转移，用 SSA 标志记录局部变量在各条路径上的持有状态。两阶段需要的控制流图（CFG）不同。
+在 `dc27ead` 中，前端只从 Flow 取得诊断。现在 [prepare_ast](../../coffee/ir/src/drive.cf#L206) 还会保留直接取址位置的索引，供 Lower 复用。两个阶段需要不同的控制流图（CFG）。Lower 仍要识别所有权转移，并用 SSA 标志记录局部变量在各条路径上的持有状态。
 
 ## 资源替换与借用来源
 

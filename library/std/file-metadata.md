@@ -1,7 +1,6 @@
 # File length and modification time
 
-`std.fs.file_metadata(path: &str) -> FileMetadata raises Error` obtains both
-fields for a regular file with one native metadata query.
+`std.fs.file_metadata(path: &str) -> FileMetadata raises Error` reads a regular file’s size and modification time in one native metadata query.
 
 ```coffee
 from std.fs import file_metadata

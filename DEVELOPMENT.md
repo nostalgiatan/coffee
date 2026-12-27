@@ -1,11 +1,10 @@
 # Working on Coffee
 
-Coffee is an indentation-based, statically typed language. The compiler in
-[coffee/](coffee/) is self-hosted. The first-generation Rust/LLVM compiler is
-[archived here](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38). Use [SYNTAX.md](SYNTAX.md) for current syntax
+Coffee uses indentation for blocks and checks types at compile time. Work on the
+self-hosted compiler in [coffee/](coffee/). The [original Rust/LLVM compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38) is archived. Use [SYNTAX.md](SYNTAX.md) for current syntax
 and the [pipeline](docs/reference/pipeline.md) for the compiler stages.
 
-For compiler architecture work, start with the [data flow and roadmap](docs/architecture/README.md).
+Before changing how the compiler passes data between stages, read the [data flow and roadmap](docs/architecture/README.md).
 Keep [integration status and decisions](docs/architecture/roadmap.md) in sync with
 changes to shared representations, dependencies and invalidation. Distinguish
 isolated experiments from integrated results in the [validation record](docs/architecture/validation.md).

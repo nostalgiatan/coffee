@@ -1,15 +1,16 @@
 # Coffee JIT for Python
 
-Linux, Python 3.8+ and the POSIX [C ABI](../../include/cfjit.h). Copy
-`cfjit.py` onto your Python path and set `CFJIT_LIB_DIR` to the directory
-containing `libcfjit.so` before import. Use a matching `cfjit` executable.
-Python uses only the standard library and stays outside the compiler bootstrap.
+On Linux, use Python 3.8+ with the POSIX [C ABI](../../include/cfjit.h).
+Copy `cfjit.py` onto your Python path. Before importing it, point
+`CFJIT_LIB_DIR` at the directory containing `libcfjit.so`. Use a matching
+`cfjit` executable. The binding uses only the Python standard library.
+Bootstrapping Coffee does not require Python.
 
 ## Fresh processes
 
 Choose the mode explicitly. Use `mode="sandbox"` for restricted execution and set
-a timeout. Apply OS permission and resource limits to hostile inputs. The sandbox verifies generated code, rejects imports and disables
-standard streams. A native `"worker"` inherits host permissions and can use
+a timeout. Apply OS permission and resource limits to hostile inputs. The sandbox rejects imports. Linux verifies generated code and disables
+standard streams. Windows uses a Job Object. A native `"worker"` inherits host permissions and can use
 standard streams. Neither mode falls back to the other or executes the module in Python.
 
 ```python
@@ -25,8 +26,9 @@ cfjit.run_void(data, "clear", mode="worker", timeout_ms=2000)
 Each call starts a new process through `cfjit_run`. Supply the executable path
 in `CFJIT_BIN` or with `exe=`. Keep SIGCHLD waitable and let the library reap
 its children. `timeout_ms` accepts 0 (unlimited, the default) through 2147483647.
-`heap_mb` defaults to 0 and must stay 0 for workers. In the sandbox, 1–4096
-lowers the allocator ceiling in MiB up to the image limit. Process RSS can be higher.
+`heap_mb` defaults to 0 and must stay 0 for workers. In the Linux sandbox, set it
+to 1 through 4096 MiB to cap the allocator at the lower of that value and
+the image limit. Process RSS can exceed this cap. On Windows, a positive sandbox limit applies to process memory.
 
 ## Trusted in-process calls
 
@@ -48,7 +50,7 @@ Module handles belong to their context. `replace` retires the old handle until u
 `ctx.swap(old, data)` reclaims the old mapping before returning a new handle.
 Stop using addresses from the module first. An active context reports −6.
 Failure leaves the old module usable.
-`map_i64` requires a pure unary export, nonempty input and 1–16 workers.
+`map_i64` requires a pure unary export, nonempty input and 1 to 16 workers.
 
 Threads may share a context. The library admits concurrent stateless calls
 and reports conflicting access as busy. Join callers before leaving `with`.
@@ -85,7 +87,7 @@ report -1 for an ordinary or closed context.
 
 ## Results and errors
 
-Pass the `.cflib` contents as `bytes`, a nonempty UTF-8 name as `str` without NUL, and 0–8 signed
+Pass the `.cflib` contents as `bytes`, a nonempty UTF-8 name as `str` without NUL, and 0 to 8 signed
 64-bit integers. Void calls return `None`. Negative integer results are data.
 Python rejects invalid types and ranges with `TypeError` or `ValueError`.
 

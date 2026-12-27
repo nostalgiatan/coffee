@@ -1,11 +1,10 @@
 # Joint optimizer regression
 
-The [joint check](../../driver/tools/check-optimizer.sh) includes a
-[synchronous transfer across nested calls](test_call_cleanup_pipeline.cf)
-and an [async client](portable/client/frame_client.cf) that owns a portable
-record. The first checks drop order through inlining and failures. The
-second checks cancellation, failed scheduling and invalidation after a
-library update. Run the script with the compiler and a fresh output directory.
+Run the [joint check](../../driver/tools/check-optimizer.sh) with the compiler
+and a fresh output directory. A [synchronous transfer across nested calls](test_call_cleanup_pipeline.cf)
+checks drop order through inlining and failures. An [async client](portable/client/frame_client.cf)
+that owns a portable record tests cancellation, failed scheduling and
+invalidation after a library update.
 
 Compile [test_joint_pipeline.cf](test_joint_pipeline.cf) as a standalone executable.
 It needs no imports. Run this Bash loop from the source root with coffee2 and
@@ -24,7 +23,8 @@ for arch in x86_64 aarch64 riscv64; do
 done
 ```
 
-Success exits 0. Codes 1–7 identify the first failing call in main. Each call
+The program exits with 0 on success. Codes 1 through 7 identify the first
+failing call in main. Each call
 checks the score and all five bytes against literals. To derive those literals
 with wide integers, start at 3. At each visited index i, increment byte
 (i + offset) modulo 5 by 3i + 1, reducing the result modulo 256. Read byte i

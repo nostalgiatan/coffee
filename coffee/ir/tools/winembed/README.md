@@ -1,8 +1,8 @@
 # 把预编译 Coffee 函数嵌入 C 或 C++ 宿主
 
-[cf_embed.cf](cf_embed.cf) 用 `c def` 导出两个函数。[头文件](cf_embed.h)和 [Windows 导出表](cf_embed.def)描述同一接口。宿主只调用预编译函数，无需安装 Coffee、启动 JIT 或加载源码。
+[cf_embed.cf](cf_embed.cf) 用 `c def` 导出两个函数，[头文件](cf_embed.h)和 [Windows 导出表](cf_embed.def)描述的是同一套接口。宿主直接调用预编译好的函数，无需安装 Coffee、启动 JIT 或加载源码。
 
-在 Win64 上解压示例包后，从该目录运行以下 PowerShell 命令。保留 DLL 与动态宿主的相对位置。
+在 Win64 上解压示例包，保留 DLL 与动态宿主的相对位置。打开 PowerShell，进入解压目录后运行以下命令。
 
 ```powershell
 .\standalone.exe

@@ -2,7 +2,7 @@
 
 ## Coffee 模块导入
 
-按名称导入、通配符导入和模块别名都在当前源文件中绑定名字。`from libc import write of c` 从 C 库导入函数。`of c` 要求库名只有一段，符号列表不能为空，也不能用通配符。
+按名导入、通配符导入和模块别名都只在当前源文件中绑定名字。要从 C 库导入函数，可以写 `from libc import write of c`。使用 `of c` 时，库名只能有一段，并且必须明确列出至少一个符号，不能用通配符。
 
 ```coffee
 from std.fs import File

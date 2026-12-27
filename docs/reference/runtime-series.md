@@ -1,9 +1,9 @@
 # Compiler, runtime and C ABI comparisons
 
-The two rounds below compare `d3b37c5` to `20caa17`. Each cell gives the
-P50 change on runner 1 / runner 2. Negative percentages mean less time.
-Runtime load uses an in-memory image. Filter is a random 65,536-row batch.
-Single-call speed and process startup have separate measurements below.
+Two independent runners compared `d3b37c5` with `20caa17`. Each cell shows
+the P50 change for runner 1 / runner 2. Negative percentages mean less time.
+Runtime load starts with the image in memory. Filter processes a random batch
+of 65,536 rows. The tests time single calls and process startup separately.
 
 | Native host | Runtime load | JIT filter |
 | --- | ---: | ---: |

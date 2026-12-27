@@ -1,17 +1,18 @@
 # coffee/ir: the intermediate representation and the optimizer
 
-Design, written before any code. It replaces the Rust compiler's `src/hir` for the self-hosted
-compiler. The Rust MIR is a reference for what has to be handled, not a model.
+This design predates the implementation. For the self-hosted compiler, it proposes a
+replacement for the Rust compiler's `src/hir`. Rust MIR helped identify the cases the
+new IR needs to handle, without dictating its structure.
 
 ## Goals
 
-1. **Fewer stages, fewer paths.** One IR, one way to build it, one way to print, check and
-   emit it. Every extra pass or representation is a place for two stages to disagree.
-2. **Fast to compile.** Every stage linear in the size of the function (or close to it); no
-   rebuilding of the IR between passes; unchanged functions are not compiled again.
-3. **Better code than a generic pipeline gives.** Pass to LLVM the facts only Coffee knows:
-   who owns what, what cannot alias, what a function can touch.
-4. **Cheap to extend.** Adding an operation or a type touches one table, not six files.
+1. Use one IR with a single path for building, printing, checking and emitting it.
+   Each extra pass or representation gives stages another chance to disagree.
+2. Keep each stage linear or nearly linear in the size of the function. Reuse the IR
+   across passes and skip recompilation of unchanged functions.
+3. Improve the code LLVM generates by passing it Coffee's knowledge of ownership,
+   aliasing and the data each function can access.
+4. Keep the work of adding an operation or a type in one table instead of six files.
 
 ## What the Rust compiler does that we will not
 
@@ -29,10 +30,11 @@ compiler. The Rust MIR is a reference for what has to be handled, not a model.
     parse -> sema -> types -> own -> lower -> [effects, inline, own-opt, cleanup] -> emit -> clang
                                        \_ folds and numbers values as it builds _/
 
-Five of our stages after `own`: **lower** (builds SSA, folds and shares as it goes), **summarize**
-(per-function effects), **optimize** (a fixed list of linear passes), **emit** (LLVM text with
-attributes, glue for drop and clone), and the cache in front of the last two. There is no MIR,
-no separate SSA construction, no legalization pass.
+After `own`, lowering builds SSA directly, folding and sharing values as it goes.
+The next stage summarizes each function's effects. A cache check precedes the last
+two stages. On a miss the optimizer runs a fixed sequence of linear passes, then
+the emitter writes LLVM text with attributes and glue for drop and clone. This
+pipeline needs no MIR, separate SSA construction or legalization pass.
 
 ## The IR
 
@@ -61,11 +63,11 @@ a handle is a `ptr`.
 
 ### The operation table is the definition
 
-There is one table, `OpInfo`, with one row per operation: its name, operand count, how the
-result type follows from the operands, and flags: `pure`, `commutative`, `reads`, `writes`,
+Each row of `OpInfo` describes one operation. It gives the name and operand count,
+explains how to derive the result type from the operands and lists the flags `pure`, `commutative`, `reads`, `writes`,
 `terminator`, `consumes` (takes ownership of an operand), `may-trap`, and the LLVM mnemonic.
-The **printer, verifier, folder, value numbering, dead-code removal, effect analysis and the
-emitter are all driven by it.** A new operation is one row and one case in the folder.
+The printer, verifier, folder and emitter use this table, as do value numbering,
+dead-code removal and effect analysis. Add a row and a folder case for each new operation.
 
 Operations:
 

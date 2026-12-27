@@ -6,8 +6,9 @@
 
 ## Toolchain and module repair · 2026-12-15
 
-Six static Linux x86-64 tools total **3,999,424 bytes**. The full compiler
-(`b4fd13a55d88`) grew by 56,584 bytes. The native-only build is 1,770,112 bytes.
+The six static tools built for Linux x86-64 occupied 3,999,424 bytes in
+total. The full compiler (`b4fd13a55d88`) grew by 56,584 bytes. The
+native-only build occupied 1,770,112 bytes.
 
 | Tool | Bytes |
 | --- | ---: |
@@ -18,15 +19,16 @@ Six static Linux x86-64 tools total **3,999,424 bytes**. The full compiler
 | cflsp | 723,104 |
 | cfprof | 34,016 |
 
-The seed build's modular compiler (2,153,704 bytes), 162 libraries
-(12,437,838 bytes), 8,664-byte manifest, headers, JIT embedding libraries
-and seeds are separate. Splitting the entry produces 169 libraries.
+The total excludes the seed build's modular compiler (2,153,704 bytes),
+162 libraries (12,437,838 bytes), 8,664-byte manifest, headers, JIT
+embedding libraries and seeds. Splitting the entry produced 169 libraries.
 
-[Thirty paired runs](../architecture/performance-paths.md#module-repair)
-on the same updated sources put the session edit at 76.5 ms, down from
+In [thirty paired runs](../architecture/performance-paths.md#module-repair)
+on the same updated sources, the session edit took 76.5 ms, down from
 77.4 ms. Fresh processes took 113.4 ms, down from 118.1 ms. The edit
-p95 rose to 87.2 ms and 129.7 ms respectively. Five alternating full builds
-took 1.85 s median, down from 1.90 s. Peak memory barely changed.
+p95 increased to 87.2 ms for sessions and 129.7 ms for fresh processes.
+Across five alternating full builds the median fell to 1.85 s from 1.90 s.
+Peak memory changed little.
 The [allocation probe](../architecture/performance-paths.md#allocation-evidence)
 recorded 50.3 MB fewer requested bytes. [Earlier measurements](../architecture/performance-paths.md#module-trees)
 used a different source tree.

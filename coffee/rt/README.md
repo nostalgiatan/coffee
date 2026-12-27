@@ -4,10 +4,11 @@
 
 [The Coffee runtime](src/min.cf) supplies the single-threaded heap in
 statically linked Linux programs, including the self-hosted compiler.
-The 16-byte header preserves 16-byte alignment. For requests through
-262128 bytes the size class is the smallest power of two that fits the
-payload and header, starting at 32 bytes. A 256-byte bit-length table
-in the state page selects a class without searching lists.
+The 16-byte header preserves 16-byte alignment. For requests up to
+262128 bytes, the allocator picks the smallest power of two that fits
+both payload and header, with a minimum of 32 bytes. It looks up the
+class in a 256-byte bit-length table on the state page, avoiding a list
+search.
 
 | Size including header, rounded for cached blocks | Ownership and release |
 | --- | --- |
@@ -18,7 +19,7 @@ in the state page selects a class without searching lists.
 The first word of a cached block is its slab address or a class number
 from 9 to 13 for an independent mapping. The second word links freed
 blocks. Each slab tracks its live count, local free list and untouched
-tail. The first hole restores a full slab to its class. The incoming
+tail. Freeing the first block of a full slab puts it back on its class list. The incoming
 link and next pointer allow constant-time removal even from the middle
 of the list. Save both before unmapping and update only the neighbors
 on success. No other slab holds pointers to the released blocks.

@@ -2,19 +2,21 @@
 
 [Architecture](README.md) · [CFL2](cflib.md) · [Compiler options](../reference/cli.md)
 
-A Linux compiler can now rebuild itself from a directory containing
-`modules.manifest` and one runtime `.cflib` per compilation unit. The
-link step reads the libraries and generates the native objects in memory.
-It needs no Coffee sources, cache receipts, C compiler or external linker.
+On Linux the compiler can rebuild itself from `modules.manifest` and
+one runtime `.cflib` per compilation unit in the same directory. At link
+time it reads the libraries and generates native objects in memory. This
+requires no Coffee sources, cache receipts, C compiler or external linker.
 
-The same source build can now return a manifest hit. Before skipping
-the front end, the driver checks the compiler and invocation, input bytes,
-unsuccessful lookups, ordered distribution, each library and its receipt,
-native objects and sidecars, build state and the executable. Editing a
-source invalidates this shortcut. During replay each reused object is
-read once for validation before linking. If a digest fails, the driver
-starts a fresh pass and can regenerate that object from its verified library.
-The optional replay layout is unnecessary for an unchanged executable.
+An unchanged source build can reuse the executable. Before skipping
+the front end, the driver checks the compiler, invocation, input bytes
+and failed lookups. It also verifies the distribution order, each library
+and receipt, native objects and sidecars, build state and executable.
+A source edit invalidates this shortcut. An unchanged executable needs
+no replay layout.
+
+During replay, the linker reads each reused object once for validation.
+If its digest fails, the driver starts a fresh pass and can regenerate the
+object from its verified library.
 
 The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
 recreates object, live and code edges with only the ordered library set.

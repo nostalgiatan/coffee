@@ -2,12 +2,14 @@
 
 ## Build and migration
 
-For a plugin exporting `price(int, int) -> int`, rebuild runtime libraries from source with a matching compiler. Unversioned
-and v1 runtime files lack the required dependency directory.
-The portable profile still has its separate type and ownership rules.
-The C calling convention and existing DLL ordinals remain unchanged.
-Use the target-qualified default name and inspect the actual file before
-distributing it. A decode check cannot resolve host imports or run code.
+Rebuild runtime libraries from source with a matching compiler. Unversioned
+and v1 runtime files lack the dependency directory required by the loader.
+The portable profile keeps its separate type and ownership rules. The C
+calling convention and existing DLL ordinals stay the same.
+
+For a plugin exporting `price(int, int) -> int`, keep the target in the
+default filename and check the file you plan to distribute. The decoder
+cannot resolve host imports or run the code.
 
 ```sh
 coffee2 plugin.cf -j 1 --verify -O1 --target=x86_64-windows --emit-lib=runtime
@@ -15,22 +17,24 @@ coffee2 --check-lib plugin.runtime.x86_64-windows.cflib --target=x86_64-windows 
   --entry=price --signature='(i64,i64)->i64'
 ```
 
-See the [CLI](cli.md) for entry signature and feature checks. A runtime
-image includes build features, debug/test flags, the optimization level
-and a function directory. The managed loader takes an owned
-snapshot, checks the full checksum and validates target and directory
-metadata. Indexed generation checks each selected body, its actual edges,
-signature, operand types and IR before use. Body errors may appear at
-materialization. Run `--check-lib` for a full decode before distribution.
-Copying, checking and indexing the file still scale with its size.
+The [CLI](cli.md) can check entry signatures and features. Each runtime
+image records the build features, debug and test flags, optimization level
+and function directory. The managed loader copies the image into its own
+snapshot, checks the full checksum and validates the target and directory.
+
+Before compiling a selected body, the indexed loader checks its actual
+call edges, signature, operand types and IR. A malformed body may go
+undetected until that point. Run `--check-lib` to decode every body before
+distribution. Copying, checking and indexing still take time proportional
+to the file size.
 
 ## Entry-driven compilation
 
-Coffee uses statically typed IR and its own native backend. The entry
-selects the unit of compilation. Type information selects a checked ABI
-and can disqualify an optimization. A matching type alone cannot identify
-a function. Unlike a dynamic JIT that observes object shapes, this path
-does not require an interpreter, type speculation or deoptimization.
+The requested entry determines which functions Coffee compiles. The native
+backend uses statically typed IR. A type can select a checked ABI or rule
+out an optimization, but it cannot identify a function on its own. This
+path needs no interpreter, object-shape profiling, speculative typing or
+deoptimization.
 
 Use `cfjit_owner_new` on a threaded host, then `cfjit_load`. A managed
 context never exposes an executable address. Ordinary raw-address contexts
@@ -39,27 +43,29 @@ build has no compiler worker.
 
 1. The indexed path requires at least ten functions, a closed acyclic
    graph, supported scalar signatures and no program entry. A named call,
-   binding or incoming import selects a root. Only its outgoing closure
-   is decoded and compiled. Two roots may include separate copies of a
-   shared helper. Neither forces other callers of that helper to run.
-   Import resolution materializes required provider exports when the
-   consumer is linked. Missing imports still fail the load.
+   binding or incoming import selects a root. The compiler decodes and
+   compiles that root and the functions it can reach. Two roots may each
+   get a copy of a shared helper without compiling its other callers.
+   When linking a consumer, the loader materializes the provider exports
+   it needs. Missing imports still fail the load.
 2. Mixed modules use the full reader. For at least 128 functions, two or
    more eligible pure integer components may still defer code generation.
    Address-taken functions, state, unresolved effects and their connected
    components stay in the primary image. Programs, smaller mixed modules
    and generations beyond the 16 scheduler slots use eager generation.
-3. The caller can compile the first requested unit immediately. The default
-   speculative budget is zero. To fill idle time set `cfjit_owner_budget`
-   to a cumulative maximum of 0 through 1,048,576 units per generation.
-   A speculative worker can start after demand. Setting zero stops new speculative work
-   after the current unit. Demand takes priority over hot recompilation,
-   which in turn takes priority over speculative work. For independent
-   indexed functions without caching or tier promotion, a prefetch can
-   group up to 32 consecutive pending roots. The scheduler charges each
-   root against the budget. A failed group publishes nothing and retries
-   the functions individually. A demand never starts a speculative group
-   without an explicit budget.
+3. The caller can compile the first requested unit immediately. By default,
+   the scheduler spends no time on speculative work. To enable it, set
+   `cfjit_owner_budget` to a cumulative limit of 0 through 1,048,576 units
+   per generation. A worker can start after the first demand. Setting the
+   budget to zero stops new speculative work once the current unit finishes.
+   Demand takes priority over hot recompilation, which takes priority over
+   speculative work.
+
+   For independent indexed functions without caching or tier promotion,
+   a prefetch can group up to 32 consecutive pending roots. Each root counts
+   against the budget. If a group fails, the scheduler publishes none of
+   it and retries each function separately. A demand starts no speculative
+   group unless the host has granted a budget.
 4. A pure group with remaining local calls at level 1 or 2 becomes a
    candidate for level 3 after 64 checked calls into the group. Level 0
    stays unoptimized. A failed upgrade leaves the first mapping callable.
@@ -76,12 +82,12 @@ build has no compiler worker.
    scheduler outside the registry lock. A busy result still requires
    callers or outstanding process jobs to finish.
 
-The implementation uses Coffee's own IR and backends. The design draws
-on LLVM ORC's separation between lookup and materialization. It adds no
-LLVM dependency. The static compiler and runtime producer share the
-same optimizer. Higher levels give more code growth budget to loop
-calls. Level 3 can also inline larger straight-line calls and try up to
-eight vector loop transformations. Existing legality tests still apply.
+Coffee separates lookup from materialization, following LLVM ORC's design,
+while using its own IR and backends without an LLVM dependency. The static
+compiler and runtime producer share an optimizer. Higher levels allow more
+code growth for calls in loops. Level 3 can also inline larger straight-line
+calls and try up to eight vector loop transformations. All transformations
+must still pass the existing legality checks.
 
 ## Measuring and caching units
 
@@ -118,17 +124,21 @@ let mut output = [0_i64; 2];
 api.price_batch(&[[7, 3], [9, 4]], &mut output)?;
 ```
 
-The generator accepts homogeneous i64 (0–8) and f64 (0–4) arguments
-with a matching scalar result. Generated methods pin the expected
-generation and recheck the actual signature. For a loop, use
-`api.with_price` or `cfjit_with_scope` to acquire a single pin for the
-whole operation. C tokens are thread-local, innermost-only and expire at
-callback return. Return normally across the ABI. Rust limits the scope
-with a higher-ranked lifetime. Scoped batch inputs and outputs must be disjoint.
-Proven straight-line unary integer affine transforms use SSE2 or AArch64
-NEON on supported builds with a scalar tail. Other signatures use native
-calls. The serial named and bound map APIs also use this proof under the
-original generation pin, including when input and output coincide. This optimization does not vectorize arbitrary filters.
+The generator accepts 0 to 8 i64 arguments or 0 to 4 f64 arguments.
+The result must match the argument type. Generated methods pin the expected
+generation and recheck the actual signature. In a loop, use `api.with_price`
+or `cfjit_with_scope` to hold one pin across all calls.
+
+Only the innermost C callback on the current thread can use its token.
+Return normally across the ABI. The token expires when the callback returns.
+Rust enforces this scope with a higher-ranked lifetime. Scoped batches need
+disjoint input and output buffers.
+
+When Coffee proves that a straight-line unary integer function computes an
+affine transform, supported builds use SSE2 or AArch64 NEON and process the
+tail with scalar instructions. Other signatures use native calls. Serial
+named and bound maps reuse the proof under the original generation pin,
+even when input and output coincide. Arbitrary filters do not qualify.
 
 To bind a fixed final integer argument, `cfjit_load_constant_i64` checks
 the selected closure, replaces the last parameter with a constant,
@@ -421,7 +431,7 @@ additional sleep time in seconds.
 
 Across 212,992 measured cycles, handles went from 150 to 151 in each
 process, including the zero-budget run. The extra handle remained after
-idle sampling in runs 2–4. Its source is unresolved. No further growth
+idle sampling in runs 2 through 4. Its source is unresolved. No further growth
 was observed. Sampled RSS ranged from 22.75 to 24.55 MiB and private bytes
 from 12.53 to 14.64 MiB. These finite samples do not prove leak freedom.
 
@@ -432,12 +442,12 @@ The four evaluated revisions were `e11b4e2` (RX accounting and indexed
 calls), `e960d79` (adjacent release and NEON), `c9abafb` (grouped prefetch)
 and `ac9aa5b` (serial map vectorization).
 
-The first indexed implementation used one
-mapping for each independent entry even during explicit warmup. This
-raised the cost of full readiness and shutdown. Adjacent POSIX release
-and grouped prefetch address those costs. Without a budget, walking
-every entry on demand still incurs many small compilations and mappings.
-In contrast, sparse calls retain only the required native pages.
+The first indexed implementation gave each independent entry its own
+mapping, even during explicit warmup. This increased the time to compile
+all entries and to shut down. Releasing adjacent POSIX mappings together
+and grouping prefetches reduce those costs. Without a budget, visiting
+every entry on demand still requires many small compilations and mappings.
+Sparse calls keep only the native pages they need.
 
 On Linux, opening the library through the first result and shutdown
 took 5.0% and 5.7% longer in the final two runs. The full host startup

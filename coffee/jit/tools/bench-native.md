@@ -1,6 +1,6 @@
 # Native cfjit baseline
 
-From the repository root, with existing native `coffee2` and `cfjit` binaries, run
+Build native `coffee2` and `cfjit` binaries first, then run the benchmark from the repository root.
 
 ```bash
 coffee/jit/tools/bench-native.sh
@@ -25,7 +25,7 @@ per row. All three JIT invocations use identical module bytes and
 | `compute` | Same hit check, 10,000,000 dependent integer steps. |
 | `aot` | Same long run in the static executable for comparison. |
 
-Use the TSV only after exit 0. Compare medians of rounds 1–5 on the same
+Use the TSV only after exit 0. Compare medians of rounds 1 to 5 on the same
 machine. For startup, `wall_us` spans the Bash command including process
 launch, JIT diagnostics, execution and exit (`EPOCHREALTIME`). The OS page
 cache stays intact. For native throughput, compare `loop_ns` for `compute`

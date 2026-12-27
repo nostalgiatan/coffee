@@ -4,9 +4,10 @@
 
 [简体中文](tea.zh-CN.md)
 
-A binary dependency gets its module name from the `.cflib` filename.
-Each case-sensitive name must resolve to a single dependency key across
-the selected graph, even when the exports differ. See [Tea's example](../../coffee/tea/README.md).
+Tea takes a binary dependency's module name from its `.cflib` filename.
+Names are case-sensitive. Each name must map to one dependency key across
+the selected graph, even if the libraries export different symbols.
+See [Tea's example](../../coffee/tea/README.md).
 
 ## Check an installation
 
@@ -245,33 +246,33 @@ when you intend to accept dependency changes. Tea leaves an identical
 lock untouched. It writes a new lock in the current directory and publishes
 it with a single rename.
 
-- **Verify the lock** with `tea lock --check`. Pass `--locked` to `check`,
-  `build`, `run`, `test` or `lsp` to perform the same check before the
-  command starts. A missing, corrupt or stale lock gives exit status 1.
-  Tea leaves the lock as it is. Without `--locked`, these commands resolve
-  dependencies from the local manifests.
-- **File format.** The first line is `coffee-lock 1 sha256`. Each subsequent
-  line contains a hexadecimal digest, an entry type and a path, in that order.
+- Run `tea lock --check` to verify the lock. Pass `--locked` to `check`,
+  `build`, `run`, `test` or `lsp` to verify it before the command starts.
+  If the lock is missing, corrupt or stale, Tea exits with status 1 without
+  changing it. Without `--locked`, these commands resolve dependencies
+  from local manifests.
+- The first line of the lock is `coffee-lock 1 sha256`. Each subsequent
+  line lists a hexadecimal digest, an entry type and a path, in that order.
   Paths can contain spaces. Tea hashes the original manifest bytes, so
   even editing a comment invalidates the lock. Relative paths stay relative.
   You can move the project together with its dependencies if you preserve
   the directory layout.
-- **Inputs covered.** Tea records the root and dependency manifests, the
+- Tea records the root and dependency manifests, the
   `.cf`, `.cfc`, `.o` and `.a` files under each dependency's `src/`, and
   the declaration and selected object or archive for each local C library.
   Within each directory, Tea sorts filenames by byte value and rejects
   links and special files in source trees. The lock includes test-only
   dependencies. Only tests and `tea lsp --test` receive those search paths.
-- **Inputs outside the lock.** You can edit the root project's sources
-  freely. The lock does not track extra `-I` paths, the contents of
+- You can edit the root project's sources freely. The lock excludes
+  extra `-I` paths, the contents of
   `include` directories, system libraries or the toolchain itself. It
   detects changes to local inputs but cannot recover missing packages
   or authenticate their origin. Keep dependencies stable during a build.
   To carry the standard library offline, use
   [`tea std install`](tea-std-install.md).
 
-**Moving between Windows and Linux.** Both platforms use the same lock
-format and checks for local Coffee sources. Both support `tea lock`,
+Windows and Linux use the same lock format and checks for local Coffee
+sources. Both support `tea lock`,
 `tea lock --check` and the five uses of `--locked` above. Preserve path
 spellings, line endings and source files for every platform. Paths recorded
 for source files must use printable ASCII. The project root itself can
@@ -349,11 +350,11 @@ Omit `--cache` to force a fresh run.
 
 Each worker independently checks the invocation, inputs and recorded result.
 
-1. **Invocation and tools.** Tea checks the project directory, the test's
-   working directory, the test path, the paths and contents of Tea and
-   the compiler, the ordered `-I` arguments and the value of `-j`.
-2. **Sources and dependencies.** Tea checks the root and resolved local
-   dependency manifests and the test entry. It scans the entry directory,
+1. Tea compares the project directory, the test's working directory and
+   the test path. It also checks the paths and contents of Tea and the
+   compiler, the ordered `-I` arguments and the value of `-j`.
+2. It checks the manifests of the root project and resolved local
+   dependencies, plus the test entry. It scans the entry directory,
    search directories, `library/std/src` and the compiler's SDK library for `.cf`, `.cfc`,
    `coffee.toml` and local link inputs (`.o`, `.a`, `.so` and `.so.*`).
    For `-I name.cfc`, it also checks the selected `name.o` or `libname.a`
@@ -361,7 +362,7 @@ Each worker independently checks the invocation, inputs and recorded result.
    that shadows another, a deletion or an edit that preserves timestamps
    invalidates the result. Even changes to unused files or to other tests
    in the same directory can trigger a rerun.
-3. **Recorded result.** Tea checks the success record, a `status` file
+3. Finally, Tea checks the success record, a `status` file
    containing exactly `0`, a nonempty executable `bin` and the contents
    of both logs. A corrupt record, missing file or incomplete scan forces
    a fresh run. Tea replaces the record atomically only after compilation
@@ -470,24 +471,24 @@ and test dependencies stay private. The parent test process resolves
 dependencies once and passes the result to its workers. See the
 [three-package example](../../coffee/tea/examples/local/app/coffee.toml).
 
-- **Names.** Keys may contain ASCII letters, digits, underscores and
+- Keys may contain ASCII letters, digits, underscores and
   hyphens. Each key must match the referenced package's `[package] name`.
   The root output name must be a single filename without apostrophes.
   The names `.` and `..` are invalid.
-- **Paths.** Use a nonempty double-quoted string or a
-  [versioned inline table](#versions-and-offline-updates). A path may
-  be absolute or relative to **the directory containing the manifest
-  that declares it**. Paths can contain printable ASCII characters,
+- Write each path as a nonempty double-quoted string or a
+  [versioned inline table](#versions-and-offline-updates). Relative paths
+  start in the directory containing the manifest that declares them.
+  Absolute paths also work. Paths accept printable ASCII characters,
   including spaces, apostrophes and `#`, except for backslashes and embedded
   double quotes.
-- **Search order.** Tea passes command-line `-I` paths first, followed by
+- Tea passes command-line `-I` paths first, followed by
   the root build includes, the root test includes for tests, and the
   resolved dependency directories. Ordinary imports still look beside
   the importing file first. Package names do not create module namespaces.
   The driver looks for `std.*` modules using its `std/src` layout.
-- **Errors.** Duplicate keys or dependency sections, conflicting directories
-  for a single package name, cycles, dependency chains longer than 64 edges,
-  and missing manifests or source directories give exit status 1.
+- Tea rejects duplicate keys or dependency sections, multiple directories
+  for one package name, cycles, dependency chains longer than 64 edges,
+  and missing manifests or source directories. Each error gives exit status 1.
   Tea resolves local packages only and never downloads dependencies.
 
 <a id="本地-c-静态库"></a>

@@ -2,11 +2,11 @@
 
 [English](portable-targets.md) | 简体中文
 
-请使用当前源码构建的编译器。以下产物运行时无需安装 Coffee。
+用当前源码构建编译器，再选择适合宿主的输出格式。运行生成的程序时无需安装 Coffee。
 
 ## 从 JavaScript 调用
 
-保存为 `twice.cf`，无需入口函数或导入对象。
+将代码保存为 `twice.cf`。这个示例不需要入口函数或导入对象。
 
 ```coffee
 def twice(v: int) -> int:

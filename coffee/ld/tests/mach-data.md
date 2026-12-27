@@ -1,8 +1,8 @@
 # Writable globals in Coffee Mach-O images
 
-Run [test_mach_data.cf](test_mach_data.cf) from a clean scratch directory.
-The following commands start in the source root with `coffee2` on `PATH`
-and `TMPDIR` set to a writable directory on disk.
+Run [test_mach_data.cf](test_mach_data.cf) in a clean scratch directory.
+Start these commands in the source root. Put `coffee2` on `PATH` and set
+`TMPDIR` to a writable directory on disk.
 
 ```bash
 mkdir -p "$TMPDIR/mach-data"
@@ -34,7 +34,7 @@ entry in `__text` comes from a negative test with a data symbol named
   offsets, cross-symbol addends, mismatched ARM64 pairs, unresolved addresses in strict object reads
   and branches into data.
 
-The input contract is the Coffee object writer's section order and symbol
+Inputs must follow the Coffee object writer's section order and symbol
 layout. Address loads can refer to local or sibling definitions or the
 literal pool. Direct calls may resolve across inputs. The final link needs
 a text entry. Remaining calls and closed-unit function addresses may target [supported libSystem functions](mach-imports.md).

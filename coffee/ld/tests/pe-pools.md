@@ -1,10 +1,10 @@
 # Direct PE constant and global emission
 
-The linker records aligned offsets and lengths for constant and writable
-sections during layout. Relocation needs these addresses but does not
-modify the payloads. After fixing code, the linker copies each placed
-pool from its original COFF object directly into the final image. This
-avoids two intermediate merged buffers. The aligned main pointer still
+During layout the linker records aligned offsets and lengths for constant
+and writable sections. Relocation uses these addresses without changing
+the payloads. Once the linker has patched the code, it can copy each pool
+directly from the original COFF object into the final image, avoiding two
+intermediate merged buffers. The aligned main pointer still
 terminates the constant section. An empty writable section gets one byte.
 
 [test_pe_pools.cf](test_pe_pools.cf) checks initialized bytes and alignment

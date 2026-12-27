@@ -9,19 +9,21 @@ check moves, writes and loan lifetimes.
 `int(N)+` / `int(N)-` (N bytes, signed/unsigned), `float(N)`, `bool`, `str`, `void`, `object`
 (a raw C pointer), `buf<T>` / `buf` (owned buffer / raw owned pointer), `[T]` slice, `[T; N]`
 array, `(A, B)` tuple, `&T` / `&mut T`, `def(A) -> R`, a class or enum, `Name<A>`.
-Types are interned: equal types have equal ids.
+The checker interns types so equal types have the same ID.
 
 ## Diagnostic recovery
 
-An expression already diagnosed as invalid has the internal type `Ty.Error`.
-It fits everywhere to suppress cascading diagnostics. The built-in class
-`Error` used by `raise` is a named type.
+After reporting an invalid expression, the checker assigns it the internal
+type `Ty.Error`. Accepting that type everywhere prevents a single error
+from causing further diagnostics. The built-in class `Error` used by
+`raise` is a named type.
 
 ## Implicit conversions (value `from` used where `to` is wanted)
 
 1. Equal types.
-2. Integers widen when no value is lost: same signedness and not narrower, or unsigned into a
-   strictly wider signed.
+2. An integer converts without loss to a type of the same signedness and
+   at least the same width. An unsigned integer can also convert to a
+   strictly wider signed type.
 3. `float(4)` widens to `float(8)`. An integer never becomes a float, nor a float an integer.
 4. An integer literal (including a leading minus) fits any integer type that holds its value.
    The default `int` accepts −2⁶³ through 2⁶³−1. In a `u64` context all 64 bits of a
@@ -50,7 +52,8 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
 
 ## Calls and members
 
-- A call needs a function type; the argument count and each argument must fit the parameter.
+- A call requires a function type. The argument count must match, and
+  each argument must fit its parameter.
 - `x.name` reads a field of the class or an ancestor. Construction, assignment,
   compound assignment and borrowing use that field's type. A method alone
   provides no field to read or write (E106).

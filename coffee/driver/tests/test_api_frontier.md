@@ -1,13 +1,13 @@
 # Cross-file API edits
 
 Run [test_api_frontier.cf](test_api_frontier.cf) in a private working
-directory with the tested coffee2 first on PATH. The test keeps a numbered
-directory for inspection. It requires a Linux static build and uses one
-compiler worker.
+directory with the candidate coffee2 first on PATH. The test uses a static
+Linux build with one compiler worker and leaves a numbered directory for
+inspection.
 
-Each edit builds twice with identical paths and arguments. The second
-build starts with an empty output directory. Only the first cache survives
-into the next edit. Successful runs must match the expected exit value and
+For each edit the test runs two builds with the same paths and arguments.
+The second starts in an empty output directory. Only the first build's cache
+persists into the next edit. Successful runs must match the expected exit value and
 produce byte-identical executables. Rejections must match the expected
 finding and the complete clean diagnostic. No stale executable is run.
 

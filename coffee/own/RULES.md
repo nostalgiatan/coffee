@@ -1,18 +1,19 @@
 # Ownership rules
 
 The checker reads the typed tree of `coffee/types` and the
-[storage table](../types/STORAGE.md). A variable is a *resource* when its type is
-`move`, a *value* when it is `copy`, a *reference* when it is `borrow`.
+[storage table](../types/STORAGE.md). It classifies a variable as a *resource* for
+`move` types, a *value* for `copy` types and a *reference* for `borrow` types.
 
 ## Method: a graph and three analyses
 
-Each function body is lowered to a control-flow graph of small events (define, use, consume,
-borrow, drop). Edges represent branches, loops, jumps, returns and error paths.
-Three dataflow analyses run on this graph.
+The checker lowers each function body to a control-flow graph of events
+(define, use, consume, borrow, drop). Edges represent branches, loops,
+jumps, returns and error paths. Three analyses use this graph.
 
-- **Liveness** (backwards): is a variable used again on some path from here?
-- **Move state** (forwards): may a variable be moved or dropped here?
-- **Loans** (forwards, with liveness): which borrows may a reference hold, and are they used?
+- Liveness works backwards to find whether any path uses a variable again.
+- Move state works forwards to determine whether a variable may be moved or dropped here.
+- Loan analysis works forwards with liveness to find which borrows a reference
+  may hold and whether it uses them.
 
 The forward solve starts at entry and unions possible states at each reachable
 join. It runs until no entry state grows. This preserves moves on individual
@@ -43,12 +44,13 @@ a `take` argument, an enum payload, a return or raise operand and the elements
 of class, tuple and array literals. A `for` iterable or `match` scrutinee is
 only read.
 
-1. Consuming a resource variable `a` **moves** it when `a` is not used again on any path from
-   there (it is dead afterwards). That is the implicit move; the source is gone.
+1. Consuming a resource variable `a` implicitly moves it if no later path
+   uses `a` again. After the move, the source is gone.
 2. If a later use is possible, an implicit resource move fails with E302. Use
    `let b = clone a` to keep `a` when its type supports cloning.
-3. Using a variable that may have been moved is E300; one that may have been dropped by `del`
-   is E301. "May" means on some path: a move in one branch of an `if` poisons the join.
+3. Using a variable that may have moved gives E300. If `del` may have
+   dropped it, the error is E301. A move on even one branch of an `if`
+   makes the variable unsafe to use at the join.
 4. `let a = ...` or `a = ...` makes the variable live again, whatever it was.
 5. A resource cannot be moved out of a place: `p.name`, `a[i]` and `*r` in a consuming position
    are E302, even when the assignment target has the same spelling. Borrow with

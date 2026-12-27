@@ -1,9 +1,9 @@
 # Testing ELF replay without a second copy of instruction bytes
 
-The driver owns the mutable receipt and calls `begin_replay` and
-`replay_row`. Measure these directly. The convenience function
-`replay_layout_span` makes a private copy of the plan so its caller can
-use it again. Including that copy would measure a different path.
+To measure the driver's replay path, use the mutable receipt it owns and
+call `begin_replay` and `replay_row` directly. The convenience function
+`replay_layout_span` makes a private copy so its caller can reuse the plan.
+That copy would add work the driver never does.
 
 ## What to check
 

@@ -4,23 +4,21 @@
 
 English · [简体中文](README.zh-CN.md) · [Coffee](../README.md)
 
-Coffee is a statically typed language with Python-style indentation. Coffee
-programs can call C functions and export functions to C.
+Coffee uses indentation for blocks and checks types before execution.
+You can call C from Coffee and export Coffee functions to C.
 
-The [self-hosted compiler](../coffee/) targets x86-64, AArch64 and RV64.
-It also supports [three experimental Linux targets](architecture/targets.md).
-The toolchain includes a linker and a JIT with an optional sandbox. The driver
-can also use `cc` for linking. See [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38) for the original implementation.
+The [compiler](../coffee/) is written in Coffee. It generates code for
+x86-64, AArch64 and RV64, plus [three experimental Linux targets](architecture/targets.md).
+You can link with Coffee's own linker or with `cc`. The JIT also offers
+a sandbox. The [original Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38) is archived.
 
-The documentation follows [Diátaxis](https://diataxis.fr). All six how-to guides
-have English and Simplified Chinese editions. Some backend references and
-historical reports remain in Chinese.
+The [Diátaxis](https://diataxis.fr) sections separate tutorials, how-to guides,
+references and design notes. All six how-to guides are available in English
+and Simplified Chinese. Some backend notes and historical reports are in Chinese only.
 
 <a id="教程"></a>
 
 ## Tutorials
-
-Start here to learn the language by running a small program.
 
 - [Write, compile and run your first program](tutorials/first-program.md)
 - [Explore ownership, JSON, typed errors and the embeddable JIT](../GUIDE.md)
@@ -47,6 +45,9 @@ Start here to learn the language by running a small program.
 
 ## Reference
 
+- [SDK downloads and upgrade notes for v0.12.2](releases/v0.12.2.md)
+- [CFL2 profiles, target names and validation](reference/ir-object.md)
+- [Managed JIT, runtime v2 migration and first-call costs (0.13 development)](reference/managed-runtime.md)
 - [Command-line options](reference/cli.md)
 - [Compiler pipeline](reference/pipeline.md)
 - [Intermediate representation (IR)](reference/ir.md)
@@ -66,7 +67,7 @@ Start here to learn the language by running a small program.
 ## Explanation
 
 - [Compiler architecture and compilation stages](explanation/architecture.md)
-- [Compiler architecture roadmap](architecture/README.md) covers a source walkthrough, the proposed data flow, opportunities for parallel work, experiments with shorter AST lifetimes and validation results.
+- [Compiler architecture roadmap](architecture/README.md) explains data flow, where work can run in parallel and what happened when the compiler freed syntax trees earlier.
 - [Compiler size, build times and native benchmarks](explanation/performance.md)
 - [Bootstrap fixed points and retirement of the Rust compiler](explanation/stage0.md)
 - [How the compiler implements ownership and cleanup](explanation/ownership-and-drop.md)
@@ -78,10 +79,7 @@ Start here to learn the language by running a small program.
 
 ## Archives
 
-Historical designs, experiments and validation reports retain the commands,
-measurements and paths used at the time. Temporary build directories have been
-removed. For current instructions, see the [build guide](how-to/build-the-compiler.md),
-[test guide](how-to/run-the-tests.md) and [syntax reference](../SYNTAX.md).
-
-- [Design notes and plans by date](superpowers)
-- [Rust compiler documentation through version 0.3.9](legacy-rust/README.md)
+Use the [build guide](how-to/build-the-compiler.md), [test guide](how-to/run-the-tests.md)
+and [syntax reference](../SYNTAX.md) for this checkout. Git history preserves
+the [early plans](https://github.com/nostalgiatan/coffee/tree/0b888a57f230a9f639a94f7155e855bb46ba3d5d/docs/superpowers) and [Rust 0.3.9 documentation](https://github.com/nostalgiatan/coffee/tree/0b888a57f230a9f639a94f7155e855bb46ba3d5d/docs/legacy-rust)
+with the paths and measurements used at the time.

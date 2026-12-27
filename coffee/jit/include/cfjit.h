@@ -10,9 +10,10 @@
  * The POSIX libraries and Win64 DLL allow concurrent calls across contexts and, for eligible
  * exports, within a context. The standalone cfjit.o has one API
  * coordinator and can start native threads inside cfjit_map_i64.
- * The *_isolated and submit/wait/cancel APIs require a single-threaded Linux parent.
+ * On Linux, *_isolated and submit/wait/cancel require a single-threaded parent.
  * Multithreaded Linux hosts can use the *_worker functions for process isolation.
- * Win64 supports trusted in-process calls only. Build runtime libraries for Windows. */
+ * Win64 also supports isolated calls and workers. Build modules for Windows.
+ * Check cfjit_caps() before choosing an execution mode. */
 #ifndef CFJIT_H
 #define CFJIT_H
 #include <stddef.h>
@@ -279,10 +280,11 @@ int64_t cfjit_cancel_all(cfjit_ctx ctx);
 /* One named call in a fresh worker process (Linux POSIX libraries and Windows
  * x86-64 DLL). Supply the matching cfjit/cfjit.exe executable. NULL out
  * requests a void entry. CFJIT_WORKER runs native code and requires
- * heap_mb == 0. CFJIT_SANDBOX requires machine-code verification, no imports
- * and no standard streams (returns -8 on platforms without sandbox support).
- * heap_mb is a sandbox allocator ceiling in MiB (0 = default, 1..4096 capped
- * at the image limit). It does not constrain process RSS. Status codes match
+ * heap_mb == 0. CFJIT_SANDBOX rejects imports. Linux verifies machine code and
+ * disables standard streams. Windows uses a Job Object. Unsupported sandbox
+ * requests return -8. On Linux heap_mb limits the sandbox allocator in MiB
+ * (0 = default, 1..4096 capped at the image limit), not process RSS.
+ * On Windows a positive limit caps process memory through the Job Object. Status codes match
  * the workers below, plus -8 for sandbox rejection. No request falls back to
  * a less restrictive execution mode. */
 enum { CFJIT_WORKER = 0, CFJIT_SANDBOX = 1 };

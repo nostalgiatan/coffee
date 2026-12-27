@@ -1,7 +1,6 @@
 # Copying a file to a new path
 
-`std.fs.copy_file(source: &str, destination: &str) -> bool` copies the bytes
-of a regular file into a newly created file. The parent must already exist.
+`std.fs.copy_file(source: &str, destination: &str) -> bool` creates a new file and copies the source file’s bytes into it. The source must be a regular file and the destination directory must already exist.
 
 ```coffee
 from std.fs import copy_file

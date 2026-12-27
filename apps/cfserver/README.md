@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-This local HTTP/1.1 server binds only to `127.0.0.1`. One thread handles up to
+The cfserver HTTP/1.1 example listens only on `127.0.0.1`. One thread handles up to
 32 connections using [nonblocking TCP](../../library/std/src/net.cf) and
 [Reactor](../../library/std/src/reactor.cf). HTTP/1.1 connections stay open for
 up to 100 requests by default. Use this server locally. It has no TLS.

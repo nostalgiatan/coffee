@@ -1,8 +1,8 @@
 # Module optimizer re-entry after escape analysis
 
-A local Linux x86-64 build of the a4315cd compiler source with
-`-j 1 --static --verify` counted linked instructions and blocks immediately
-before and after each module call to `optimize_rs`. The initial call includes
+On Linux x86-64, we built the a4315cd compiler source locally with
+`-j 1 --static --verify`. Immediately before and after each module call to
+`optimize_rs`, we counted linked instructions and blocks. The initial call includes
 functions without inlining. Repeated layers count separately. A smaller
 function is one with fewer linked instructions on exit. Net reductions
 exclude the triggering rewrite itself. Equal sizes can hide operand changes.
@@ -29,8 +29,8 @@ On the same input, 136 entries had no Extract (33,819 linked instructions),
 two had Extract without Insert (677), and four retained both passes (1,978).
 The first group skips folding and hoisting. The second skips folding only,
 since repeated extracts can still be shared. This avoids 274 complete walks
-and 68,315 instruction visits in those walks. The added opcode checks cost
-work even on unsuccessful escapes. Wall time was not measured.
+and 68,315 instruction visits in those walks. The extra opcode checks run
+even when escape analysis finds no opportunity. We did not measure wall time.
 
 The baseline and candidate compilers produced byte-identical executables
 from the baseline input. Candidate generations two and three also matched.

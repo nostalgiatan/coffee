@@ -1,11 +1,11 @@
 # Deferred COFF references
 
 The native PE linker checks every external name, common symbol and
-definition at index time. A validated undefined symbol keeps its negative
-name length in the unit's existing lookup table. The first reachable
+definition at index time. For each validated but undefined symbol, the
+linker stores the negative name length in the unit's existing lookup table. The first reachable
 relocation resolves it against all definitions and previously selected
-imports. Following relocations reuse that slot. Strong definition conflicts
-still fail even when neither provider is reachable.
+imports. Later relocations reuse the slot. Conflicting strong definitions
+still cause a link error even if neither provider is reachable.
 
 Run [pe_sparse.cf](bench/pe_sparse.cf) with the same instructions as
 [pe_merge.cf](pe-merge.md), replacing the source name and the output

@@ -2,29 +2,78 @@
 
 # Coffee
 
-**A self-hosted, zero-LLVM language with a 500 KB embeddable native JIT.**
-
 [Download v0.12.2](https://github.com/nostalgiatan/coffee/releases/tag/v0.12.2) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
-Coffee pairs Python-like indentation syntax with compile-time ownership checks and deterministic cleanup—**no tracing GC, no LLVM, and no Rust or C compiler required to bootstrap on Linux**. Ship a standalone native executable, or embed [`cfjit`](coffee/jit/include/cfjit.h) into C, Rust, Python, or JS hosts to compile and hot-swap `.cflib` plugins at runtime.
+> [!WARNING]
+> Coffee is still unstable. Any update may change language interfaces, host bindings or the module format. Pin the version your project uses and upgrade when you need to. Read the [release notes](docs/releases/v0.12.2.md) and retest your plugins with a matching compiler, runtime and bindings.
 
-- **4.03 MB full self-hosted toolchain** (`coffee2` 2.17 MB, `cflsp` 792 KB, `tea` 580 KB, `cfjit` 500 KB, `cfprof` 34 KB) with a ~15s 3-stage fixed-point bootstrap.
-- **Sub-millisecond cold JIT startup** (0.63 ms median—14x faster than Python 3.11, 185x faster than Node.js v18 / V8) with `.cim` native image caching.
-- **Near `gcc -O2` native throughput** across compute loops, with non-blocking generational hot reload (`cfjit_owner_replace`), automatic concurrency analysis, cross-platform worker isolation, and a verified Linux machine-code sandbox (`--sandbox`).
+Coffee uses indentation for blocks and checks types and ownership at compile time. Its self-hosted compiler generates standalone native programs. You can also embed [`cfjit`](coffee/jit/include/cfjit.h) in an existing application to load and replace Coffee functions at runtime.
 
-## Performance and footprint
+## Call Coffee from Python
 
-Measured on Intel Xeon 6985P-C (Linux x86-64, 5-run median wall time, all outputs and exit codes verified 100% identical against GCC 12.2 `-O2 -march=x86-64` and Node.js v18.20 / V8). Naive recursion (`fib(38)`) is included for transparency—GCC converts one recursive branch into a loop (51 ms vs 126 ms in `cfjit`, 403 ms in V8). See [performance history](docs/explanation/performance.md) and [JIT design](docs/explanation/jit-design.md).
+Suppose your application needs an order total. [This plugin](coffee/jit/tests/win64/plugin.cf) takes a quantity and a unit price in cents. The `c def` declaration exposes the function with the C calling convention.
 
-![Coffee cfjit benchmarks vs GCC -O2 and Node.js V8](assets/benchmarks/coffee_perf_benchmark.png)
+```cf
+c def price(quantity: int, cents: int) -> int:
+    return quantity * cents
+```
 
-![Coffee cold startup latency and self-hosted toolchain size](assets/benchmarks/coffee_startup_and_footprint.png)
+This example uses the 0.13 development sources. On Linux, [build the tools from the seed](docs/how-to/build-the-compiler.md) first. Building the shared library requires a C compiler. The host uses Python 3. Run these commands from the repository root. The last command checks the full module and the entry signature.
+
+```bash
+W="$PWD/target/coffee-seed"
+coffee/jit/tools/build-lib.sh "$W/coffee2" "$W/embed"
+"$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o price.cflib
+"$W/coffee2" --check-lib price.cflib --entry=price --signature='(i64,i64)->i64'
+```
+
+Save this as `host.py`. Both orders use the same context. Leaving the `with` block releases the module. Run only trusted plugins in process. A plugin crash can take down the host.
+
+```python
+from pathlib import Path
+import cfjit
+
+with cfjit.Context.owner_new() as ctx:
+    ctx.load(Path("price.cflib").read_bytes())
+    print(ctx.call_i64("price", 3, 250))
+    print(ctx.call_i64("price", 5, 120))
+```
+
+```bash
+PYTHONPATH=coffee/jit/bindings/python CFJIT_LIB_DIR="$W/embed" python3 -B host.py
+```
+
+The program prints `750` and then `600`. In Rust, [generate a binding from the declaration](docs/reference/managed-runtime.md#calling-from-a-host) and call `api.price(3, 250)?`. See also the [Windows build instructions](coffee/jit/README.md#building-and-checking-the-win64-jit-locally) and [C API](coffee/jit/include/cfjit.h).
+
+## First result and repeated calls
+
+The chart compares two development commits from module load to first result. Each round used 100 fresh managed contexts with a module of 2,048 exports already in memory. Timing excludes process startup, context creation and compilation from source.
+
+![Median milliseconds from load to first result in two independent runs per platform](assets/benchmarks/managed-jit.svg)
+
+For tight loops, `cfjit_with_scope` pins the module version across calls. On Linux x64 the native host took 89.145 and 70.408 ns per call at P50 to invoke a unary function by name. With a scope it took 5.771 and 4.169 ns. Each round measured 100 samples, each averaging 4,096 calls including scope entry and exit. Python binding overhead is outside this measurement.
+
+Compiling on demand helps when the host uses a few entries. Calling all 100,000 exports without warmup took 171.6% and 168.2% longer in two Linux x64 runs. The [full report](docs/reference/managed-runtime.md#public-baseline-for-013-development) includes P95, P99, memory and shutdown times. See the raw [first-call](docs/reference/managed-timings.csv) and [native FFI](docs/reference/managed-scopes.csv) data.
+
+## Embeddable plugins with `cfjit`
+
+`cfjit` uses the Coffee compiler's backend to turn `.cflib` IR into machine code in memory. See [`cfjit.h`](coffee/jit/include/cfjit.h) for the C ABI and `coffee/jit/bindings/` for C, Rust, Python and JS/TS bindings.
+
+Create a managed context with `cfjit_owner_new`. When you publish an update with `cfjit_owner_replace`, calls already in progress finish on the old version. The runtime frees the old mapping after its last reader returns.
+
+Stateless exports can run in parallel. Plugins that modify shared state run exclusively. Use `cfjit_register_parallel` only for host callbacks that can run concurrently.
+
+On Linux and Windows x86-64, `CFJIT_WORKER` runs the plugin in a separate process with a timeout. The [Windows sandbox](docs/releases/v0.12.2.md) uses a Job Object. Linux also supports W^X page protection and a linear-memory sandbox that verifies machine code (`CFJIT_SANDBOX` or `--sandbox` on the command line).
+
+### Migrating to runtime v2
+
+For 0.13 development builds, [rebuild unversioned and v1 runtime plugins](docs/reference/managed-runtime.md) from source. For eligible modules, loading still checks the whole file. The first call checks and compiles the requested function and its dependencies. This can save time when a host calls only a few exports. Calling every export can take longer.
 
 <a id="第一个程序"></a>
 
 ## One job, three ways to pass it
 
-Save this as `job.cf`. A function signature tells you whether a call reads, modifies, or takes a resource; the compiler inserts cleanup on return and on recoverable errors.
+Save this as `job.cf`. The program prints a job’s name, changes it and hands the job to a runner. Each signature tells you what the caller can still do with the job afterward. The compiler inserts cleanup code on return and on recoverable errors.
 
 ```coffee
 class Job:
@@ -57,9 +106,9 @@ Try adding `show(job)` after `run(job)`. The compiler flags the transfer with **
 
 ## Quick start
 
-### 1. Bootstrap from source in ~15 seconds (Linux x86-64 / AArch64)
+### Build from source on Linux x86-64 or AArch64
 
-No host C compiler, Rust, or LLVM required:
+From the repository root, run the seed build. It needs no host C compiler, Rust or LLVM.
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -70,9 +119,9 @@ coffee/driver/tools/build-from-seed.sh "$W"
 
 This builds `coffee2`, `cfjit`, `tea`, `cflsp`, and `cfprof` into `$W` and verifies a byte-identical fixed point.
 
-### 2. Run a prebuilt release
+### Run a prebuilt release
 
-Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/latest), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory and run:
+Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/latest), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
 
 **Linux** · x86-64, AArch64 or RV64
 
@@ -88,16 +137,16 @@ Download the archive and its matching `.sha256` file from [Releases](https://git
 .\job.exe
 ```
 
-Both print:
+Both versions print the same two lines.
 
 ```text
 queued draft
 running index
 ```
 
-### 3. Try the 0.12.2 release candidate
+### Start a project with the 0.12.2 SDK
 
-The commands above work with v0.10.1. In a packaged **0.12.2** Linux build, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory:
+The commands above also work with v0.10.1. For Linux 0.12.2, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory.
 
 ```bash
 tea doctor
@@ -110,36 +159,20 @@ tea run
 
 Use `tea help check` for options. [VS Code commands](editors/vscode/README.md) run project tasks in a trusted workspace. For live diagnostics, point your [LSP client](coffee/lsp/README.md) at `tea lsp`.
 
-### What to try on master
+### Run the sensor example from the source tree
 
-The [sensor preview](library/std/examples/sensor_preview.cf) reads a JSON batch, rejects out-of-range `u16` samples, and caps a `clone` of the buffer while keeping the original available. Its generic byte counter uses `sizeof(T)`:
+The [sensor preview](library/std/examples/sensor_preview.cf) reads a JSON batch, rejects out-of-range `u16` samples, and caps a `clone` of the buffer while keeping the original available. Its generic byte counter uses `sizeof(T)`.
 
 ```bash
 coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 ./sensor
 ```
 
-Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(match ready: (True -> 10, False -> 0))`. An [async task](docs/reference/async.md) can keep an owned class or a nested buffer across a wait; if cancelled, Coffee releases the value saved at its last suspension.
-
-## How Coffee differs
-
-| If you use… | What changes in Coffee |
-|---|---|
-| [Python](https://docs.python.org/3/library/typing.html) | Keep indentation, `def`, and simple assignments. Coffee checks types before execution and emits native code—a standalone program needs no Python installation. |
-| [Rust](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) | Passing a Rust `String` by value moves it. An ordinary Coffee resource parameter borrows by default; declare `take` to receive ownership. Explicit `&T` and `&mut T` remain available. |
-| C | Keep a [C interface](docs/how-to/link-a-c-library.md) for existing libraries. `with` and `__drop__` release owned resources on early returns, and the compiler checks [typed errors](GUIDE.md#typed-errors) propagated with `?`. |
-
-## Embeddable plugins with `cfjit`
-
-`cfjit` loads `.cflib` IR modules directly into memory using the compiler's own optimizing backend and exposes a compact C ABI ([`cfjit.h`](coffee/jit/include/cfjit.h)) with in-tree bindings for **C, Rust, Python, and JS/TS** (`coffee/jit/bindings/`):
-
-- **Non-blocking hot reload:** Managed contexts (`cfjit_owner_new` / `cfjit_owner_replace`) publish updated modules without stalling in-flight calls and reclaim retired mappings once their last reader returns.
-- **Automatic concurrency:** Pure/stateless exports and reentrant host callbacks (`cfjit_register_parallel`) run concurrently across threads; stateful plugins automatically execute exclusively.
-- **Isolation & sandboxing:** Linux and Windows x86-64 DLLs support isolated worker processes (`CFJIT_WORKER`) with timeouts. On Linux, `cfjit` also provides W^X page separation and a verified linear-memory machine-code sandbox (`CFJIT_SANDBOX`).
+Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(match ready: (True -> 10, False -> 0))`. An [async task](docs/reference/async.md) can keep an owned class or a nested buffer across a wait. If you cancel the task, Coffee releases the value it saved when it last suspended.
 
 ## Choose a starting point
 
-Use the [v0.10.1 source tree](https://github.com/nostalgiatan/coffee/tree/v0.10.1) for examples and tests outside the download archives.
+For examples outside the SDK, use the source tree matching your compiler version.
 
 | Goal | Example and tools |
 |---|---|
@@ -158,23 +191,27 @@ Use [`when`](SYNTAX.md#compile-time-selection) to select imports before type che
 
 ## Current limits
 
-Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT machine-code sandbox require Linux. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly; the macOS linker handles writable globals and [49 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
+Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT machine-code sandbox require Linux. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly. The macOS linker handles writable globals and [49 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
-### Limits in the 0.12.2 release candidate
+### Behavior in 0.12.2
 
 | Area | What to expect |
 |---|---|
 | [Module compilation](docs/architecture/compilation-sessions.md) | Each IR unit owns its symbols and types. Units still share read-only syntax and address facts. Global initializers run in source order. |
 | [Borrow checking](docs/reference/cli.md) | Linux incremental builds can use `-j` for concurrent ownership checks. Resident sessions and native Windows and macOS builds check these ranges serially. |
 | [References across `await`](docs/reference/async.md) | Dynamic indices are evaluated once. A call may return a live reference across a wait only when the compiler can reconstruct one path to a saved owner. |
-| [DNS](library/std/README.md#tcp-and-http) | A and AAAA lookups use UDP and share a deadline across aliases. Truncated replies fail; there is no TCP retry or built-in DNS cache. |
+| [DNS](library/std/README.md#tcp-and-http) | A and AAAA lookups use UDP and share a deadline across aliases. Truncated replies fail. There is no TCP retry or built-in DNS cache. |
 
-## Evidence you can reproduce
+## Build and test history
 
-- **Byte-identical modular bootstrap:** [Modular bootstrap](docs/architecture/modular-bootstrap.md) rebuilds the compiler from 175 CFL2 libraries and one manifest (also verified on AArch64 and RV64 under QEMU). The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,278,896 bytes** (native-only: **1,931,176 bytes**). Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits.
-- **Fast incremental sessions:** In [30 paired runs](docs/architecture/performance-paths.md#local-work), a one-line edit to the compiler entry took **75.0 ms** median (**82.9 ms** p95) in a [Linux build session](docs/architecture/compilation-sessions.md) vs **112.0 ms** in a fresh process, producing byte-identical outputs. Independent [lexer/parser edits](coffee/driver/tools/check-component-edits.md) compiled **1 unit and reused 178**.
-- **Compact IR decoding:** In the [CFL2 benchmark](docs/explanation/performance.md#current-toolchain), 256 exports packed into **56,787 bytes** with **1.118 ms** median decoding.
-- **Load-verified CI:** An [extended CI run](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) verified **4,096 HTTP responses** on each of Linux x86-64, Linux ARM64, and Windows x86-64, plus **one million JIT calls** on Linux x86-64.
-- **Structured tooling:** Diagnostics report expected/actual types and first move sites (`coffee2 --diagnostics=json`, [`tea test --json`](docs/reference/tea.md#machine-readable-tests), [`--dev-link`](docs/architecture/compilation-sessions.md#development-linking)). See the [optimizer study](docs/architecture/optimizer.md) and [bootstrap reproduction guide](docs/explanation/performance.md#reproduce-the-bootstrap).
+[Modular bootstrap](docs/architecture/modular-bootstrap.md) rebuilds the compiler from 175 CFL2 libraries and one manifest (also verified on AArch64 and RV64 under QEMU). The [full Linux x86-64 compiler](docs/reference/profiles.md) is 2,278,896 bytes (1,931,176 bytes for the native-only build). Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits.
 
-[Syntax](SYNTAX.md) · [Standard library](library/std/README.md) · [Editor setup](coffee/lsp/README.md) · [Contributing](CONTRIBUTING.md) · [Send feedback](https://github.com/nostalgiatan/coffee/issues/new/choose) · [Notices](NOTICE)
+In [30 paired runs](docs/architecture/performance-paths.md#local-work), a one-line edit to the compiler entry took 75.0 ms median (82.9 ms p95) in a [Linux build session](docs/architecture/compilation-sessions.md) vs 112.0 ms in a fresh process, producing byte-identical outputs. For separate [lexer/parser edits](coffee/driver/tools/check-component-edits.md), the compiler rebuilt 1 unit and reused 178.
+
+In the [CFL2 benchmark](docs/explanation/performance.md#current-toolchain), 256 exports packed into 56,787 bytes with 1.118 ms median decoding.
+
+An [extended CI run](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) verified 4,096 HTTP responses on each of Linux x86-64, Linux ARM64, and Windows x86-64, plus one million JIT calls on Linux x86-64.
+
+Diagnostics report expected/actual types and first move sites (`coffee2 --diagnostics=json`, [`tea test --json`](docs/reference/tea.md#machine-readable-tests), [`--dev-link`](docs/architecture/compilation-sessions.md#development-linking)). See the [optimizer study](docs/architecture/optimizer.md) and [bootstrap reproduction guide](docs/explanation/performance.md#reproduce-the-bootstrap).
+
+[Performance history](docs/explanation/performance.md) · [JIT design](docs/explanation/jit-design.md) · [Syntax](SYNTAX.md) · [Standard library](library/std/README.md) · [Editor setup](coffee/lsp/README.md) · [Contributing](CONTRIBUTING.md) · [Send feedback](https://github.com/nostalgiatan/coffee/issues/new/choose) · [Notices](NOTICE)

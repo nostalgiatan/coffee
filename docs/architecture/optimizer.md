@@ -5,19 +5,20 @@
 ## Stop when the inputs are stable
 
 * [Constant propagation](../../coffee/ir/tests/test_opt_work_sparse.cf)
-  still charges every operand against the budget. Only producers that can
-  become constant get reverse links to foldable users. A call result still
-  blocks its user. On an 85-step reverse chain this stored 84 links for
+  counts every operand against the budget. Only producers that could
+  become constant need reverse links to foldable users. A call result
+  still blocks folding. On an 85-step reverse chain, 84 links covered
   170 nonconstant uses and preserved all 85 folds.
 * [Dead code](../../coffee/ir/tests/test_cfg_cascade.cf) can lose its last
-  use after the scan has passed its block. Unlink a removable producer and
-  reuse its next pointer for an iterative stack. In the synthetic 128-block
-  chain the cleanup converged in two rounds instead of 129.
-* [Range analysis](../../coffee/ir/tests/test_opt_range_prefix.cf) visits
-  the part of reverse postorder before the earliest non-forward edge target
-  once. A self edge counts. Later rounds keep the suffix, including implicit
-  fact users. The long-prefix fixture visited 8,676 plan entries, down from
-  51,596. Small functions keep the existing solver.
+  use after the scan has passed its block. The optimizer unlinks the
+  removable producer and uses its next pointer to push it onto a stack.
+  On a synthetic chain of 128 blocks, cleanup took two rounds instead of 129.
+* [Range analysis](../../coffee/ir/tests/test_opt_range_prefix.cf) scans the
+  stable prefix of reverse postorder once. The first target of a non-forward
+  edge ends that prefix, including when the edge is a self-loop. Later
+  rounds revisit the suffix and implicit fact users. Visits to plan entries
+  fell to 8,676 from 51,596 in the long-prefix test. Small functions keep
+  the existing solver.
 
 These counts describe separate synthetic inputs. [End-to-end timings](performance-paths.md#module-trees)
 include the front end and code generation.

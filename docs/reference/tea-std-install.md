@@ -4,11 +4,11 @@
 
 [简体中文](tea-std-install.zh-CN.md)
 
-Use `tea std install --from PATH --to PATH/std` to copy a local standard
-library into a new package directory. Supply both options in either order.
-Tea prints the dependency entry to add to your project and leaves both
-the source package and your project's `coffee.toml` unchanged. Tea runs
-offline and writes no files to a global package directory.
+`tea std install --from PATH --to PATH/std` copies a local standard library
+into a new package directory. Both options are required, in either order.
+Tea prints the dependency entry for your project. It leaves the source
+package and your project's `coffee.toml` unchanged, works offline and
+writes nothing to a global package directory.
 
 <a id="在独立项目中使用"></a>
 

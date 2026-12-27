@@ -4,10 +4,10 @@
 
 [简体中文](ownership-and-drop.zh-CN.md)
 
-Every resource has one owner. This includes class instances, strings
-(`str`), buffers (`buf`) and enums with payloads. When the owner leaves
-scope, Coffee releases the resource. A move transfers that responsibility
-to a new owner. A clone creates an independent value with its own owner.
+Class instances, strings (`str`), buffers (`buf`) and enums with payloads
+each have one owner. Coffee releases the resource when its owner leaves
+scope. Moving a resource transfers that responsibility. Cloning it creates
+an independent value with its own owner.
 
 For a string `a`, the initializer determines what happens to the original.
 
@@ -248,4 +248,4 @@ the list shapes described above with loops.
 ## See also
 
 - [IR instruction reference](../reference/ir.md)
-- [Original design for the memory system and bytecode](../superpowers/specs/2026-11-04-memory-system-and-bytecode.md)
+- [Original design for the memory system and bytecode](https://github.com/nostalgiatan/coffee/blob/0b888a57f230a9f639a94f7155e855bb46ba3d5d/docs/superpowers/specs/2026-11-04-memory-system-and-bytecode.md)

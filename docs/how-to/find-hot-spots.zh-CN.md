@@ -2,7 +2,7 @@
 
 [English](find-hot-spots.md)
 
-先按[构建指南](build-the-compiler.zh-CN.md) 设置 `PATH` 和项目磁盘上的临时目录。采样需要 x86-64 Linux，系统须允许跟踪子进程。只看编译统计时可以跳到第二节。
+先按[构建指南](build-the-compiler.zh-CN.md) 设置 `PATH` 和项目磁盘上的临时目录。如果只看编译统计，直接跳到第二节。要采样运行中的程序，需使用 x86-64 Linux，并获得跟踪子进程的权限。
 
 ## 找热点
 

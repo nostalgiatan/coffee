@@ -5,10 +5,10 @@
 ## What runs today
 
 On Linux, [Tea](../../coffee/tea/README.md#linux-build-sessions) and
-the [driver](../../coffee/driver/README.md#linux-build-sessions) can
-keep a single worker alive across builds. It holds one configuration,
-one bound import prefix and a bounded table of file digests. No watcher
-or installed service is required.
+the [driver](../../coffee/driver/README.md#linux-build-sessions) can reuse
+one worker across builds. The worker retains one configuration, a bound
+import prefix and a bounded table of file digests. It runs without a file
+watcher or an installed service.
 
 ```sh
 printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units -j 1 --verify -o app
@@ -401,11 +401,11 @@ peak and retained memory, worker restarts and fallback counts. Use at least
 30 timed edits per configuration for a first distribution and a longer
 1,000-edit run for memory growth. Report variability.
 
-**Proposed targets.** First beat 100 ms consistently on the existing
-split edit. Then test 50 ms for a warm executable build on the same machine.
-Keep 10–30 ms as an open research question. A diagnostics-only result
-cannot satisfy an executable target. Assess C separately on the full
-compiler, generated program speed and code size.
+The first target is to keep the existing split edit below 100 ms. On the
+same machine, test whether a warm build can produce an executable in
+50 ms. Whether a build can reach 10 to 30 ms remains open. Count only
+runs that produce an executable. Evaluate C separately by measuring the
+full compiler build, the generated program's speed and its code size.
 
 Use the [paired harness](../../coffee/driver/tools/measure_modules.md),
 [component edits](../../coffee/driver/tools/check-component-edits.md),

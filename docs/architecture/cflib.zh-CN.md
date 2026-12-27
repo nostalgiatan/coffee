@@ -2,11 +2,11 @@
 
 [English](cflib.md) · [架构目录](README.zh-CN.md) · [验证记录](validation.md#cfl2)
 
-`.cflib` 把导出签名、函数索引和 Coffee IR 放在一个文件里。发布方完成语义、类型和所有权检查，使用方在本地选择目标平台和调用约定，复用 CFL2 的函数编码与现有机器码后端。静态程序运行时无需编译器或 JIT。
+可移植的 `.cflib` 文件包含导出签名、函数索引和 Coffee IR。发布方负责检查语义、类型和所有权。使用方在本地选择目标平台和调用约定，沿用 CFL2 的函数编码和现有机器码后端。链接出的静态程序无需编译器或 JIT 即可运行。
 
 完整编译器可用 `--target=x86_64-windows --shared` 或 `--target=aarch64-windows --shared` 将单份库直接转成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)。Tea 的共享依赖部署仍限 Linux。
 
-[嵌套选择](../../coffee/ir/tests/test_portable_owner_tree.cf)要求所有叶子都是同类型且互不重复的具名 `take` 参数。类或子对象含释放绑定时只允许单层，避免改变可观察的释放顺序。二进制格式不变。
+[嵌套选择](../../coffee/ir/tests/test_portable_owner_tree.cf)的每个叶子都必须是具名的 `take` 参数，所有叶子类型相同，且不能重复使用同一个参数。如果类或子对象带有释放绑定，选择只能有一层，以免改变程序可观察到的释放顺序。二进制格式保持不变。
 
 私有泛型函数可在布尔分支上返回两个同类型 `take` 参数之一。导出函数直接尾调用时，编译器在检查后将字符串或类的[选择逻辑](../../coffee/ir/tests/test_portable_owner_selector.cf)展开为两条返回路径。CFL2 内容与手写分支逐字节一致。
 

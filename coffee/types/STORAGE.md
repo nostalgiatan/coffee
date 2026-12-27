@@ -1,23 +1,24 @@
 # Storage of types
 
-Every type has exactly one storage description: how a value of it is represented, how big
-it is, who owns it, and what dropping and cloning it mean. It is computed in one place
-(`src/storage.cf`) from the type alone; no stage guesses it again. When a bug asks "what is
-a `str` here?", the answer is this table.
+Every type has one storage description covering representation, size,
+ownership and the rules for dropping and cloning a value. The compiler
+computes it from the type alone in `src/storage.cf`. All stages use the
+same table, so you can look up the representation of a `str` in one place.
 
 ## Principles
 
-1. **One representation per type.** A value in a register, in a variable, in a field, as an
-   argument and as a result has the same representation. There are no transient forms: a
-   comparison produces a `bool`, which is an `i8` holding 0 or 1, never an `i1`.
-2. **`void` has no storage.** It has no value. A call that returns `void` produces nothing;
-   no stage makes up a placeholder.
-3. **A handle is a single pointer.** `str`, a class, an enum with payloads, `object` and the
+1. A value has the same representation in registers, variables, fields,
+   arguments and results. Even intermediate values follow this rule. A
+   comparison produces a `bool`, an `i8` holding 0 or 1. It never produces an `i1`.
+2. `void` has no value or storage. Calls returning `void` produce nothing,
+   so no stage needs a placeholder.
+3. A handle is a single pointer. `str`, a class, an enum with payloads, `object` and the
    raw `buf` are each one `ptr`. What it points at is its *block*.
-4. **Ownership follows the type.** Every type is `copy` (a bit copy is a copy), `move` (it
+4. Ownership follows the type. Every type is `copy` (a bit copy is a copy), `move` (it
    has an owner and is dropped) or `borrow` (a reference).
-5. **Generic code has no storage.** `T` is replaced before storage is asked; the table
-   substitutes the type arguments of a `Name<A>` when it looks inside it.
+5. Generic code has no storage. The compiler replaces `T` before looking
+   up storage. When inspecting a `Name<A>`, the table substitutes its type
+   arguments.
 
 ## The table
 

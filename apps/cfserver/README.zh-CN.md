@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-用 Coffee 的 `std.net` 和 `std.http` 实现的本地 HTTP/1.1 示例。只绑定 IPv4 回环地址 `127.0.0.1`，用 [std.reactor](../../library/std/src/reactor.cf) 驱动单线程非阻塞事件循环，同时处理至多 32 个连接。只供本地测试，未提供 TLS。
+cfserver 用 `std.net` 和 `std.http` 提供本地 HTTP/1.1 测试服务。它只监听 IPv4 回环地址 `127.0.0.1`，用 [std.reactor](../../library/std/src/reactor.cf) 驱动单线程非阻塞事件循环，同时处理至多 32 个连接。只供本地测试，未提供 TLS。
 
 ## 构建与测试
 

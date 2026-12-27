@@ -1,7 +1,6 @@
 # Renaming files and directories
 
-`std.fs.rename_path(source: &str, destination: &str) -> bool` requests a
-single native rename. Give the complete new path, including the final name.
+`std.fs.rename_path(source: &str, destination: &str) -> bool` asks the operating system to rename the path in one operation. Include the final name in the destination path.
 Close writers first. A successful call can **replace an existing file**.
 
 ```coffee

@@ -1,7 +1,7 @@
 # Sparse module edits
 
-Run [test_module_sparse.cf](test_module_sparse.cf) from the repository root
-with a local Coffee compiler and a scratch directory on the project disk.
+Use a local Coffee compiler to run [test_module_sparse.cf](test_module_sparse.cf)
+from the repository root. Create the scratch directory on the project disk.
 
 ```bash
 set -eu

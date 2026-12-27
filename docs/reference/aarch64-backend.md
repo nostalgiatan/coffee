@@ -1,12 +1,16 @@
 # aarch64 后端参考
 
-`--target=aarch64-linux`(可写成 `aarch64`)为 aarch64 生成代码。现在能做的是**整数子集加浮点**:函数、调用、循环、算术、内存、聚合、字符串、类、`buf`;还没有的见末尾。输出是 `--emit-obj` 的可重定位 ELF64(机器号 183);加 `--static` 由 `cfld` 的链接器链进 `rt/src/os_linux_aarch64.cf` 的运行时,得到可以直接运行的 aarch64 Linux 可执行文件(见 [运行时按目标分开](../explanation/target-runtime.md))。
+`--target=aarch64-linux`（简写 `aarch64`）为 aarch64 生成代码。后端支持整数子集和浮点运算，涵盖函数、调用、循环、算术、内存、聚合、字符串、类和 `buf`。尚未支持的功能见文末。
 
-文件:`ir/src/asm_a64.cf`(指令编码,自由函数 `a64_*(a: &Asm, ...)`,写进 x86 汇编器用的同一个 `Asm` 缓冲区,标号、跳转修补表和重定位表共用)、`target_a64.cf`(目标描述,函数名以 `ta_` 开头:参数寄存器、暂存寄存器、条件码对应)、`gen_a64_regs.cf`(帧、操作数的装载、边上的复制)、`gen_a64_call.cf`(调用约定)、`gen_a64_isel.cf`(每个操作的指令)、`gen_a64_fun.cf`(一个函数和目标文件)。`target.cf` 的 `gen_function` 按 `target_arch` 选 `g_gen_fun` 或 `ga_gen_fun`,`target_object` 选目标文件的写法。
+`--emit-obj` 输出可重定位的 ELF64 文件（机器号 183）。加上 `--static`，`cfld` 会链接 `rt/src/os_linux_aarch64.cf` 中的运行时，生成可直接在 aarch64 Linux 上运行的程序。详见[运行时按目标分开](../explanation/target-runtime.md)。
+
+`ir/src/asm_a64.cf` 中的自由函数 `a64_*(a: &Asm, ...)` 负责编码指令。它与 x86 汇编器共用 `Asm` 缓冲区、标号、跳转修补表和重定位表。`target_a64.cf` 里的函数以 `ta_` 开头，描述参数寄存器、暂存寄存器和条件码的对应关系。
+
+`gen_a64_regs.cf` 处理栈帧、操作数装载和边上的复制，`gen_a64_call.cf` 实现调用约定，`gen_a64_isel.cf` 为各个操作选择指令，`gen_a64_fun.cf` 生成函数和目标文件。`target.cf` 中的 `gen_function` 根据 `target_arch` 选择 `g_gen_fun` 或 `ga_gen_fun`，`target_object` 选择目标文件的写法。
 
 ## 目标文件
 
-用 x86-64 的 `write_elf` 写,再把 `e_machine` 改成 183。重定位类型写在 `rl_ty` 里,`write_elf` 原样放进 `.rela.text.<函数>`:
+后端先用 x86-64 的 `write_elf` 写出文件，再把 `e_machine` 改成 183。它把重定位类型写入 `rl_ty`，`write_elf` 再将这些类型原样写入 `.rela.text.<函数>`。
 
 | 用途 | 重定位 |
 |---|---|

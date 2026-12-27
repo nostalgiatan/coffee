@@ -1,12 +1,11 @@
 # Native macOS runtime comparisons
 
 The [CI workflow](../../../../../.github/workflows/perf-macos.yml) bootstraps
-`0c67905` and HEAD separately on x86-64 Linux. Each compiler emits verified
-Mach-O objects and runtime modules for both macOS architectures. The input
-Coffee and C programs come from the same checkout. The existing portable
-JIT suite runs for both implementations before timing, including failure,
-timeout and recovery cases. Its worker uses process isolation without a
-sandbox.
+`0c67905` and HEAD independently on x86-64 Linux. Both builds use the same
+checkout for the Coffee and C test programs. Each compiler produces verified
+Mach-O objects and runtime modules for both macOS architectures. The portable
+JIT suite tests both implementations before timing, including failures,
+timeouts and recovery. Its worker runs in a separate process without a sandbox.
 
 To reproduce from a full clone, run the following in the repository root
 on x86-64 Linux. Transfer the complete output tree to the macOS test host,

@@ -4,8 +4,8 @@
 
 [简体中文](link-a-c-library.zh-CN.md)
 
-On Linux, you'll build a small C library, call `twice(21)` from Coffee
-and print `42`. Follow the [build guide](build-the-compiler.md) to set
+Build a small C library on Linux and call `twice(21)` from Coffee. If the link
+succeeds, the program prints `42`. Follow the [build guide](build-the-compiler.md) to set
 `PATH` and the temporary directory. Start in an empty directory on the
 project disk and save this function as `greet.c`.
 

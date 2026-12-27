@@ -4,8 +4,8 @@
 
 [简体中文](first-program.zh-CN.md)
 
-In about ten minutes, you'll write a program that prints the first ten
-Fibonacci numbers, compile it and run it. The last two steps show how to
+Allow about ten minutes to write, compile and run a program that prints the
+first ten Fibonacci numbers. The last two steps show how to
 inspect the machine code and link the program yourself.
 
 On x86-64 or AArch64 Linux, [build the compiler](../how-to/build-the-compiler.md)

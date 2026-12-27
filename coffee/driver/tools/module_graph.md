@@ -1,9 +1,9 @@
 # Module graph checks
 
-[The tool](module_graph.cf) reports the resolved Coffee units of one entry
-point and their dependencies as TSV. With a static incremental build it can
-also explain edges that survive compilation and section garbage collection.
-All analysis is read-only. The program never runs the inspected executable.
+[The module graph tool](module_graph.cf) writes one entry point's resolved
+Coffee units and dependencies as TSV. For static incremental builds, it can
+also trace dependencies that survive compilation and section garbage collection.
+It reads the files without changing them or running the executable.
 
 ## Reproduce the compiler check
 
@@ -169,18 +169,18 @@ components and zero for units. Ties follow ascending Tarjan IDs for the
 same input layout, regardless of change argument order. Keep manifest
 order for linking.
 
-This is a read-only schedule. The driver still checks the program jointly.
-An import-only schedule cannot establish interface independence. A cached
-schedule can overestimate coupling because name lookup includes homonyms.
-The actions model possible rebuilds, without predicting receipt hits.
+The driver still checks the whole program together. The read-only schedule
+shows which units might rebuild, but cannot predict receipt hits. Imports alone
+cannot establish interface independence. A cached schedule may overstate
+dependencies because name lookup includes homonyms.
 
 ### External contract inputs
 
 With `--owners --build-plan` and a matching `--incremental` or `--modules`
 cache, add **one** of `--contract-owner NAME` and `--contract-component ID`.
 Both select a single component of the combined `import+key+object` plan.
-Use the exact label from an `owner` row. With absolute include paths
-this can be a full directory path rather than the package name.
+Copy the label from an `owner` row. If the include paths are absolute,
+the label may be a full directory path instead of a package name.
 Selecting one owner includes all owners in its strongly connected component.
 Internal dependencies stay inside that job. Use `--explain-cycles` to inspect
 them. The selection is independent of change seeds and includes inputs even

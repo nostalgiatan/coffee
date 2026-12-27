@@ -5,10 +5,10 @@
 [简体中文](pipeline.zh-CN.md)
 
 The [compiler driver](../../coffee/driver/src/main.cf) parses the command
-line, selects a target and coordinates the build. The table follows a
-`.cf` file through a typical native build. Paths are relative to
-`coffee/`. Header conversion takes a separate path through
-`driver/src/cheader.cf`. Run `coffee2 -c header.h` to generate a `.cfc` file.
+line, selects a target and coordinates the build. A native build starts
+with a `.cf` file. The implementation paths below are relative to `coffee/`.
+Header conversion runs separately through `driver/src/cheader.cf`.
+Use `coffee2 -c header.h` to generate a `.cfc` file.
 
 For the design, dependencies and validation of work on parallel compilation,
 see the [architecture roadmap](../architecture/README.md).

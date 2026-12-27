@@ -10,7 +10,9 @@ results separate. Each experiment applies only to its entry point and dependenci
 
 ## 0.12.2 release · 2026-12-18
 
-This release unifies the cross-platform JIT C API (`cfjit.h` with 0 `_WIN32` branches, 31 symbols, runtime `cfjit_caps()` probing), brings Windows JIT parity to `caps == 127` (including Job Object `CFJIT_SANDBOX`, 32x8 host callback RPC, process-isolated async jobs via `cfjit_call_*_isolated`, and strict UTF-8 path/argument handling), adds tiered bidirectional bindings (Rust, Python, zero-`node-gyp` JS/TS), and introduces the zero-dependency `cfjit-host` cross-process broker with Unix Socket, TCP, Windows Named Pipe (`--pipe`), and reverse callback support.
+The release gave all platforms one JIT C API. The header `cfjit.h` had 0 `_WIN32` branches and declared 31 symbols. Hosts could query support with `cfjit_caps()` at runtime. Windows reported `caps == 127` and supported Job Object `CFJIT_SANDBOX`, 32x8 host callback RPC, process-isolated async jobs via `cfjit_call_*_isolated` and strict UTF-8 handling for paths and arguments.
+
+The release also added tiered bidirectional bindings for Rust, Python and JS/TS. The JS/TS binding required no `node-gyp`. The new `cfjit-host` broker had no external dependencies and supported Unix sockets, TCP, Windows named pipes (`--pipe`) and reverse callbacks.
 
 - On Linux x86-64, `build-lib.sh`, `embed_abi.c` (`-std=c11 -Wall -Wextra -Werror -O2`), Python `cfjit.caps() == 127`, Python `test_register.py` (`host_scale` callback `compute(7) == 22`), and `node --check` passed.
 - On Wine (Win64), `host.exe` passed with exit code `0` (`ok`), covering `cfjit_caps() == 127`, `CFJIT_SANDBOX` rejection of `noisy` (`-8`) and execution of `eight` (`204`, `heap_mb = 64`), 32x8 callback RPC, process-isolated async jobs, unreaped-job guards on `close`/`free`, and UTF-8 plugin loading (`测试插件.cflib`).

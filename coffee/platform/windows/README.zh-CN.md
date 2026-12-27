@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-开发预览版。将整个工具包解压到可写目录，在该目录打开 PowerShell。编译和运行下面的示例只需要包内程序和 Windows 系统库。
+把开发预览版 SDK 完整解压到可写目录，然后在该目录打开 PowerShell。编译和运行示例只需包内工具和 Windows 系统库。
 
-封闭应用可以只保留 `units/modules.manifest` 和对应的 `units/*.cflib`。第二条命令无需源码，单独缓存经校验的机器码和程序镜像，库变化后重新做 PE 布局。
+要在没有源码的情况下重建封闭应用，只需保留 `units/modules.manifest` 和对应的 `units/*.cflib`。第二条命令会重建应用，并单独缓存经校验的机器码和程序镜像。库发生变化时，链接器会重新计算 PE 布局。
 
 ```powershell
 .\coffee2.exe hello.cf --modules units --no-cc -j 1 -o direct.exe
@@ -22,9 +22,13 @@
 .\smoke.cmd
 ```
 
-前两组命令分别执行 EXE 和 Windows CFL2，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CFL2，测试两种嵌入宿主，最后打印 `Win64 smoke passed`。请另存改过的示例。
+前两组命令分别执行 EXE 和 Windows CFL2，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CFL2，测试两种嵌入宿主，成功后打印 `Win64 smoke passed`。如果修改过示例，请在运行脚本前另存一份。
 
-`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP、HTTP 消息和 `std.tasks`。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
+`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。
+
+还可选择 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。
+
+使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP、HTTP 消息和 `std.tasks`。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
 
 ### 查询日志
 
@@ -92,7 +96,9 @@ Push-Location demo
 Pop-Location
 ```
 
-`demo.pack` 保存原始 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc` 源码。`--deps` 会重写清单，将本地构建依赖及其传递依赖放在 `vendor/<包名>/`，构建入口和搜索目录须位于 `src/` 内。上例的项目没有依赖，解包后可在 `demo/restored/src/main.cf` 查看源码。纯源码包不包含根目录下的 `tests/`、`coffee.lock` 或原生库。含二进制依赖时使用 v3 归档，包含 `.cflib` 和重写后的锁文件。解包时自动识别格式并核对 SHA-256。摘要可检测损坏，不能证明来源。
+`demo.pack` 保存原始 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc` 源码。`--deps` 会重写清单，将本地构建依赖及其传递依赖放在 `vendor/<包名>/`，构建入口和搜索目录须位于 `src/` 内。上例的项目没有依赖，解包后可在 `demo/restored/src/main.cf` 查看源码。
+
+纯源码包不包含根目录下的 `tests/`、`coffee.lock` 或原生库。含二进制依赖时使用 v3 归档，包含 `.cflib` 和重写后的锁文件。解包时自动识别格式并核对 SHA-256。摘要可检测损坏，不能证明来源。
 
 ### 编辑器设置
 

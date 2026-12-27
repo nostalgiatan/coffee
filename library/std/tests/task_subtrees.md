@@ -12,8 +12,8 @@ work/test_task_subtrees
 ```
 
 On Linux, `(ulimit -s 128 && work/test_task_subtrees)` also checks cleanup
-with a 128 KiB stack. The test opens no sockets. It uses bounded calls to
-`tick(0)` until all long timers have been cancelled.
+with a 128 KiB stack. The test opens no sockets. It limits how many times it calls `tick(0)` while
+waiting for all long timers to cancel.
 
 ## What to check
 

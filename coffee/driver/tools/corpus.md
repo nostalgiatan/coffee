@@ -1,8 +1,8 @@
 # Checking a Coffee source corpus
 
-[corpus.cf](corpus.cf) checks one or more entry files through the Coffee front end.
-Each entry gets its own module graph and symbol tables, so multiple test programs can
-define `main`. Checks stop before lowering, linking or running the input programs.
+[corpus.cf](corpus.cf) runs the Coffee front end on one or more entry files.
+Each entry has its own module graph and symbol tables, so several programs can
+define `main`. The tool stops before lowering, linking or running them.
 
 ## Build and run
 

@@ -2,11 +2,11 @@
 
 [English](tea-std-install.md)
 
-`tea std install --from PATH --to PATH/std` 将一份本地标准库复制到指定的新包目录。两个参数都必填，顺序可交换。命令只打印建议的依赖配置，保留源包和项目的 `coffee.toml`，不访问网络或写入全局目录。
+用 `tea std install --from PATH --to PATH/std` 把本地标准库复制到新的包目录。两个参数都要提供，顺序不限。Tea 会打印建议的依赖配置，不改动源包和项目里的 `coffee.toml`。整个过程无需联网，也不会写入全局目录。
 
 ## 在独立项目中使用
 
-先将支持此命令的 `tea` 和配套的 `coffee2` 放入 `PATH`。从 Coffee 源码根目录开始，以下示例使用新的 `work/hello` 目录。
+先把支持这条命令的 `tea` 和配套的 `coffee2` 加入 `PATH`。从 Coffee 源码根目录开始操作，为示例新建 `work/hello` 目录。
 
 ```sh
 STD="$PWD/library/std"

@@ -2,7 +2,7 @@
 
 [English](profiles.md) · [Tea](tea.zh-CN.md)
 
-在 Linux x86-64、AArch64 或 RV64 上用当前完整编译器运行 `coffee/driver/tools/build-profile.sh 编译器路径 输出目录 预设`。不同预设使用独立目录。
+在 Linux x86-64、AArch64 或 RV64 上，先准备好当前版本的完整编译器，再运行 `coffee/driver/tools/build-profile.sh 编译器路径 输出目录 预设`。每个预设使用单独的输出目录。
 
 - `full` 生成可交叉编译的 `coffee2`。
 - `native` 生成仅面向宿主 Linux CPU 的 `coffee2`。

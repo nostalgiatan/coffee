@@ -1,10 +1,10 @@
 # 增量编译与模块导入缓存
 
-`-I name.cflib` 的静态绑定在链接前核对库内容。依赖方以导出声明参与类型检查，链接器[按未解析符号选择函数](src/portable_link.cf)。`.cflobj` 记录由构建上下文、完整库摘要和入口集合共同确定，尾部校验失败则重新生成。库文件作为显式输入时仍会重新走链接流程。`--time` 可看到解码数量或 `cflib: native cache hit`。
+用 `-I name.cflib` 静态绑定库时，驱动会在链接前核对库内容。类型检查使用库的导出声明，链接器再[按未解析符号选择函数](src/portable_link.cf)。驱动根据构建上下文、完整库摘要和入口集合查找 `.cflobj` 记录。如果记录尾部的校验失败，就重新生成记录。显式传入库文件时，即使命中缓存也会重新链接。用 `--time` 可查看解码数量或 `cflib: native cache hit`。
 
 条件模块按本次目标、特性、调试和测试模式选择分支，不复用未选择的导入前缀。对象回执同时校验键、对象摘要和运行时标记。见[条件切换](tests/test_conditions.cf)、[回执检查](tests/test_incremental_receipts.cf)和[同源测量](../../docs/explanation/performance.md#profile-builds)。
 
-[依赖引用测试](tests/test_incremental_references.cf)覆盖引用收集与复用。名字长度和首尾字节只用于快速排除候选，命中后仍逐字节比较并保留全部重载。令牌哈希保留紧邻标记和合成拼写。[同源对照](../../docs/explanation/performance.md#host-builds)分别记录单改、还原、整编和空缓存开销。
+[依赖引用测试](tests/test_incremental_references.cf)覆盖引用收集与复用。驱动先按名字长度和首尾字节排除不可能匹配的候选，再逐字节比较其余名字，保留所有重载。令牌哈希保留紧邻标记和合成拼写。[同源对照](../../docs/explanation/performance.md#host-builds)分别记录单改、还原、整编和空缓存开销。
 
 `--incremental DIR` 使用本机编译缓存。驱动在 [main.cf](src/main.cf) 调用 `incremental_hit`。搜索规则和名字绑定见 [MODULES.md](MODULES.md)。
 

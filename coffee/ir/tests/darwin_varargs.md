@@ -1,19 +1,19 @@
 # Darwin ARM64 variadic C calls
 
-[The Coffee test](test_darwin_varargs.cf) lowers source at both optimization
-settings and checks the ARM64 call instructions on the build host. It also
-replays a macOS runtime library produced for Intel on the ARM64 backend.
+On the build host, [the Coffee test](test_darwin_varargs.cf) checks the ARM64
+call instructions produced by lowering the source at both optimization settings.
+It also uses the ARM64 backend to replay a macOS runtime library built for Intel.
 
 The C declaration reader removes the trailing `args: object` marker. For
 macOS, `CCall.ty` stores the remaining parameter count and `CCall.c` is
 `ccall_darwin_varargs()` (2). Both macOS CPUs write this metadata because
 a runtime library can move between them. Rebuild older macOS libraries
 containing variadic calls before targeting ARM64. The old marker (1)
-lacks a reliable count and the ARM64 macOS backend rejects it.
+lacks a reliable count, so the ARM64 macOS backend rejects it.
 
 The supported subset has one to eight fixed scalar parameters. Integers
-of 32 or 64 bits and pointers use x0–x7. Single and double precision
-values use v0–v7. The result can be any of these scalars or void.
+of 32 or 64 bits and pointers use x0 through x7. Single and double precision
+values use v0 through v7. The result can be any of these scalars or void.
 Unnamed arguments must already be 32- or 64-bit integers, pointers or
 doubles. They use consecutive eight-byte slots starting at the call-time
 stack pointer. Padding follows the last slot to keep sp 16-byte aligned.

@@ -4,8 +4,8 @@
 
 [Resources](#borrowing-modifying-and-moving-resources) · [Files and JSON](#files-and-json) · [Errors](#typed-errors) · [Tools](#building-and-using-the-toolchain) · [Embedding](#embedding-cfjit)
 
-Coffee is a statically typed language that uses indentation to delimit blocks.
-Source files use the `.cf` extension. Project settings go in `coffee.toml`.
+Write Coffee code in `.cf` files and save project settings in `coffee.toml`.
+Indentation marks each block. The compiler checks types before execution.
 The self-hosted compiler generates machine code directly for x86-64, AArch64
 and 64-bit RISC-V. Declare C functions in `.cfc` files to call them from Coffee,
 or use `c def` to export Coffee functions to C.
@@ -21,7 +21,9 @@ or use `c def` to export Coffee functions to C.
 
 Choose a Linux archive for your CPU or the Windows x86-64 SDK from
 [Releases](https://github.com/nostalgiatan/coffee/releases). Download the
-matching `.sha256` file alongside it. For example, on Linux x86-64 use
+matching `.sha256` file alongside it. The examples here use v0.10.1 filenames.
+For [v0.12.2](docs/releases/v0.12.2.md), use the archive and directory names
+for that SDK. On Linux x86-64, verify the checksum before extracting.
 
 ```bash
 sha256sum -c coffee-v0.10.1-linux-x86_64.tar.gz.sha256
@@ -340,6 +342,8 @@ providing diagnostics, incremental edits, references, rename and [type-aware mem
 
 ### Embedding cfjit
 
+Match the host headers, runtime and compiler version. The [v0.12.2 SDK](docs/releases/v0.12.2.md) ships a common C API. For 0.13 development builds, [rebuild runtime plugins](docs/reference/managed-runtime.md) before loading them. The new format records the dependencies the JIT needs for a first call.
+
 On Windows, a [C host](coffee/jit/tests/win64/host.c) or a
 [Coffee host](coffee/jit/tests/win64/coffee_host.cf) can load `cfjit.dll`.
 Use `cfjit.exe --worker` to impose a timeout or keep a plugin exit or crash
@@ -366,7 +370,7 @@ support separate processes, persistent instances, hot replacement of modules
 and batch execution. See [local setup](coffee/jit/bindings/README.md).
 Bootstrapping the compiler requires neither Rust nor Python.
 
-**Trusted plugins.** Use [`cfjit_call_i64v` or `cfjit_call_void`](coffee/jit/include/cfjit.h)
+For trusted plugins, use [`cfjit_call_i64v` or `cfjit_call_void`](coffee/jit/include/cfjit.h)
 to call a named export on the current thread with zero to eight i64 arguments.
 Different instances can execute concurrently. Within one instance, calls may
 overlap when static analysis proves the exports stateless. Register a callback
@@ -375,7 +379,7 @@ Access to module state, ordinary callbacks, loading and replacement require
 exclusive access. While calls are active, conflicting operations return `-6`
 and unload returns `-2`.
 
-**Statically linked Coffee hosts.** Use [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf)
+In a statically linked Coffee host, use [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf)
 to apply a trusted, pure `i64(i64)` function to a batch on 1–16 threads in the
 same process. The function cannot call back into the host. One thread manages
 the instance and heap. For fault isolation, a single-threaded Linux host can
@@ -383,8 +387,8 @@ use [`cfjit_submit_i64v` and `cfjit_submit_void`](coffee/jit/tests/isolated/jobs
 to run up to 16 snapshot jobs per instance in parallel. Wait for or cancel each
 job before closing the instance.
 
-**Isolating exits and crashes.** A single-threaded Linux host can use these
-synchronous calls to execute an export in a child process. The `run` variants
+To isolate exits and crashes, a single-threaded Linux host can call an
+export synchronously in a child process. The `run` variants
 also load the supplied module in the child, leaving the parent's module table
 unchanged.
 
@@ -457,7 +461,7 @@ link checks only. 32-bit Arm Cortex-M targets are unsupported.
 ## Current limitations
 
 - [LoongArch64, PPC64LE and MIPS64EL](docs/architecture/targets.md) support static scalar programs and a limited set of relocatable objects. Cross-object tests cover only calls between Coffee functions with fixed arity and 64-bit integer arguments and results.
-- The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports multiple same-target Coffee COFF objects and selected imports from system libraries and `cfjit.dll`. Incremental builds, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
+- The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports multiple same-target Coffee COFF objects and selected imports from system libraries and `cfjit.dll`. Incremental builds, machine-code verification and the static runtime require Linux. The Windows sandbox uses a Job Object. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
 - [Portable targets](docs/reference/portable-targets.md) include Wasm with integer host calls, strings and buffers. macOS and Windows ARM64 have source-built compiler, Tea, LSP and trusted JIT previews. On macOS, `--no-cc` supports writable globals and [49 libSystem functions](coffee/ld/tests/mach-imports.md). Use the SDK for other imports. FreeBSD and freestanding targets require host startup and linking.
 - Dependencies must be local. Configure search paths with `-I` or `coffee.toml`. Interfaces use static dispatch, and anonymous functions cannot capture local variables. See [Project status](docs/explanation/status.md).
 

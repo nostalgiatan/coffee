@@ -1,9 +1,9 @@
 # Portable generic producer check
 
-[The IR test](test_portable_generic.cf) exercises the producer and reader at
-`-O0` and `-O1`. The producer checks generic arguments before lowering.
-The ordinary instance queue specializes private functions for `int` and
-`bool`. The portable index stores their bodies under anonymous ordinals.
+[The IR test](test_portable_generic.cf) checks both the producer and the reader
+at `-O0` and `-O1`. Before lowering, the producer checks generic arguments.
+It uses the ordinary instance queue to specialize private functions for `int`
+and `bool`. The portable index stores their bodies under anonymous ordinals.
 Only concrete `c def` entries appear in the generated descriptor.
 
 For a Linux static link check, set `cc` to the compiler built from the

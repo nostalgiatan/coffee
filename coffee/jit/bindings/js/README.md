@@ -1,10 +1,11 @@
 # Coffee JIT JS/TS SDK
 
-Zero-`node-gyp` cross-platform binding over the unified 31-symbol `cfjit.h` ABI.
+The binding runs without `node-gyp` on all supported platforms. It uses
+a subset of the original 31-symbol `cfjit.h` ABI.
 
-- **Bun**: uses built-in `bun:ffi` (zero dependencies).
-- **Deno**: uses built-in `Deno.dlopen` (zero dependencies).
-- **Node.js**: uses optional [`koffi`](https://koffi.dev/) (prebuilt binaries, no `node-gyp`).
+Bun uses its built-in `bun:ffi` and Deno uses `Deno.dlopen`. Neither needs
+additional dependencies. For Node.js, install the optional
+[`koffi`](https://koffi.dev/) package. Its prebuilt binaries need no `node-gyp`.
 
 ## Environment
 

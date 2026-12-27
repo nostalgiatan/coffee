@@ -2,7 +2,7 @@
 
 [English](build-the-compiler.md)
 
-仓库为 x86-64 和 AArch64 Linux 提供了静态链接的 Coffee 编译器，称为“种子”。用它构建工具链无需 C 编译器、Rust 或 LLVM。请准备 Bash、gzip、GNU coreutils 和 `cmp`。Linux 驱动从 `/proc/self/cmdline` 读取命令行参数。
+在 x86-64 或 AArch64 Linux 上，可以用仓库里的静态链接版 Coffee 编译器自举。这个起始编译器称为“种子”。用它构建工具链无需安装 C 编译器、Rust 或 LLVM。请准备 Bash、gzip、GNU coreutils 和 `cmp`。Linux 驱动从 `/proc/self/cmdline` 读取命令行参数。
 
 ## 从种子构建
 

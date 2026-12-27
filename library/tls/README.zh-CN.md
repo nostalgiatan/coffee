@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-面向 Linux LP64 的可选阻塞式 TLS 包。只有导入 `tls` 的程序才链接系统
+在 Linux LP64 上，这个可选包提供阻塞式 TLS。只有导入 `tls` 的程序才链接系统
 OpenSSL 3 的 `libssl` 和 `libcrypto`。实现使用 Coffee 和原生声明，
 OpenSSL 通过内存 BIO 处理 TLS 记录，套接字由 `std.net.TcpStream` 持有。
 

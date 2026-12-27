@@ -2,20 +2,22 @@
 
 English · [简体中文](README.zh-CN.md)
 
-`cflsp` links the Coffee compiler front end directly. It analyzes unsaved
-buffers and their dependencies without writing temporary source files.
+`cflsp` analyzes unsaved buffers and their dependencies through a direct
+link to the Coffee compiler front end. It writes no temporary source files.
 
 <a id="接入编辑器"></a>
 
 ## Read editor diagnostics
 
 The server uses the [compiler's structured findings](../../docs/reference/cli.md#source-diagnostics)
-and maps byte positions to UTF-16 ranges in the open document. Diagnostics
-include the numeric code and help where available. For a type mismatch
-(E100), the message and `data.expected` and `data.actual` preserve both type
-names. For a known move or release in the same document, `relatedInformation`
-points to the original use. A finding from an imported file retains its
-path and line in the message. Its offsets belong to the imported file.
+and maps byte positions to UTF-16 ranges in the open document. When available,
+diagnostics include a numeric code and help text.
+
+For a type mismatch (E100), the message names both types. The fields
+`data.expected` and `data.actual` preserve those names. If the server can
+locate a move or release in the same document, `relatedInformation` points
+to the original use. For errors in an imported file, the message keeps the
+file's path and line number. Offsets refer to that file.
 
 ## Read a portable library
 
@@ -427,10 +429,12 @@ These nine tests cover [edit batches](tests/test_changes.cf),
 [cancellation and version handling](tests/test_cancel.cf),
 [Linux worker cleanup](tests/test_cancel_worker.cf),
 [references and rename](tests/test_references.cf) and
-[workspace discovery](tests/test_workspace_index.cf). The workspace test
-checks unopened declarations, near and distant namesakes, overlays,
+[workspace discovery](tests/test_workspace_index.cf).
+
+The workspace test checks unopened declarations, near and distant namesakes, overlays,
 conditional imports, disk changes, conflicts and size limits.
-It compares incremental and cold reference results byte for byte. With
+It compares incremental and cold reference results byte for byte.
+With
 three unopened candidate importers, searches for A, B, then A report
 0/3, 0/3 and 3/0 hits/scans. After a same-length edit to one importer,
 each target reports 2/1. Opening, closing and reopening that importer

@@ -1,9 +1,9 @@
 # Native compiler differential tests
 
-Run these commands from the repository root on Linux with procfs mounted.
-The harness, program generator and reference interpreter are all Coffee.
-The harness uses the system libc for process and file operations. The
-`--no-cc` option selects Coffee's built-in linker for the harness.
+On Linux, mount procfs and run the commands from the repository root.
+The test harness, program generator and reference interpreter are written
+in Coffee. The harness uses the system libc for file and process operations.
+Build it with `--no-cc` to select Coffee's built-in linker.
 
 ```sh
 export PATH="$PWD/target/coffee-seed:$PATH"
@@ -48,7 +48,7 @@ from the Python tool do not identify the same sources. Keep the original
 
 Even indices generate a `for` loop and odd indices a `while` loop. Each
 program calls the same function four times with zero, one, a full branch
-period, and 7–12 iterations. A full period visits both arms. Each arm
+period, and 7 to 12 iterations. A full period visits both arms. Each arm
 evaluates a randomly grouped expression over the previous value, loop
 counter, starting value and a small constant using `+`, `-` and `*`.
 In each group of four programs, the first two update the sum directly.

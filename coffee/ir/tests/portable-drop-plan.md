@@ -22,7 +22,7 @@ c def dispose(take g: Guard) -> int:
     return 42
 ```
 
-Use `coffee2 guard.cf --emit-lib -o guard.cflib`. A client imports
+Build the library with `coffee2 guard.cf --emit-lib -o guard.cflib`. The client imports
 `from guard import Guard, dispose of c` and must define a concrete
 `c def cf_release_Guard(value: int) -> void` with a body. Link the client
 with `-I guard.cflib` and the static linker for its target. Each supplied
@@ -35,11 +35,11 @@ the integer denotes a valid handle and that its release cannot fail.
 The writer accepts only that single call, with one direct `int` field.
 It checks the complete source before stripping the signature and method
 from the serialized bodies. The directory stores a version and a field
-ordinal. The symbol is derived from the class name. No function pointer,
-unrestricted callback name or destructor program travels in the file.
+ordinal. The class name determines the symbol. The file contains no function
+pointer, unrestricted callback name or destructor program.
 The layout fingerprint includes the selector and class name and propagates
-through parents. The checksum and layout fingerprint detect accidental
-mismatches. Use libraries from a trusted producer.
+through parents. Use libraries from a trusted producer. The checksum and layout fingerprint
+detect accidental mismatches only.
 
 The index reconstructs a declaration for the normal ownership checker.
 It rejects cloning a resource (E104). The type checker diagnoses a missing

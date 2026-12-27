@@ -2,7 +2,7 @@
 
 [English](cfprof.md)
 
-[cfprof](../../coffee/prof/src/main.cf) 在 x86-64 Linux 上启动一个程序，定期暂停它、读取寄存器并沿 `rbp` 链回溯调用栈。需要 procfs 和跟踪子进程的 `ptrace` 权限，无需安装 `perf` 或 `valgrind`。[模块说明](../../coffee/prof/README.md) 包含本地构建、无跟踪单测和原生采样示例。
+[cfprof](../../coffee/prof/src/main.cf) 在 x86-64 Linux 上启动程序，定期暂停程序以采样调用栈。每次暂停时，它读取寄存器，沿 `rbp` 链回溯。采样需要 procfs 和用 `ptrace` 跟踪子进程的权限，无需安装 `perf` 或 `valgrind`。本地构建、无跟踪单测和原生采样示例见[模块说明](../../coffee/prof/README.md)。
 
 ```text
 cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--syms elf] [--jit-map 文件] [--] 程序 [参数...]
@@ -12,9 +12,9 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--sy
 
 | 选项 | 取值和用途 |
 |---|---|
-| `--hz N` | 每秒目标采样次数，范围 1–1000000000，默认 997。最小睡眠间隔为 1 纳秒。 |
-| `--top N` | 每张函数表和行号表最多展示的行数，范围 1–10000，默认 25。 |
-| `--seconds N` | 时限为 1–9223372036 秒，省略时不限时。上限确保换算成纳秒后能存入有符号 64 位整数。 |
+| `--hz N` | 每秒目标采样次数，范围 1 至 1000000000，默认 997。最小睡眠间隔为 1 纳秒。 |
+| `--top N` | 每张函数表和行号表最多展示的行数，范围 1 至 10000，默认 25。 |
+| `--seconds N` | 时限为 1 至 9223372036 秒，省略时不限时。上限确保换算成纳秒后能存入有符号 64 位整数。 |
 | `--lines 文件` | 加载同一次构建的行号表。原生程序用 `coffee2 prog.cf -g --lines prog.lines -o prog` 生成。JIT 用 `cfjit prog.cflib --lines --no-run` 生成 `prog.cflib.lines`。 |
 | `--folded 文件` | 按采样顺序写入折叠栈，每个样本一行，格式为 `a;b;c 1`，最外层在前。可交给 flamegraph.pl 或 speedscope，行数不受 `--top` 限制。 |
 | `--jit-map 文件` | 独占创建一个新文件供本次 `cfjit` 写入映射，已有同名文件时报错。采样后通过原文件描述符读取，清理路径。 |

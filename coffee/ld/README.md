@@ -1,10 +1,12 @@
 # coffee/ld
 
-The [driver](../driver/README.md) uses this linker in-process for static Linux
-executables on x86-64, AArch64 and RV64. It supplies the bundled runtime and
-sets the target architecture. The linker reads [ELF objects](../ir/src/elf.cf)
-and indexed `ar` archives. It can also produce dynamically linked Linux
-executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is missing.
+The [driver](../driver/README.md) runs this linker in process to build static
+Linux executables for x86-64, AArch64 and RV64. The driver supplies the bundled
+runtime and selects the target architecture. The linker reads
+[ELF objects](../ir/src/elf.cf) and indexed `ar` archives.
+
+For dynamically linked Linux executables, `coffee2` can also use this linker
+if you specify `--no-cc` or the system lacks `cc`.
 
 ## Development layouts
 
@@ -181,7 +183,7 @@ and command context, ordered object paths, output path, executable bytes
 and each original input's bytes to the layout. The linker records each
 object's size, the end of its code area and one file offset per function
 after GC (zero for a discarded function). For each discarded function of
-1–64 bytes with an empty relocation table, the row also saves its index,
+1 to 64 bytes with an empty relocation table, the row also saves its index,
 object offset, length and original bytes. The upper 16 bits of the function
 count hold the number of these snapshots following the position table.
 Older rows have no snapshots. Older readers reject extended rows because

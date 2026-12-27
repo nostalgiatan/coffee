@@ -4,7 +4,7 @@
 
 ## 先跑一个文件
 
-从仓库根目录开始。缺少工具时先[从种子构建](build-the-compiler.zh-CN.md)。`--compiler` 指定编译测试程序的编译器，测试程序自己也可能通过 `PATH` 调用 `coffee2`、`tea`、`cflsp` 或 `cfjit`。
+在仓库根目录打开 Bash。如果还没有工具，先[从种子构建](build-the-compiler.zh-CN.md)。`--compiler` 指定编译测试程序的编译器，测试程序自己也可能通过 `PATH` 调用 `coffee2`、`tea`、`cflsp` 或 `cfjit`。
 
 ```bash
 W="$PWD/target/coffee-seed"

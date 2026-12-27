@@ -1,7 +1,8 @@
 # Differential lexer checks
 
-Start at the repository root on Linux after [bootstrap](../../driver/README.md#bootstrap-on-linux).
-The standard library reads arguments from `/proc/self/cmdline`. The final command
+After [bootstrap](../../driver/README.md#bootstrap-on-linux), run these commands
+from the repository root on Linux. The standard library reads arguments
+from `/proc/self/cmdline`. The final command
 uses the seed and case count from [CI](../../../.github/workflows/ci.yml).
 
 ```bash
@@ -16,7 +17,7 @@ export TMPDIR="$W" TMP="$W" TEMP="$W"
 
 `fuzz.cf` runs two fixed checks for `?` before the random cases. The default seed is 1
 and the default count is 300. Each zero-based index and signed decimal seed initialize
-a separate Park-Miller stream. Each input joins 1–25 fragments without adding spaces.
+a separate Park-Miller stream. Each input joins 1 to 25 fragments without adding spaces.
 Adjacent fragments can merge into identifiers, literals, operators or comments.
 The generator and case numbering are specific to this Coffee tool.
 
@@ -32,8 +33,8 @@ bracket depth, indentation stack and newline rules. Only the driver calls the co
 lexer, `shape_char` and `invariants`. The driver gives `Tk.Question` the distinct
 shape `?` and verifies that its source slice is exactly one question mark.
 It checks token classes and structural invariants, including on malformed input.
-Most operators still share `o` and keywords share `k`. Agreement does not establish
-exact kinds, spans or positions for every token. Generated inputs include UTF-8
+Most operators still share `o` and keywords share `k`. Matching shapes alone cannot confirm
+the exact kind, span or position of every token. Generated inputs include UTF-8
 and malformed Coffee, but do not cover arbitrary binary data.
 
 ## Historical validation

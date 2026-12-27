@@ -1,13 +1,14 @@
 # jit
 
-For Intel and ARM64 Macs and Windows ARM64, see the [trusted C embedding
-preview](../../docs/reference/portable-targets.md#build-the-host-previews).
-The [native probe](portable/host.c) exercises concurrent checked calls,
-replacement, unload and close. Build runtime modules for the host OS.
-[Child calls](#portable-child-calls) still require a single-threaded host.
+To embed trusted modules on Intel or ARM64 Macs or Windows ARM64, follow
+the [trusted C embedding preview](../../docs/reference/portable-targets.md#build-the-host-previews).
+The [native probe](portable/host.c) tests concurrent checked calls, replacement,
+unload and close. Build runtime modules for the host OS. Only single-threaded
+hosts can make [child calls](#portable-child-calls).
 
 On Linux, `cfjit prog.cflib` generates machine code in memory, loads the
-image and calls `main`. From `coffee/`, with `prog.cf` in that directory, run
+image and calls `main`. In `coffee/`, save the source as `prog.cf` and run
+these commands.
 
 ```bash
 coffee2 -j 1 prog.cf --emit-lib=runtime -o prog.cflib
@@ -52,12 +53,13 @@ bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
 
 ## Managed JIT startup
 
-A threaded `cfjit_owner_new` context can load indexed scalar modules on
-demand. A call selects the entry and its direct and transitive callees.
-Unrelated entries stay cold unless the host grants a speculative budget
-with `cfjit_owner_budget`. Hot upgrades have a separate trigger. See the [managed runtime guide](../../docs/reference/managed-runtime.md)
-for eager cases, background failures, checked bindings, hot upgrades and
-how to track readiness. The portable profile retains its own ABI rules.
+In a threaded `cfjit_owner_new` context, a call to an indexed scalar module
+can compile just the requested entry and its direct and transitive callees.
+Unrelated entries stay cold unless the host grants a speculative budget with
+`cfjit_owner_budget`. A separate trigger upgrades hot code. The
+[managed runtime guide](../../docs/reference/managed-runtime.md) covers eager
+compilation, background failures, checked bindings, upgrades and readiness.
+The portable profile keeps its own ABI rules.
 
 ## One Coffee owner per context
 
@@ -131,7 +133,7 @@ with `--target=x86_64-windows --emit-lib=runtime`. Check the output before trans
 The loader still checks the target independently.
 The [C host](tests/win64/host.c) loads the DLL dynamically. The
 [Coffee host](tests/win64/coffee_host.cf) links the DLL with the built-in PE linker.
-The DLL exports the full unified [31-function C API](windows/cfjit.def), matching Linux.
+See the [DLL export list](windows/cfjit.def) for the current names and ordinals.
 It shares instance management, signature checks, concurrent calls, batch
 execution and module replacement with Linux. Host callbacks must be
 registered explicitly. A fault can terminate the host.
@@ -140,8 +142,8 @@ To supervise a trusted export in a fresh process, run
 `cfjit.exe --worker --timeout-ms=5000 plugin.runtime.x86_64-windows.cflib price i64 price.txt 3 250`.
 The CLI creates a new file containing `i64 750` on success. An early exit,
 fault or timeout returns 14, 15 or 124. This only supervises the direct
-child and leaves its OS permissions unchanged. The DLL isolation APIs
-and sandbox require Linux. For a precompiled library see the
+child and leaves its OS permissions unchanged. The Windows DLL also supports isolated calls. Its sandbox uses a Win32
+Job Object and rejects imports. Only Linux verifies the generated machine code. For a precompiled library see the
 [Win64 AOT example](../ir/tools/winembed/README.md).
 
 ## Calling an export from a multithreaded host
@@ -150,7 +152,7 @@ For trusted modules with persistent state or host callbacks, use the [threaded l
 
 ### Choose an execution mode
 
-Use `cfjit_run` with a matching Linux POSIX library and executable. Both modes start a fresh child and accept a named export with 0–8 signed i64 arguments. Pass a writable i64 result pointer or NULL to request a void return. This [sample](tests/isolated/sample.cf) returns 42.
+Use `cfjit_run` with a matching Linux POSIX library and executable. Both modes start a fresh child and accept a named export with 0 to 8 signed i64 arguments. Pass a writable i64 result pointer or NULL to request a void return. This [sample](tests/isolated/sample.cf) returns 42.
 
 ```c
 int64_t args[] = {40, 2}, out;
@@ -162,7 +164,7 @@ int64_t rc = cfjit_run("./cfjit", data, size, "two", args, 2, &out,
 | Mode | Execution | Heap argument |
 |---|---|---|
 | `CFJIT_WORKER` | Native code in a process with inherited permissions and descriptors | Must be zero |
-| `CFJIT_SANDBOX` | Verify generated code, reject host imports, deny guest standard I/O | Zero selects the image limit. 1–4096 MiB can lower the allocator ceiling, capped at the image limit |
+| `CFJIT_SANDBOX` | Verify generated code, reject host imports, deny guest standard I/O | Zero selects the image limit. 1 to 4096 MiB can lower the allocator ceiling, capped at the image limit |
 
 Only a successful call writes the returned integer. Negative values, including -1 and -2, are valid data. Failures include -4 for exiting without returning, -5 for a fatal signal or trap, -7 for a timeout and -8 for a sandbox policy rejection. See [the C test](tests/embed_modes.c). A sandbox refusal never retries as a native call.
 
@@ -181,7 +183,9 @@ int64_t rc = cfjit_run_i64v_worker("./cfjit", data, size, "bump",
 
 Use `cfjit_run_void_worker` without the result pointer for void entries. Calls can overlap. Each starts a fresh process with `posix_spawn`, verifies and loads a single module there, and waits for that exact child. No context, registrations or raw entry addresses cross this boundary. A private anonymous file carries the request and reply on descriptor 3 in the child. Leave it to the library. No result path is required. [The C test](tests/embed_worker.c) checks concurrent callers, cleanup and recovery after plugin failure.
 
-The return codes match [isolated calls](#returning-plugin-failures-to-the-host), with -7 for timeout. Failure leaves the result untouched. Give an explicit executable path. A launch error returns -6. Keep `SIGCHLD` waitable and leave child reaping to this call. The timer starts before copying the request. A blocking copy or spawn can delay the first deadline check. Use 0 for unlimited time or 1–2147483647 milliseconds. Timeout terminates and reaps the direct child only. The plugin inherits the worker's privileges and open descriptors. Process isolation alone provides no permission sandbox.
+Return codes match [isolated calls](#returning-plugin-failures-to-the-host). A timeout returns -7 and any failure leaves the result untouched. Supply an explicit executable path. Launch failures return -6. Keep `SIGCHLD` waitable and let this call reap the child.
+
+The timer starts before the request copy. A blocking copy or spawn can delay the first deadline check. Use 0 for unlimited time or 1 to 2147483647 milliseconds for a deadline. On timeout, the library terminates and reaps only the direct child. The plugin inherits the worker's privileges and open descriptors. Process isolation alone does not restrict permissions.
 
 ### Run a worker without linking the library
 
@@ -191,9 +195,11 @@ Launch a fresh Linux executable for each request using the host's process API, f
 cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]
 ```
 
-Put `--worker` first. Supply the exact export name and return kind, then a **fresh result path** in a private directory and 0–8 signed decimal i64 arguments. An optional leading `+` or `-` is accepted. The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs one module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
+Put `--worker` first. Supply the exact export name and return kind, then a new result path in a private directory and 0 to 8 signed decimal i64 arguments. An optional leading `+` or `-` is accepted.
 
-Put each option at most once before the module path. `--sandbox` selects the restricted mode. Only that mode accepts `--mem=N` (1–4096 MiB). The optional `--timeout-ms=N` controls the deadline. Use decimal digits only, 1–2147483647 milliseconds. Omission keeps the blocking wait. Prefix module names beginning with `--` with `./`.
+The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs one module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
+
+Specify each option at most once, before the module path. Only `--sandbox` enables restricted execution and accepts `--mem=N` (1 to 4096 MiB). To set a deadline, use `--timeout-ms=N` with decimal digits only, from 1 to 2147483647 milliseconds. Without a deadline, the worker blocks until the child exits. Prefix module names beginning with `--` with `./`.
 
 The monotonic timer starts immediately before fork and covers child loading, verification, code generation, linking and execution. Input file reads and result publication are outside the timer. The worker checks the exact child PID at intervals of up to 1 ms plus scheduling delay. A completion already observed by `wait4` wins. On expiry the worker sends SIGKILL to that child, waits for it and discards the reply. Scheduling and reaping (especially uninterruptible I/O) can delay exit.
 
@@ -311,7 +317,7 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_owner_new()` | Create a [managed context](#managed-contexts-on-linux) in the Linux pthread library. Raw lookup is disabled |
 | `cfjit_owner_replace(ctx, n, bytes, len, err, errn)` | Publish a new handle and reclaim the old mapping after its last checked call |
 | `cfjit_owner_drain(ctx)` | Poll for completion of deferred replacement and reclamation |
-| `cfjit_call_i64v(ctx, name, args, argc, out, err, errn)` | Call a trusted module in process with 0–8 i64 arguments and an i64 result |
+| `cfjit_call_i64v(ctx, name, args, argc, out, err, errn)` | Call a trusted module in process with 0 to 8 i64 arguments and an i64 result |
 | `cfjit_call_void(ctx, name, args, argc, err, errn)` | Same checks with a void return |
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
 | `cfjit_register_parallel(ctx, name, fn)` | register a thread-safe, reentrant host function for concurrent checked calls |
@@ -322,9 +328,9 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_run` | [choose a fresh native worker or sandbox](#choose-an-execution-mode) with an explicit mode and limits |
 | `cfjit_run_i64v_worker` / `cfjit_run_void_worker` | [load and call in a separate process](#isolate-failures-from-the-c-api) from a multithreaded host |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads either kind of `.cflib` from memory and returns a positive module handle or a negative code and the reason |
-| `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
+| `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0 to 8 i64 arguments and an i64 result in a fresh Linux child |
 | `cfjit_run_i64v_isolated(ctx, bytes, n, name, args, argc, out, err, errn)` | loads and calls in the child, leaving the host context unchanged |
-| `cfjit_call_void_isolated(ctx, name, args, argc, err, errn)` | calls a loaded entry with 0–8 i64 arguments and a void return |
+| `cfjit_call_void_isolated(ctx, name, args, argc, err, errn)` | calls a loaded entry with 0 to 8 i64 arguments and a void return |
 | `cfjit_run_void_isolated(ctx, bytes, n, name, args, argc, err, errn)` | loads and calls a void entry in the child |
 | `cfjit_call_i64_isolated(ctx, name, arg, out, err, errn)` | convenience form for one i64 argument and an i64 result |
 | `cfjit_run_i64_isolated(ctx, bytes, n, name, arg, out, err, errn)` | same unary form with child-side loading |
@@ -545,8 +551,9 @@ if (next > 0) {
 
 The standalone Coffee object has one coordinator and returns 0 from
 `cfjit_owner_new()`. Use `cfjit_caps()` to query platform capabilities at runtime.
-The threaded [portable objects](portable/build.sh) share this owner protocol
-through [owner.h](portable/owner.h). Their C probe parks a callback across
+The threaded [portable objects](portable/build.sh) share this owner protocol.
+If you used portable/owner.h, switch to the [public C header](include/cfjit.h).
+The C probe parks a callback across
 publication, checks both shared and stateful calls and races a reader against
 repeated replacements and close.
 
@@ -583,7 +590,9 @@ let outputs = new_buf(int, 4)
 let rc = cfjit_map_i64(h, "transform", buf_ptr(inputs), 4, buf_ptr(outputs), 4, buf_ptr(err), len(err))
 ```
 
-The result is `[36, 44, 52, 60]` on success. Use a positive length and 1–16 threads including the coordinator. The actual count is capped at the number of items. Input and output may overlap. The call joins all started threads before publishing results. Thread creation failure returns -6 with the output unchanged. Only trusted, pure `int -> int` entries qualify. Even explicitly reentrant host callbacks are forbidden here. Unsupported entries return -2. A pure function can still trap or loop forever. Run fallible work in a separate process when the host must survive a fault.
+On success the result is `[36, 44, 52, 60]`. Use a positive length and request 1 to 16 threads, including the coordinator. The runtime caps the thread count at the number of items. Input and output may overlap. The call joins every thread it started before publishing results. If thread creation fails, it returns -6 and leaves the output untouched.
+
+The runtime accepts only trusted, pure `int -> int` entries. It rejects host callbacks even if registered as reentrant. Unsupported entries return -2. A pure function can still trap or loop forever. Use a separate process if the host must survive a fault.
 
 Only the coordinator uses the static Coffee allocator. The freestanding [Linux entry](native/thread.S) runs each additional range on a private guarded stack. POSIX libraries use pthreads. See the [Coffee host](tests/isolated/map.cf), [partial-start test](tests/embed_map.c) and [benchmark](tools/bench_map.cf).
 
@@ -628,7 +637,7 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 | Status | Meaning |
 |---|---|
 | 0 | Normal return. Integer results in `out` may be negative or zero. |
-| -1 | Invalid context, empty name, count outside 0–8, missing arguments, required result pointer or input bytes |
+| -1 | Invalid context, empty name, count outside 0 to 8, missing arguments, required result pointer or input bytes |
 | -2 | No live module entry with the requested name and exact IR signature |
 | -3 | Child load failed. The diagnostic gives the loader's reason. |
 | -4 | Child exited without returning, including `exit(0)`. The diagnostic includes the exit status. |

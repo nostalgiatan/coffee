@@ -1,11 +1,11 @@
 # Whole-program AST capacity
 
-The driver times `parse_flattened` and `specialize_calls` together as
-`rename`. For the compiler itself the module resolver hands the parser a
-complete token stream. The measurement below found one main parse and
-102 compound assignments. A compound assignment still parses its target
-twice to produce independent nodes, including independent interpolation
-streams where needed.
+The driver reports the combined time for `parse_flattened` and
+`specialize_calls` under `rename`. When building the compiler itself, the
+module resolver gives the parser a complete token stream. We measured one
+main parse and 102 compound assignments. The parser reads each compound
+assignment target twice to build independent nodes and, where needed,
+independent interpolation streams.
 
 ## Allocation policy
 

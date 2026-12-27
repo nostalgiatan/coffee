@@ -3,9 +3,9 @@
 [CI run 51931777528](https://github.com/nostalgiatan/coffee/actions/runs/51931777528)
 built the compiler, libraries and Rust host for each revision on Ubuntu
 24.04 x86-64 with Rust 1.100.1 and Python 3.12.3. The [reproduction guide](../../coffee/jit/tools/perf/README.md)
-defines the boundaries. The [full CSV](runtime-linux.csv) includes all
-24 metrics for each comparison in nanoseconds. Columns a50 to a99 are
-the baseline percentiles and b50 to b99 are the candidate percentiles.
+explains when each timer starts and stops. The [full CSV](runtime-linux.csv)
+reports all 24 metrics in nanoseconds for each comparison. Read columns
+a50 to a99 for baseline percentiles and b50 to b99 for the candidate.
 
 ## What changed
 

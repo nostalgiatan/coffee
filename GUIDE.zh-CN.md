@@ -4,7 +4,7 @@
 
 [资源管理](#读取修改和转移资源) · [文件与 JSON](#文件与-json) · [类型化错误](#类型化错误) · [构建与工具](#构建与工具) · [嵌入 cfjit](#嵌入-cfjit)
 
-Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 `.cf`，项目配置写在 `coffee.toml`。编译器用 Coffee 自举，直接生成 x86-64、AArch64 和 RISC-V 64 位机器码。通过 `.cfc` 声明可以调用 C 函数，通过 `c def` 可以向 C 导出函数。
+把 Coffee 源码写在 `.cf` 文件里，把项目配置放在 `coffee.toml` 里。缩进决定代码块的范围，编译器在运行前检查类型。编译器用 Coffee 自举，直接生成 x86-64、AArch64 和 RISC-V 64 位机器码。通过 `.cfc` 声明可以调用 C 函数，通过 `c def` 可以向 C 导出函数。
 
 | 平台 | 编译和运行 | 项目与编辑器 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 
 ## 下载与验证
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。以 Linux x86-64 为例。
+从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。这里保留了 v0.10.1 的文件名。使用 [v0.12.2](docs/releases/v0.12.2.zh-CN.md) 时，请替换为对应版本的压缩包名和解压目录名。下面以 Linux x86-64 为例，先核对摘要，再解压。
 
 ```bash
 sha256sum -c coffee-v0.10.1-linux-x86_64.tar.gz.sha256
@@ -231,6 +231,8 @@ Set-Location demo
 
 ### 嵌入 cfjit
 
+宿主头文件、运行时和编译器应使用同一版本。[v0.12.2 SDK](docs/releases/v0.12.2.zh-CN.md) 在各平台提供统一的 C 接口。使用 0.13 开发分支时，先[重新构建 runtime 插件](docs/reference/managed-runtime.md)。新格式记录了 JIT 首次调用所需的函数依赖。
+
 Windows 可用 [C 宿主](coffee/jit/tests/win64/host.c)或 [Coffee 宿主](coffee/jit/tests/win64/coffee_host.cf)加载 `cfjit.dll`。需要限制运行时间、隔离插件退出或崩溃时，使用 `cfjit.exe --worker`。进程隔离不限制文件和网络权限，只运行可信模块。详见[示例](coffee/platform/windows/README.zh-CN.md)。
 
 Linux 上 `cfjit prog.cflib` 即时编译并执行模块，命令行可选 `--sandbox`。用 `cfjit --print-target` 查看当前运行目标。准备好 RV64 版 JIT 后，`qemu-riscv64 ./cfjit.riscv64 --print-target` 应输出 `riscv64-linux`。在项目中用 [Tea](docs/reference/tea.zh-CN.md#tea-jit) 一次完成编译与运行。
@@ -243,11 +245,11 @@ tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 
 Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
 
-**可信插件**可用 [`cfjit_call_i64v` 和 `cfjit_call_void`](coffee/jit/include/cfjit.h) 在当前线程按名调用，传入 0 至 8 个 i64。不同实例可以同时执行。同一实例中，经过静态检查的无状态入口可并发执行。宿主通过 `cfjit_register_parallel` 承诺回调可重入且线程安全。读写模块状态、普通回调和加载替换仍独占实例。调用尚未全部结束时，冲突的操作返回 -6，卸载返回 -2。
+对可信插件，可以用 [`cfjit_call_i64v` 和 `cfjit_call_void`](coffee/jit/include/cfjit.h) 在当前线程按名调用，传入 0 至 8 个 i64。不同实例可以同时执行。同一实例中，经过静态检查的无状态入口可并发执行。宿主通过 `cfjit_register_parallel` 承诺回调可重入且线程安全。读写模块状态、普通回调和加载替换仍独占实例。调用尚未全部结束时，冲突的操作返回 -6，卸载返回 -2。
 
-**纯 Coffee 静态宿主**可以用 [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf) 在同一进程内启动 1 至 16 个线程，批量调用无回调的纯整数函数。由一个线程管理实例和堆。需要隔离故障时，单线程宿主可以用 [`cfjit_submit_i64v` 和 `cfjit_submit_void`](coffee/jit/tests/isolated/jobs.cf) 并行提交最多 16 个快照任务，逐个等待或取消后关闭实例。
+静态链接的纯 Coffee 宿主可以用 [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf) 在同一进程内启动 1 至 16 个线程，批量调用无回调的纯整数函数。由一个线程管理实例和堆。需要隔离故障时，单线程宿主可以用 [`cfjit_submit_i64v` 和 `cfjit_submit_void`](coffee/jit/tests/isolated/jobs.cf) 并行提交最多 16 个快照任务，逐个等待或取消后关闭实例。
 
-**需要隔离退出和崩溃**时，单线程 Linux 宿主可用下表两组接口，在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
+要隔离插件退出和崩溃时，单线程 Linux 宿主可用下表两组接口，在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
 
 | 参数和结果 | 调用已加载模块 | 加载并调用传入的 `.cflib` |
 | --- | --- | --- |
@@ -288,7 +290,7 @@ coffee2 answer.cf --target=aarch64-none --emit-obj --verify -o answer.o
 ## 当前限制
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
-- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、沙盒和静态运行时仍限 Linux。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
+- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、机器码验证和静态运行时仍限 Linux。Windows 沙盒使用 Job Object。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
 - [可移植目标](docs/reference/portable-targets.zh-CN.md)包括带整数宿主接口、字符串和缓冲区的 WebAssembly 模块。macOS 与 Windows ARM64 可从源码构建编译器、Tea、LSP 和可信嵌入式 JIT。macOS 可用 `--no-cc` 直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入需要系统 SDK。FreeBSD 和裸机目标需要外部链接器和启动环境。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。
 

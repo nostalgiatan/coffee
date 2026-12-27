@@ -1,8 +1,8 @@
 # 嵌入式 JIT 隔离执行验证
 
-[Windows 预览版](../platform/windows/README.md)的 `cfjit.exe --worker` 通过[进程适配](windows/process.c)启动一次性子进程，检查返回状态，超时后终止并等待直接子进程。成功才创建结果文件。该模式只支持可信模块，不限制系统权限，也不在 DLL 中导出。见 [Win64 用例](tests/win64/worker_test.cf)。
+[Windows 预览版](../platform/windows/README.md)的 `cfjit.exe --worker` 只接受可信模块。它通过[进程适配](windows/process.c)启动一次性子进程，检查退出状态，成功后才创建结果文件。超时时，父进程会终止直接子进程并等待它退出。这个模式不限制系统权限，DLL 也不导出该入口。见 [Win64 用例](tests/win64/worker_test.cf)。
 
-以下嵌入式进程隔离、快照与沙盒适用于 Linux。[进程内调用](src/trusted.cf)与这些接口共用签名检查和调度，模块崩溃可能终止宿主。[Linux 加载器](src/image_host.cf)单独处理页面权限与映射回收。
+Linux 支持嵌入式进程隔离、快照和沙盒。[进程内调用](src/trusted.cf)与这些接口共用签名检查和调度逻辑，但模块崩溃可能终止宿主。[Linux 加载器](src/image_host.cf)负责页面权限和映射回收。
 
 ## 多实例与资源回收
 
@@ -68,7 +68,9 @@ Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posi
 
 ### 执行超时与回收（2026-12-13）
 
-`--timeout-ms=N` 在模块路径前最多出现一次，N 为 1–2147483647 的无符号十进制数字，非法值返回 64。省略时仍阻塞等待。使用 CLOCK_MONOTONIC 在 fork 前计时，覆盖子进程加载、验证、生成、链接与调用，不含父进程读取模块和发布文件。父进程按指定 PID 轮询 wait4，每次最多休眠 1 ms。已观察到的退出优先，否则到期后向该 PID 发送 SIGKILL，阻塞回收并丢弃回复，返回 124。调度和不可中断的 I/O 可能推迟返回。
+`--timeout-ms=N` 只能在模块路径前指定一次。N 必须是 1 至 2147483647 之间的无符号十进制整数，非法值返回 64。不指定超时时间，父进程会一直等待。计时从 fork 前读取 CLOCK_MONOTONIC 开始，覆盖子进程加载、验证、生成、链接和调用的时间，不含父进程读取模块和发布文件的时间。
+
+父进程用 wait4 检查指定 PID 的退出状态。在支持 pidfd_open 和 ppoll 的系统上，父进程可以等待子进程退出事件。若无法使用该机制，就改用轮询，每次最多休眠 1 ms。到期时，如果已经观察到子进程退出，优先处理退出结果。否则父进程向该 PID 发送 SIGKILL，阻塞等待回收，丢弃回复并返回 124。调度和不可中断的 I/O 可能推迟返回。
 
 在 `8b28ea9b` 归档副本 `target/coffee-seed/work/jit` 使用 `target/coffee-seed` 的 coffee2 和 tea，`-j 1`。定向验证最终 **2/2 通过**，两个文件在 x86-64 原生、QEMU AArch64 和 QEMU RV64 均通过。日志见副本 `coffee/jit/target/test/test_{worker,isolated}/run.log`。
 
@@ -89,7 +91,7 @@ Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posi
 - 裸地址入口改名为 `cfjit_unsafe_sym`，不保留旧名别名。直接调用仍在宿主线程上运行，可能终止宿主。调用方负责核对 ABI，并在卸载或释放上下文前停止使用模块地址。
 - [embed_core.cf](src/embed_core.cf) 只为代码区内可匹配 IR 定义的导出记录签名。逐项检查入口参数链，拒绝指针、浮点、窄整数、隐式错误参数和超限签名。调用时核对存活模块、符号名、地址、参数数量和返回表示。相同 IR 表示的源类型无法进一步区分。
 - [isolated.cf](src/isolated.cf) 的 `cfjit_call_*` 调用已加载的函数，`cfjit_run_*` 将解码、生成、链接和调用都放在子进程里，且只允许本次新增的导出。两组都支持 `i64v_isolated` 和 `void_isolated`，分别返回整数结果或只报告调用状态。原一元 `i64_isolated` 接口复用整数向量路径。状态码见 [README](README.md#returning-plugin-failures-to-the-host)。
-- [call_addr 降低逻辑](../ir/src/lower.cf) 最多传递 8 个整数参数。缺少地址或超过上限会在类型检查时被拒绝。向量接口接受 0–8 个连续的 i64，零参数可传空指针。负数、超限或缺少必要参数时在 fork 前返回 -1。签名不符返回 -2。void 入口正常返回时只写完成标记，不传回寄存器值。
+- [call_addr 降低逻辑](../ir/src/lower.cf) 最多传递 8 个整数参数。缺少地址或超过上限会在类型检查时被拒绝。向量接口接受 0 到 8 个连续的 i64，零参数可传空指针。负数、超限或缺少必要参数时在 fork 前返回 -1。签名不符返回 -2。void 入口正常返回时只写完成标记，不传回寄存器值。
 - 父进程只等待本次 fork 的 PID，遇 EINTR 重试，最后解除回复页映射。子进程正常返回后才写入完成标记，因此 `exit(0)` 也会报告失败。子进程通过 `_exit` 结束，私有映射随进程释放。只有成功时才写结果。
 - [cfjit.cfc](include/cfjit.cfc) 是 Coffee 接口声明，[cfjit.h](include/cfjit.h) 只补充 ABI 声明和说明。新增实现、测试与夹具均用 Coffee。入参在调用期间借用，不接管宿主缓冲区，无需迁移为 `take`。测试源码中没有写入 `self` 的方法。
 
@@ -98,7 +100,7 @@ Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posi
 在 `target/v6/jit-api/tree` 使用 `git archive HEAD`（`f41dfc7`）加本次 JIT 改动。另在 `target/v6/jit-api/migrated` 使用包含同期 `&mut` 迁移的工作区快照。两份副本均用 `target/v5/seed-build` 的工具，将该目录置于 PATH 首位，在各自的 `coffee/jit` 运行 `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_isolated.cf`。
 
 - 两次各选中 1 个测试文件并通过。各自的 `target/test/test_isolated/run.log` 均记录 x86-64 原生、QEMU AArch64 和 QEMU RV64 宿主通过。
-- [Coffee 宿主](tests/isolated/host.cf) 当时覆盖 0–6 参数、顺序和有符号大整数、void 正常返回及提前退出、错误参数数量和类型、错误返回类型、空指针、同名导出冲突、替换后签名变化和卸载。原有 panic、信号、上下文存活及子进程回收检查继续执行。
+- [Coffee 宿主](tests/isolated/host.cf) 当时覆盖 0 到 6 个参数、顺序和有符号大整数、void 正常返回及提前退出、错误参数数量和类型、错误返回类型、空指针、同名导出冲突、替换后签名变化和卸载。原有 panic、信号、上下文存活及子进程回收检查继续执行。
 - 用第一份副本的 PIC 对象链接动态库，`nm -D --defined-only` 确认新入口已导出、旧裸地址名已移除。日志在 `target/v6/jit-api/logs`。本次仅迁移既有 C 和 Python 示例中的符号引用，未运行这两种宿主或完整 JIT 套件。
 
 ## 历史验证（扩展签名前）

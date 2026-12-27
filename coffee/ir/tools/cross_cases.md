@@ -1,9 +1,9 @@
 # Cross-target exit checks under QEMU
 
-Build the host runner from the repository root on Linux. It uses procfs,
-the Coffee lexer and the process helpers in `driver/tools/diff_process.cf`.
-Use an absolute, writable disk directory for temporary files. Set `W` to
-the directory containing the host compiler from the seed build.
+On Linux, build the host runner from the repository root. The runner uses
+procfs, the Coffee lexer and the process helpers in `driver/tools/diff_process.cf`.
+Choose an absolute path to a writable disk directory for temporary files.
+Set `W` to the directory containing the host compiler from the seed build.
 
 ```sh
 W="$PWD/target/coffee-seed"
@@ -78,9 +78,9 @@ Static runs use `--static`. Sandbox runs pass the selected `--target` to
 and no target flag. The JIT detects the guest CPU and selects base-register
 mode. `--plain` omits the sandbox flag.
 
-A pass returns 0 and reports the mode, target and case count. Zero selected
-cases, a count mismatch, malformed input or a failed compile or run return
-1. Bad options and startup errors return 2. Each child has a 120-second
+On success the runner returns 0 and reports the mode, target and case count.
+It returns 1 if no cases match, the count is wrong, the input is malformed
+or a compile or run fails. Bad options and startup errors return 2. Each child has a 120-second
 deadline. A negative status denotes a signal, -256 a timeout and -257 a
 supervisor error. A failing compile or run leaves the source, available
 logs and artifact in the printed directory under `TMPDIR`. Successful

@@ -2,13 +2,13 @@
 
 ## Structured output
 
-Run `tea check --json` or `coffee2 main.cf --diagnostics=json` for the
+Run `tea check --json` or `coffee2 main.cf --diagnostics=json` to read the
 [diagnostic stream](../../docs/reference/cli.md#source-diagnostics).
-A missing Coffee module has code 600 and category `import`. E100 carries
-the expected and actual types. E300 and E301 can include the origin of a
-move or release. The [language server](../lsp/README.md#read-editor-diagnostics)
-converts these positions to editor ranges. For test status and captured
-output use `tea test --json`.
+A missing Coffee module produces code 600 in category `import`. E100 lists
+the expected and actual types. E300 and E301 can show where the program
+moved or released a value. The [language server](../lsp/README.md#read-editor-diagnostics)
+converts source positions to editor ranges. To see test status and captured
+output, use `tea test --json`.
 
 ## 如何读报错
 

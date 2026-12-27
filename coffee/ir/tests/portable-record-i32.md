@@ -1,6 +1,6 @@
 # Signed 32-bit fields in portable CFL2 classes
 
-A portable class may declare an `i32` field. It occupies four bytes at the
+In a portable class, an `i32` field occupies four bytes starting at the
 next four-byte boundary. `bool` and `u8` still use one byte, while `int`,
 `str` and owned children use eight-byte alignment and storage. Children
 remain handles. Public scalar signatures are unchanged.
@@ -13,7 +13,7 @@ Write the optional `bool` and `u8` maps in that order, then the required
 `i32` map. Each present map is a nonzero little-endian bitmap of exactly
 `ceil(n / 8)` bytes. All bits must be in range, pairwise disjoint across
 maps and attached to wire kind zero. Unmarked zero still means `int`.
-Tags 1–255 retain their previous meanings. Older readers reject the
+Tags 1 through 255 retain their previous meanings. Older readers reject the
 escape. Records without 32-bit fields keep their existing encoding.
 
 The internal kind 258 contributes to the layout fingerprint, recursively
@@ -40,7 +40,8 @@ Run from the checkout root with the rebuilt compiler in `CF` and a
 writable disk directory in `TMPDIR`. The [provider](portable/signed_fields.cf)
 and [client](portable/client/signed_client.cf) exercise both signed limits,
 truncation, arithmetic overflow, nested writes, unchanged neighboring
-fields and consumption of a class owning a string. The same library includes a [private generic helper](portable-generic-borrow.md)
+fields and consumption of a class owning a string. The same library
+includes a [private generic helper](portable-generic-borrow.md)
 with a shared integer parameter. The client passes a negative signed field
 through a local integer to select the other field. Success returns 42.
 

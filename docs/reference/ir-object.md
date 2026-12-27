@@ -1,10 +1,11 @@
 # Coffee binary libraries (CFL2)
 
-The compiler, linker and JIT share one [function codec](../../coffee/ir/src/cflib.cf).
-Choose the profile when building. `--emit-lib` writes `app.cflib` for
-`app.cf`. Runtime builds use `app.runtime.<cpu>-<os>.cflib`. To retain
-the old path, specify `-o app.cflib`. Explicit paths can still overwrite
-other profiles. Tools that supply `-o`, including Tea, keep their paths.
+The compiler, linker and JIT use the same [function codec](../../coffee/ir/src/cflib.cf).
+The build profile determines the default filename. With `--emit-lib`, the
+compiler writes `app.cflib` for `app.cf`. Runtime builds use
+`app.runtime.<cpu>-<os>.cflib`. Specify `-o app.cflib` to keep the old path.
+An explicit output path can overwrite a different profile. Tools that supply
+`-o`, including Tea, keep their chosen paths.
 
 | Profile | Producer | Consumers |
 |---|---|---|
@@ -69,7 +70,7 @@ Reject overlong encodings.
 |---|---:|---|
 | 0 | 4 | ASCII `CFL2` |
 | 4 | 4 | FNV-1a 32 over bytes from offset 8 through EOF |
-| 8 | 4 | Portable function count in bits 0–30, class table flag in bit 31. The runtime profile writes zero |
+| 8 | 4 | Portable function count in bits 0 to 30, class table flag in bit 31. The runtime profile writes zero |
 
 The checksum detects accidental damage. Use trusted inputs. The file
 contains inspectable IR and offers no confidentiality or authentication.
@@ -77,9 +78,9 @@ contains inspectable IR and offers no confidentiality or authentication.
 ## Portable directory
 
 A nonzero count introduces an [index](../../coffee/ir/src/cflib_index.cf)
-at byte 12. If bit 31 is set, read a class count (u8, 1–254) first. Each
-class has a name, a count byte and ordered fields. Bits 0–5 give the field
-count (1–32). Bits 7 and 6 select a `bool` bitmap and a `u8` bitmap,
+at byte 12. If bit 31 is set, read a class count (u8, 1 to 254) first. Each
+class has a name, a count byte and ordered fields. Bits 0 to 5 give the field
+count (1 to 32). Bits 7 and 6 select a `bool` bitmap and a `u8` bitmap,
 respectively. An optional hex prefix `80 01 ss` precedes the count or
 the 32-bit map escape. Here `ss` is a one-based `int` field number.
 The reserved zero-count tag, version and selector must be complete and valid.
@@ -95,7 +96,7 @@ masks and bits set on other kinds. [Verifier cases](../../coffee/ir/tests/portab
 cover byte loads, branch conditions and block arguments.
 Each field
 has a kind (u8) and a name. Kind 0 denotes `int`, 1 denotes `str`, and
-2–255 denote the owned class with one-based ID `kind - 1` in table order.
+2 to 255 denote the owned class with one-based ID `kind - 1` in table order.
 Names use a u8 length followed by identifier bytes. A complete pass checks
 forward references, rejects cycles and caps the expanded field count of
 each root at 512, including every occurrence of a repeated child.
@@ -106,9 +107,9 @@ helper, has one entry.
 | Field | Encoding |
 |---|---|
 | Body length | u32, excluding the directory entry |
-| Signature | u8 with arity 0–8 or escape 14 or 15 in bits 0–3 and a boolean result in bit 7 |
+| Signature | u8 with arity 0 to 8 or escape 14 or 15 in bits 0 to 3 and a boolean result in bit 7 |
 | Export length | u8, zero for a private function |
-| Extended signature | Only for escapes 14 and 15. One u8 with arity 0–8 in bits 0–3, `&str` flag in bit 4, `&[int]` flag in bit 5, `&[int; N]` flag in bit 6 and a transfer flag in bit 7. Escape 15 requires at least one flag. |
+| Extended signature | Only for escapes 14 and 15. One u8 with arity 0 to 8 in bits 0 to 3, `&str` flag in bit 4, `&[int]` flag in bit 5, `&[int; N]` flag in bit 6 and a transfer flag in bit 7. Escape 15 requires at least one flag. |
 | Parameter masks | One u8 per present mask. Start with signature flags 6, 5 and 4 for `bool`, `&int` and `&mut int`, then extended flags 4 through 7 for `&str`, `&[int]`, fixed arrays and `take str`. |
 | Owner result | Only for extended bit 7. One u8, 0 for a scalar, 1 for a transferred string or 1 + class ID for a transferred instance. An owner result excludes a boolean result. |
 | Class arguments | Only for escape 14. A nonempty u8 mask followed by one class ID per set bit in parameter order. Reinterpret the corresponding `&int`, `&mut int` and `take str` bits as read, write and take modes for that class. |
@@ -175,8 +176,8 @@ all exports. The checksum still reads the full file.
 ## Runtime layout
 
 At offset 12 a byte stores the low bit of the optimization level in bit 0 and the
-[target OS](../../coffee/ir/src/target_system.cf) in bits 1–3.
-Bits 4–5 encode the required CPU. Values 1, 2 and 3 select x86-64,
+[target OS](../../coffee/ir/src/target_system.cf) in bits 1 to 3.
+Bits 4 to 5 encode the required CPU. Values 1, 2 and 3 select x86-64,
 AArch64 and RV64 respectively. Zero is invalid. Bit 6 is set for a
 versioned runtime. Bit 7 must be zero.
 Four u32 absolute offsets at 13, 17, 21 and 25 locate the representations,
@@ -188,8 +189,8 @@ the offsets and fills them as each span starts.
 | Byte 29 | Runtime layout version, currently 2 |
 | Byte 30 | ABI variant, 1 for Microsoft x64, 0 for the platform default on other CPUs and SysV x86-64 |
 | Byte 31 | Required ISA profile, 0 for base, 3 for RV64 RVA22, 7 for RV64 RVA23 |
-| Byte 32 | Bit 0 for debug, bit 1 for test and bit 2 for the high bit of the optimization level. Bits 3–7 must be zero |
-| Bytes 33–36 | Feature list byte length N as u32 |
+| Byte 32 | Bit 0 for debug, bit 1 for test and bit 2 for the high bit of the optimization level. Bits 3 to 7 must be zero |
+| Bytes 33 to 36 | Feature list byte length N as u32 |
 | Bytes 37 to 37+N, end excluded | Comma-separated feature names in build order. Each name uses ASCII letters, digits, dot, hyphen or underscore. N may be zero |
 | Names, from byte 37+N | Count, then length and bytes per interned name |
 | Representations | Count, then component count and representation IDs per aggregate |

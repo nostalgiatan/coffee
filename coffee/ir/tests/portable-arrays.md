@@ -1,8 +1,8 @@
 # Portable fixed-array checks
 
 A portable export can borrow a contiguous array of signed 64-bit integers.
-The caller supplies the address of the first element. The declaration carries
-the length, so the call needs no extra length word.
+The caller passes only the address of the first element. The declaration
+specifies the length, saving an extra word at the call site.
 
 ```coffee
 c def blend(x: &[int; 3], y: &[int; 5]) -> int:
@@ -18,8 +18,8 @@ with optional separators. Signatures without arrays keep their byte encoding.
 The index reconstructs the exact `.cfc` declaration. When loading a selected
 function, the reader checks each count against the corresponding entry
 `Param.ty` and restores the normal reference marker for code generation.
-An element read must use a constant, eight-byte-aligned `Field` offset from
-that parameter and an i64 `Load`. The producer converts only proven in-range
+To read an element, use a constant, eight-byte-aligned `Field` offset from
+that parameter followed by an i64 `Load`. The producer converts only proven in-range
 constant indices. Runtime indices, stores through the array, pointer results
 and passing a borrowed pointer to another portable function are unsupported.
 

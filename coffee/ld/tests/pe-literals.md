@@ -1,8 +1,9 @@
 # Private literal relocation and native text sizing
 
-Coffee COFF uses symbol zero for each object's private constant pool.
-The patch loop resolves that symbol on first use and reuses its validated
-RVA within the same object. Instruction addends remain independent.
+In each Coffee COFF object, symbol zero names the private constant pool.
+The patch loop resolves it on first use and reuses the validated RVA for
+that object. Each instruction keeps its own addend.
+
 [test_pe_literals.cf](test_pe_literals.cf) checks two addresses on opposite
 sides of a page boundary with a nonzero section symbol value. It compares
 single-client and native links and rejects an ARM64 branch after a cache hit.

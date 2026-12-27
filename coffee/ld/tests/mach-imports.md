@@ -1,7 +1,7 @@
 # SDK-free libSystem calls
 
-The built-in macOS executable linker accepts Coffee objects and resolves
-local definitions first. Its [function list](../src/mach_imports.cf) covers
+When linking Coffee objects into a macOS executable, the built-in linker
+resolves local definitions first. Its [function list](../src/mach_imports.cf) covers
 `puts`, `putchar`, `strlen`, `strcmp`, `strncmp`, `malloc`, `calloc`, `realloc`,
 `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `exit`, `abort`, `open`, `close`,
 `read`, `write`, `getattrlist`, `unlink`, `getenv`, `clock_gettime`, `poll`, `getcwd`,
@@ -12,8 +12,8 @@ local definitions first. Its [function list](../src/mach_imports.cf) covers
 accessor as `___error`. On Apple Silicon, `open` and `fcntl` pass their
 variadic argument on the stack. The [socket test](../../../library/std/tests/host/macos_net.cf)
 checks descriptor flags and timeouts on the native host. See the [Darwin ABI tests](../../ir/tests/darwin_varargs.md).
-The caller
-must use the correct C ABI. Objects carry no function signatures.
+
+The caller must use the correct C ABI because objects carry no function signatures.
 
 Direct calls use external PC-relative branches with zero inline addends.
 The supported instructions are x86-64 `E8 rel32` and ARM64 `BL` or tail `B`.
@@ -44,9 +44,8 @@ Run [test_mach_callback.cf](test_mach_callback.cf) as in the cross-host
 instructions below to generate the input objects. For ARM64 use
 `aarch64-macos` and replace `False` with `True` in both input names. Use a driver built
 from the same sources as the test.
-The source front end does not generally lower a C name as a Coffee callback.
-The test uses the Coffee object writer
-to generate a tail call through a pointer to `strlen` on a 42-byte string.
+The front end does not generally lower a C name as a Coffee callback, so
+the test uses the Coffee object writer to generate a tail call through a pointer to `strlen` on a 42-byte string.
 It checks both single and merged images, including the second GOT slot,
 bind names and indirect jump. Native execution should return 42.
 

@@ -8,8 +8,8 @@
 | `try:` 与 `except Error as err:` | `Nk.Try.pa` 和 `pb` 分别指向两个 `Block`，`pc` 是 `err` 的 token，`pd` 是 `Error` 的 token。 |
 | `f()?` | `Nk.Call.pd = 1`，节点范围包含 `?`。普通调用保持 `pd = -1`。 |
 
-`Tk.Question` 追加在 `Tk.SlashSlashEq` 后。`raises`、`try`、`except` 仍为 `Tk.Ident`。
-解析器按源字节位置要求 `?` 紧贴调用的右括号，拒绝 `f() ?`、`(f())?`、`f()??` 和非调用后缀。
+记号表新增了 `Tk.Question`，排在 `Tk.SlashSlashEq` 后。`raises`、`try`、`except` 仍归为 `Tk.Ident`。
+解析器根据源码中的字节位置检查 `?` 是否紧贴调用的右括号。`f() ?`、`(f())?`、`f()??` 以及非调用表达式后的问号都无法通过检查。
 缺少处理块时，解析器记录错误并保留下一条语句。
 
 ## 定向验证
@@ -24,7 +24,7 @@
 | parser | `test_exceptions`、`test_expr`、`test_stmt`、`test_items`、`test_modern`、`test_errors`、`test_recover`、`test_regress` | 8/8 |
 
 接入解析逻辑前，首版 `test_exceptions` 退出码为 15。接入后退出码为 0，补充嵌套处理块和恢复用例后仍通过。
-本地证据位于 `target/parallel/parse/<包>/target/test/<测试程序>/`，包含 `compile.log`、`run.log` 和 `status`。
+本地测试结果保存在 `target/parallel/parse/<包>/target/test/<测试程序>/`，包含 `compile.log`、`run.log` 和 `status`。
 11 个最终 `status` 均为 0。
 
 ## 集成边界

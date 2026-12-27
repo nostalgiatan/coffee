@@ -1,7 +1,7 @@
 # Replay several changed modules
 
-Run [test_unit_relink_many.cf](test_unit_relink_many.cf) on Linux with
-the candidate driver in `work/coffee2`. Run from the checkout root.
+On Linux, run [test_unit_relink_many.cf](test_unit_relink_many.cf) from the
+checkout root with the candidate driver at `work/coffee2`.
 
 ```bash
 export TMPDIR="$PWD/work" TMP="$PWD/work" TEMP="$PWD/work" PATH="$PWD/work:$PATH"
@@ -12,11 +12,12 @@ coffee2 coffee/driver/tests/test_unit_relink_many.cf -j 1 --verify --no-cc \
 (cd work && ./test_unit_relink_many)
 ```
 
-For `--link-modules DIR --incremental CACHE`, an ordered scan checks every
-layout row. Each changed object must reconstruct its previous digest after
-swapping live code outside relocation fields and compatible live string payloads. Any failed check discards
-the private image and sends the intact current objects to the full linker.
-The receipt format and single-object message are unchanged.
+With `--link-modules DIR --incremental CACHE`, the driver checks each
+layout row in order. For every changed object it must recover the previous
+digest by swapping live code outside relocation fields and compatible live
+string payloads. If any check fails, the driver discards the private image
+and passes the intact current objects to the full linker. The receipt format
+and single-object message stay the same.
 
 The test checks two separated edits, then three edits with the output
 missing. It compares the executable and backup with a fresh link, runs the

@@ -3,9 +3,9 @@
 [简体中文](profiles.zh-CN.md) · [Conditional source](../../SYNTAX.md) · [Tea](tea.md)
 
 Run the [builder](../../coffee/driver/tools/build-profile.sh) from a Linux
-checkout on x86-64, AArch64 or RV64. Start with a current full compiler.
-Use separate output directories so changing profiles keeps the original
-compiler available.
+checkout on x86-64, AArch64 or RV64. Use a current full compiler and give
+each profile its own output directory so you keep the original compiler
+when you switch profiles.
 
 ```bash
 build=coffee/driver/tools/build-profile.sh

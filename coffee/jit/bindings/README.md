@@ -1,8 +1,8 @@
 # Embedding Coffee on Linux
 
-Use the [C header](../include/cfjit.h), [Rust crate](rust/README.md) or
-[Python module](python/README.md) from this repository. All three use the
-Linux POSIX library. The compiler bootstrap does not depend on the bindings.
+On Linux, the [C header](../include/cfjit.h), [Rust crate](rust/README.md)
+and [Python module](python/README.md) all use the same POSIX library.
+You can bootstrap the compiler without building any bindings.
 
 ## Prepare a local application
 

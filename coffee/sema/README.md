@@ -1,8 +1,9 @@
 # coffee/sema
 
-Semantic analysis for Coffee, written in Coffee. It takes the parse tree from `coffee/parser`
-and reports the name and declaration errors the Rust compiler reports (E101, E103, E106,
-E200, E201, E600), plus unused-variable warnings.
+Coffee's semantic analyzer is written in Coffee. It reads the parse tree
+from `coffee/parser` and reports the same name and declaration errors as
+the Rust compiler (E101, E103, E106, E200, E201, E600). It also warns about
+unused variables.
 
     let a = parse(src)
     let g = new_globals()
@@ -13,7 +14,7 @@ E200, E201, E600), plus unused-variable warnings.
 ## What it checks
 
 - undefined names, duplicate declarations (per function, and top level), unknown types
-- arity of calls to known functions; unknown and missing fields in struct literals
+- argument counts for known functions and unknown or missing fields in struct literals
 - field access and method calls on variables of known classes, including inherited members
 - `break`/`continue` outside a loop, `return` outside a function, missing returns
 - unknown modules and imported names, selective aliases, `from m import *` and module aliases

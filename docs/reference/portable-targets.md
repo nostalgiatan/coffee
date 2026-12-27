@@ -2,8 +2,8 @@
 
 English | [简体中文](portable-targets.zh-CN.md)
 
-Use a compiler built from this checkout. Choose the output that matches your
-host. These targets do not require a Coffee installation at run time.
+Build the compiler from this checkout and select the output format for your
+host. You can run the resulting program without installing Coffee.
 
 ## Call a function from JavaScript
 
@@ -148,7 +148,8 @@ Both previews include a compiler and stdio language server. The
 Pass the object and matching first and second CFL2 files to `test-macos.sh`
 or `test-windows.cmd`. The probes run child calls before creating threads,
 then exercise checked calls, busy close and deferred replacement with
-[managed contexts](../../coffee/jit/portable/owner.h). Run
+[managed contexts](../../coffee/jit/include/cfjit.h). Hosts that included
+portable/owner.h should use the public cfjit.h header instead. Run
 `coffee/jit/portable/test-linux.sh "$(command -v coffee2)" objects` for the
 Linux C probe and Darwin mapping doubles. Native execution still requires
 each target host. The Mac probe uses ordinary executables without hardened runtime.

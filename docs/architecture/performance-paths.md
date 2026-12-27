@@ -6,12 +6,13 @@
 
 ## Local checking and shorter allocation lifetimes · 2026-12-15
 
-Both compilers built the same revised driver sources on Linux x86-64.
-The baseline is `c68e3cb` and the candidate binary starts with SHA-256
+On Linux x86-64, both compilers built the same revised driver sources.
+The baseline was `c68e3cb`. The candidate's SHA-256 digest starts with
 `eb5b3d815f87`. The [session runner](../../coffee/driver/tools/measure-session.sh)
-pinned both modes to CPU 7 with one worker, `--verify` and compact links.
-It alternated mode order within 30 pairs per compiler. The edit changes
-one return in the entry file. Each pair checks the published bytes.
+pinned both modes to CPU 7 and used one worker, `--verify` and compact
+links. For each compiler it alternated the order of the two modes over
+30 pairs. Each edit changed one return in the entry file. The runner
+checked the published bytes after every pair.
 
 | Request | Fresh baseline p50 / p95, ms | Fresh candidate | Session baseline | Session candidate |
 | --- | ---: | ---: | ---: | ---: |
@@ -19,12 +20,14 @@ one return in the entry file. Each pair checks the published bytes.
 | Edit | 114.654 / 134.433 | 111.950 / 124.394 | 78.519 / 83.578 | 74.986 / 82.870 |
 | Restore | 112.636 / 127.338 | 109.981 / 118.217 | 78.575 / 85.313 | 74.730 / 85.207 |
 
-The fresh edit still exceeds 100 ms. The session's no-change p95 rose
-by 4.4 ms. Thirty samples give limited information about the tail.
-The last observed session RSS after an edit rose from 25,432 to 25,796 KiB.
-Five alternating whole builds per compiler with `-j 1 --verify` took
-2.04 and 2.05 s median. Median peak RSS was 177,168 and 176,940 KiB.
-Neither measurement establishes a throughput or peak memory improvement.
+A fresh process still took over 100 ms for an edit. For an unchanged
+build in a session, p95 rose by 4.4 ms. Thirty samples give limited
+information about the tail. The last session RSS reading after an edit
+rose from 25,432 to 25,796 KiB.
+
+Five alternating whole builds per compiler with `-j 1 --verify` gave
+median times of 2.04 and 2.05 s and median peak RSS of 177,168 and
+176,940 KiB. These measurements establish no gain in throughput or peak memory.
 
 The [allocation probe](../../coffee/driver/tools/measure-allocations.sh)
 used the candidate to instrument both compiler source trees and verified

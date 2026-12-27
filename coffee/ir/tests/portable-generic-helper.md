@@ -1,10 +1,10 @@
 # Concrete helpers in portable generic call chains
 
-A private helper can use `take` on one or more parameters when all its
-parameters and its result are scalar (`int` or `bool`). This applies to
-concrete functions as well as private scalar templates. The normal front
-end checks the original parameter modes. The library carries scalar
-values and no transfer mask for these parameters.
+A private helper can use `take` on one or more parameters if every
+parameter and the result are scalar (`int` or `bool`). The same rule
+applies to concrete functions and private scalar templates. The front end
+checks the original parameter modes. The library passes these scalar values
+without a transfer mask.
 
 The [regression test](test_portable_generic_helper.cf) uses a concrete
 helper between an exported function and a private generic instance.

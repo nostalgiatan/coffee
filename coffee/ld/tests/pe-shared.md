@@ -1,8 +1,8 @@
 # Single-object Windows DLLs
 
-The full driver runs this linker with `--shared`. It creates the COFF
-object in memory and needs no MinGW, SDK or import library. Use a source
-file or a portable library with explicit `c def` exports.
+Pass `--shared` to the full driver to build a DLL. The driver builds the
+COFF object in memory without MinGW, an SDK or an import library. Supply
+a source file or a portable library with explicit `c def` exports.
 
 ```bash
 coffee2 api.cf --target=x86_64-windows --shared -o api.dll
@@ -32,7 +32,7 @@ Supply a printable ASCII basename. A caller with library metadata should
 pass its existing `pe_libraries` result. A diagnostic and empty result
 indicate failure. The machine comes from the object header.
 
-The writer follows the Coffee writer's space-terminated `/EXPORT:name`
+The linker reads the Coffee writer's space-terminated `/EXPORT:name`
 records in the final `.drectve` section. Each name must identify a
 defined function. The export directory sits at the end of read-only
 data. Name pointers are byte-sorted, with ordinal base one. Use names

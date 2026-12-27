@@ -1,7 +1,6 @@
 # Creating and removing a directory
 
-`std.fs.create_dir(path: &str) -> bool` creates one directory and returns
-`True` only when this call created it. The parent must already exist.
+`std.fs.create_dir(path: &str) -> bool` creates one directory under an existing parent. It returns `True` only if this call created the directory.
 
 ```coffee
 from std.fs import create_dir, remove_dir

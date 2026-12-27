@@ -5,10 +5,10 @@
 [简体中文](cfprof.zh-CN.md)
 
 [`cfprof`](../../coffee/prof/src/main.cf) starts a program on x86-64 Linux
-and samples its call stack. At each stop, it reads the registers and
-walks the frame pointer chain starting at `rbp`. It needs procfs and
-permission to trace the child with `ptrace`. You can use it without
-installing `perf` or Valgrind.
+and pauses it periodically to sample its call stack. At each stop, it
+reads the registers and follows the frame pointer chain from `rbp`.
+You need procfs and permission to trace the child with `ptrace`.
+Sampling works without `perf` or Valgrind.
 
 See the [profiling guide](../how-to/find-hot-spots.md) for a walkthrough.
 The [module README](../../coffee/prof/README.md) covers local builds,
@@ -24,9 +24,9 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms e
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--hz N` | Request 1–1,000,000,000 samples per second. The minimum sleep interval is one nanosecond. | 997 |
+| `--hz N` | Request 1 to 1,000,000,000 samples per second. The minimum sleep interval is one nanosecond. | 997 |
 | `--top N` | Show up to N rows in each function and source line table. Valid values range from 1 to 10,000. | 25 |
-| `--seconds N` | Limit the run to 1–9,223,372,036 seconds. The upper bound keeps the duration in nanoseconds within a signed 64-bit integer. | No limit |
+| `--seconds N` | Limit the run to 1 to 9,223,372,036 seconds. The upper bound keeps the duration in nanoseconds within a signed 64-bit integer. | No limit |
 | `--lines file` | Read the source line table from the same build as the program. | No line table |
 | `--folded file` | Write one folded stack per sample in collection order, outermost frame first. | No folded output |
 | `--syms elf` | Read function symbols from the specified ELF file. | Program executable |
@@ -54,13 +54,13 @@ text report.
 
 On normal completion, `cfprof` returns the program's exit status.
 
-- **2** — An unknown option, missing value, invalid number or missing
-  program name makes `cfprof` print a diagnostic and usage to standard
-  error before it starts the program. Failure to reserve a JIT map or
-  start the child also returns 2.
-- **124** — When the time limit expires, `cfprof` kills the child and
-  prints the report. It checks the time between samples, so the run
-  can take slightly longer than requested.
+- Exit code 2 indicates an unknown option, a missing value, an invalid
+  number or a missing program name. For these errors, `cfprof` prints
+  a diagnostic and usage to standard error before starting the program.
+  Failure to reserve a JIT map or start the child also returns 2.
+- Exit code 124 indicates a timeout. `cfprof` kills the child and prints
+  the report. It checks the time between samples, so the run can take
+  slightly longer than requested.
 
 <a id="报告"></a>
 

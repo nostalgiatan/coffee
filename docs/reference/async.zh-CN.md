@@ -3,8 +3,8 @@
 [English](async.md)
 
 `async def` 每次运行到 `await` 或返回整数为止。
-[调度器](../../library/std/src/tasks.cf)依次运行就绪任务。
-每一步都应尽快结束。阻塞调用会让同一调度器上的其他任务一起等待。
+[调度器](../../library/std/src/tasks.cf)让就绪任务轮流执行。
+每一步都要尽快结束，因为一次阻塞调用就会拖住同一调度器上的所有其他任务。
 
 macOS 的[等待接口](../../library/std/src/platform/macos/net_host.cf)通过 libSystem 的 `poll` 支持任务调度。[定时器测试](../../library/std/tests/test_reactor_timer.cf)无需打开套接字。[TCP 等待](../../library/std/tests/test_tcp_loopback.cf)在 macOS、Linux 和 Windows 上使用同一套 `std.net` 接口。
 

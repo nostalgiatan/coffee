@@ -3,8 +3,9 @@
 [简体中文](async.zh-CN.md)
 
 An `async def` runs until it reaches an `await` or returns an integer.
-The [scheduler](../../library/std/src/tasks.cf) runs ready tasks in turn.
-Keep each step short. A blocking call delays every other task on that scheduler.
+The [scheduler](../../library/std/src/tasks.cf) gives each ready task a turn.
+Keep each step short because a blocking call delays every other task on
+that scheduler.
 
 On macOS the [Darwin reactor](../../library/std/src/platform/macos/net_host.cf)
 uses libSystem `poll` for task waits. The [timer test](../../library/std/tests/test_reactor_timer.cf)

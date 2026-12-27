@@ -8,7 +8,7 @@ and C declaration files (`.cfc`). See the [language reference](../../SYNTAX.md).
 The extension bundles the [256 px Coffee icon](images/coffee.png) for both
 light and dark themes. File icon themes can override the language icon.
 
-This is **not** CoffeeScript (`*.coffee`). Scope name is `source.coffee-lang` so the two do not clash.
+Coffee uses the scope `source.coffee-lang` so the extension can coexist with CoffeeScript (`*.coffee`).
 
 `.cf` / `.cfc` may already be claimed by ColdFusion extensions. If highlighting looks wrong, disable that extension or in the status bar set the language mode to **Coffee**.
 

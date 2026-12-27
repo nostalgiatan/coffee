@@ -1,10 +1,11 @@
 # cfjit for Rust
 
-Linux POSIX bindings for [libcfjit](../../include/cfjit.h). This standalone
-Rust 2024 crate uses the standard library and links `libcfjit.a` and pthread.
-It adds no steps to the Coffee bootstrap. Set `CFJIT_LIB_DIR` to the
-directory containing the archive before running Cargo. Add the crate
-to a local application's `Cargo.toml` using a path dependency.
+On Linux the Rust bindings for [libcfjit](../../include/cfjit.h) link
+`libcfjit.a` and pthread. The standalone Rust 2024 crate uses the standard
+library and adds no steps to the Coffee bootstrap. Before running Cargo,
+set `CFJIT_LIB_DIR` to the directory containing the archive. On Windows,
+use the directory containing the DLL import library. Add a path dependency
+to your application's `Cargo.toml`.
 
 ```toml
 [dependencies]

@@ -1,15 +1,15 @@
 # coffee/prof
 
-[cfprof](src/main.cf) samples one program it starts on x86-64 Linux. It needs
-procfs and permission to trace the child with `ptrace`. Only a live profile
-requires tracing. See the [command reference](../../docs/reference/cfprof.md)
+[cfprof](src/main.cf) starts and samples a single program on x86-64 Linux.
+It needs procfs. For live profiling only, it also needs permission to trace
+the child with `ptrace`. See the [command reference](../../docs/reference/cfprof.md)
 for the options and the [profiling guide](../../docs/how-to/find-hot-spots.md)
 for the Tea workflow.
 
 ## Build and test without tracing
 
-From the repository root with an existing `coffee2` and `tea` in
-`target/coffee-seed`, build a separate binary on the project disk.
+Run these commands from the repository root. They use the existing `coffee2`
+and `tea` in `target/coffee-seed` to build a separate binary on the project disk.
 
 ```bash
 W="$PWD/target/prof-work"

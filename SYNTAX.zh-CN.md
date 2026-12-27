@@ -22,17 +22,13 @@
 16. [运算符优先级](#运算符优先级)
 17. [示例](#示例)
 
----
-
 ## 概述
 
-本页描述当前自举编译器使用的 Coffee 语法。源文件用 `.cf`，C 函数声明文件用 `.cfc`。初次使用可先运行 [README 的完整程序](README.zh-CN.md#第一个程序)。
+自举编译器从 `.cf` 文件读取 Coffee 源码，从 `.cfc` 文件读取 C 函数声明。初次使用时，可以先运行 [README 的完整程序](README.zh-CN.md#第一个程序)。
 
 程序入口写成 `def main() -> int:` 或 `def main() -> void:`。前者返回退出码，后者正常结束时退出码为 0。
 
 普通资源参数默认只读借用。用 `mut x: T` 允许修改，用 `take x: T` 接收所有权。错误声明和处理器可以指定 `Error` 或其子类。
-
----
 
 ## 词法规则
 
@@ -44,7 +40,7 @@
 [a-zA-Z_][a-zA-Z0-9_]*
 ```
 
-**有效标识符示例**:
+以下标识符都有效。
 ```
 foo, _bar, my_var_123, ClassName, my_function
 ```
@@ -83,13 +79,11 @@ let n = 8 // 2  # 整数除法
 f"Hello {name}"      # 格式化字符串
 ```
 
----
-
 ## 类型系统
 
 ### 基础类型
 
-`int(N)+` / `int(N)-` / `float(N)` 中的 **N 是字节数**，不是位数。`int(4)+` 对应 C `int`。
+`int(N)+` / `int(N)-` / `float(N)` 中的 N 以字节为单位。`int(4)+` 对应 C `int`。
 
 | 类型 | 描述 | 宽度 | 对应 C 类型 |
 |------|------|------|-------------|
@@ -174,8 +168,6 @@ List<List<int>>      # 嵌套类型参数
 ```
 
 函数类型参数可用 `T: 接口名` 约束。见 [泛型](#泛型)。
-
----
 
 ## 语句
 
@@ -286,8 +278,6 @@ def say_hello() -> void:
 break       # 跳出循环
 continue    # 继续下一次迭代
 ```
-
----
 
 ## 表达式
 
@@ -468,8 +458,6 @@ f"Hello {name}, you are {age} years old!"
 
 数字默认靠右，`str` 和 `bool` 默认靠左。数字格式中的 `0` 在符号后补零。`.N`（0 到 30）对精确十进制展开按最近偶数舍入。`str` 和 `bool` 不能带类型、小数位或补零标记，整数不能带小数位和 `f`，浮点不能带进制类型，否则报 E104。数字转换由 `coffee/rt/src/fmt.cf` 实现，编译器按需加入程序。
 
----
-
 ## 控制流
 
 ### 编译期选择
@@ -614,8 +602,6 @@ def best(ready: bool) -> int:
 独立的 `match` 是语句。当它是**非 void 函数（或方法）的最后一条语句**时，写成裸表达式的分支值就是返回值（等价于 `return <表达式>`）。其它位置的 `match` 分支值会被丢弃。
 
 非 `void` 函数的每条可达路径都要返回值、抛错或终止，否则报 `missing return`。方法还可以用末尾表达式返回值。直接调用 `panic("消息")` 和没有 `break` 的 `while True:` 都会阻止控制流落到函数末尾。
-
----
 
 ## 函数
 
@@ -818,8 +804,6 @@ def main() -> int:
     return 0
 ```
 
----
-
 ## 类和对象
 
 ### 类定义
@@ -901,8 +885,6 @@ def main() -> int:
     return p.get_x()
 ```
 
----
-
 ## 枚举
 
 ### 枚举定义
@@ -952,8 +934,6 @@ Green(int)
 Rgb(r: int, g: int, b: int)
 ```
 
----
-
 ## 模块导入
 
 ### 导入 Coffee 模块
@@ -992,8 +972,6 @@ libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁�
 
 C 导入写在模块顶层。`of c` 只允许跟在显式符号列表之后，不能使用通配符或点分库名。每个符号都能指定别名，例如 `from libc import write as output, strlen of c`。别名仅影响当前文件中的调用，链接时仍使用原始符号。
 
----
-
 ## 包依赖
 
 `std` 和 `std.*` 优先使用 `-I` 指定的标准库，再尝试当前目录下的 `library/std/src`。在仓库外可传 `-I <仓库>/library/std/src` 或 `-I <仓库>/library`。其他依赖也需放在本地。用 `tea` 构建时，在 `coffee.toml` 的 `[build]` 中设置 `include`，测试还可以添加 `[test] include`。可用 `tea init` 创建清单，`tea lock` 记录本地依赖，`tea build --locked` 在编译前检查锁。详见 [Tea 参考](docs/reference/tea.zh-CN.md)。
@@ -1012,8 +990,6 @@ def main() -> int:
 ```
 
 `IntBuf.push` 自动扩容，`get` 越界返回 0。`clone values` 会复制缓冲区，`take values` 会转移所有权。用 `length()` 获取实际元素个数。
-
----
 
 ## 泛型
 
@@ -1098,8 +1074,6 @@ def main() -> int:
 ```
 
 上例返回 42。`Box` 不用显式声明实现 `Sized`。接口方法可以声明 `self` 或 `mut self`，实现必须精确匹配接收者模式、参数类型与所有权、返回类型和错误声明。共享引用不能满足可修改接收者的要求，跨模块调用遵循相同规则。约束写在函数的类型参数上，可同时约束多个类型参数。接口仍是泛型约束。只读 `self` 的要求也可以由同名函数字段满足，字段仅接收显式参数，类型、所有权、返回值和错误声明必须匹配。字段类型可以是[泛型参数](coffee/ir/tests/test_interface_callback_param.cf)，按实例化后的函数签名检查。每次调用读取当前字段并间接调用，替换字段后下一次调用即生效。函数字段不能实现 `mut self` 要求。见[回调测试](coffee/ir/tests/test_callback_dispatch.cf)。
-
----
 
 ## 内存管理
 
@@ -1200,8 +1174,6 @@ let z: &mut int = &mut x
 - 不得返回局部变量或按值参数自身的地址。可以返回从引用参数取得的引用。
 - 借用持续到持有它的引用最后一次使用。未保存的借用在语句结束时失效。
 
----
-
 ## 异常处理
 
 ### 声明、传播与局部处理
@@ -1290,8 +1262,6 @@ def parse_digit(c: int, pos: int) -> ParseResult:
     return ParseResult.Bad(pos)
 ```
 
----
-
 ## C 语言互操作性
 
 ### .cfc 文件（C 函数声明）
@@ -1337,8 +1307,6 @@ c def coffee_function(param: type) -> return_type:
     body
 ```
 
----
-
 ## 运算符优先级
 
 从高到低：
@@ -1358,8 +1326,6 @@ c def coffee_function(param: type) -> return_type:
 13. 逻辑或 `or`
 
 赋值 `=` 是语句。
-
----
 
 ## 示例
 
@@ -1429,8 +1395,6 @@ def main() -> int:
     printf("Sum: %d\n", total)
     return 0
 ```
-
----
 
 ## 附录
 

@@ -1,6 +1,6 @@
 # cfquery
 
-逐行筛选 JSONL 对象，输出匹配的原文或匹配总数。项目通过 [coffee.toml](coffee.toml) 引用本地 [Coffee 标准库](../../library/std/README.md)，无需下载依赖。
+cfquery 逐行读取 JSONL。你可以输出匹配的原始行，也可以只统计匹配的行数。项目通过 [coffee.toml](coffee.toml) 引用本地 [Coffee 标准库](../../library/std/README.md)，无需下载依赖。
 
 ## 构建与测试
 

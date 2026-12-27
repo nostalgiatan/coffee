@@ -5,10 +5,10 @@
 
 [简体中文](roadmap.zh-CN.md) · [Architecture index](README.md) · [Validation](validation.md) · [Current status](../explanation/status.md)
 
-This page tracks pending work, dependencies and trade-offs. The
-[architecture overview](../explanation/architecture.md) describes the current
-design and the early porting plan. When integrating an experiment, keep its
-baseline and measurement method with the results.
+Keep the baseline and measurement method with each experiment's results
+when integrating a change. The roadmap tracks pending work, dependencies
+and trade-offs. For the current design and early porting plan, see the
+[architecture overview](../explanation/architecture.md).
 
 <a id="产品阶段与编译器的关系"></a>
 

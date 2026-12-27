@@ -1,12 +1,12 @@
 # Benchmarks
 
-For the four-column integer matrix optimization, see [the paired x86-64 measurements and limits](../OPT_JAM.md).
+The four-column integer matrix optimization has its own [paired x86-64 measurements and limits](../OPT_JAM.md).
 
 See the [measurement history](../../../docs/explanation/performance.md) for compiler size and build times. The [optimizer study](../../../docs/architecture/optimizer.md) includes the paired `bits` and `hash` regression tests and final byte comparisons. The historical results below use other revisions and methodologies. Set `TMPDIR` to a disk directory or leave it unset to use the repository's `target/` for these scripts.
 
-Run time and code size of the code the self-hosted compiler generates. `run.sh <coffee2>` builds each
-program with `--static`, runs it five times and prints the best user time; it also compares the output
-with `expected.txt`, so a miscompiled program shows up as WRONG. The expected outputs of `collatz`,
+These benchmarks measure run time and code size for programs built with the self-hosted compiler. `run.sh <coffee2>` builds each
+program with `--static`, runs it five times and prints the best user time.
+It compares the output with `expected.txt`, so a miscompiled program shows up as WRONG. The expected outputs of `collatz`,
 `mandel`, `sort`, `strings` (full size) and of reduced versions of `matmul`, `hash`, `bits` and
 `objects` were checked against Python.
 
@@ -97,9 +97,9 @@ strings 6887 → 3882、collatz 2732 → 1812(百万指令);wall 0.26 → 0.15 �
 - `renamed_aliases` 先按行预检 `use ... as`,没有就不词法分析;`keyword_scan` 先按长度和首字母排除。
 
 ## 内联按净体积
-旧规则:被调函数 ≤ 40 条指令就内联。扫描(编译器自身体积 / 自编译 Ir):上限 0→780440,8→805000,16→843208,24→894296,40→990744,64→1207496;但上限小时 objects、matmul 变慢 25–30%。
-新规则(`modopt.cf`):函数体 ≤ 参数数 + 4 条随处内联(拷贝和调用差不多大);更大的(≤ 40)只在调用点处于循环里时内联。
-结果:编译器 990744 → 825096 字节(-17%),自编译 13.65G → 12.86G Ir,基准运行时间不变(matmul 0.19–0.20)。参数 plain 0–8、loop 24–40 体积相同,没有再调的余地。
+旧规则会内联所有不超过 40 条指令的被调函数。扫描内联上限时记录了编译器体积和自编译 Ir。上限与体积的对应关系为 0→780440、8→805000、16→843208、24→894296、40→990744、64→1207496。上限较低时，objects 和 matmul 会变慢 25% 到 30%。
+新规则（`modopt.cf`）允许在任何位置内联指令数 ≤ 参数数 + 4 的函数，因为复制函数体和发出调用的代码大小接近。更大的函数（≤ 40 条指令）只在循环内的调用点内联。
+编译器体积从 990744 降到 825096 字节（-17%），自编译从 13.65G 降到 12.86G Ir。基准运行时间不变（matmul 0.19 到 0.20）。参数 plain 取 0 到 8、loop 取 24 到 40 时，体积相同，继续调参也无法再缩小。
 `track.sh` 记录每次提交的自编译 Ir 与编译器体积到 `TRACK.tsv`。
 
 ## 链接期相同代码折叠(试过,没留)
@@ -110,7 +110,7 @@ strings 6887 → 3882、collatz 2732 → 1812(百万指令);wall 0.26 → 0.15 �
 - 编译器自编译:85464 个值里 10884 个(12.7%)没拿到寄存器,按循环深度加权的使用占 24.8%(2.52M / 10.15M)。
 - 基准程序里的数字被运行时(fmt)的函数占满,不能代表程序本身。
 - 静态:编译器二进制 193689 条指令里 34425 条(17.8%)带 `(%rbp)` 内存操作数,其中 33160 条是 mov(含聚合值的栈槽,不全是溢出)。
-- 可分配的整数寄存器 8 个(r10,r8,r9,rbx,r12–r15);r11 在 `gen.cf` 里只有间接调用和一处 `ld(11,…)` 用到,几乎是空闲的。
+- 可分配的整数寄存器有 8 个（r10、r8、r9、rbx、r12 到 r15）。r11 在 `gen.cf` 中只用于间接调用和一处 `ld(11,…)`，几乎一直空闲。
 
 ## r11 作第 9 个可分配寄存器
 r11 原来只在间接调用(目标地址)用到,现在是调用者保存的池里的第 4 个(掩码第 3 位),和 r10 一样可分配,但参数/实参仍不能用它(间接调用先把目标装进 r11)。
@@ -122,19 +122,19 @@ rdi 只在这些地方当临时寄存器:调用实参、sret、聚合值的 Stor
 rsi 不行:`src(…, 6)` 和 `addr_of(…, 1, 6)` 在每个地址在栈上的 Load/Store 里都用它当地址临时寄存器,要先把临时寄存器的选取改成动态的。
 
 ## 区间拆分(围绕调用,试过,没留)
-先量了没拿到寄存器的值的加权使用:75.6% 是跨调用且在循环里的值(只能用 5 个被调用者保存寄存器),23.8% 是循环里不跨调用的,冷值几乎为零。
-试的做法:跨调用的热值(权重 ≥ 8)在 5 个被保存寄存器用完后改放 r10/r11,定义处同时存到栈槽,每次可能改写该寄存器的调用后重新装入;参与合并(coalesce)的值不用(它们共用寄存器,重装会盖掉别的值)。
-结果:不动点成立,但变差——编译器 808984 → 856696 字节(+6%),自编译 12.41G → 12.82G Ir(+3%),基准明显变慢(fib 0.13→0.24,hash 0.27→0.59,acc 0.31→0.60)。
-原因:SSA 值溢出后用内存操作数本来就便宜;定义处多一条 store、每个调用后多一条 load,比留在栈上更贵。已还原。
+在没分到寄存器的值中，按使用次数加权，75.6% 位于循环中且跨调用（只能用 5 个被调用者保存的寄存器），23.8% 位于循环中但不跨调用。冷值占比接近零。
+实验中，跨调用的热值（权重 ≥ 8）在 5 个被保存寄存器用完后改放 r10/r11。定义时同时写入栈槽，每次可能改写该寄存器的调用结束后再装回。参与合并（coalesce）的值共用寄存器，重装可能覆盖别的值，因此排除在外。
+自举仍能达到不动点，但编译器从 808984 增至 856696 字节（+6%），自编译从 12.41G 增至 12.82G Ir（+3%）。基准也明显变慢（fib 0.13→0.24、hash 0.27→0.59、acc 0.31→0.60）。
+SSA 值溢出后，直接使用内存操作数的成本很低。在定义处多做一次 store、在每次调用后多做一次 load，反而比留在栈上更贵。这次改动已还原。
 
 ## 驱逐按使用密度(借自 LLVM)
-分配器驱逐/溢出时比较的不再是加权使用总数,而是总数除以区间长度(`dn = wt * 1024 // (hi - lo + 2)`):长而稀的区间让位给短而密的。
+分配器决定驱逐或溢出时，按加权使用总数除以区间长度来比较（`dn = wt * 1024 // (hi - lo + 2)`）。这样，长而稀疏的区间会让位给短而密集的区间。
 编译器 808984 → 786440 字节(-2.8%),自编译 12.41G → 12.23G Ir(-1.5%),基准代码体积约 -1%,运行时间不变(在噪声内)。不动点成立,11 个套件全过。
 
 ## 惰性装回的拆分(试过,没留)
-借 LLVM 的思路重做一遍:第一遍分配完后,没拿到寄存器的热值(权重 ≥ 8、跨调用)只放进 r10/r11 里没有别的值活着的空隙(不挤掉任何人);定义处存到栈槽;调用只把寄存器标为"过期",在下一次使用前、或块尾(值在块后还要用)才装回。
-结果:不动点成立、输出正确,但没有收益——编译器 786440 → 795144 字节(+1.1%),用新旧两个编译器各编译一遍编译器,产物执行的指令数几乎相同(12.695G 对 12.687G),编译本身更慢(分配器多了 O(n²) 的空隙检查)。已还原。
-结论:拆分在这个分配器里不划算;溢出值直接当内存操作数用已经够便宜。
+这次借鉴 LLVM 的做法。第一遍分配后，对仍未分到寄存器的热值（权重 ≥ 8、跨调用），只使用 r10/r11 中没有其他活值的空隙，避免挤掉已分配的值。定义时写入栈槽，调用时只把寄存器标作“过期”。到下一次使用前才装回。如果值在块后仍要用，就在块尾装回。
+自举达到了不动点，输出也正确，但编译器从 786440 增至 795144 字节（+1.1%）。新旧编译器各自编译一次，产物执行的指令数几乎相同（12.695G 对 12.687G）。分配器多了 O(n²) 的空隙检查，编译本身反而变慢。改动已还原。
+溢出值可以直接用作内存操作数，成本已经很低。在这个分配器里，拆分不划算。
 
 ## 按剖面去热点(compile time)
 自编译 12.23G → 10.70G Ir(-12.5%);编译器 786440 → 790000 字节(+0.45%,新增缓存与索引代码)。

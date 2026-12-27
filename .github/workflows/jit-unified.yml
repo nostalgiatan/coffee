@@ -33,6 +33,20 @@ jobs:
           coffee/jit/tools/build-lib.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/linux-jit"
           gcc -std=c11 -Wall -Wextra -Werror -O2 -I coffee/jit/include \
             -c coffee/jit/tests/embed_abi.c -o "$RUNNER_TEMP/linux-jit/embed_abi.o"
+      - name: Check the embedded Python example in both READMEs
+        run: |
+          out="$RUNNER_TEMP/linux-jit"
+          for doc in README.md README.zh-CN.md; do
+            awk '/^```python$/ {p=1; next} p && /^```$/ {exit} p' "$doc" > "$out/$doc.py"
+            awk '/^```cf$/ {p=1; next} p && /^```$/ {exit} p' "$doc" | cmp - coffee/jit/tests/win64/plugin.cf
+          done
+          cmp "$out/README.md.py" "$out/README.zh-CN.md.py"
+          "$RUNNER_TEMP/bin/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o "$out/price.cflib"
+          "$RUNNER_TEMP/bin/coffee2" --check-lib "$out/price.cflib" --entry=price --signature='(i64,i64)->i64'
+          export PYTHONPATH="$PWD/coffee/jit/bindings/python" CFJIT_LIB_DIR="$out"
+          cd "$out"
+          python3 -B README.md.py > result
+          printf '750\n600\n' | cmp - result
       - name: Exercise lazy scheduling and shutdown
         run: |
           gcc -std=c11 -Wall -Wextra -Werror -O2 -pthread coffee/jit/tests/lazy_dispatch.c -o "$RUNNER_TEMP/schedule"
@@ -131,6 +145,20 @@ jobs:
         with:
           name: win64-jit
           path: win64-jit
+      - name: Check the embedded Python example in both READMEs
+        run: |
+          out="$RUNNER_TEMP/linux-jit"
+          for doc in README.md README.zh-CN.md; do
+            awk '/^```python$/ {p=1; next} p && /^```$/ {exit} p' "$doc" > "$out/$doc.py"
+            awk '/^```cf$/ {p=1; next} p && /^```$/ {exit} p' "$doc" | cmp - coffee/jit/tests/win64/plugin.cf
+          done
+          cmp "$out/README.md.py" "$out/README.zh-CN.md.py"
+          "$RUNNER_TEMP/bin/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o "$out/price.cflib"
+          "$RUNNER_TEMP/bin/coffee2" --check-lib "$out/price.cflib" --entry=price --signature='(i64,i64)->i64'
+          export PYTHONPATH="$PWD/coffee/jit/bindings/python" CFJIT_LIB_DIR="$out"
+          cd "$out"
+          python3 -B README.md.py > result
+          printf '750\n600\n' | cmp - result
       - name: Exercise lazy scheduling and shutdown
         shell: pwsh
         run: |

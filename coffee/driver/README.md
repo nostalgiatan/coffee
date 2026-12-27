@@ -6,10 +6,11 @@
 printf BBQ | coffee2 --session main.cf --incremental target/objects --function-units -j 1 --verify -o app
 ```
 
-This builds twice and quits. For a valid input stdout contains `R00`.
-Pass `--session` first. Use a Linux static source build with the built-in
-linker and a writable private cache. For projects see [Tea](../tea/README.md#linux-build-sessions).
-Each byte is a complete message. Drain diagnostics on stderr throughout.
+The two B requests each start a build. Q ends the session. For valid input,
+the driver writes `R00` to stdout. Pass `--session` first. Sessions require
+a static Linux source build, the built-in linker and a private writable cache.
+For projects, see [Tea](../tea/README.md#linux-build-sessions).
+Read one byte per message and keep draining diagnostics from stderr.
 
 | Input | Reply on stdout |
 | --- | --- |

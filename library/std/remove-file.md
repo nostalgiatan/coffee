@@ -1,7 +1,6 @@
 # Removing a file
 
-Import `remove_file` from `std.fs`. It takes a borrowed path (`&str`) and returns
-`True` when the operating system accepts the removal. Close open writers first,
+Import `remove_file` from `std.fs`. The function borrows the path (`&str`). It returns `True` when the operating system accepts the removal. Close open writers first,
 especially on Windows. The call never recursively removes a directory.
 
 ```coffee

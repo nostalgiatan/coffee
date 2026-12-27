@@ -14,14 +14,16 @@ def main() -> int:
     return len(name)
 ```
 
-The example returns 4. The caller owns the final string. A writable field
-such as `item.box.name` can stand in for the local `name`.
+After replacement and append, the caller owns the final string and returns
+its length, 4. You can pass a writable field such as `item.box.name` in
+place of the local `name`.
 
 ## Representation and ownership
 
 * The typer rewrites uses of `mut text: str` as dereferences. With an
   explicit `slot: &mut str`, write `*slot = value`.
-  String indexing reads bytes. Rebinding grants no indexed byte store.
+  Indexing lets you read bytes. Even with a mutable reference, you cannot
+  write individual bytes.
 * A mutable reference points to the owner's string pointer. Lowering gives
   an addressed local a slot, uses the existing address for a field and
   forwards the original slot on reborrow. A shared `&str` still carries the

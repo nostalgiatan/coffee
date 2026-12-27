@@ -1,9 +1,9 @@
 # CFG cleanup across value rounds
 
-This extends [the escape study](OPT_REENTRY.md) on the ce4d4c3 compiler
-input, Linux x86-64, one job, default optimization, `--static --verify`.
-Keep the module re-entries. Of 263 calls after the initial pass, 205 shrank
-the function, removing a net 1,524 linked instructions and 721 blocks.
+In a follow-up to [the escape study](OPT_REENTRY.md), we compiled ce4d4c3
+on Linux x86-64 with one job, default optimization and `--static --verify`.
+Of 263 calls after the initial pass, 205 shrank the function. The net savings
+of 1,524 linked instructions and 721 blocks justify keeping module re-entries.
 
 ## What changed on re-entry
 
@@ -27,8 +27,8 @@ No clone re-entry occurred. Folding inside value rounds changed 71 of
 359 calls and removed 809 extracts, all during initial entries. Hoisting
 after escape changed two functions while removing only one instruction.
 With `--strength=7`, the late loop group re-entered 2,671 times and hoisting
-changed two of those calls. Instruction counts miss moves. A zero in this
-sample is insufficient to disable a pass. The third value round still
+changed two of those calls. Instruction counts miss moves, so a zero
+in this sample alone does not justify disabling a pass. The third value round still
 reported changes 204 times, with 27 productive final CFG cleanups.
 
 ## One bit per optimizer entry
@@ -72,7 +72,7 @@ to restore 256 blocks. It checked the verifier and flag use count at exit.
 Four runs per version in ABBA order twice gave median times of 624 ms
 before and 479.5 ms after. This isolates a productive drop followed by
 a redundant scan. The full compiler's `--time` optimize stage in three
-ABBA groups measured 438 ms before (437–447) and 444 ms after (432–461)
+ABBA groups measured 438 ms before (437 to 447) and 444 ms after (432 to 461)
 at the median. The measurements show no whole-stage speedup.
 
 ## Output and tests

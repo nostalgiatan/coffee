@@ -1,7 +1,7 @@
 # Querying file length
 
 `std.fs.file_size(path: &str) -> int` returns the logical length of a regular
-file in bytes. An empty file returns zero. A missing file, directory, device,
+file in bytes. The function returns zero for an empty file. A missing file, directory, device,
 empty path, embedded NUL, metadata error or length outside the signed 64-bit
 range returns `-1`.
 

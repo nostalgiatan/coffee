@@ -1,8 +1,8 @@
 # Portable libraries in Windows executables
 
-Run the Linux cross-driver regression from the checkout root with the
-compiler under test first on `PATH`. Use a fresh disk-backed directory for
-the test output. The commands below assume `work` is available for that use.
+On Linux, put the compiler under test first on `PATH` and run the
+cross-driver regression from the checkout root. Use a fresh directory on
+disk for the test output. The commands use `work` for that directory.
 
 ```bash
 set -e

@@ -1,21 +1,21 @@
 # Portable CFL2 view tests
 
-[The Coffee regression](test_portable_views.cf) exercises indexed declarations,
-lazy loading, code generation, and re-encoded bodies with valid checksums.
-Run it with the same includes as the other IR tests.
+Run [the Coffee regression](test_portable_views.cf) with the same includes as
+the other IR tests. It checks indexed declarations, lazy loading, code
+generation and re-encoded bodies with valid checksums.
 
 A signature with either view uses 15 in the arity nibble. Immediately after
-the export name length, an extra byte carries the actual arity (bits 0–3),
+the export name length, an extra byte carries the actual arity (bits 0 through 3),
 the `&str` mask flag (bit 4) and the `&[int]` mask flag (bit 5). At least one
-flag must be present. Bits 6–7 are reserved and must be zero. Masks follow
+flag must be present. Bits 6 and 7 are reserved and must be zero. Masks follow
 in the order `bool`, `&int`, `&mut int`, `&str`, `&[int]`, omitting absent
 masks. Older readers reject the escape. Other signatures keep their encoding.
 
 Each view is one borrowed pointer under the Coffee ABI. For `&str` the
 byte count is an i64 at offset −8 from the text. For `&[int]` the element
-count is an i64 at offset +8 from the slice descriptor. A selected body
-can only read the corresponding field. It cannot access elements, pass
-the pointer to another function, write through it, save it or return it.
+count is an i64 at offset +8 from the slice descriptor. A selected body can read only
+the corresponding field. It cannot access elements or write through the
+pointer. It also cannot save, return or pass the pointer to another function.
 Only `int` and `bool` results are supported. Callers must supply live Coffee
 values for the duration of the call.
 

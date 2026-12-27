@@ -4,8 +4,8 @@
 
 [简体中文](add-a-test.zh-CN.md)
 
-Choose the compiler stage where the bug occurs. Write the smallest test
-that reproduces it, then use the same test to check your fix.
+Find the compiler stage that first produces the wrong result. Write a minimal
+test there, run it to reproduce the bug and run it again after the fix.
 
 <a id="放在哪里"></a>
 

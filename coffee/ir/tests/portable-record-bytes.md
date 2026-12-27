@@ -1,20 +1,20 @@
 # Portable CFL2 class byte fields
 
-[The Coffee regression](test_portable_record_bytes.cf) covers mixed layouts,
-nested owner cleanup, all 254 class IDs, field 31, declaration recovery and
-malformed input. Run it with the usual IR test includes and `-j 1 --verify`.
+Run [the Coffee regression](test_portable_record_bytes.cf) to check mixed layouts,
+cleanup of nested owners, all 254 class IDs, field 31, declaration recovery and
+malformed input. Use the usual IR test includes and `-j 1 --verify`.
 
 ## Encoding and validation
 
 Records with [signed](portable-record-i32.md) or [unsigned](portable-record-u32.md)
 32-bit fields use a prefix before the count. Their maps follow the byte maps.
 
-The low six bits of the record count byte hold 1–32 fields. Bit 7 adds
+The low six bits of the record count byte encode a count of 1 to 32 fields. Bit 7 adds
 the existing `bool` bitmap. Bit 6 adds a `u8` bitmap. Emit the present
 bitmaps in that order, each little-endian and exactly `ceil(n / 8)` bytes.
 A present bitmap must be nonempty, fit the field count, mark only wire
 kind 0 and have no overlap with the other bitmap. Unmarked kind 0 is
-`int`, 1 is `str`, and 2–255 still encode class IDs 1–254. Readers that
+`int`, 1 is `str`, and 2 through 255 still encode class IDs 1 through 254. Readers that
 use seven bits for the count reject records with bit 6 set.
 
 Both byte kinds occupy one byte. Subsequent `int` fields and handles start

@@ -4,9 +4,9 @@ From the repository root, run
 `bash coffee/ld/tests/shared_cstr/run.sh work/coffee2 work/cstr`
 with a rebuilt compiler and a fresh output directory.
 
-The caller keeps its NUL-terminated buffer alive for the call. The provider
-copies the prefix into an owned Coffee string using the host's `strlen`,
-trims it with `std.strings` and returns only the byte count. The client
+The caller must keep its NUL-terminated buffer alive until the call returns.
+The provider uses the host's `strlen` to find the prefix, copies it into an
+owned Coffee string, trims it with `std.strings` and returns only the byte count. The client
 checks empty, whitespace-only and embedded-NUL input. No allocation crosses
 the ABI. Passing a null or unterminated pointer is outside this contract.
 

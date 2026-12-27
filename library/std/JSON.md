@@ -2,7 +2,7 @@
 
 `src/json.cf` 提供空类 `Json`、字段读取函数和数组索引。`Json.parse<Config>(text)?`、`Json.parse<buf<int>>(text)?` 等静态类型构造由[驱动生成](../../coffee/driver/JSON_DECODE.md)。这里实现字段与元素读取、格式校验和数值转换。
 
-字段函数的参数均为 `(text: &str, key: &str)`，均声明 `raises Error`。调用方保留输入和键的所有权。返回的字符串有独立存储，输入释放后仍可使用。
+所有字段读取函数都接受 `(text: &str, key: &str)`，并声明 `raises Error`。函数只借用输入和键，所有权仍归调用方。返回的字符串有独立存储，输入释放后仍可使用。
 
 | 函数 | 返回类型 | 接受的 JSON 值 |
 | --- | --- | --- |

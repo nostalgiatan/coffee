@@ -1,11 +1,14 @@
 # coffee/ir
 
-The [portable library reader](src/portable_ir.cf) and [runtime library reader](src/cflib.cf) use
-the same function records. [The index](src/cflib_index.cf) exposes the
-parameter types, ownership modes and aligned class fields without decoding
-any function. [Specialized helpers](tests/portable-generic-helper.md) can
-consume scalar values inside the library. [Optimizer re-entry](OPT_REENTRY.md)
-documents the passes needed after escape analysis. See [format and limits](../../docs/architecture/cflib.md).
+The [portable library reader](src/portable_ir.cf) and
+[runtime library reader](src/cflib.cf) share a function record format.
+[The index](src/cflib_index.cf) lets callers inspect parameter types,
+ownership modes and aligned class fields without decoding any functions.
+[Specialized helpers](tests/portable-generic-helper.md) can
+consume scalar values inside the library.
+
+For the passes needed after escape analysis, see [Optimizer re-entry](OPT_REENTRY.md).
+For library constraints, see [format and limits](../../docs/architecture/cflib.md).
 
 [Mach-O output](src/macho.cf) includes writable globals and function
 addresses on both Mac architectures. [CFL2](src/cflib.cf) records the runtime
@@ -51,7 +54,7 @@ checks the hook order for two concrete receivers on completion and cancellation.
 | `image.cf`, `imgfile.cf` | Lay out a native image for the JIT and cache it on disk as `.cim` |
 | `legalize.cf`, `gen.cf`, `regalloc.cf`, `gen_dbg.cf` | Shared rewrites before instruction selection, generator state, register allocation and debug information |
 
-[Range analysis](src/opt_range.cf) resolves forwarded comparison operands once per invocation. Its incoming-edge counters and edge indices become storage for these pairs after the branch facts have been computed. Forwarding links are read-only during the analysis. A later invocation resolves them again, as checked by [test_follow.cf](tests/test_follow.cf).
+[Range analysis](src/opt_range.cf) resolves forwarded comparison operands once per invocation. After computing the branch facts, it stores these operand pairs in the space previously used for incoming-edge counters and edge indices. Forwarding links are read-only during the analysis. A later invocation resolves them again, as checked by [test_follow.cf](tests/test_follow.cf).
 
 [Ownership checking](../own/src/own.cf) records direct address-taking sites
 while it visits the typed tree. Lower reuses these positions for a matching

@@ -1,9 +1,9 @@
 # Single-file edit checks
 
-Run from the source root with a compiler on PATH, a private scratch
-directory on disk and the candidate driver available as `work/candidate`.
-The CLI fixtures invoke `coffee2` by name. Use the normal host linker for
-the fixtures that call `chdir`.
+Run the tests from the source root with a private scratch directory on disk.
+Put a compiler on PATH and the candidate driver at `work/candidate`.
+The CLI fixtures invoke `coffee2` by name. Fixtures that call `chdir`
+need the normal host linker.
 
 ```bash
 set -eu

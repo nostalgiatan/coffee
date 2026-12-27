@@ -1,12 +1,12 @@
 # coffee/parser
 
-The parser of the second-generation (self-hosted) Coffee compiler, written in Coffee.
-It takes the token table of `coffee/lexer` and builds a syntax tree.
+The second-generation Coffee compiler is self-hosted. Its parser, written
+in Coffee, builds a syntax tree from the token table produced by `coffee/lexer`.
 
-The [incremental driver](../driver/src/incr_parse.cf) can omit validated
-top-level functions' bodies and direct method bodies of plain classes
-while keeping the original token ranges. It shares
-the suite boundary check with the [short-tree experiment](src/short_ast.cf).
+The [incremental driver](../driver/src/incr_parse.cf) can skip the bodies of
+validated top-level functions and direct methods of plain classes while
+keeping the original token ranges. It shares the suite boundary check
+with the [short-tree experiment](src/short_ast.cf).
 Reopening individual bodies remains an [experiment](../../docs/architecture/short-ast.md)
 with separate [comparisons](tests/test_short_ast.cf) and a [benchmark](tools/bench_short.cf).
 See [node capacity](NODE_CAPACITY.md) for allocation costs and limits.
@@ -228,7 +228,7 @@ See [source byte tests](tests/test_source_bytes.cf).
   for ownership transfer, and `&mut value` and `&mut T` for explicit mutable references.
 - [The driver](../driver/MODULES.md) resolves Coffee imports before parsing a
   compiled program. C imports such as `from libc import write of c` remain in the text.
-- Recursive descent with precedence climbing; `not a == b and c` groups as `(not (a == b)) and c`.
+- The parser uses recursive descent with precedence climbing. It groups `not a == b and c` as `(not (a == b)) and c`.
 - `->` introduces the result of a `def` or a `match` arm. `@catch(handler)` goes on its own line before a function.
 - The parser recognizes `raises Error` after an explicit result type, `try:` paired with
   `except Error as err:`, and `?` immediately after a call's closing parenthesis.

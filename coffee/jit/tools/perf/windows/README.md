@@ -1,11 +1,11 @@
 # Win64 runtime measurements
 
-The [workflow](../../../../../.github/workflows/perf-windows.yml) builds
-both Win64 compilers from the public Coffee seeds on Linux and checks
-the bootstrap fixed point. Two separate Windows runners verify the
-compiler hashes and build each revision's native runtime. The candidate
-runs the Win64 host tests with both locally built images and hash-checked
-images cross-compiled on Linux.
+The [workflow](../../../../../.github/workflows/perf-windows.yml) builds both
+Win64 compilers on Linux from the public Coffee seeds and checks the bootstrap
+fixed point. Two independent Windows runners verify the compiler hashes and
+build a native runtime for each revision. The candidate runs the Win64 host
+tests twice, first with locally built images and then with images cross-compiled
+on Linux and verified by hash.
 
 To repeat one round, extract the workflow's matching `win64-drivers`
 artifact under `drivers` in an otherwise empty directory. Use the measured

@@ -2,7 +2,7 @@
 
 `std.fs.file_modified_ms(path: &str) -> int raises Error` returns the last
 modification time in whole milliseconds since 1970-01-01 00:00:00 UTC.
-It rounds down, so one nanosecond before the epoch returns `-1`.
+The function rounds down. A timestamp one nanosecond before the epoch therefore returns `-1`.
 
 ```coffee
 from std.fs import file_modified_ms

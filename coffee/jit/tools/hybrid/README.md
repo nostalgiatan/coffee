@@ -1,11 +1,11 @@
 # Linking Coffee AOT code and JIT plugins
 
-Use a native object for a stable implementation and load a Coffee module
-for the part that changes. The [example host](host.c) links two objects.
+Compile stable code to native objects and load the part that changes as
+a Coffee module. The [example host](host.c) links two objects.
 [caller.cf](caller.cf) enters the JIT through `cfjit_call_i64v`.
-[plugin.cf](plugin.cf) calls [provider.cf](provider.cf) through host
-registrations. The call returns through the same checked boundary. The
-host also exercises a floating-point import.
+[plugin.cf](plugin.cf) then calls [provider.cf](provider.cf) via a host
+registration. The result returns through the same checked interface.
+The host also tests a floating-point import.
 
 ## Generate a provider
 
@@ -30,7 +30,7 @@ other native target to both commands for cross compilation.
 
 Use a self-contained provider with one top-level `c def` signature per
 line and names valid in both C and Coffee. The supported interfaces are
-0–8 `int` parameters returning `int` or `void`, and 0–4 `float` parameters
+0 to 8 `int` parameters returning `int` or `void`, and 0 to 4 `float` parameters
 returning `float`. Use a separate adapter for mixed signatures, narrower
 types, pointers, ownership transfers, conditional exports or classes.
 The generator checks each proposed signature with `coffee2 --check-lib`

@@ -11,8 +11,8 @@ export TMPDIR="$PWD/work" TMP="$PWD/work" TEMP="$PWD/work"
 work/test_task_groups
 ```
 
-Exit status zero covers successful barriers, result lookup, cancellation,
-error propagation, isolation, callback reentry and a 256-level tree.
+A zero exit status means the tests passed for barriers, result lookup,
+cancellation, error propagation, isolation, callback reentry and a 256-level tree.
 The test uses no sockets. It cancels long timers before they expire and
 checks both reactor slots and destructor order.
 

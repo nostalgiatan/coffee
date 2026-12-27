@@ -2,15 +2,17 @@
 
 [English](README.md) · 简体中文
 
-`cflsp` 直接链接 Coffee 编译器前端，分析未保存的缓冲区及其依赖，无需写入临时源文件。
+`cflsp` 直接链接 Coffee 编译器前端。它可以分析尚未保存的缓冲区及其依赖，无需把源码写入临时文件。
 
 ## 查看编辑器诊断
 
-服务器读取[编译器的结构化诊断](../../docs/reference/cli.zh-CN.md#源码诊断)，把字节位置换算为当前文档的 UTF-16 区间。可用时返回数字错误码和帮助。E100 在消息、`data.expected` 和 `data.actual` 中保留预期类型和实际类型。同一文档内能确定移动或释放来源时，用 `relatedInformation` 指向该位置。其他文件的错误会在消息中保留原路径和行号。
+服务器读取[编译器的结构化诊断](../../docs/reference/cli.zh-CN.md#源码诊断)，把字节位置换算为当前文档的 UTF-16 区间。如果编译器提供了数字错误码和帮助信息，服务器也会一并返回。
+
+发生类型不匹配（E100）时，诊断消息会列出预期类型和实际类型，`data.expected` 和 `data.actual` 分别保留这两个类型名。如果服务器能在同一文档中找到移动或释放的位置，`relatedInformation` 就会指向那里。来自其他文件的错误消息保留原路径和行号。
 
 ## 使用可移植库
 
-传入 `-I vendor/scale.cflib`，或在 [Tea 二进制依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。下一次分析会校验库内容摘要，损坏时返回诊断，修复后自动重试。没有后台文件监听。
+传入 `-I vendor/scale.cflib`，或在 [Tea 二进制依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。服务器不在后台监听文件变化。下一次分析时，它会校验库内容摘要。库损坏时会返回诊断，修复后会自动重试。
 
 例如，写入 `from handles import Handle, pass_on as forward of c` 后，在导入行的 `pass_on`、`forward` 或正文中可见的 `forward` 上[悬浮](src/hover.cf)，即可看到与补全详情相同的 `c def pass_on(take p0: Handle) -> Handle`。索引用 `p0`、`p1` 等表示参数位置。带直接或嵌套释放钩子的类会显示 `(resource)`。
 
@@ -157,4 +159,8 @@ export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
   tests/test_workspace_folders.cf tests/test_symbol_index.cf)
 ```
 
-这八项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)、[多根会话](tests/test_workspace_folders.cf)和[符号索引](tests/test_symbol_index.cf)。符号索引测试对照冷、热查询结果，检查跨目录复用、等长改写、删除重建、缓冲区遮蔽、构建配置变化、扫描失败与超限回退。多根会话会核对同名类的字段和方法、接口方法签名、条件分支及 UTF-16 范围。取消测试还会复用已取消的请求 ID 再次查询成员。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。
+这八项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)、[多根会话](tests/test_workspace_folders.cf)和[符号索引](tests/test_symbol_index.cf)。
+
+符号索引测试对照冷、热查询结果，检查跨目录复用、等长改写、删除重建、缓冲区遮蔽、构建配置变化、扫描失败与超限回退。多根会话会核对同名类的字段和方法、接口方法签名、条件分支及 UTF-16 范围。取消测试还会复用已取消的请求 ID 再次查询成员。
+
+另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。

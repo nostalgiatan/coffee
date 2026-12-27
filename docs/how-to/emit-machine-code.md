@@ -5,8 +5,7 @@
 [简体中文](emit-machine-code.zh-CN.md)
 
 Follow the [build guide](build-the-compiler.md) to add `target/coffee-seed`
-to your `PATH`. Run the commands below on Linux in the directory containing
-`prog.cf`. You can use the [first program](../tutorials/first-program.md)
+to your `PATH`. On Linux, switch to the directory containing `prog.cf`. You can use the [first program](../tutorials/first-program.md)
 saved as `prog.cf`. By default, `coffee2` reads its own ELF header to
 select the target architecture.
 

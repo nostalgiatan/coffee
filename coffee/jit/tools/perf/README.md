@@ -1,10 +1,10 @@
 # Public runtime comparisons
 
-The [Windows](windows/README.md) and [macOS](macos/README.md) suites
-run on native hosts. All platforms compare identical C and Coffee kernels
-and measure load, first call and close for both portable and runtime CFL2
-images built from `cold.cf` at `-O1`. The profile metrics use the prefixes
-`profile_portable_` and `profile_runtime_`. Compare pairs within one host.
+The [Windows](windows/README.md) and [macOS](macos/README.md) suites run on
+native hosts. Compare each pair on the same host. All platforms run the
+same kernels in C and Coffee and measure load, first call and close for
+portable and runtime CFL2 images built from `cold.cf` at `-O1`. The two sets
+of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
 ## Entry counts and scoped FFI
 
@@ -16,10 +16,10 @@ bodies, generated functions, demand completions, CPU time and live RX bytes
 background CPU clock reports -1. The baseline lacks these counters.
 The demand benchmark separately grants enough budget to finish all units.
 
-`candidate-scope.csv` rotates named, bound, scoped and batched calls at
-0, 1, 4 and 8 integer arguments. Each percentile summarizes 100 timed
-blocks of 4096 calls, normalized to nanoseconds per call. All outputs are
-checked outside the timer. Compare these paths within the candidate.
+`candidate-scope.csv` compares named, bound, scoped and batched calls within
+the candidate. For 0, 1, 4 and 8 integer arguments, the test rotates the
+order of the four paths. It reports percentiles across 100 blocks of 4096
+calls, in nanoseconds per call. It checks every result outside the timer.
 
 ## Linux
 

@@ -4,12 +4,12 @@
 
 [简体中文](cli.zh-CN.md)
 
-`coffee2` compiles a program from one entry file. Use `-I` to add module
-search paths. For a local project, [Tea](tea.md) reads the include
-directories from `coffee.toml`. Coffee doesn't fetch remote packages.
+Give `coffee2` one entry file and use `-I` to add module search paths.
+For a local project, [Tea](tea.md) reads the include directories from
+`coffee.toml`. Coffee does not fetch remote packages.
 
-`coffee2 --help` lists the available switches. `coffee2 --version` reports
-the toolchain version. Both commands return 0 when used alone.
+Run `coffee2 --help` to list the available switches or `coffee2 --version`
+to check the toolchain version. Either command returns 0 when used alone.
 
 ### Locate the standard library
 

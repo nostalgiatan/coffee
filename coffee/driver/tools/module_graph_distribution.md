@@ -1,8 +1,8 @@
 # Checking a source-free module distribution
 
-Run the [module graph tool](module_graph.md) against the same closed Linux
-static program that `coffee2 --link-modules` accepts. Use a matching compiler
-revision, CPU, RISC-V profile and function alignment.
+Use the [module graph tool](module_graph.md) on a closed static Linux
+program accepted by `coffee2 --link-modules`. Match the compiler revision,
+CPU, RISC-V profile and function alignment used to build the program.
 
 ```text
 module-graph --link-modules DIR [--target=NAME] [--align]

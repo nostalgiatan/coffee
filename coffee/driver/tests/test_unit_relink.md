@@ -1,8 +1,8 @@
 # Source-free incremental link regression
 
-Run [test_unit_relink.cf](test_unit_relink.cf) on Linux from the checkout
-root with the candidate `coffee2` first on PATH. The test invokes that same
-command by name. Use a scratch directory on disk.
+On Linux, run [test_unit_relink.cf](test_unit_relink.cf) from the checkout
+root with a scratch directory on disk. Put the candidate `coffee2` first on
+PATH so the test finds the same driver when it invokes the compiler by name.
 
 ```bash
 set -eu

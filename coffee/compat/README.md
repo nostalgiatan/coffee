@@ -1,7 +1,8 @@
 # coffee/compat
 
-These integration tests port cases from [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38). The current tests are Coffee programs. They keep historical
-case IDs (including `::`) so failures can be traced back to the originals.
+These Coffee programs run integration tests ported from [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38).
+They keep the original case IDs (including `::`) so you can trace failures
+back to the Rust tests.
 
 ## Running the suite
 

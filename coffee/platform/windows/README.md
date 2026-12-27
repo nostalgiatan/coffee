@@ -2,14 +2,15 @@
 
 [简体中文](README.zh-CN.md)
 
-This SDK is a developer preview. Extract the entire kit to a writable folder
-and open PowerShell there. The examples run with the bundled tools and Windows
+Extract the complete developer preview SDK to a writable folder and open
+PowerShell there. The examples need only the bundled tools and Windows
 system libraries.
 
 To rebuild a closed application without its sources, keep just
 `units/modules.manifest` and the matching `units/*.cflib` files.
-The second command creates a separate cache for validated native objects
-and the executable. Changing a library triggers a new PE layout.
+The second command rebuilds the application and caches the validated native
+objects and executable separately. If a library changes, the linker computes
+a new PE layout.
 
 ```powershell
 .\coffee2.exe hello.cf --modules units --no-cc -j 1 -o direct.exe
@@ -137,9 +138,10 @@ under the original Windows account. Windows DPAPI protects the journal
 without prompting and binds it to the volume, directory and journal file
 identities. A copied journal or project cannot be used for recovery.
 
-- Tea keeps a verified, complete update and removes its backups. For a
-  verified partial update it restores the previous files, including the
-  absence of a lock if there was none. Check an existing lock with
+- If Tea verifies that an update finished, it keeps the update and removes
+  the backups. If it verifies that only part of the update finished, it
+  restores the previous files. If there was no lock before the update,
+  recovery leaves no lock. Check an existing lock with
   `tea.exe lock --check` afterwards.
 - Without `.tea-update-pending`, recovery succeeds and leaves stray files
   alone. If Tea cannot verify the journal or files, preserve them for

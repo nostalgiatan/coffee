@@ -1,8 +1,8 @@
 # Non-entry edits in a compiler build
 
 Run [check-component-edits.sh](check-component-edits.sh) from a source
-checkout. Supply an absolute path to the compiler being tested and a
-private directory on disk. The script prints the fresh run directory.
+checkout. Pass the compiler's absolute path and a private directory on disk.
+The script creates a directory for the run and prints its path.
 
 ```bash
 bash coffee/driver/tools/check-component-edits.sh "$PWD/work/coffee2" "$PWD/work"

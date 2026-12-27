@@ -2,11 +2,11 @@
 
 [简体中文](cflib.zh-CN.md) · [Architecture](README.md) · [Validation](validation.md#cfl2)
 
-One [CFL2 format](../reference/ir-object.md) carries two profiles.
-The [producer](../../coffee/ir/src/cflib_emit.cf) lowers source after
-semantic, type and ownership checks. Both profiles use the same function
-records. A portable consumer chooses the machine and calling convention.
-A linked executable runs without the compiler or JIT.
+The [CFL2 format](../reference/ir-object.md) has two profiles that share
+the same function records. The [producer](../../coffee/ir/src/cflib_emit.cf)
+checks semantics, types and ownership before lowering the source. For a
+portable library, the consumer chooses the machine and calling convention.
+The resulting executable runs without the compiler or JIT.
 
 Use `--emit-lib=runtime` for applications, OS services and JIT modules
 with strings, global data or aggregates. Runtime v2 stores the target OS,

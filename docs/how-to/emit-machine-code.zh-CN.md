@@ -2,7 +2,7 @@
 
 [English](emit-machine-code.md)
 
-先按[构建指南](build-the-compiler.zh-CN.md) 将 `target/coffee-seed` 加入 `PATH`。下面以 Linux 本机的 `prog.cf` 为例，默认目标由运行中的编译器决定。
+先按[构建指南](build-the-compiler.zh-CN.md) 将 `target/coffee-seed` 加入 `PATH`。在 Linux 上进入 `prog.cf` 所在的目录。默认情况下，编译器为自身所在的平台生成机器码。
 
 ## 直接生成可执行文件
 

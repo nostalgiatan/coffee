@@ -1,9 +1,9 @@
 # Extract work after module inlining
 
-The initial entry in [the CFG study](OPT_CFG_REENTRY.md) always ran both
-extract passes. The inliner already walks all linked instructions when
-looking for another eligible call. On a complete walk, reuse that information
-immediately in the first optimizer entry.
+In [the CFG study](OPT_CFG_REENTRY.md), the optimizer ran both extract
+passes on every initial entry. The inliner already scans linked instructions
+for another eligible call. If it finishes the scan, the first optimizer
+entry can use what it found to decide which passes to run.
 
 - Without Extract, skip both entry walks.
 - Without Insert, skip folding but keep hoisting and duplicate elimination.
@@ -30,7 +30,7 @@ linked instructions at initial entry, before folding or hoisting.
 This skips 3,539 of 5,406 initial walks and 214,361 instruction visits.
 Both skipped passes would have been no-ops. The figures exclude opcode
 checks during inlining. Three ABBA groups measured the optimize stage at
-441 ms median before (435–442) and 441.5 ms after (431–447). There was
+441 ms median before (435 to 442) and 441.5 ms after (431 to 447). There was
 no measurable whole-stage gain.
 
 Baseline and candidate executables for the original input matched byte

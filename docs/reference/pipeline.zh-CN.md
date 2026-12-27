@@ -2,9 +2,9 @@
 
 [English](pipeline.md)
 
-这里说明当前实现。并行任务的依赖、设计与验证进度见[架构演进](../architecture/README.zh-CN.md)。
+各项并行任务的依赖、设计和验证进度见[架构演进](../architecture/README.zh-CN.md)。
 
-[驱动入口](../../coffee/driver/src/main.cf) 解析参数、选择目标并组织各阶段。下表的路径相对 `coffee/`，描述从 `.cf` 到可执行文件的常规流程。`coffee2 -c header.h` 单独走 `driver/src/cheader.cf` 生成 `.cfc`。
+[驱动入口](../../coffee/driver/src/main.cf) 解析命令行参数，选择目标并协调各个编译阶段。下表中的路径相对 `coffee/`，对应从 `.cf` 源文件生成可执行文件的常规流程。转换头文件时，`coffee2 -c header.h` 单独调用 `driver/src/cheader.cf` 生成 `.cfc`。
 
 | 阶段 | 实现 | 主要工作 |
 |---|---|---|
@@ -56,7 +56,7 @@
 
 - `--emit-flat` 写出驱动改写后的源码，适合排查导入和名字冲突。普通 Coffee 导入如 `from math_util import twice`，C 导入如 `from libc import write of c`。后续诊断能映射时使用原文件位置。批量检查到 parser、sema、types 或 own 可用 [corpus](../../coffee/driver/tools/corpus.md)。
 - `--verify` 打开 IR 验证，`tea test` 编译测试文件时会加它。`--emit-ir` 用于查看文本 IR。详见 [IR 参考](ir.md)。
-- `--emit-lib=runtime` 输出 [CFL2 模块](ir-object.md)，加 `-g` 同时写出旁边的 `.map`。它交给 `cfjit` 生成和运行机器码，跳过常规目标文件链接。除运行 `main` 外，`cfjit --worker` 支持指定入口、0–8 个 i64 参数、i64 或 void 返回值和可选超时。Linux 上的 `cfjit --worker --sandbox` 也能按名调用，关闭访客标准流、拒绝宿主导入，可用 `--mem=N` 限制堆。
+- `--emit-lib=runtime` 输出 [CFL2 模块](ir-object.md)，加 `-g` 同时写出旁边的 `.map`。`cfjit` 根据模块生成并运行机器码，跳过常规目标文件链接。除运行 `main` 外，`cfjit --worker` 支持指定入口、0 到 8 个 i64 参数、i64 或 void 返回值和可选超时。Linux 上的 `cfjit --worker --sandbox` 也能按名调用，关闭访客标准流、拒绝宿主导入，可用 `--mem=N` 限制堆。
 - `--emit-obj` 停在目标文件。Win64 的普通 `main` 和导出的 `c def` 都保存非易失寄存器。导入的库受支持时，驱动默认用内置链接器将 COFF 链接成 PE。在 Linux 上交叉编译时，可用 `--dynamic` 选择 MinGW-w64。Windows 目标拒绝 `--static`。
 - 在支持运行时的 Linux 目标上，若导入只需要内置运行时且外部库有相应对象或归档，驱动自动尝试静态链接。显式 `--static` 要求静态链接成功。动态链接与跨目标条件见[链接 C 库](../how-to/link-a-c-library.zh-CN.md)。
 

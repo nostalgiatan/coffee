@@ -1,8 +1,8 @@
 # Shared integer arguments in private CFL2 templates
 
-A private template can declare an explicit `&int` alongside scalar
-parameters. The type variable still binds to `int` or `bool`. The caller
-passes a named shared reference and the helper reads it explicitly.
+Alongside scalar parameters, a private template can declare an explicit
+`&int`. The type variable still binds to `int` or `bool`. The caller passes
+a named shared reference, which the helper reads explicitly.
 
 ```coffee
 def pick<T>(take x: T, n: &int, take y: T) -> T:
@@ -21,9 +21,9 @@ Only `choose` and `positive` appear in the generated descriptor. Both
 anonymous instances carry shared mask 2 for their second parameter.
 The boolean instance also carries boolean mask 261 for the first and
 third arguments and the result. The producer uses the queued declaration
-and its specialization environment to recover the instance ID. Inlining
-can eliminate a call. Each retained instance still takes a pointer and
-the example reads it with an integer load.
+and its specialization environment to recover the instance ID. Inlining can
+eliminate a call, but each retained instance still takes a pointer.
+The example reads through that pointer with an integer load.
 
 The producer permits these calls only to private instances. CFL2 stores
 anonymous bodies without template provenance. The reader checks the

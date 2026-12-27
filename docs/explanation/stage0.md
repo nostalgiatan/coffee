@@ -4,10 +4,10 @@
 
 [简体中文](stage0.zh-CN.md)
 
-Coffee's first compiler was written in Rust and generated code through
-LLVM. Its successor, the [self-hosted compiler](../../coffee/), is written
-in Coffee and compiles its own source. It's the only compiler in the
-current tree. You can still browse [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38) in the project history.
+Coffee's first compiler used Rust and generated code through LLVM.
+The [self-hosted compiler](../../coffee/) compiles its own Coffee source.
+It is the only compiler in the current tree. The project history preserves
+[the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38).
 
 <a id="固定点检查在证明什么"></a>
 

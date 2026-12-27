@@ -1,6 +1,6 @@
 # Coffee 类型化错误与兼容性迁移验证
 
-2026-12-12，基线 `ebaf777f4de4faba80dd89901298ef059dc229cd`。用 `git archive HEAD` 建立隔离目录，再按集成进度复制相关 Coffee 源码。以下结果对应各次快照，未刷新种子。
+2026-12-12 的验证以 `ebaf777f4de4faba80dd89901298ef059dc229cd` 为基线。测试先用 `git archive HEAD` 建立隔离目录，再按集成进度复制相关 Coffee 源码。各次结果只适用于对应的源码快照，测试期间没有刷新种子。
 
 ## compat 迁移
 

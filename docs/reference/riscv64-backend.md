@@ -1,10 +1,19 @@
 # riscv64 后端参考
 
-本页源码路径相对 `coffee/`。现行跨目标检查见 [cross_cases](../../coffee/ir/tools/cross_cases.md) 和 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh)。前者从 `coffee/` 运行，后者从仓库根目录调用，另做沙盒和自编译检查。下文 Python 工具的结果、用例数量和性能数据保留为历史记录。
+源码路径相对 `coffee/`。当前的跨目标检查使用 [cross_cases](../../coffee/ir/tools/cross_cases.md) 和 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh)。在 `coffee/` 下运行前者，在仓库根目录运行后者。后者还检查沙盒和自编译。下文的 Python 工具结果、用例数和性能数据是历史记录。
 
-`--target=riscv64-linux`(可写成 `riscv64`)为 RV64GC 的 Linux 生成代码(用到 I、M、F、D,不用压缩指令)。另有两个带扩展的目标:`riscv64-linux-rva22`(再用 Zba、Zbb:`sh1add`/`sh2add`/`sh3add` 做缩放地址,`add.uw`、`sext.b`、`sext.h`、`zext.h` 做扩展)和 `riscv64-linux-rva23`(再加向量扩展 V:向量循环)。扩展目标的程序要在支持它们的处理器上运行,qemu 用 `-cpu rva22u64` / `-cpu rva23u64`。输出是 `--emit-obj` 的可重定位 ELF64(机器号 243,`e_flags` = 4,双精度浮点 ABI);加 `--static` 由 `cfld` 链进 `rt/src/os_linux_aarch64.cf` 的运行时(riscv64 和 aarch64 用同一张通用系统调用号表,`exit_group` 是 94),得到可以直接运行的可执行文件。没有 riscv 机器时用 `qemu-riscv64` 运行。
+`--target=riscv64-linux`（简写 `riscv64`）为 Linux RV64GC 生成代码。后端使用 I、M、F、D 指令，不使用压缩指令。另有两个可选的扩展目标。
 
-文件:`ir/src/asm_rv.cf`(指令编码 `rv_*`,写进与 x86、aarch64 共用的 `Asm` 缓冲区)、`target_rv.cf`(寄存器分工,函数名以 `tr_` 开头)、`gen_rv_regs.cf`(帧、操作数装载、边上的复制)、`gen_rv_call.cf`(调用约定)、`gen_rv_isel.cf`(每个操作的指令)、`gen_rv_fun.cf`(一个函数和目标文件)。结构与 [aarch64 后端](aarch64-backend.md)相同,`target.cf` 的 `gen_function` 和 `target_object` 按 `target_arch`(2)选择。
+- `riscv64-linux-rva22` 增加 Zba 和 Zbb。后端用 `sh1add`、`sh2add`、`sh3add` 计算缩放地址，用 `add.uw`、`sext.b`、`sext.h`、`zext.h` 做扩展。
+- `riscv64-linux-rva23` 在此基础上增加向量扩展 V，用来生成向量循环。
+
+处理器必须支持所选扩展。在 QEMU 中，分别指定 `-cpu rva22u64` 或 `-cpu rva23u64`。
+
+`--emit-obj` 输出可重定位的 ELF64 文件，机器号为 243，`e_flags` 为 4，采用双精度浮点 ABI。加上 `--static`，`cfld` 会链接 `rt/src/os_linux_aarch64.cf` 中的运行时，生成可直接运行的程序。riscv64 和 aarch64 共用通用系统调用号表，`exit_group` 的编号是 94。没有 riscv 机器时，可以用 `qemu-riscv64` 运行。
+
+`ir/src/asm_rv.cf` 中的 `rv_*` 函数将指令编码写入与 x86、aarch64 共用的 `Asm` 缓冲区。`target_rv.cf` 用 `tr_` 开头的函数描述寄存器分工。
+
+`gen_rv_regs.cf` 处理栈帧、操作数装载和边上的复制，`gen_rv_call.cf` 实现调用约定，`gen_rv_isel.cf` 为各个操作选择指令，`gen_rv_fun.cf` 生成函数和目标文件。结构与 [aarch64 后端](aarch64-backend.md) 相同。`target.cf` 中的 `gen_function` 和 `target_object` 在 `target_arch` 为 2 时选择该后端。
 
 ## 与 aarch64 不同的地方
 

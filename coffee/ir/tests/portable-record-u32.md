@@ -1,7 +1,9 @@
 # Unsigned 32-bit fields in portable CFL2 classes
 
-Declare a field as `u32`, narrow an integer with `u32(n)` and widen with
-`int(record.field)`. Widening preserves the range 0 through 4294967295.
+For a field declared as `u32`, use `u32(n)` to narrow an integer and
+`int(record.field)` to widen the stored value. Widening preserves the full
+range from 0 through 4294967295.
+
 The [provider](portable/unsigned_fields.cf) and
 [client](portable/client/unsigned_client.cf) exercise a nested class,
 wraparound, signed and unsigned neighbors, a branch, a loop, shifts,
@@ -34,8 +36,8 @@ The limits remain 32 fields, 254 classes and 512 expanded fields per root.
 `Rp.I32` carries either signedness. The verifier connects types through
 arithmetic, equality, stores and block arguments. Ordering, division,
 remainder, high multiplication, right shift and widening constrain
-the signedness. A signed field requires `SExt` to widen. An unsigned
-field requires `ZExt`. Canonical 32-bit IR literals may serve either
+the signedness. Widening requires `SExt` for a signed field and
+`ZExt` for an unsigned field. Canonical 32-bit IR literals may serve either
 type, including −1 for `u32(4294967295)`. Narrowing from `int` creates a
 new 32-bit value. A direct same-width cast leaves no instruction in
 the IR, so it cannot justify changing a field's signedness.

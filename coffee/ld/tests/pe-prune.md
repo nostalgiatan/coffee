@@ -1,7 +1,7 @@
 # Reachability in native multi-object PE links
 
-Run from the repository root with the seed tools on PATH and temporary
-directories on disk.
+Put the seed tools on PATH and choose a disk location for temporary
+directories. Run the test from the repository root.
 
 ```bash
 (cd coffee/ld && tea test --compiler "$(command -v coffee2)" -j 1 tests/test_pe_prune.cf)
@@ -9,7 +9,7 @@ directories on disk.
 
 The test builds AMD64 and ARM64 COFF inputs with Coffee's writer and links
 them in memory. A reachable reference to a global keeps its provider even
-when all functions there are dead. Taking a function address also keeps
+if none of that provider's functions are reachable. Taking a function address also keeps
 its transitive dependencies. The test decodes both addresses in the PE.
 
 Inserting an unreachable object with a large constant pool and writable

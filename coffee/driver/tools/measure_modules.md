@@ -1,9 +1,9 @@
 # Paired modular self-builds
 
-Run from the source root on Linux with procfs, a native Coffee toolchain,
-a POSIX shell, GNU coreutils and `cmp`. Choose an existing disk directory
-outside the source packages and absolute paths to two trusted compilers.
-The example uses the same compiler twice for a one-pair smoke test.
+Run the test from the source root on Linux. It needs procfs, a native Coffee
+toolchain, a POSIX shell, GNU coreutils and `cmp`. Supply an existing directory
+on disk outside the source packages and the absolute paths of two trusted
+compilers. The smoke test uses the same compiler for both sides of one pair.
 
 ```sh
 mkdir -p work
@@ -16,9 +16,9 @@ work/test_measure_modules
 work/measure-modules "$a" "$b" "$PWD/work" 1
 ```
 
-For a comparison set `b` to the candidate, pin the runner to an available
-CPU with e.g. `taskset -c 7`, and request several pairs (1–100). Each pair
-alternates A/B order and gives each compiler empty build and native caches.
+For a comparison, set `b` to the candidate and pin the runner to an available
+CPU with a command such as `taskset -c 7`. Request 1 to 100 pairs. The runner
+alternates A/B order and starts each compiler with empty build and native caches.
 Both use the same private snapshot, include order and paths, with
 `--static --verify --time -j 1`. The runner leaves the OS page cache alone.
 

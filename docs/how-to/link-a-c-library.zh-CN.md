@@ -2,7 +2,7 @@
 
 [English](link-a-c-library.md)
 
-下面在 Linux 上调用自己的 C 函数。先按[构建指南](build-the-compiler.zh-CN.md) 设置 `PATH` 和临时目录。在项目磁盘的空目录里创建 `greet.c`。
+在 Linux 上编译一个 C 函数，再从 Coffee 调用它，检查返回值是否为输入的两倍。先按[构建指南](build-the-compiler.zh-CN.md) 设置 `PATH` 和临时目录。在项目磁盘的空目录里创建 `greet.c`。
 
 ```c
 int twice(int x) { return x * 2; }

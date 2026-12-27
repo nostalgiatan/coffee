@@ -1,9 +1,10 @@
 # coffee/own
 
-The ownership and borrow checker of Coffee, written in Coffee. It reads the typed tree of
-`coffee/types` (the types of declarations and the storage table decide what is a resource) and
-reports moves of things that are still needed, uses after a move or `del`, borrows that clash,
-and references to locals that escape. The rules are in [RULES.md](RULES.md).
+Coffee's ownership and borrow checker is written in Coffee. It reads the typed
+syntax tree from `coffee/types` and uses declaration types and the storage table
+to identify resources. It reports moves of values still needed later, uses after
+a move or `del`, conflicting borrows and escaping references to locals.
+See [RULES.md](RULES.md) for the rules.
 
     let r = check_types(&mut t, &mut g, &mut a, m)
     let f = check_own(&t, &mut g, &a, &r)
@@ -78,10 +79,11 @@ still uses block number order after all pending work has settled.
 
 ## Layout
 
-- `src/own_diag.cf` — findings (E300 E301 E302 E303 E400 E401).
-- `src/own.cf` — `Flow`: the builder, liveness, move state, loans, the driver `check_own`.
-- `src/own_probe.cf` — helpers for tests.
-- `tests/` — Coffee tests. The [corpus checker](../driver/tools/corpus.md) runs through
+- `src/own_diag.cf` defines diagnostics (E300 E301 E302 E303 E400 E401).
+- `src/own.cf` contains the `Flow` builder, the liveness, move state and loan analyses,
+  and the driver `check_own`.
+- `src/own_probe.cf` contains test helpers.
+- `tests/` contains the Coffee tests. The [corpus checker](../driver/tools/corpus.md) runs through
   ownership checking by default (`--stage own`).
   Use [`corpus --probe --stage own`](../driver/tools/corpus.md#probing-findings)
   to print each finding with its entry index, code, line and token.
@@ -113,8 +115,10 @@ passed to the same call still produce E401.
 ## Forwarded mutable arguments
 
 When a free function can return a reference from several arguments, the
-exclusive access check follows each input selected by the return mask through nested calls. For
-example, if `q` copies `r` and `relay(q)` returns its input, passing
+exclusive access check follows each input selected by the return mask
+through nested calls.
+
+For example, if `q` copies `r` and `relay(q)` returns its input, passing
 `relay(q)` to a mutating procedure checks for live aliases of `q` after
 argument evaluation. Using `r` afterwards gives E401. Reading `r` for the
 last time in a later value argument and then continuing with `q` is valid.

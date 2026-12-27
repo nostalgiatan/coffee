@@ -1,12 +1,13 @@
 # Dense token spans
 
-The span reader estimates one packed word per three input bytes plus the
-magic and two checksum words. A full first read can mean an exact fit or a
-dense record. Continue from the same descriptor up to the previous capacity
-bound and still check EOF and both checksum lanes. On a miss the lexer
-determines the actual row count before the writer reserves more space.
-Positions are validated relative to their span and rebased when stored.
-Only a successful batch advances the token count. CTOKENS1 is unchanged.
+The span reader reserves one packed word per three input bytes plus the
+magic and two checksum words. If the first read fills the buffer, the record
+may fit exactly or need more room. The reader continues on the same file
+descriptor up to the previous capacity limit, then checks EOF and both
+checksum lanes. On a miss, the lexer counts the rows before the writer
+reserves more space. The reader checks positions within each span and
+rebases them on storage. Only successful batches advance the token count.
+The CTOKENS1 format stays the same.
 
 Run from the root with a native compiler and a private disk directory.
 

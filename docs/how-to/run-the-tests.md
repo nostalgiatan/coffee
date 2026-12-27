@@ -8,7 +8,7 @@
 
 ## Start with one file
 
-Open Bash at the repository root. If you don't have the tools yet,
+Run the tests in Bash from the repository root. If the tools are missing,
 [build them from the seed](build-the-compiler.md). The optimizer test
 below also needs Clang and the AddressSanitizer (ASan) runtime.
 

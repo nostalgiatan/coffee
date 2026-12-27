@@ -1,8 +1,8 @@
 # Cross-build checks for the compiler host
 
-Run from the repository root on Linux with a current coffee2 and the
-x86-64 MinGW-w64 compiler and binutils on PATH. Use a scratch filesystem
-that supports symbolic links. Keep the checkout unchanged during the build.
+On Linux, put a current coffee2, the x86-64 MinGW-w64 compiler and binutils
+on PATH. Run the check from the repository root using a scratch filesystem
+that supports symbolic links. Leave the checkout unchanged during the build.
 
 ```sh
 out="$PWD/target/driver-cross"

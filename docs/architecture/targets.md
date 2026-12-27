@@ -2,14 +2,14 @@
 
 `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 默认直接生成静态 ELF64 可执行文件，支持模块内标量调用、自递归和互递归。加 `--emit-obj` 可分别编译调用方和库，生成[可重定位标量对象](scalar-objects.md)。
 
-直接执行回归通过 60 次 QEMU 运行和 54 次预期拒绝。跨对象验收限于 Coffee 调用 Coffee，内置链接器与 LLD 各链接并运行 12 次，均退出 60。使用 `--link-objects` 无需外部链接器。
+直接生成的程序通过了 60 次 QEMU 运行测试，另有 54 次编译按预期被拒绝。跨对象测试只覆盖 Coffee 调用 Coffee。内置链接器和 LLD 各完成 12 次链接与运行，程序退出码均为 60。使用 `--link-objects` 时无需外部链接器。
 
 ## 按产物区分支持层次
 
 | 编译目标 | 可用路径 | 边界 |
 |---|---|---|
-| Linux x86-64、AArch64、RV64 | 可重定位 ELF 对象、内置静态链接、运行时、JIT 和沙盒 | 内置动态链接仅支持 x86-64。宿主、种子和真机覆盖见[平台现状](../explanation/status.md) |
-| [Windows x86-64](../reference/windows-backend.md) | COFF、PE、面向 Windows 的 `.cflib` 运行时库、[编译器、Tea、LSP 与可信 JIT](../../coffee/platform/windows/README.md)、[预编译库](../../coffee/ir/tools/winembed/README.md) | 既有验收环境为 Wine。内置链接限单个 Coffee 对象，工具包构建仍需 MinGW-w64，宿主无增量构建、Coffee 静态运行时或沙盒 |
+| Linux x86-64、AArch64、RV64 | 可重定位 ELF 对象、内置静态链接、运行时、JIT 和沙盒 | 内置动态链接从 x86-64 扩展到了其余两个架构。宿主、种子和真机覆盖见[平台现状](../explanation/status.md) |
+| [Windows x86-64](../reference/windows-backend.md) | COFF、PE、面向 Windows 的 `.cflib` 运行时库、[编译器、Tea、LSP 与可信 JIT](../../coffee/platform/windows/README.md)、[预编译库](../../coffee/ir/tools/winembed/README.md) | 早期 Wine 验收的工具包用 MinGW-w64 构建，内置链接限单个 Coffee 对象，宿主没有增量构建、Coffee 静态运行时或沙盒。后续内置 PE 链接已支持多对象输入，原生 Windows 也已纳入验证 |
 | [可移植目标](../reference/portable-targets.zh-CN.md) | 独立整数 Wasm 模块，macOS、Windows ARM64、FreeBSD 及无操作系统目标的对象 | 原生对象需要宿主链接器 |
 | 本页三个 Linux 实验目标 | 直接写出 `ET_EXEC`，或用 `--emit-obj` 写出带调用重定位的 `ET_REL` | 仅对象路径接受受限的外部函数声明。内置链接仅接受 Coffee 标量对象，未接入运行时、JIT 或沙盒，未验证真机和自举 |
 

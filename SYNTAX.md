@@ -27,14 +27,12 @@
 17. [Examples](#examples)
 18. [Appendix](#appendix)
 
----
-
 <a id="概述"></a>
 
 ## Overview
 
-This reference covers the Coffee syntax accepted by the current self-hosted compiler. Use `.cf`
-for Coffee source files and `.cfc` for C function declarations. To get started, run the
+The self-hosted compiler reads Coffee source from `.cf` files and C function
+declarations from `.cfc` files. To try the syntax, run the
 [complete program in the README](README.md#第一个程序).
 
 Define the entry point as `def main() -> int:` to return an exit status, or as
@@ -43,8 +41,6 @@ Define the entry point as `def main() -> int:` to return an exit status, or as
 Resource parameters borrow their arguments read-only by default. Use `mut x: T` to allow changes
 or `take x: T` to transfer ownership to the function. Error declarations and handlers can name
 `Error` or any of its subclasses.
-
----
 
 <a id="词法规则"></a>
 
@@ -107,8 +103,6 @@ literally.
 "Line 1\nLine 2"     # String with an escape sequence
 f"Hello {name}"      # Formatted string
 ```
-
----
 
 <a id="类型系统"></a>
 
@@ -229,8 +223,6 @@ List<List<int>>      # Nested type arguments
 ```
 
 Use `T: InterfaceName` to constrain a function's type parameter. See [Generics](#generics).
-
----
 
 <a id="语句"></a>
 
@@ -372,8 +364,6 @@ def say_hello() -> void:
 break       # Exit the loop
 continue    # Skip to the next iteration
 ```
-
----
 
 <a id="表达式"></a>
 
@@ -627,8 +617,6 @@ The compiler reports E104 for a type, precision or zero-padding flag on `str` or
 precision or `f` on an integer, or for an integer base on a float. The compiler includes the
 numeric conversions from `coffee/rt/src/fmt.cf` as needed.
 
----
-
 <a id="控制流"></a>
 
 ## Control flow
@@ -816,8 +804,6 @@ Every reachable path through a function with a return type other than `void` mus
 raise an error or terminate. Otherwise the compiler reports `missing return`. Methods can also
 return a final expression. A direct call to `panic("消息")` or a `while True:` loop without a
 `break` prevents control from reaching the end of the function.
-
----
 
 <a id="函数"></a>
 
@@ -1112,8 +1098,6 @@ def main() -> int:
     return 0
 ```
 
----
-
 <a id="类和对象"></a>
 
 ## Classes and objects
@@ -1216,8 +1200,6 @@ def main() -> int:
     return p.get_x()
 ```
 
----
-
 <a id="枚举"></a>
 
 ## Enums
@@ -1276,8 +1258,6 @@ Green(int)
 # Variant with several named fields
 Rgb(r: int, g: int, b: int)
 ```
-
----
 
 <a id="模块导入"></a>
 
@@ -1339,8 +1319,6 @@ dotted library names are invalid. You can alias individual symbols, as in
 `from libc import write as output, strlen of c`. The alias affects calls in the current file only.
 The linker still uses the original symbol.
 
----
-
 <a id="包依赖"></a>
 
 ## Package dependencies
@@ -1372,8 +1350,6 @@ def main() -> int:
 `IntBuf.push` grows the buffer automatically. An out-of-bounds `get` returns 0. `clone values`
 copies the buffer and `take values` transfers ownership. Call `length()` for the current element
 count.
-
----
 
 <a id="泛型"></a>
 
@@ -1499,8 +1475,6 @@ Parameter ownership, types, return type and error declaration must match.
 The compiler generates an indirect call that reads the field each time.
 Changing the field changes the next call. A field cannot implement a
 `mut self` requirement. See the [callback examples](coffee/ir/tests/test_callback_dispatch.cf).
-
----
 
 <a id="内存管理"></a>
 
@@ -1663,8 +1637,6 @@ checks for aliases after forwarding and reassignment. See the
 - A borrow lasts until the last use of the reference that holds it. An unsaved borrow expires at
   the end of the statement.
 
----
-
 <a id="异常处理"></a>
 
 ## Error handling
@@ -1793,8 +1765,6 @@ def parse_digit(c: int, pos: int) -> ParseResult:
     return ParseResult.Bad(pos)
 ```
 
----
-
 <a id="c-语言互操作性"></a>
 
 ## C interoperability
@@ -1850,8 +1820,6 @@ c def coffee_function(param: type) -> return_type:
     body
 ```
 
----
-
 <a id="运算符优先级"></a>
 
 ## Operator precedence
@@ -1874,8 +1842,6 @@ The following list runs from highest to lowest precedence.
 13. Logical OR `or`
 
 Assignment with `=` is a statement.
-
----
 
 <a id="示例"></a>
 
@@ -1953,8 +1919,6 @@ def main() -> int:
     printf("Sum: %d\n", total)
     return 0
 ```
-
----
 
 <a id="附录"></a>
 

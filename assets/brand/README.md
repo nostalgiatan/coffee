@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 | Small PNG icons | [16](icons/coffee-16.png) · [32](icons/coffee-32.png) · [64](icons/coffee-64.png) · [128](icons/coffee-128.png) · [256](icons/coffee-256.png) · [512](icons/coffee-512.png) px |
 
 The icon uses espresso `#221713`, cream `#FFEED2` and orange `#FF7939`.
-Keep the square proportions and the space around the letter C.
+When resizing the icon, keep it square and leave the space around the letter C intact.
 
 The [VS Code extension](../../editors/vscode/README.md) bundles its own
 [copy](../../editors/vscode/images/coffee.png) of the 256 px PNG. Update both

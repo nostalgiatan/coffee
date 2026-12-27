@@ -1,8 +1,8 @@
 # Win64 JIT performance baseline
 
-Local Windows x86-64 build 26200, Ryzen 9 8945HX, logical CPU 4. All versions
-used Coffee 0.12.2 with verification enabled, MSVC 14.51 /O2 /MD and Rust
-1.100.1 release builds. See the [native build and test steps](../README.md#building-and-checking-the-win64-jit-locally).
+The Windows x86-64 tests ran on build 26200 using a Ryzen 9 8945HX, logical CPU 4.
+All builds used Coffee 0.12.2 with verification enabled, MSVC 14.51 /O2 /MD and Rust
+1.100.1 in release mode. See the [native build and test steps](../README.md#building-and-checking-the-win64-jit-locally).
 
 ## Timing boundaries
 

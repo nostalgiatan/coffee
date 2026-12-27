@@ -6,7 +6,9 @@ English | [简体中文](README.zh-CN.md)
 
 Linux and Windows x86-64 share the public APIs of `std.args`, `std.env`, `std.fs`,
 `std.io`, `std.process`, `std.time`, `std.net`, `std.reactor`, `std.http` and `std.encoding`.
-The compiler resolves internal `std.platform.*` imports for the **output target**.
+
+The compiler selects `std.platform.*` implementations for the platform that
+will run the program. This also applies when cross-compiling.
 [Linux](src/platform/linux/) and [Windows](src/platform/windows/) supply the full set.
 [macOS](src/platform/macos/) and [FreeBSD](src/platform/freebsd/) supply the clock and
 environment adapters for object builds. They share POSIX calls to `clock_gettime`

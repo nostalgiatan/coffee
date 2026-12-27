@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Optional blocking TLS for Linux LP64. Only programs importing `tls` link
+On Linux LP64, import this package for blocking TLS. Only programs importing `tls` link
 the system OpenSSL 3 libraries (`libssl` and `libcrypto`). The package uses
 Coffee and native declarations. OpenSSL processes records through memory
 BIOs while `std.net.TcpStream` owns the socket.

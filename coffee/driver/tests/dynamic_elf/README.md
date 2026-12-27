@@ -1,9 +1,9 @@
 # Linux ELF clients without cc
 
-Run this Bash block from the repository root with the driver under test in
-`$COFFEE2` (an absolute path). Set `GUEST_USR` to the absolute `usr` directory
-of the unpacked Ubuntu libc6-arm64-cross and libc6-riscv64-cross packages.
-The runner needs QEMU user mode and GNU readelf. Use a fresh on-disk
+From the repository root, set `$COFFEE2` to the absolute path of the driver
+under test. Set `GUEST_USR` to the absolute path of the `usr` directory from
+the unpacked Ubuntu libc6-arm64-cross and libc6-riscv64-cross packages.
+Run the Bash commands with QEMU user mode, GNU readelf and a fresh on-disk
 `TMPDIR` for each job.
 
 ```bash
