@@ -339,6 +339,14 @@ In [coff.cf](../../coffee/ir/src/coff.cf), `write_coff(o, a)` takes the same
 so `--gc-sections` or `/opt:ref` can discard unused functions. Section names
 longer than eight bytes go in the string table with `/offset` in the header.
 
+For a non-incremental Windows object, `--coff-order=source` selects
+`.text$hhhh$<name>`. The four hexadecimal digits give the zero-based
+emission index within that object. This keeps nearby functions together
+when LINK sorts suffixes. The order can differ from declaration order
+after lowering. Objects linked together may interleave. Symbols, function
+bytes and relocations retain their original meaning. The MSVC JIT build
+uses this option for its Coffee core. The default remains `.text$<name>`.
+
 `.rdata` includes a 256-byte zero block and strings. Writable data goes in
 `.data`. The first two symbol records are the `.rdata` section symbol and
 its auxiliary record. Symbols from `Obj` follow in order at `2 + k`, as for

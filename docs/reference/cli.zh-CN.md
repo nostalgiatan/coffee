@@ -62,6 +62,7 @@ coffee2 -c header.h [-o output.cfc]
 | `-g` | 输出文件保留符号表(函数和数据的名字、大小、地址)和节头,gdb、perf 能显示名字,并生成 DWARF(版本 4):每个函数一个子程序、一段行号序列、`.debug_frame` 调用帧信息(所以断在函数第一条指令也能 `bt`),gdb 能按源码行下断点、单步、`bt` 显示 `文件:行`,valgrind/callgrind 的报告里有 `文件:行`。文件名是各 `.cf` 源文件(相对路径加编译时的 `PWD`),不是展开后的文本。变量和类型:每个参数和局部变量放在栈帧里,`info args`、`info locals`、`print x`、`print *p`、`ptype` 可用(任何 `-O` 级别都一样,代价是变量不再进寄存器,所以 `-g` 的代码比不带 `-g` 的慢);类的变量显示为指向结构体的指针,`&类` 与类变量是同一个指针,`str` 显示为字符串,`buf`/切片/元组显示为结构体,带 payload 的 enum 显示为 `tag` 加各变体的字段(只有 `tag` 所指的变体有值)。`--static`:DWARF 由自带的链接器生成。`--dynamic`(`cc` 链接):链接后用可执行文件自己的符号表补 DWARF,有变量。`--incremental`:每个文件的目标文件带行号表,链接后补 DWARF,只有行号和回溯,没有变量(各文件分开编译,类型编号不一致)。JIT 见 `cfjit --gdb`。不给 `-g` 时输出没有符号表也没有节头(`--static`),用 `cc` 链接时加 `-s`。 |
 | `--verify` | 常规后端在翻译每个函数前运行 IR 验证器，默认关闭，`tea test` 会开启。实验标量目标始终验证保留的每个函数。 |
 | `--align` | 每个函数从 16 字节边界开始(`tea` 的发布构建加这个)。不给时函数紧挨着放,文件更小。 |
+| `--coff-order=source` | 在 Windows COFF 函数节名中加入发射序号，适用于非增量的 `--emit-obj` 构建。详见 [Windows 后端](windows-backend.zh-CN.md)。 |
 | `--static` | 实验标量目标默认直接写静态 ELF，`--static` 不能与 `--emit-obj` 同用。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。显式静态链接也支持有限的 `printf`，可格式化整数、字符和字符串。没有可用静态定义的符号（如 libm 的 `sqrt`）会报 `undefined symbol`。 |
 | `--time` | 按阶段报告墙钟毫秒。原生整编中缩进的七行细分 `object`，统计总耗时只加外层。增量构建报告复用量，单进程时按阶段汇总各文件耗时，多进程时用 `units` 显示总耗时。 |
 

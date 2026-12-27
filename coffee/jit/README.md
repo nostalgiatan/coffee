@@ -626,7 +626,9 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 Use an x64 MSVC Developer PowerShell, a matching Windows Coffee SDK and
 an unused output directory. The optional Host requires Rust 2024. Run from
 the repository root. The build leaves the staged sources, objects and import
-library in the output directory for inspection.
+library in the output directory for inspection. Use the compiler built
+from this checkout. The MSVC DLL build uses `--coff-order=source` to
+preserve locality within the core object.
 
 ```powershell
 $cc = (Resolve-Path "$env:COFFEE_SDK/coffee2.exe").Path

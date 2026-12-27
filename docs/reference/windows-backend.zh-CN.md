@@ -168,6 +168,12 @@ wine cmd /c exit 0
 
 ## COFF 对象(`ir/src/coff.cf`)
 
+在非增量 Windows 对象构建中，`--emit-obj --coff-order=source` 使用
+`.text$hhhh$<名字>`。四位十六进制数表示本对象内从零开始的函数发射序号，
+让 LINK 按节名排序后仍能将相邻函数排在一起。发射顺序可能与源码声明顺序
+不同，多个对象的节也可能交错排列。符号、函数指令和重定位语义保持不变。
+MSVC 的 JIT DLL 构建对核心对象启用此选项，默认节名不变。
+
 `write_coff(o, a)` 与 `write_elf` 吃同一份 `Obj` 和 `Asm`,每个函数一个节 `.text$<名字>`(名字超过 8 字节的节名放进字符串表,头里写 `/偏移`),所以 `--gc-sections` / `/opt:ref` 能丢掉没人引用的函数;`.rdata`(含全零的 256 字节块和字符串)、`.data`;符号表头两项是 `.rdata` 的节符号加辅助记录,之后是 `Obj` 里的符号,编号和 ELF 写法一致(`2 + k`),代码生成器的重定位里 `.rodata`(1)换成 0。加 `--pic` 时多一个 `.drectve`,列出 `c def` 的 `/EXPORT:`。
 
 | 代码生成器 | COFF |

@@ -74,6 +74,7 @@ require a Linux host.
 | `-O1`, `-O2`, `-O3` | Enable the same IR optimizations. The default is `-O1`. |
 | `--strength=N` | Override loop optimizations for debugging. Use a single digit from 0 to 7. Add 1 for product strength reduction, 2 for address strength reduction and 4 for constant threading. Put this option after `--target`, which resets the mask. |
 | `--align` | Align each function to a 16-byte boundary. Tea enables this for release builds. Omitting it lets the compiler pack functions more tightly. |
+| `--coff-order=source` | Prefix Windows COFF function section suffixes with the emission index. Requires a non-incremental `--emit-obj` build. See [COFF ordering](windows-backend.md#coff-objects). |
 | `--pic` | Prepare an object for a shared library. On ELF, hide symbols other than `c def` exports so the linker can resolve references within the shared object. Off by default. |
 | `--sandbox` | Generate sandboxed code. See [cfjit](../../coffee/jit/README.md) for how to run a sandboxed module. |
 | `--verify` | Check each function's IR before generating machine code. Standard backends skip this check by default. `tea test` enables it. Experimental scalar backends always verify every retained function. |
