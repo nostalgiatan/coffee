@@ -10,7 +10,7 @@ def check_entry(lw: &mut Lower, flags: &buf<int>, name: &str, want: bool) -> int
     let mode = int(AccessMode.Exclusive)
     if want:
         mode = int(AccessMode.Pure)
-        if *name == "compute" or *name == "caller":
+        if *name == "compute" or *name == "caller" or *name == "mixed_lengths":
             mode = int(AccessMode.Reentrant)
     if fn < 0 or fn >= len(flags) or flags[fn] != mode:
         say(f"MISS {name} fn={fn} expected parallel={want}\n")
@@ -34,6 +34,7 @@ def check_module(level: &str) -> int:
     if len(flags) != lw.lib.nf:
         return 1
     let m = check_entry(&mut lw, &flags, "compute", False)
+    m += check_entry(&mut lw, &flags, "mixed_lengths", False)
     m += check_entry(&mut lw, &flags, "caller", False)
     m += check_entry(&mut lw, &flags, "sum_odd", True)
     m += check_entry(&mut lw, &flags, "pure_chain", True)
@@ -46,10 +47,12 @@ def check_module(level: &str) -> int:
     safe = new_buf(Names, 1)
     safe[0] = new_names()
     safe[0].add("host_scale")
+    safe[0].add("host_scale_with_a_name_over_the_initial_scratch_capacity")
     safe[0].add("bump")
     safe[0].add("cf_syscall")
     flags = parallel_entries(&mut lw, &safe)
     m += check_entry(&mut lw, &flags, "compute", True)
+    m += check_entry(&mut lw, &flags, "mixed_lengths", True)
     m += check_entry(&mut lw, &flags, "caller", True)
     m += check_entry(&mut lw, &flags, "ordinary", False)
     m += check_entry(&mut lw, &flags, "cross_module", False)
@@ -76,8 +79,11 @@ def check_module(level: &str) -> int:
 
 def main() -> int:
     let api = txt_of("c def host_scale(x: int) -> int:\nc def host_plain(x: int) -> int:\nc def sibling(x: int) -> int:\n")
-    let src = txt_of("from api import host_scale, host_plain, sibling of c\nlet counter = 0\n")
+    # A spelling buffer can grow and must not retain bytes on the next call.
+    api.put("c def host_scale_with_a_name_over_the_initial_scratch_capacity(x: int) -> int:\n")
+    let src = txt_of("from api import host_scale, host_plain, sibling, host_scale_with_a_name_over_the_initial_scratch_capacity of c\nlet counter = 0\n")
     src.put("c def compute(x: int) -> int:\n    return host_scale(x) + 1\n")
+    src.put("c def mixed_lengths(x: int) -> int:\n    return host_scale(host_scale_with_a_name_over_the_initial_scratch_capacity(x))\n")
     src.put("c def caller(x: int) -> int:\n    return compute(x) + compute(x + 1)\n")
     src.put("c def sum_odd(x: int) -> int:\n    let s = 0\n    for i in 0..x:\n        if (i & 1) == 1:\n            s += i\n    return s\n")
     src.put("c def pure_chain(x: int) -> int:\n    return sum_odd(x) * 3\n")

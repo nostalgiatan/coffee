@@ -2,6 +2,44 @@
 # on fallback, on a cold call, or during a hot recompile.
 from libc import memcpy of c
 
+# Build a fresh registry from the checked directory. rd_descriptors rejects
+# repeated IDs and runtime_can_defer verifies that each spelling resolves to
+# its own ID. Reuse the reader's computed hashes, never hashes from the file.
+# Keep independent storage since compaction and IR retirement are unrelated.
+def initial_exports(names: &Names, idx: &RuntimeIndex, generation: int, epoch: int, previous: int) -> Exports:
+    let count = len(idx.ids)
+    let bytes = 0
+    for fn in 0..count:
+        let id = idx.ids[fn]
+        bytes += names.off[id + 1] - names.off[id]
+    let buckets = 64
+    while buckets < 2 * count:
+        buckets *= 2
+    let table = Names(b=new_buf(int, bytes), n=bytes, off=new_buf(int, count + 1), cnt=count,
+        nh=new_buf(int, buckets), nn=new_buf(int, count), hs=new_buf(int, count))
+    let addr = new_buf(int, count)
+    let generations = new_buf(int, count)
+    let rows = new_buf(int, count)
+    let live = new_buf(int, count)
+    let pos = 0
+    for fn in 0..count:
+        let id = idx.ids[fn]
+        let hash = names.hs[id]
+        let bucket = hash % buckets
+        table.hs[fn] = hash
+        table.nn[fn] = table.nh[bucket]
+        table.nh[bucket] = fn + 1
+        for k in names.off[id]..names.off[id + 1]:
+            table.b[pos] = names.b[k]
+            pos += 1
+        table.off[fn + 1] = pos
+        addr[fn] = -1 - fn
+        generations[fn] = generation
+        rows[fn] = fn
+        live[fn] = fn
+    return Exports(epoch=epoch, names=table, addr=addr, generation=generations,
+        row=rows, live=live, n=count, previous=previous)
+
 def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if int(data) == 0 or n < 12 or n >= 9223372036854775807 // sizeof(int):
         return cfl_bad_magic()
@@ -19,17 +57,21 @@ def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork,
         # A full scheduler must not leave a module with no callable bodies.
         return rd_runtime_finish(&bytes, lw, &mut idx)
     lazy_cache_prepare(owner, work.handle, buf_ptr(bytes), n)
-    let heat = new_buf(int, count)
-    let groups = new_buf(int, count)
-    let heads = new_buf(int, count)
+    # An indexed root is its own unit. No membership lists are needed.
+    # A descriptor without outgoing calls cannot be eligible for promotion.
+    let marks = new_buf(int, 0)
+    let heat = new_buf(int, 0)
     let eligible = 0
-    for fn in 0..count:
-        groups[fn] = fn + 1
-        heads[fn] = fn + 1
-        if (lw.opt == 1 or lw.opt == 2) and idx.eligible[fn] != 0:
-            heat[fn] = 1
-            eligible += 1
-    if eligible == 0 and idx.deps_at[count] == 0 and not unit_cache_enabled(owner, work.handle):
+    if idx.deps_at[count] > 0:
+        marks = new_buf(int, (count + 63) // 64)
+        if lw.opt == 1 or lw.opt == 2:
+            for fn in 0..count:
+                if idx.eligible[fn] != 0:
+                    if eligible == 0:
+                        heat = new_buf(int, count)
+                    heat[fn] = 1
+                    eligible += 1
+    elif not unit_cache_enabled(owner, work.handle):
         lazy_pack(owner, work.handle)
     let slots = count
     if eligible > 0:
@@ -38,7 +80,7 @@ def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork,
     directory[0] = idx
     work.plans = new_buf(LazyPlan, 1)
     work.plans[0] = LazyPlan(source=new_buf(Lower, 1), snapshot_bytes=bytes, directory=directory,
-        decoded=0, cache_hits=0, produced=0, mapped=0, executable=0, group=groups, head=heads, next=new_buf(int, count),
+        decoded=0, cache_hits=0, produced=0, mapped=0, executable=0, group=marks, head=new_buf(int, 0), next=new_buf(int, 0),
         row=new_buf(int, count), base=new_buf(int, slots), size=new_buf(int, slots),
         left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
@@ -108,22 +150,28 @@ c def cfjit_owner_cache_hits(h: int, generation: int) -> int:
 def entry_closure(idx: &RuntimeIndex, index: int, marks: &mut buf<int>) -> buf<int>:
     let todo = new_buf(int, 1)
     todo[0] = index
-    marks[index] = 1
+    if idx.deps_at[index] == idx.deps_at[index + 1]:
+        return todo
+    marks[index >> 6] = 1 << (index & 63)
     let size = 1
     let at = 0
     while at < size:
         let fn = todo[at]
         for k in idx.deps_at[fn]..idx.deps_at[fn + 1]:
             let child = idx.deps[k]
-            if marks[child] == 0:
-                marks[child] = 1
+            let word = child >> 6
+            let mask = 1 << (child & 63)
+            if (marks[word] & mask) == 0:
+                marks[word] = marks[word] | mask
                 if size == len(todo):
                     todo = buf_resize(todo, size * 2)
                 todo[size] = child
                 size += 1
         at += 1
+    # Scratch belongs to this traversal until it returns. Clear whole
+    # touched words only after the last edge has been visited.
     for i in 0..size:
-        marks[todo[i]] = 0
+        marks[todo[i] >> 6] = 0
     if len(todo) != size:
         todo = buf_resize(todo, size)
     return todo

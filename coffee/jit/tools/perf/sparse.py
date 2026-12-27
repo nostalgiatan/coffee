@@ -10,8 +10,9 @@ import time
 from demand import I64, PTR, checked, compile_image, image_path, name, open_library
 
 MATRIX = {10: (1, 5, 10), 100: (1, 10, 100)}
-for width in (1000, 10000, 100000):
-    MATRIX[width] = (1, 10, 100, width)
+for width in (1000, 10000):
+    MATRIX[width] = (1, 10, 100, width // 4, width // 2, width)
+MATRIX[100000] = (1, 10, 100, 100000)
 
 
 def exercise(lib, data, width, calls):

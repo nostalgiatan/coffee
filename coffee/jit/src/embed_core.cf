@@ -621,12 +621,14 @@ def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>,
 # Publish under the registry lock. The caller turns this private slot
 # into an opaque handle only after checking all imports.
 def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int) -> int:
-    let missing = new_txt()
-    let base = link_compiled_image(im, &c.ex, 0, &mut missing, &lw.mc.o)
+    # A failed link only needs a diagnostic. A successful link reuses this
+    # growable buffer for symbol spellings instead of allocating another one.
+    let w = Txt(b=new_buf(int, 32), n=0)
+    let base = link_compiled_image(im, &c.ex, 0, &mut w, &lw.mc.o)
     if base == 0:
-        if missing.n > 0:
+        if w.n > 0:
             why.put("the module calls '")
-            why.put_all(&missing)
+            why.put_all(&w)
             why.put("', which nothing offers")
             return 0 - 4
         why.put("out of memory")
@@ -674,7 +676,6 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
     let reserve = c.ex.names.cnt == 0 and im.nsym > len(c.ex.addr) and im.names.n > len(c.ex.names.b)
     if reserve:
         c.ex.names.b = new_buf(int, im.names.n)
-    let w = new_txt()
     for k in 0..im.nsym:
         w.clear()
         append_name(&mut w, &im.names, im.sym_name[k])
@@ -925,7 +926,7 @@ def linked_imports(managed: bool, im: &Image) -> buf<Names>:
         return new_buf(Names, 0)
     let imports = new_buf(Names, 1)
     imports[0] = new_names()
-    let w = new_txt()
+    let w = Txt(b=new_buf(int, 32), n=0)
     for k in 0..im.nimp:
         w.clear()
         append_name(&mut w, &im.names, im.imp_name[k])
@@ -940,7 +941,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
         codegen_lock()
     let lw = reader_lower()
     let images = new_buf(Image, 1)
-    let why = new_txt()
+    let why = Txt(b=new_buf(int, 32), n=0)
     let work = LazyWork(plans=new_buf(LazyPlan, 0), handle=0)
     let owner = 0
     if demand:

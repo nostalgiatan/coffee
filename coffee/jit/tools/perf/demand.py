@@ -14,6 +14,7 @@ from time import perf_counter_ns as clock, process_time_ns, sleep
 
 I64, PTR = ct.c_int64, ct.c_void_p
 CALLS = 256
+CYCLE_SIZES = (1, 7, 32, 128, 512)
 
 
 class Binding(ct.Structure):
@@ -31,6 +32,7 @@ def open_library(path):
 
     lib.create = fn("owner_new")
     lib.close = fn("close", I64)
+    lib.register = fn("register", I64, PTR, PTR)
     lib.load = fn("load", I64, PTR, I64, PTR, I64)
     signature = (I64, PTR, PTR, I64, PTR, PTR, I64)
     lib.named = fn("call_i64v", *signature)
@@ -56,21 +58,70 @@ def image_path(work, count):
     return work / f"demand-{count}.cflib"
 
 
-def compile_image(compiler, work, count, target=None):
+def compile_image(compiler, work, count, target=None, *, callback=False):
     with tempfile.TemporaryDirectory() as temp:
         source = Path(temp).resolve() / "demand.cf"
-        source.write_text("".join(
-            f"c def {name(i)}(x: int) -> int:\n    return x * 7 + {i + 1}\n\n"
+        prefix, expr, key = "", "x * 7", count
+        if callback:
+            source.with_name("scale.cfc").write_text(
+                "c def host_factor(x: int) -> int:\n", encoding="ascii")
+            prefix = "from scale import host_factor of c\n\n"
+            expr, key = "host_factor(x)", f"callback-{count}"
+        source.write_text(prefix + "".join(
+            f"c def {name(i)}(x: int) -> int:\n    return {expr} + {i + 1}\n\n"
             for i in range(count)), encoding="ascii")
         flags = [f"--target={target}"] if target else []
         subprocess.run([compiler, source, "-j", "1", "-O1", "--verify", *flags,
-                        "--emit-lib=runtime", "-o", image_path(work, count)],
+                        "--emit-lib=runtime", "-o", image_path(work, key)],
                        cwd=temp, check=True, timeout=300)
 
 
 def checked(rc, error):
     if rc:
         raise RuntimeError(f"cfjit returned {rc}: {error.value!r}")
+
+
+def short_cycles(lib, data, count, *, callback=False):
+    """Separate owners, no second call or post-load metrics before close."""
+    image = ct.create_string_buffer(data)
+    err = ct.create_string_buffer(512)
+    factor = ct.CFUNCTYPE(I64, I64)(lambda x: x * 7) if callback else None
+    samples = []
+    for i in range(101):
+        index = i % count
+        arg, out = I64(i - 50), I64()
+        args = (name(index).encode(), ct.byref(arg), 1, ct.byref(out), err, len(err))
+        start = clock()
+        owner = lib.create()
+        opened = clock()
+        if owner <= 0:
+            raise RuntimeError("owner creation failed")
+        try:
+            if callback:
+                checked(lib.register(owner, b"host_factor", factor), err)
+            ready = clock() if callback else opened
+            module = lib.load(owner, image, len(data), err, len(err))
+            loaded = clock()
+            if module <= 0:
+                raise RuntimeError(f"load returned {module}: {err.value!r}")
+            rc = lib.named(owner, *args)
+            returned = clock()
+        finally:
+            closed = lib.close(owner)
+            end = clock()
+        checked(rc, err)
+        checked(closed, err)
+        if out.value != arg.value * 7 + index + 1:
+            raise RuntimeError("wrong short-cycle result")
+        if i:
+            row = dict(open=opened - start, load=loaded - ready, first=returned - loaded,
+                       open_to_first=returned - start, close=end - returned, cycle=end - start)
+            if callback:
+                row["register"] = ready - opened
+            samples.append(row)
+    return dict(image_bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                samples_ns=samples,
+                summary={k: summary([row[k] for row in samples]) for k in samples[0]})
 
 
 def sample(lib, image, size, count, ordinal):
@@ -211,27 +262,37 @@ def main():
     args = parser.parse_args()
     source = args.source.resolve()
     library = args.library.resolve()
-    sizes = [1, 32, 128, 512, 2048] + ([10000] if args.large else [])
+    sizes = [*CYCLE_SIZES, 2048] + ([10000] if args.large else [])
     if args.prepare:
         if args.output or source.is_dir():
             parser.error("expected COFFEE2 DIRECTORY --prepare TARGET")
         library.mkdir(parents=True, exist_ok=True)
         for count in sizes:
             compile_image(source, library, count, args.prepare)
+        compile_image(source, library, 7, args.prepare, callback=True)
         return
     if not args.output:
         parser.error("expected COFFEE2_OR_DIRECTORY JITLIB OUTPUT.json")
     lib = open_library(library)
     report = dict(platform=platform.platform(), python=platform.python_version(),
-                  hot_calls=CALLS, binding=bool(lib.bind), unit="ns", sizes={})
-    for count in sizes:
+                  hot_calls=CALLS, binding=bool(lib.bind), unit="ns", sizes={}, cycles={})
+
+    def read_image(count, *, callback=False):
+        key = f"callback-{count}" if callback else count
         if source.is_dir():
-            data = image_path(source, count).read_bytes()
-        else:
-            with tempfile.TemporaryDirectory() as temp:
-                work = Path(temp).resolve()
-                compile_image(source, work, count)
-                data = image_path(work, count).read_bytes()
+            return image_path(source, key).read_bytes()
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp).resolve()
+            compile_image(source, work, count, callback=callback)
+            return image_path(work, key).read_bytes()
+
+    for count in sizes:
+        data = read_image(count)
+        if count in CYCLE_SIZES:
+            report["cycles"][str(count)] = short_cycles(lib, data, count)
+        if count == 7:
+            report["cycles"]["callback-7"] = short_cycles(
+                lib, read_image(7, callback=True), 7, callback=True)
         image = ct.create_string_buffer(data)
         sample(lib, image, len(data), count, 0)
         samples = [sample(lib, image, len(data), count, i) for i in range(100)]

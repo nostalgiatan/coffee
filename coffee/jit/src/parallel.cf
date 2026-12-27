@@ -27,15 +27,18 @@ class ParallelCalls:
 # at host names, including pruned bodies and data. Zero means external,
 # positive means function number + 1, negative means unavailable or ambiguous.
 def parallel_symbols(lw: &Lower) -> buf<int>:
+    let w = Txt(b=new_buf(int, 32), n=0)
+    return collect_definitions(lw, &mut w)
+
+def collect_definitions(lw: &Lower, w: &mut Txt) -> buf<int>:
     let defs = new_buf(int, lw.names.cnt)
-    let w = new_txt()
     for k in 0..lw.gl_n:
         let id = lw.gl_name[k]
         if id < 0 or id >= len(defs):
             return new_buf(int, 0)
         w.clear()
-        lw.names.put(&mut w, id)
-        let key = lw.names.find(&w)
+        lw.names.put(w, id)
+        let key = lw.names.find(w)
         if key < 0:
             return new_buf(int, 0)
         defs[key] = -1
@@ -43,7 +46,7 @@ def parallel_symbols(lw: &Lower) -> buf<int>:
         w.clear()
         for k in 0..lw.lib.f_nn[fn]:
             w.put_byte(lw.lib.nm[lw.lib.f_n0[fn] + k])
-        let id = lw.names.find(&w)
+        let id = lw.names.find(w)
         if id >= 0:
             if id != lw.lib.f_id[fn] or defs[id] != 0 or lw.ext_slot[fn] != 0:
                 defs[id] = -1
@@ -73,6 +76,7 @@ def parallel_value(f: &Fun, v: int) -> bool:
 class BlockWalk:
     queue: buf<int>
     marks: buf<int>
+    spelling: Txt
 
 def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<Names>, imports: &buf<Names>, calls: &mut ParallelCalls, walk: &mut BlockWalk) -> bool:
     if f.nb == 0 or (f.ret != int(Rp.Void) and not rp_is_int(f.ret)):
@@ -118,11 +122,13 @@ def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<N
                 let id = f.aux[i]
                 if id < 0 or id >= names.cnt or f.a[i] < 0 or f.b[i] < 0 or f.a[i] > f.np - f.b[i]:
                     return False
-                let w = new_txt()
-                names.put(&mut w, id)
-                if w.n == 0 or w.is("cf_syscall"):
+                # Reuse a single growable spelling across all call sites.
+                # Resolve by spelling even when the module repeats a name.
+                walk.spelling.clear()
+                names.put(&mut walk.spelling, id)
+                if walk.spelling.n == 0 or walk.spelling.is("cf_syscall"):
                     return False
-                let key = names.find(&w)
+                let key = names.find(&walk.spelling)
                 if key < 0 or key >= len(defs):
                     return False
                 let target = defs[key]
@@ -130,9 +136,9 @@ def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<N
                     calls.depend(fn, target - 1)
                 elif target < 0 or op != int(Op.CCall):
                     return False
-                elif len(safe) > 0 and safe[0].find(&w) >= 0:
+                elif len(safe) > 0 and safe[0].find(&walk.spelling) >= 0:
                     calls.host[fn] = True
-                elif len(imports) > 0 and imports[0].find(&w) >= 0:
+                elif len(imports) > 0 and imports[0].find(&walk.spelling) >= 0:
                     calls.linked[fn] = True
                 else:
                     return False
@@ -174,16 +180,20 @@ def parallel_entries(lw: &mut Lower, safe: &buf<Names>) -> buf<int>:
     return analyze_entries(lw, safe, &imports)
 
 def analyze_entries(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>) -> buf<int>:
-    let defs = parallel_symbols(lw)
-    return analyze_definitions(lw, safe, imports, &defs)
+    let w = Txt(b=new_buf(int, 32), n=0)
+    let defs = collect_definitions(lw, &mut w)
+    return analyze_calls(lw, safe, imports, &defs, w)
 
 def analyze_definitions(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>, defs: &buf<int>) -> buf<int>:
+    return analyze_calls(lw, safe, imports, defs, Txt(b=new_buf(int, 32), n=0))
+
+def analyze_calls(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>, defs: &buf<int>, take w: Txt) -> buf<int>:
     let nf = lw.lib.nf
     let flags = new_buf(int, nf)
     let calls = ParallelCalls(host=new_buf(bool, nf), linked=new_buf(bool, nf), waiting=new_buf(int, nf), head=new_buf(int, nf), caller=new_buf(int, 16), prev=new_buf(int, 16), count=0)
     let work = new_buf(int, nf)
     let end = 0
-    let walk = BlockWalk(queue=new_buf(int, 4), marks=new_buf(int, 4))
+    let walk = BlockWalk(queue=new_buf(int, 4), marks=new_buf(int, 4), spelling=w)
     for fn in 0..nf:
         let id = lw.lib.f_id[fn]
         if id < 0 or id >= len(defs) or defs[id] != fn + 1:

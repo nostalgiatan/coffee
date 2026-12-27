@@ -18,8 +18,15 @@ def prepare(compiler, dest, target):
             "c def value_127(x: int) -> int:\n", encoding="ascii")
         provider = "".join(
             f"c def value_{i}(x: int) -> int: return x + {i}\n" for i in range(512))
+        # A diamond spans three scratch words. Visit the shared helper
+        # through both arms and repeat one edge with a different argument.
+        edges = {63: "x + 1", 64: "node_63(x) * 2", 127: "node_63(x) * 3",
+                 128: "node_64(x) + node_127(x) + node_64(x + 1)"}
         sources = {
             "provider": provider,
+            "boundaries": "".join(
+                f"c def node_{i}(x: int) -> int: return {edges.get(i, 'x')}\n"
+                for i in range(129)),
             "columns": """c def shift_mul(x: int) -> int: return x * 8 + 28
 c def wide_mul(x: int) -> int: return 17 - x * 8589934599
 c def square(x: int) -> int: return x * x + 1
@@ -73,7 +80,7 @@ c def apply(n: int) -> int:
             src.write_text(body, encoding="ascii")
             flags = [f"--target={target}"] if target else []
             opt = "-O" + name[-1] if name.startswith("tier") else "-O1"
-            if name == "diamond":
+            if name in ("diamond", "boundaries"):
                 opt = "-O0"
             subprocess.run([compiler, src, "-j", "1", opt, "--verify", *flags,
                             "--emit-lib=runtime", "-o", dest / f"owner-{name}.cflib"],
@@ -160,6 +167,16 @@ def exercise(lib, folder):
         call(b"left", 5, 20)
         assert metrics(h, mod, work) == 0 and work[5] == 2
         assert unload(h, mod) == 0 and executable(h, mod) == -1
+        mod = load("boundaries")
+        # Each new root decodes its own closure exactly once. Old marks
+        # must not hide a dependency from a later root in the same module.
+        for demands, (root, result, bodies) in enumerate(
+                [(128, 37, 4), (127, 15, 6), (64, 10, 8), (63, 5, 9)], 1):
+            for _ in range(2):
+                call(f"node_{root}".encode(), 4, result)
+            assert metrics(h, mod, work) == 0
+            assert list(work[:3]) == [129, bodies, bodies] and work[5] == demands, list(work)
+        assert unload(h, mod) == 0
         specialize = fn("load_constant_i64", I64, PTR, I64, PTR, I64, I64, PTR, I64)
         data = image("special")
         raw = ct.create_string_buffer(data)

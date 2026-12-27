@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 import statistics
 
+from demand import CYCLE_SIZES
+from sparse import MATRIX
+
 
 def rows(path):
     with path.open(newline="", encoding="utf-8-sig") as file:
@@ -25,11 +28,17 @@ def summary(root, out, baseline, candidate):
     matrix = {10: [1, 5, 10], 100: [1, 10, 100]}
     for count in (1000, 10000, 100000):
         matrix[count] = [1, 10, 100, count]
-    cases = [(n, c) for n, seq in matrix.items() for c in seq]
+    legacy = [(n, c) for n, seq in matrix.items() for c in seq]
+    current = [(n, c) for n, seq in MATRIX.items() for c in seq]
+    cycle_shapes = {str(size) for size in CYCLE_SIZES} | {"callback-7"}
     for prefix, target in targets.items():
         for number in (1, 2):
             folder = root / f"{prefix}-{number}"
             meta = dict(platform=target, round=number, baseline=baseline, candidate=candidate)
+            sides = [json.loads((folder / f"{side}-demand.json").read_text())
+                     for side in ("previous", "candidate")]
+            cycles = any("cycles" in d for d in sides)
+            cases = current if cycles else legacy
             for side, rev in [("previous", baseline), ("candidate", candidate)]:
                 if (folder / f"{side}.rev").read_text(encoding="utf-8-sig").strip() != rev:
                     raise ValueError(f"{folder} {side} revision mismatch")
@@ -37,7 +46,7 @@ def summary(root, out, baseline, candidate):
                 if [(int(d["functions"]), int(d["calls"])) for d in cells] != cases:
                     raise ValueError(f"{folder} {side} incomplete sparse matrix")
                 for d in cells:
-                    if side == "candidate":
+                    if side == "candidate" or "decoded" in d:
                         if (any(d[k] != d["calls"] for k in ("decoded", "generated", "demands"))
                                 or d["total"] != d["functions"] or int(d["speculative"]) or int(d["hot"])
                                 or not 0 < int(d["executable_bytes"]) <= int(d["mapped_bytes"])
@@ -55,8 +64,6 @@ def summary(root, out, baseline, candidate):
             pairs = "summary.csv" if prefix == "windows-runtime" else "previous-candidate.csv"
             for row in rows(folder / pairs):
                 measurements.append(dict(**meta, suite="paired", **row))
-            sides = [json.loads((folder / f"{side}-demand.json").read_text())
-                     for side in ("previous", "candidate")]
             for label, report in zip(("previous", "candidate"), sides):
                 for sample in report.get("closed_owners", []):
                     resources.append(dict(**meta, side=label, **sample))
@@ -69,6 +76,23 @@ def summary(root, out, baseline, candidate):
                     row.update({"a" + q: v, "b" + q: w,
                                 "delta" + q + "_pct": round(100 * (w / v - 1), 3) if v else None})
                 measurements.append(row)
+
+            if cycles:
+                for d in sides:
+                    if set(d.get("cycles", {})) != cycle_shapes:
+                        raise ValueError(f"{folder} incomplete short-cycle matrix")
+                for size in sorted(cycle_shapes):
+                    keys = {"open", "load", "first", "open_to_first", "close", "cycle"}
+                    if size == "callback-7":
+                        keys.add("register")
+                    before, after = [d["cycles"][size] for d in sides]
+                    for group in (before, after):
+                        if (len(group["samples_ns"]) != 100 or set(group["summary"]) != keys
+                                or any(q["n"] != 100 for q in group["summary"].values())):
+                            raise ValueError(f"{folder} incomplete short-cycle samples")
+                    for key in sorted(keys):
+                        record("cycle-" + size, key, before["summary"][key],
+                               after["summary"][key], 100)
 
             a, b = [d["sizes"] for d in sides]
             for size, group in b.items():

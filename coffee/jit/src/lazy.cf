@@ -16,9 +16,9 @@ class LazyPlan:
     produced: int
     mapped: int
     executable: int
-    group: buf<int>
-    head: buf<int>
-    next: buf<int>
+    group: buf<int>  # mixed membership until install, or indexed closure scratch
+    head: buf<int>   # mixed units only
+    next: buf<int>   # mixed units only
     row: buf<int>
     base: buf<int>
     size: buf<int>
@@ -198,11 +198,20 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
     ctxs[s][0].mods[id][0].exp_mode = buf_resize(ctxs[s][0].mods[id][0].exp_mode, cap)
     if plans[0].eligible > 0:
         plans[0].unit = new_buf(int, cap)
+    # Any existing symbols (including host registrations) need the normal
+    # first-definition-wins path. Only a fresh indexed image has row == fn.
+    let fresh = indexed and ctxs[s][0].ex.names.cnt == 0 and cap == nf and ctxs[s][0].mods[id][0].arena.n == 0
+    if fresh:
+        let generation = ctxs[s][0].mods[id][0].handle
+        ctxs[s][0].ex = initial_exports(&lw.names, &plans[0].directory[0], generation, ctxs[s][0].ex.epoch, ctxs[s][0].ex.previous)
+        ctxs[s][0].mods[id][0].arena.b = new_buf(int, ctxs[s][0].ex.names.n + nf)
     let word = new_txt()
     for fn in 0..nf:
-        let g = plans[0].group[fn]
-        if g == 0:
-            continue
+        let g = fn + 1
+        if not indexed:
+            g = plans[0].group[fn]
+            if g == 0:
+                continue
         word.clear()
         let argc = 0
         let rep = 0
@@ -216,9 +225,9 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
             argc = isolated_arity(&lw.lib, fn)
             rep = lw.lib.f_ret[fn]
         let row = ctxs[s][0].mods[id][0].ne
-        if ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
+        if fresh or ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
             plans[0].row[fn] = row + 1
-            if plans[0].heat[g - 1] > 0:
+            if plans[0].eligible > 0 and plans[0].heat[g - 1] > 0:
                 plans[0].unit[row] = g
             let pos = ctxs[s][0].mods[id][0].keep(&word)
             ctxs[s][0].mods[id][0].exp_name[row] = pos
@@ -228,11 +237,7 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
             ctxs[s][0].mods[id][0].exp_mode[row] = int(AccessMode.Pure)
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
-    # Indexed units reuse group as a visited bitmap under the registry.
-    if indexed:
-        for k in 0..nf:
-            plans[0].group[k] = 0
-    else:
+    if not indexed:
         plans[0].group = new_buf(int, 0)
     plans[0].source[0] = lw
     ctxs[s][0].mods[id][0].work = work
@@ -261,7 +266,7 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
     if index < 0 or index >= p.count or len(p.source) == 0:
         return False
     if hot:
-        if p.base[index] == 0 or p.heat[index] == 0 or p.base[index + p.count] != 0:
+        if p.eligible == 0 or p.base[index] == 0 or p.heat[index] == 0 or p.base[index + p.count] != 0:
             return False
     elif p.base[index] != 0:
         return False
@@ -314,7 +319,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, base:
         if depended_on(&ctxs[s][0], id):
             return False
         segment += p.count
-    if segment >= len(p.base) or p.base[segment] != 0:
+    if segment >= len(p.base) or p.base[segment] != 0 or len(p.source) == 0:
         return False
     let rows = new_buf(int, im.nsym)
     let syms = new_buf(int, im.nsym)
@@ -322,7 +327,12 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, base:
     let count = 0
     let name = new_txt()
     let root = index
-    let fn = p.head[root] - 1
+    # An indexed image publishes only the requested roots. Helpers in
+    # their closure remain local. Mixed images publish a component list.
+    let indexed = len(p.directory) > 0
+    let fn = root
+    if not indexed:
+        fn = p.head[root] - 1
     while fn >= 0:
         let row = p.row[fn] - 1
         if row >= 0:
@@ -343,10 +353,13 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, base:
             syms[count] = sym
             offsets[count] = off
             count += 1
-        fn = p.next[fn] - 1
-        if fn < 0 and root + 1 < index + span:
+        if indexed:
             root += 1
-            fn = p.head[root] - 1
+            if root == index + span:
+                break
+            fn = root
+        else:
+            fn = p.next[fn] - 1
     for k in 0..count:
         if m.exp_arity[rows[k]] == 1:
             name.clear()

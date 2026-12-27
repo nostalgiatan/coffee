@@ -8,13 +8,26 @@ of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
 ## Entry counts and scoped FFI
 
-Each native job writes `{previous,candidate}-sparse.csv` for 18 fresh-owner
+Each native job writes `{previous,candidate}-sparse.csv` for 22 fresh-owner
 cases from 10 to 100,000 exports. Each cell times one traversal, starting at
-the last export, with no speculative budget. The candidate checks decoded
+the last export, with no speculative budget. The 1,000 and 10,000 export
+cases also cover 25% and 50% of entries. Both dev1 and the candidate check decoded
 bodies, generated functions, demand completions, CPU time and live RX bytes
 (including padding) separately from total mapped bytes. An unavailable
-background CPU clock reports -1. The baseline lacks these counters.
+background CPU clock reports -1.
 The demand benchmark separately grants enough budget to finish all units.
+
+The `cycles` section of each `{previous,candidate}-demand.json` measures
+100 fresh owners per shape after one warmup. Sizes are 1, 7, 32, 128 and
+512 exports. A second seven-export module calls a registered host function.
+The shared library and image bytes are ready before timing starts.
+`open` creates the owner, `register` installs the optional host callback,
+`load` loads the image, `first` calls one entry and `close` immediately
+destroys the owner. `open_to_first` and `cycle` measure elapsed time from
+owner creation to first return and to close respectively. All timings include
+ctypes dispatch and the callback case includes a Python trampoline.
+The report merger emits these as `cycle-1` through `cycle-512` and
+`cycle-callback-7` in `timings-ns.csv`.
 
 `candidate-scope.csv` compares named, bound, scoped and batched calls within
 the candidate. For 0, 1, 4 and 8 integer arguments, the test rotates the
@@ -41,8 +54,8 @@ libraries and builds each revision's Rust host and driver offline. The
 candidate is HEAD. The default baseline is the parent of the latest
 runtime or compiler source change. Argument three overrides this baseline.
 Argument four adds another comparison with its own ten pairs, starting
-in the opposite order. The public jobs use `0c67905` as argument three.
-Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 0c67905` to replay.
+in the opposite order. The public jobs use `62bea9b` (dev1) as argument three.
+Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 62bea9b` to replay.
 Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision
