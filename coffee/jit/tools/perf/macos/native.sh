@@ -38,6 +38,9 @@ for side in previous candidate; do
     clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
+    if [[ $side == candidate ]]; then
+        python3 -B "$perf/managed.py" "$side" "$side/libcfjit.dylib"
+    fi
     python3 -B "$perf/demand.py" "$side" "$side/libcfjit.dylib" "$out/$side-demand.json"
     shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"
 done

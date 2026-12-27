@@ -53,7 +53,7 @@ expect_error() {
 cp "$kit/hello.cf" hello.cf
 printf 'def main() -> int:\n    return syscall(39)\n' > syscall.cf
 coffee2 hello.cf -j 1 --emit-lib=runtime -o linux.cflib
-expect_error 2 'code 5' "$kit/cfjit.exe" linux.cflib
+expect_error 2 'incompatible CFL2 runtime target (code 5)' "$kit/cfjit.exe" linux.cflib
 expect_error 1 'cf_syscall' "$kit/coffee2.exe" syscall.cf -j 1 --emit-lib=runtime -o reject.cflib
 expect_error 1 'cannot write' "$kit/coffee2.exe" hello.cf --emit-obj -o missing/file.obj
 expect_error 1 'only links Win64' "$kit/coffee2.exe" hello.cf --target=x86_64-linux -o reject.exe

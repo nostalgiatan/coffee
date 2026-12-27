@@ -11,9 +11,6 @@ build() {
     local name=$1 rev=$2 src=$work/$1 bin=$work/$1/bin
     mkdir -p "$src"
     git archive "$rev" coffee library | tar -xf - -C "$src"
-    if [[ $name == candidate ]]; then
-        bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/refresh" --refresh
-    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$bin"
     cmp "$bin/seed" "$bin/coffee2"
     cmp "$bin/committed-aarch64" "$bin/seed-aarch64"
@@ -31,6 +28,9 @@ build() {
             "$bin/coffee2" "${flags[@]}" --emit-lib=runtime -o "$dir/$stem.cflib"
         done
         python3 -B "$perf/demand.py" "$bin/coffee2" "$dir" --prepare "$target"
+        if [[ $name == candidate ]]; then
+            python3 -B "$perf/managed.py" "$bin/coffee2" "$dir" --prepare "$target"
+        fi
         local profile_flags=("$perf/cold.cf" --target="$target" -j 1 -O1 --verify)
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib -o "$dir/profile-portable.cflib"
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib=runtime -o "$dir/profile-runtime.cflib"

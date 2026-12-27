@@ -40,7 +40,9 @@ def reserve_lazy(owner: int, count: int) -> int:
 
 def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let nf = lw.lib.nf
-    if nf < 2 or lw.names.find(&txt_word("main")) >= 0:
+    # Small modules cost less to generate as one image than to split,
+    # launch a worker and reclaim its stack. Require a useful tail.
+    if nf < 128 or lw.names.find(&txt_word("main")) >= 0:
         return 0
     let empty = new_buf(Names, 0)
     let defs = parallel_symbols(lw)
@@ -85,12 +87,9 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let links = new_buf(int, nf)
     let count = 0
     let members = 0
-    let width = 1
-    if nf > 16:
-        width = 8
+    let width = 8
     if nf > 256:
         width = 16
-    let units = 0
     # Bound mapping overhead for large libraries. No component is split.
     for n in 0..nf:
         if parent[n] == n and not eager[n]:
@@ -98,8 +97,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
                 count += 1
             group[n] = count
             members = (members + 1) % width
-            units += 1
-    if units < 2 or count > 65536:
+    if count < 2 or count > 65536:
         return 0
     for n in 0..nf:
         let g = group[parent[n]]
@@ -168,13 +166,23 @@ def collect_unit(h: int, generation: int, index: int, lw: &mut Lower) -> bool:
     if index < 0 or index >= p.count or p.base[index] != 0 or len(p.source) == 0:
         return False
     let src = &p.source[0]
-    lw.names = clone src.names
+    # Only function IDs and direct calls in these pure components refer
+    # to symbols. Intern their spellings locally so a unit is independent
+    # of the number of cold exports in the rest of the module.
+    let name = new_txt()
     lw.rs = clone src.rs
     lw.opt = src.opt
     let fn = p.head[index] - 1
     while fn >= 0:
         src.lib.restore(fn, &mut lw.f)
-        lw.cur_id = src.lib.f_id[fn]
+        name.clear()
+        src.names.put(&mut name, src.lib.f_id[fn])
+        lw.cur_id = lw.names.intern(&name)
+        for i in 0..lw.f.ni:
+            if lw.f.op[i] == int(Op.Call) or lw.f.op[i] == int(Op.CCall):
+                name.clear()
+                src.names.put(&mut name, lw.f.aux[i])
+                lw.f.aux[i] = lw.names.intern(&name)
         lw.keep_current()
         fn = p.next[fn] - 1
     return True
@@ -272,6 +280,12 @@ def materialize_entry(h: int, name: object, err: object, errn: int) -> int:
         return pending
     let rc = lazy_wait(h, request[0], request[1])
     if rc < 0:
+        # A concurrent owner replacement may have retired our group. Retry
+        # by spelling on the new generation, never via the old row or pin.
+        let generation = request[0]
+        let current = pending_unit(h, name, &mut request)
+        if current == 0 or (current > 0 and request[0] != generation):
+            return 0
         put_err_lit(err, errn, "entry compilation failed or module retired")
     return rc
 

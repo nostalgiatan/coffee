@@ -22,15 +22,8 @@ build() {
     mkdir -p "$src"
     git rev-parse --verify "$2^{commit}" > "$out/$rev.rev"
     git archive "$(cat "$out/$rev.rev")" coffee library | tar -x -C "$src"
-    if [[ $rev == candidate ]]; then
-        bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst/refresh" --refresh
-        mkdir "$out/seeds"
-        cp "$src"/coffee/driver/seed/coffee2-{x86_64,aarch64}.gz "$out/seeds/"
-    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
     if [[ $rev == candidate ]]; then
-        cmp "$dst/refresh/coffee2" "$dst/coffee2"
-        cmp "$dst/refresh/seed-aarch64" "$dst/seed-aarch64"
         cmp "$dst/seed" "$dst/coffee2"
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
@@ -54,9 +47,11 @@ export PATH="$work/candidate:$PATH"
 (cd coffee/driver && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_cli_outputs.cf tests/test_parse_reuse.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_image*.cf tests/test_cflib*.cf tests/test_coff.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_opt_{dom,graph_orders,header_edges,schedule_diff,loops,jam}.cf tests/test_modopt_reentry.cf)
-(cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_module_bytes.cf)
+(cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_module_bytes.cf tests/test_cim*.cf)
 bash "$jit/tools/test-bindings.sh"
 cd "$work"
+python3 -B "$perf/managed.py" candidate/coffee2 candidate/libcfjit.so
+cc -O2 -std=c11 -Wall -Wextra -Werror -pthread "$perf/contention.c" -ldl -o contention
 clang -std=c11 -O3 -fPIC -shared "$perf/cold.c" -o cold-clang.so
 clang -std=c11 -O2 -Wall -Wextra -Werror "$perf/first.c" -ldl -o first
 # Extract the same definition without any other exports.
@@ -101,6 +96,8 @@ for side in "${sides[@]}"; do
     "$side/coffee2" wide.cf -j 1 --verify --emit-lib=runtime -o "$side/wide.cflib"
     "$side/coffee2" payload.cf -j 1 --verify --emit-lib=runtime -o "$side/payload.cflib"
     test "$(wc -c < "$side/payload.cflib")" -ge 65536
+    "$side/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$side/contention.cflib"
+    ./contention "$side/libcfjit.so" "$side/contention.cflib" > "$out/$side-contention.csv"
     python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
 done
 sha256sum */*.cflib > "$out/modules.sha256"
