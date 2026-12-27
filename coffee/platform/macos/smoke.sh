@@ -23,6 +23,19 @@ test "$rc" = 42
 ./coffee2 'first build.cf' -j 1 --emit-lib=runtime -o 'first build.cflib'
 test -s first.o
 test -s 'first build.cflib'
+case "$(uname -m)" in
+    arm64) cpu=aarch64 ;;
+    x86_64) cpu=x86_64 ;;
+    *) exit 1 ;;
+esac
+image="first build.runtime.$cpu-macos.cflib"
+./coffee2 'first build.cf' -j 1 --emit-lib=runtime
+cmp 'first build.cflib' "$image"
+./coffee2 --check-lib "$image"
+rc=0
+./coffee2 --check-lib "$image" --target=x86_64-windows > mismatch.log 2>&1 || rc=$?
+test "$rc" = 1
+grep -F 'target mismatch' mismatch.log
 echo 'coffee2 native compile and run passed'
 set +x
 frame() {

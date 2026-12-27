@@ -37,6 +37,16 @@ try {
         throw 'Unexpected README output'
     }
     Write-Host 'README output verified'
+    Copy-Item -LiteralPath "$PSScriptRoot/../../../jit/tests/win64/plugin.cf" -Destination 'target-check.cf'
+    .\coffee2.exe target-check.cf --emit-lib=runtime -j 1 --verify
+    if ($LASTEXITCODE) { throw 'Runtime library creation failed' }
+    $runtime = 'target-check.runtime.x86_64-windows.cflib'
+    .\coffee2.exe --check-lib $runtime
+    if ($LASTEXITCODE) { throw 'Native CFL2 check failed' }
+    $message = .\coffee2.exe --check-lib $runtime --target=x86_64-macos 2>&1
+    if ($LASTEXITCODE -ne 1 -or ($message -join "`n") -notmatch 'target mismatch') {
+        throw 'Expected a Windows to macOS target mismatch'
+    }
     $portable = "$PSScriptRoot/../../../driver/tests/portable"
     .\coffee2.exe "$portable/formatter.cf" --emit-lib --verify -o formatter.cflib
     if ($LASTEXITCODE) { throw 'Portable library creation failed' }

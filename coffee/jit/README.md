@@ -128,7 +128,7 @@ execution and module replacement with Linux. Host callbacks must be
 registered explicitly. A fault can terminate the host.
 
 To supervise a trusted export in a fresh process, run
-`cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250`.
+`cfjit.exe --worker --timeout-ms=5000 plugin.runtime.x86_64-windows.cflib price i64 price.txt 3 250`.
 The CLI creates a new file containing `i64 750` on success. An early exit,
 fault or timeout returns 14, 15 or 124. This only supervises the direct
 child and leaves its OS permissions unchanged. The DLL isolation APIs
