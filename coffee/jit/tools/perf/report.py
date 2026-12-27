@@ -33,7 +33,7 @@ def summary(root, out, baseline, candidate):
     for count in (1000, 10000, 100000):
         matrix[count] = [1, 10, 100, count]
     legacy = [(n, c) for n, seq in matrix.items() for c in seq]
-    current = [(n, c) for n, seq in MATRIX.items() for c in seq]
+    sparse_cases = [(n, c) for n, seq in MATRIX.items() for c in seq]
     cycle_shapes = {str(size) for size in CYCLE_SIZES} | {"callback-7"}
     for prefix, target in targets.items():
         for number in (1, 2):
@@ -42,7 +42,7 @@ def summary(root, out, baseline, candidate):
             sides = [json.loads((folder / f"{side}-demand.json").read_text())
                      for side in ("previous", "candidate")]
             cycles = any("cycles" in d for d in sides)
-            cases = current if cycles else legacy
+            cases = sparse_cases if cycles else legacy
             if baseline == DEV1 and any("packing" in d for d in sides):
                 expected = ["previous", "candidate"] if number == 1 else ["candidate", "previous"]
                 if (folder / "demand-order.txt").read_text().splitlines()[:2] != expected:

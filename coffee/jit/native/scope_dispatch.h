@@ -5,10 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__)
-#include <immintrin.h>
-#define CFJIT_RUNTIME_AVX2 1
-#elif defined(__SSE2__) || defined(_M_X64)
+#if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #elif defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -51,24 +48,6 @@ SCOPE_LOCAL int64_t cfjit_scope_invalidate(int64_t token) {
     return 0;
 }
 
-#ifdef CFJIT_RUNTIME_AVX2
-/* The shared library still targets baseline x86-64. The caller checks CPU
- * and OS support before reaching this function. Leave tails to SSE2. */
-__attribute__((target("avx2")))
-static int64_t scope_shift_avx2(const int64_t *src, int64_t *dst, int64_t count,
-                                int bits, uint64_t bias) {
-    const __m128i amount = _mm_cvtsi32_si128(bits);
-    const __m256i add = _mm256_set1_epi64x((int64_t)bias);
-    int64_t i = 0;
-    for (; i + 3 < count; i += 4) {
-        __m256i x = _mm256_loadu_si256((const __m256i *)(src + i));
-        x = _mm256_add_epi64(_mm256_sll_epi64(x, amount), add);
-        _mm256_storeu_si256((__m256i *)(dst + i), x);
-    }
-    return i;
-}
-#endif
-
 /* Only for the proven unary chain. Keep all arithmetic modulo 2^64.
  * SSE2 has a 32x32->64 multiply. Both high halves multiplied together
  * disappear modulo 2^64, so three products suffice per pair. */
@@ -82,11 +61,19 @@ static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t c
     if (factor > 1 && !(factor & (factor - 1))) {
         int bits = 0;
         for (uint64_t f = factor; f > 1; f >>= 1) ++bits;
-#ifdef CFJIT_RUNTIME_AVX2
-        if (count >= 32 && __builtin_cpu_supports("avx2"))
-            i = scope_shift_avx2(src, dst, count, bits, bias);
-#endif
         __m128i amount = _mm_cvtsi32_si128(bits);
+        /* Load a full 64-byte block before storing. The gate admits only
+         * equal or disjoint spans. Keep the pair and scalar tails below. */
+        for (; i + 7 < count; i += 8) {
+            __m128i a = _mm_loadu_si128((const __m128i *)(src + i));
+            __m128i b = _mm_loadu_si128((const __m128i *)(src + i + 2));
+            __m128i c = _mm_loadu_si128((const __m128i *)(src + i + 4));
+            __m128i d = _mm_loadu_si128((const __m128i *)(src + i + 6));
+            _mm_storeu_si128((__m128i *)(dst + i), _mm_add_epi64(_mm_sll_epi64(a, amount), add));
+            _mm_storeu_si128((__m128i *)(dst + i + 2), _mm_add_epi64(_mm_sll_epi64(b, amount), add));
+            _mm_storeu_si128((__m128i *)(dst + i + 4), _mm_add_epi64(_mm_sll_epi64(c, amount), add));
+            _mm_storeu_si128((__m128i *)(dst + i + 6), _mm_add_epi64(_mm_sll_epi64(d, amount), add));
+        }
         for (; i + 1 < count; i += 2) {
             __m128i x = _mm_loadu_si128((const __m128i *)(src + i));
             x = _mm_add_epi64(_mm_sll_epi64(x, amount), add);

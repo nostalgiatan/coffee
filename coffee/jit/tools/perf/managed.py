@@ -147,8 +147,8 @@ def exercise(lib, folder):
             key = Binding()
             assert not lib.bind(h, name, 1, ct.byref(key), err, len(err))
             # Include unaligned, in-place, disjoint, and shifted overlapping
-            # ranges on both sides of the wide-vector threshold and tails.
-            for n in (*range(1, 9), 31, 32, 33, 34, 35, 63, 64, 65):
+            # ranges around the eight-row block and its pair and scalar tails.
+            for n in (*range(1, 12), 31, 32, 33, 34, 35, 63, 64, 65):
                 for offset in (-1, 0, 1, 8, len(values)):
                     for method, target in [(column, name), (lib.batch, ct.byref(key))]:
                         buf = (I64 * (2 * len(values) + 2))(99, *values)
