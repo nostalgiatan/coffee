@@ -51,8 +51,10 @@ while 7 uses ordinary multiplication. The harness verifies the complete
 output after each call, outside the timed interval. Keep these 100 samples
 per factor separate from the Rust benchmark, which allocates its output.
 
-`candidate-scope.csv` compares named, bound, scoped and batched calls within
-the candidate. For 0, 1, 4 and 8 integer arguments, the test rotates the
+`previous-scope.csv` and `candidate-scope.csv` compare named, bound, scoped
+and batched calls against dev1. Each runner measures both sides in the order
+recorded in `demand-order.txt`. Local Linux baselines predating the scope API
+omit that probe. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096
 calls, in nanoseconds per call. It checks every result outside the timer.
 

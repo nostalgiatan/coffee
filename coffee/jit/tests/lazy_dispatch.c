@@ -267,21 +267,21 @@ static void learned_prefetch(void) {
         CHECK(!cfjit_sched_cancel(42, module));
     }
 
-    /* A larger stride predicts one root. Missing neighbors stay cold.
-     * A changed stride invalidates the suggestion before spending budget. */
+    /* A larger stride leaves neighbors cold. A changed stride invalidates
+     * the remaining predictions before the next grant. */
     count = 0;
     CHECK(cfjit_sched_start(42, 112, 40));
     cfjit_sched_pack(42, 112);
     for (int i = 9; i <= 15; i += 3) CHECK(!cfjit_sched_wait(42, 112, i));
     CHECK(!cfjit_sched_budget(42, 112, 3));
     await_state(112, -3);
-    CHECK(count == 5 && order[3] == 18 && order[4] == MAX_UNITS);
-    CHECK(!cfjit_sched_wait(42, 112, 19) && order[5] == 19);
+    CHECK(count == 6 && order[3] == 18 && order[4] == 21 && order[5] == 24);
+    CHECK(!cfjit_sched_wait(42, 112, 19) && order[6] == 19);
     CHECK(!cfjit_sched_wait(42, 112, 23));
     CHECK(!cfjit_sched_wait(42, 112, 31));
     CHECK(!cfjit_sched_budget(42, 112, 4));
     await_state(112, -3);
-    CHECK(count == 9 && order[8] == 2);
+    CHECK(count == 10 && order[9] == 0);
     check_stats(112, 6, 0, 4);
     CHECK(!cfjit_sched_cancel(42, 112));
 
@@ -300,6 +300,93 @@ static void learned_prefetch(void) {
     CHECK(count == 8 && !memcmp(order, expected, sizeof expected));
     check_stats(104, 3, 0, 4);
     CHECK(!cfjit_sched_cancel(42, 104));
+}
+
+static void sparse_prefetch(void) {
+    /* Reach across sparse block boundaries in either direction. A hit
+     * must not retrain, consume budget or reset the prediction window. */
+    block_at = -100;
+    for (int step = -257; step <= 257; step += 514) {
+        count = 0;
+        int start = step < 0 ? 4095 : 1;
+        CHECK(cfjit_sched_start(42, 113, 4096));
+        cfjit_sched_pack(42, 113);
+        for (int i = 0; i < 3; ++i)
+            CHECK(!cfjit_sched_wait(42, 113, start + step * i));
+        check_stats(113, 3, 0, 0);
+        CHECK(!cfjit_sched_budget(42, 113, 2));
+        await_state(113, -3);
+        CHECK(!cfjit_sched_budget(42, 113, 0));
+        CHECK(!cfjit_sched_wait(42, 113, start + step * 3));
+        CHECK(!cfjit_sched_wait(42, 113, start));
+        check_stats(113, 3, 0, 2);
+        CHECK(!cfjit_sched_budget(42, 113, STRIDE_WINDOW + 1));
+        await_state(113, -3);
+        CHECK(count == 4 + STRIDE_WINDOW);
+        for (int i = 0; i < count - 1; ++i) CHECK(order[i] == start + step * i);
+        CHECK(order[count - 1] == 0);
+        check_stats(113, 3, 0, STRIDE_WINDOW + 1);
+        CHECK(!cfjit_sched_cancel(42, 113));
+    }
+
+    /* A failed prediction caches its own error. The next root can still
+     * succeed and the negative next ID must fall back to the cursor. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 114, 16));
+    cfjit_sched_pack(42, 114);
+    for (int i = 14; i >= 8; i -= 3) CHECK(!cfjit_sched_wait(42, 114, i));
+    CHECK(!cfjit_sched_budget(42, 114, 3));
+    await_state(114, -3);
+    CHECK(cfjit_sched_wait(42, 114, 5) == -4);
+    CHECK(!cfjit_sched_wait(42, 114, 2));
+    int expected[] = {14, 11, 8, 5, 2, 0};
+    CHECK(count == 6 && !memcmp(order, expected, sizeof expected));
+    check_stats(114, 3, 0, 3);
+    CHECK(!cfjit_sched_cancel(42, 114));
+
+    /* A ready entry ends a run without charging budget or skipping
+     * lower IDs. A forecast beyond the final sparse block must stop. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 116, MAX_UNITS));
+    cfjit_sched_pack(42, 116);
+    CHECK(!cfjit_sched_wait(42, 116, 44));
+    for (int i = 16; i <= 30; i += 7) CHECK(!cfjit_sched_wait(42, 116, i));
+    CHECK(!cfjit_sched_budget(42, 116, 2));
+    await_state(116, -3);
+    CHECK(count == 6 && order[4] == 37 && order[5] == 0);
+    for (int i = MAX_UNITS - 8; i < MAX_UNITS - 2; i += 2)
+        CHECK(!cfjit_sched_wait(42, 116, i));
+    CHECK(!cfjit_sched_budget(42, 116, 4));
+    await_state(116, -3);
+    CHECK(count == 11 && order[9] == MAX_UNITS - 2 && order[10] == 1);
+    check_stats(116, 7, 0, 4);
+    CHECK(!cfjit_sched_cancel(42, 116));
+
+    /* Foreground requests and heat overtake the outstanding prediction.
+     * Lowering the cap does not cancel an active callback. The new miss
+     * supersedes the old stride even if that callback has yet to return. */
+    count = 0;
+    block_at = 21;
+    CHECK(cfjit_sched_start(42, 115, 64));
+    cfjit_sched_pack(42, 115);
+    for (int i = 12; i <= 18; i += 3) CHECK(!cfjit_sched_wait(42, 115, i));
+    CHECK(!cfjit_sched_budget(42, 115, 8));
+    await_state(115, -1);
+    CHECK(cfjit_sched_heat(42, 115, 12) == 1);
+    request r;
+    submit(&r, 115, 50);
+    await_state(115, 50);
+    CHECK(!cfjit_sched_budget(42, 115, 0));
+    resume_compiler();
+    finish(&r, 0);
+    await_state(115, -3);
+    check_stats(115, 4, 1, 1);
+    CHECK(!cfjit_sched_budget(42, 115, 2));
+    await_state(115, -3);
+    int resumed[] = {12, 15, 18, 21, 50, -13, 0};
+    CHECK(count == 7 && !memcmp(order, resumed, sizeof resumed));
+    check_stats(115, 4, 1, 2);
+    CHECK(!cfjit_sched_cancel(42, 115));
 }
 
 static void scale_and_budget(void) {
@@ -603,6 +690,7 @@ int main(void) {
     pack_budget();
     pack_demand();
     learned_prefetch();
+    sparse_prefetch();
     scale_and_budget();
     demand();
     hot_units();

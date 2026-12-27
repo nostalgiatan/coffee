@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 import statistics
 
@@ -22,6 +23,25 @@ def write(path, data):
         writer = csv.DictWriter(file, fieldnames=list(dict.fromkeys(k for d in data for k in d)))
         writer.writeheader()
         writer.writerows(data)
+
+
+def scope_matrix(path):
+    values = rows(path)
+    expected = {(str(n), p) for n in (0, 1, 4, 8) for p in ("named", "bound", "scope", "batch")}
+    result = {}
+    for row in values:
+        key = row["arity"], row["path"]
+        if key not in expected or key in result:
+            raise ValueError(f"{path} unexpected scope row {key}")
+        if row["samples"] != "100" or row["calls_per_sample"] != "4096":
+            raise ValueError(f"{path} incomplete scope samples")
+        ns = [float(row["ns_" + q]) for q in ("p50", "p95", "p99")]
+        if not all(math.isfinite(x) and x > 0 for x in ns) or ns != sorted(ns):
+            raise ValueError(f"{path} invalid scope distribution")
+        result[key] = dict(zip(("p50", "p95", "p99"), ns))
+    if set(result) != expected:
+        raise ValueError(f"{path} incomplete scope matrix")
+    return values, result
 
 
 def summary(root, out, baseline, candidate):
@@ -79,13 +99,8 @@ def summary(root, out, baseline, candidate):
                                 or int(d["background_cpu_ns"]) not in (-1, 0)):
                             raise ValueError(f"{folder} invalid work counters: {d}")
                     sparse.append(dict(**meta, side=side, **d))
-            sample = rows(folder / "candidate-scope.csv")
-            expected = {(str(n), p) for n in (0, 1, 4, 8) for p in ("named", "bound", "scope", "batch")}
-            if len(sample) != len(expected) or {(d["arity"], d["path"]) for d in sample} != expected:
-                raise ValueError(f"{folder} incomplete scope matrix")
+            sample, current_scope = scope_matrix(folder / "candidate-scope.csv")
             for d in sample:
-                if d["samples"] != "100" or d["calls_per_sample"] != "4096":
-                    raise ValueError(f"{folder} incomplete scope samples")
                 scopes.append(dict(platform=target, round=number, candidate=candidate, **d))
             pairs = "summary.csv" if prefix == "windows-runtime" else "previous-candidate.csv"
             for row in rows(folder / pairs):
@@ -122,6 +137,13 @@ def summary(root, out, baseline, candidate):
                     row.update({"a" + q: v, "b" + q: w,
                                 "delta" + q + "_pct": round(100 * (w / v - 1), 3) if v else None})
                 measurements.append(row)
+
+            # Older archives only sampled the candidate. Preserve their
+            # single-sided scopes.csv without inventing a baseline.
+            if (folder / "previous-scope.csv").exists():
+                _, old_scope = scope_matrix(folder / "previous-scope.csv")
+                for (arity, method), timing in current_scope.items():
+                    record("ffi-" + arity, method, old_scope[arity, method], timing, 100)
 
             if any("scales" in d for d in sides):
                 for d in sides:

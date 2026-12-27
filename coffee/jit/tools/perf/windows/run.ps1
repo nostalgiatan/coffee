@@ -79,19 +79,22 @@ foreach ($side in 'previous','candidate') {
             $plugin = Get-VerifiedArtifact 'worker_plugin.runtime.x86_64-windows.cflib'
             Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" $first $second "$out/cfjit.exe" $plugin
         }
+        Invoke-CheckedProgram $compiler "$PSScriptRoot/../contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o contention.cflib
+        Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe
         if ($side -eq 'candidate') {
-            Invoke-CheckedProgram $compiler "$PSScriptRoot/../contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o contention.cflib
-            Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe
-            Invoke-CheckedProgram .\scope.exe contention.cflib | Set-Content "$reports/$side-scope.csv" -Encoding ascii
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../hybrid/check.py" $compiler "$out/cfjit.dll"
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../managed.py" $compiler "$out/cfjit.dll"
         }
-        Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe', 'cold-clang.dll', 'cold.dll', 'first.exe' |
+        Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe', 'cold-clang.dll', 'cold.dll', 'first.exe', 'scope.exe', 'contention.cflib' |
             ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
             Set-Content "$reports/$side.sha256"
     } finally {
         Pop-Location
     }
+}
+if ((Get-FileHash -LiteralPath "$Root/previous/contention.cflib").Hash -ne
+    (Get-FileHash -LiteralPath "$Root/candidate/contention.cflib").Hash) {
+    throw 'Scope test inputs differ'
 }
 $order = if ($Round -eq 2) { 'candidate','previous' } else { 'previous','candidate' }
 $order | Set-Content "$reports/demand-order.txt" -Encoding ascii
@@ -100,6 +103,7 @@ foreach ($side in $order) {
     $out = "$Root/$side"
     Push-Location $out
     try {
+        Invoke-CheckedProgram .\scope.exe contention.cflib | Set-Content "$reports/$side-scope.csv" -Encoding ascii
         $sparseArgs = @()
         if ($side -ne 'candidate') { $sparseArgs += '--baseline' }
         Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../sparse.py" $compiler "$out/cfjit.dll" "$reports/$side-sparse.csv" @sparseArgs

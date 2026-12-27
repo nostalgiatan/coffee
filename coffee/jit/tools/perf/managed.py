@@ -24,6 +24,7 @@ def prepare(compiler, dest, target):
                  128: "node_64(x) + node_127(x) + node_64(x + 1)"}
         sources = {
             "provider": provider,
+            "pairs": "".join(provider.splitlines(keepends=True)[:78]),
             "prefixed": "let marker = 42\n" + provider.replace("value_", "item_"),
             "boundaries": "".join(
                 f"c def node_{i}(x: int) -> int: return {edges.get(i, 'x')}\n"
@@ -166,6 +167,12 @@ def exercise(lib, folder):
 
         assert not scoped(h, mod, b"value_32", 257, pinned, None, err, len(err))
         assert observed == [(0, 33, 33 * page)], observed
+        # The next allocation may retry the missed fold only after the
+        # callback has dropped its pin and the registry is quiescent.
+        call(b"value_48", 2, 50)
+        assert executable(h, mod) == 19 * page
+        for i in range(32, 48):
+            call(f"value_{i}".encode(), 3, 3 + i)
         assert unload(h, mod) == 0
         assert lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err)) == -2
         # Reuse the owner with different names. Primary globals and
@@ -316,6 +323,37 @@ def exercise(lib, folder):
             call(f"value_{i}".encode(), 7, 7 + i)
         call(b"value_64", 4, 68)
         assert metrics(h, mod, work) == 0 and list(work[5:]) == [2, 0, 63]
+        assert unload(h, mod) == 0
+        # Compile 31 pairs on the worker. This exercises the same grouped
+        # image format as a pair of adjacent misses in the demand queue,
+        # without relying on thread scheduling. Bind the second entry
+        # before its image moves. Cover a full reservation and a tail
+        # with one spare writable page, then verify all entry addresses.
+        mod = load("pairs")
+        assert metrics(h, mod, work) == 0
+        primary = work[3]
+        for i in range(16):
+            call(f"value_{i}".encode(), 5, i + 5)
+        for grant in range(2, 63, 2):
+            assert lib.budget(h, mod, grant) == 0
+            deadline = time.monotonic() + 15
+            while True:
+                assert metrics(h, mod, work) == 0
+                if work[7] == grant:
+                    break
+                assert time.monotonic() < deadline, list(work)
+                time.sleep(.001)
+            if grant == 2:
+                assert not lib.bind(h, b"value_17", 1, ct.byref(key), err, len(err))
+            if grant == 32:
+                assert executable(h, mod) == 17 * page
+        assert list(work[:3]) == [78, 78, 78] and work[5] == 16, list(work)
+        assert executable(h, mod) == 18 * page
+        assert work[3] == primary + 18 * page
+        assert not lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err))
+        assert out.value == 21
+        for i in reversed(range(78)):
+            call(f"value_{i}".encode(), -1, i - 1)
         assert unload(h, mod) == 0
         # Interleave mappings. Releasing one generation may never span a
         # hole occupied by another, even when both grow in address order.

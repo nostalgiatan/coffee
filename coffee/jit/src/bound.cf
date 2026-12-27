@@ -25,13 +25,13 @@ def try_bind_i64(h: int, name: object, argc: int, out: object, err: object, errn
     let symbol = find_c_name(&c.ex.names, name)
     if entry_pending(c, symbol):
         return -100
-    let pin = entry_pin()
-    if find_entry_slot(c, -1, symbol, argc, int(Rp.I64), &mut pin) < 0:
+    let row = -1
+    if entry_root(c, -1, symbol, argc, int(Rp.I64), &mut row) < 0:
         return entry_mismatch(argc, False, err, errn)
     let p = int(out)
     poke64(p, h)
-    poke64(p + 8, pin.generation)
-    poke64(p + 16, c.ex.row[symbol])
+    poke64(p + 8, c.ex.generation[symbol])
+    poke64(p + 16, row)
     poke64(p + 24, symbol)
     poke64(p + 32, c.ex.epoch)
     if int(err) != 0 and errn > 0:
@@ -40,7 +40,7 @@ def try_bind_i64(h: int, name: object, argc: int, out: object, err: object, errn
 
 # Check both directions of the module/export relation under the lock.
 # Compaction renumbers symbols but keeps live module rows unchanged.
-def bound_root(c: &Ctx, p: int, argc: int, pin: &mut EntryPin) -> int:
+def bound_root(c: &Ctx, p: int, argc: int, target: &mut int) -> int:
     if peek64(p) != c.handle:
         return -1
     let id = c.index_of(peek64(p + 8))
@@ -61,36 +61,38 @@ def bound_root(c: &Ctx, p: int, argc: int, pin: &mut EntryPin) -> int:
         return -1
     if c.ex.row[symbol] != row or c.ex.addr[symbol] != m.exp_addr[row] or m.exp_addr[row] <= 0:
         return -1
-    pin.generation = m.handle
-    pin.hint = row
-    pin.addr = m.exp_addr[row]
-    pin.mode = info >> 6
+    *target = row
     return id
 
-def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
+def check_bound(entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
     if int(entry) == 0 or int(out) == 0:
         return isolated_failure(JitCall.Invalid, err, errn, "invalid binding or result pointer")
     if argc < 0 or argc > isolated_arg_limit() or (argc > 0 and int(args) == 0):
         return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
-    let guard = lock_registry()
-    let slot = ctx_slot(h)
+    return 0
+
+def checked_binding(slot: int, entry: object, argc: int, err: object, errn: int, row: &mut int) -> int:
     if slot < 0:
         return isolated_failure(JitCall.Invalid, err, errn, "invalid context")
     if ctxs[slot][0].exclusive:
         return isolated_failure(JitCall.System, err, errn, "context is busy")
-    let root = bound_root(&ctxs[slot][0], int(entry), argc, pin)
+    let root = bound_root(&ctxs[slot][0], int(entry), argc, row)
     if root < 0:
         return isolated_failure(JitCall.Entry, err, errn, "stale binding or incompatible integer entry")
+    return root
+
+def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
+    let rc = check_bound(entry, args, argc, out, err, errn)
+    if rc != 0:
+        return rc
+    let guard = lock_registry()
+    let slot = ctx_slot(h)
+    let row = -1
+    let root = checked_binding(slot, entry, argc, err, errn, &mut row)
+    if root < 0:
+        return root
+    describe_entry(&ctxs[slot][0].mods[root][0], row, pin)
     return reserve_entry(slot, root, pin, pure, err, errn)
 
 c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
-    let pin = entry_pin()
-    let slot = pin_bound_entry(h, entry, args, argc, out, err, errn, &mut pin, False)
-    if slot < 0:
-        return slot
-    let value = isolated_dispatch(pin.addr, int(args), argc)
-    poke64(int(out), value)
-    if int(err) != 0 and errn > 0:
-        poke8(int(err), 0)
-    unpin_entry(slot, &pin)
-    return 0
+    return invoke_trusted(h, entry, True, args, argc, int(Rp.I64), out, err, errn)

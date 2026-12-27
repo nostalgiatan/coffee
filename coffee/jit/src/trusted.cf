@@ -62,6 +62,19 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
 # The slot is valid only until the registry unlocks. Keep the generation
 # handle in the pin so a return can still find it after table compaction.
 def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, pin: &mut EntryPin) -> int:
+    let row = -1
+    let id = entry_root(c, module_id, symbol, argc, ret, &mut row)
+    if id >= 0:
+        describe_entry(&c.mods[id][0], row, pin)
+    return id
+
+def describe_entry(m: &LoadedModule, row: int, pin: &mut EntryPin) -> void:
+    pin.generation = m.handle
+    pin.hint = row
+    pin.addr = m.exp_addr[row]
+    pin.mode = int(m.exp_info[row]) >> 6
+
+def entry_root(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, row: &mut int) -> int:
     if symbol < 0 or symbol >= len(c.ex.generation) or c.ex.addr[symbol] <= 0:
         return -1
     let id = c.index_of(c.ex.generation[symbol])
@@ -77,10 +90,7 @@ def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, p
     let names = &c.ex.names
     if not m.export_bytes(k, &names.b, names.off[symbol], names.off[symbol + 1]):
         return -1
-    pin.generation = m.handle
-    pin.hint = k
-    pin.addr = m.exp_addr[k]
-    pin.mode = info >> 6
+    *row = k
     return id
 
 def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:
@@ -112,23 +122,36 @@ def check_call(slot: int, name: object, args: object, argc: int, missing_result:
 def entry_pending(c: &Ctx, symbol: int) -> bool:
     return symbol >= 0 and symbol < len(c.ex.addr) and c.ex.addr[symbol] < 0
 
+# Called under the registry lock. The pending sentinel is consumed before
+# leaving the trusted bridge, and a retry always resolves the name anew.
+def named_root(slot: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, row: &mut int) -> int:
+    let invalid = check_call(slot, name, args, argc, ret != int(Rp.Void) and int(out) == 0, err, errn)
+    if invalid != 0:
+        return invalid
+    let c = &ctxs[slot][0]
+    let symbol = find_c_name(&c.ex.names, name)
+    let root = entry_root(c, -1, symbol, argc, ret, row)
+    if root >= 0:
+        return root
+    if entry_pending(c, symbol):
+        return -100
+    if ret == int(Rp.F64):
+        return isolated_failure(JitCall.Entry, err, errn, "no matching homogeneous f64 entry")
+    return entry_mismatch(argc, int(out) == 0, err, errn)
+
 # Trusted calls and isolated calls share signature checks and dispatch.
 # Hold the reservation across callbacks, never the registry mutex.
 def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
     while True:
         let guard = lock_registry()
         let slot = ctx_slot(h)
-        let invalid = check_call(slot, name, args, argc, ret != int(Rp.Void) and int(out) == 0, err, errn)
-        if invalid != 0:
-            return invalid
-        let symbol = find_c_name(&ctxs[slot][0].ex.names, name)
-        let root = find_entry_slot(&ctxs[slot][0], -1, symbol, argc, ret, pin)
+        let row = -1
+        let root = named_root(slot, name, args, argc, ret, out, err, errn, &mut row)
         if root >= 0:
+            describe_entry(&ctxs[slot][0].mods[root][0], row, pin)
             return reserve_entry(slot, root, pin, pure, err, errn)
-        if not entry_pending(&ctxs[slot][0], symbol):
-            if ret == int(Rp.F64):
-                return isolated_failure(JitCall.Entry, err, errn, "no matching homogeneous f64 entry")
-            return entry_mismatch(argc, int(out) == 0, err, errn)
+        if root != -100:
+            return root
         # Only a cold declaration needs an unlock and retry. Both the
         # module generation and its slot can change while we wait.
         guard.held = False
@@ -152,46 +175,110 @@ def reserve_entry(slot: int, root: int, pin: &mut EntryPin, pure: bool, err: obj
             pin.multiplier = plan[off + 1]
             pin.bias = plan[off + 2]
     if pin.mode == int(AccessMode.Linked):
-        if not ctxs[slot][0].pin_graph(root, pin):
-            pin.mode = int(AccessMode.Exclusive)
-    if pin.mode != int(AccessMode.Exclusive):
+        if ctxs[slot][0].pin_graph(root, pin):
+            ctxs[slot][0].readers += 1
+            return slot
+        pin.mode = int(AccessMode.Exclusive)
+    let promote = reserve_direct(slot, root, pin.hint, pin.mode, err, errn)
+    if promote < 0:
+        return promote
+    pin.promote = promote
+    pin.hint = root
+    return slot
+
+# Return the tier upgrade request (unit + 1), zero for none, or a
+# negative busy result. Linked calls instead retain a graph of handles.
+def reserve_direct(slot: int, root: int, row: int, mode: int, err: object, errn: int) -> int:
+    if mode != int(AccessMode.Exclusive):
         ctxs[slot][0].readers += 1
     elif ctxs[slot][0].readers > 0 or ctxs[slot][0].publishing:
         return isolated_failure(JitCall.System, err, errn, "context is busy")
     else:
         ctxs[slot][0].exclusive = True
-    if ctxs[slot][0].managed and pin.mode != int(AccessMode.Linked):
-        ctxs[slot][0].mods[root][0].pins += 1
-        let m = &ctxs[slot][0].mods[root][0]
-        if len(m.work.plans) > 0 and pin.hint >= 0 and pin.hint < len(m.work.plans[0].unit):
-            let group = m.work.plans[0].unit[pin.hint] - 1
-            if group >= 0 and m.work.plans[0].heat[group] <= 64:
-                ctxs[slot][0].mods[root][0].work.plans[0].heat[group] += 1
-                if m.work.plans[0].heat[group] == 65:
-                    pin.promote = group + 1
-        # The row has served its purpose. Cache a slot hint for unpin.
-        pin.hint = root
-    return slot
+    if not ctxs[slot][0].managed:
+        return 0
+    ctxs[slot][0].mods[root][0].pins += 1
+    let m = &ctxs[slot][0].mods[root][0]
+    if len(m.work.plans) > 0 and row >= 0 and row < len(m.work.plans[0].unit):
+        let group = m.work.plans[0].unit[row] - 1
+        if group >= 0 and m.work.plans[0].heat[group] <= 64:
+            ctxs[slot][0].mods[root][0].work.plans[0].heat[group] += 1
+            if m.work.plans[0].heat[group] == 65:
+                return group + 1
+    return 0
 
-def invoke_trusted(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
-    let pin = entry_pin()
-    let slot = pin_entry(h, name, args, argc, ret, out, err, errn, &mut pin, False)
-    if slot < 0:
-        return slot
-    let value = isolated_dispatch(pin.addr, int(args), argc)
+# Scalar calls without a linked graph can carry their reservation in
+# locals. Keep only a generation handle and a checked slot hint across
+# callbacks. A concurrent replacement can move the module record.
+def invoke_trusted(h: int, key: object, bound: bool, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
+    if bound:
+        let rc = check_bound(key, args, argc, out, err, errn)
+        if rc != 0:
+            return rc
+    while True:
+        let guard = lock_registry()
+        let slot = ctx_slot(h)
+        let row = -1
+        let root = -1
+        if bound:
+            root = checked_binding(slot, key, argc, err, errn, &mut row)
+        else:
+            root = named_root(slot, key, args, argc, ret, out, err, errn, &mut row)
+        if root == -100:
+            guard.held = False
+            registry_unlock()
+            let ready = materialize_entry(h, key, err, errn)
+            if ready < 0:
+                return ready
+            continue
+        if root < 0:
+            return root
+        let mode = int(ctxs[slot][0].mods[root][0].exp_info[row]) >> 6
+        if mode != int(AccessMode.Linked):
+            let address = ctxs[slot][0].mods[root][0].exp_addr[row]
+            let generation = ctxs[slot][0].mods[root][0].handle
+            let promote = reserve_direct(slot, root, row, mode, err, errn)
+            if promote < 0:
+                return promote
+            guard.held = False
+            registry_unlock()
+            run_entry(address, args, argc, ret, out, err, errn)
+            release_direct(slot, mode, generation, root, promote)
+            return 0
+        let pin = entry_pin()
+        describe_entry(&ctxs[slot][0].mods[root][0], row, &mut pin)
+        let status = reserve_entry(slot, root, &mut pin, False, err, errn)
+        if status < 0:
+            return status
+        guard.held = False
+        registry_unlock()
+        run_entry(pin.addr, args, argc, ret, out, err, errn)
+        unpin_entry(slot, &pin)
+        return 0
+    return -1
+
+def run_entry(address: int, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> void:
+    let value = isolated_dispatch(address, int(args), argc)
     if ret == int(Rp.I64):
         poke64(int(out), value)
     if int(err) != 0 and errn > 0:
         poke8(int(err), 0)
-    unpin_entry(slot, &pin)
-    return 0
 
 def unpin_entry(slot: int, pin: &EntryPin) -> void:
-    if pin.promote > 0:
-        # Keep the pin, release the registry before touching the scheduler.
-        lazy_heat(ctxs[slot][0].handle, pin.generation, pin.promote - 1)
+    if pin.mode != int(AccessMode.Linked):
+        release_direct(slot, pin.mode, pin.generation, pin.hint, pin.promote)
+        return
     let guard = lock_registry()
-    if pin.mode != int(AccessMode.Exclusive):
+    ctxs[slot][0].readers -= 1
+    if ctxs[slot][0].managed:
+        ctxs[slot][0].release_graph(pin)
+
+def release_direct(slot: int, mode: int, generation: int, hint: int, promote: int) -> void:
+    if promote > 0:
+        # Keep the pin, release the registry before touching the scheduler.
+        lazy_heat(ctxs[slot][0].handle, generation, promote - 1)
+    let guard = lock_registry()
+    if mode != int(AccessMode.Exclusive):
         ctxs[slot][0].readers -= 1
     else:
         ctxs[slot][0].exclusive = False
@@ -199,16 +286,14 @@ def unpin_entry(slot: int, pin: &EntryPin) -> void:
         if len(ctxs[slot][0].frozen) > 0:
             # The exclusive snapshot includes this entry pin.
             ctxs[slot][0].release_imports()
-        elif pin.mode == int(AccessMode.Linked):
-            ctxs[slot][0].release_graph(pin)
         else:
-            ctxs[slot][0].drop_pin(pin.generation, pin.hint)
+            ctxs[slot][0].drop_pin(generation, hint)
 
 c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
-    return invoke_trusted(h, name, args, argc, int(Rp.I64), out, err, errn)
+    return invoke_trusted(h, name, False, args, argc, int(Rp.I64), out, err, errn)
 
 c def cfjit_call_void(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
-    return invoke_trusted(h, name, args, argc, int(Rp.Void), 0 as object, err, errn)
+    return invoke_trusted(h, name, False, args, argc, int(Rp.Void), 0 as object, err, errn)
 
 # The native gate uses the platform floating-point calling convention.
 # Never route doubles through the integer-only call_addr intrinsic.

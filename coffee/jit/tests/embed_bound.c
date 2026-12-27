@@ -9,6 +9,37 @@
     fprintf(stderr, "embed_bound.c:%d: %s\n", __LINE__, #c); exit(1); \
 } } while (0)
 
+/* Exercise scalar reservations through both entry points. Arguments stay
+ * borrowed until dispatch finishes, including when output aliases one. */
+static void check_scalar(cfjit_ctx ctx) {
+    char err[128];
+    cfjit_bound_i64 key;
+    int64_t args[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int64_t out = 0;
+    CHECK(!cfjit_bind_i64(ctx, "zero", 0, &key, err, sizeof err));
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, NULL, 0, &out, err, sizeof err));
+    CHECK(out == -INT64_C(9000000001) && !err[0]);
+    CHECK(!cfjit_bind_i64(ctx, "eight", 8, &key, err, sizeof err));
+    CHECK(cfjit_call_bound_i64v(ctx, &key, args, 7, &args[7], err, sizeof err) == -2);
+    CHECK(args[7] == 8 && err[0]);
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, args, 8, &args[7], err, sizeof err));
+    CHECK(args[7] == 12345678 && !err[0]);
+    args[7] = 8;
+    CHECK(!cfjit_call_i64v(ctx, "eight", args, 8, args, err, sizeof err));
+    CHECK(args[0] == 12345678 && !err[0]);
+
+    /* Exclusive scalar calls must release the reservation on return. */
+    CHECK(!cfjit_bind_i64(ctx, "bump", 1, &key, err, sizeof err));
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, args + 1, 1, &out, err, sizeof err));
+    CHECK(out == 2);
+    CHECK(!cfjit_call_i64v(ctx, "bump", args + 2, 1, &out, err, sizeof err));
+    CHECK(out == 5);
+    CHECK(!cfjit_call_void(ctx, "clear", NULL, 0, err, sizeof err));
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, args + 3, 1, &out, err, sizeof err));
+    CHECK(out == 4 && !err[0]);
+    CHECK(!cfjit_call_void(ctx, "clear", NULL, 0, err, sizeof err));
+}
+
 static void check_f64(cfjit_ctx ctx) {
     char err[128];
     const char *names[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
@@ -60,6 +91,8 @@ int main(int argc, char **argv) {
     CHECK(!progress[3] && progress[4] == -5);
     check_f64(ctx);
     check_f64(peer);
+    check_scalar(ctx);
+    check_scalar(peer);
     cfjit_bound_i64 key, saved;
     memset(&key, 0x5a, sizeof key);
     saved = key;

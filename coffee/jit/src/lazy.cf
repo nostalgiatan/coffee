@@ -22,7 +22,7 @@ class LazyPlan:
     executable: int
     pool_next: int  # first unused RW page of this generation
     pool_end: int
-    pool_units: buf<int>  # 16 candidate roots followed by 16 registry IDs
+    pool_units: buf<int>  # roots, widths, then (symbol, offset) columns per reservation
     group: buf<int>  # mixed membership until install, or indexed closure scratch
     head: buf<int>   # mixed units only
     next: buf<int>   # mixed units only
@@ -47,7 +47,9 @@ class LazyPlan:
     # One writer per generation. Every slot is written and sealed once.
     # The first slot owns the allocation. Interior slots retain a nonzero
     # base for duplicate checks but never release or charge the slab again.
-    def seal_page(mut self, im: &Image, segment: int) -> int:
+    def seal_page(mut self, im: &Image, segment: int, span: int) -> int:
+        if span <= 0 or span > self.left:
+            return 0
         let page = im.rx_end
         let base = self.pool_next
         let bytes = 0
@@ -55,8 +57,9 @@ class LazyPlan:
             self.pool_next += page
         else:
             let pages = 16
-            if self.left < pages:
-                pages = self.left
+            # Each group consumes one page, even if it defines several roots.
+            if self.left - span + 1 < pages:
+                pages = self.left - span + 1
             bytes = pages * page
             base = image_allocate(0, bytes)
             if base == 0 and pages > 1:
@@ -360,9 +363,9 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
     if len(p.directory) > 0:
         if not ctxs[s][0].mods[id][0].work.plans[0].collect_indexed(index, span, lw):
             return -1
-        # Leave sparse users and grouped warmups on the ordinary path.
-        # A run of independent single-page images can amortize reservations.
-        if span == 1 and p.count - p.left >= 16 and p.directory[0].deps_at[p.count] == 0:
+        # Keep sparse users on individual mappings. Queued neighbours
+        # can share a reservation once their code fits in a single slot.
+        if p.count - p.left >= 16 and p.directory[0].deps_at[p.count] == 0:
             return 1
         return 0
     if span != 1:
@@ -389,71 +392,97 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
         fn = p.next[fn] - 1
     return 0
 
-# Fold a full reservation of independent, position-independent leaves into
-# a fresh page. Calls and bindings resolve through registry rows. Never move
-# an address held by a reader, an importer or a pending publication.
-# The caller holds the registry lock throughout this optional operation.
-def compact_pool(s: int, id: int, segment: int, im: &Image, symbol: int) -> void:
+# Each slot owns one closed, relocation-free image, possibly a group of
+# consecutive roots. Preserve relative offsets within each image. The
+# registry lock excludes new readers during validation and the move.
+def compact_pool(s: int, id: int, segment: int, page: int, span: int, syms: &buf<int>, offsets: &buf<int>) -> void:
     let c = &ctxs[s][0]
     let m = &c.mods[id][0]
     let p = &m.work.plans[0]
-    let page = im.rx_end
-    let stride = page // 16
-    let bytes = p.size[segment]
-    if bytes > 0:
-        if len(p.pool_units) == 0:
-            ctxs[s][0].mods[id][0].work.plans[0].pool_units = new_buf(int, 32)
+    # Allocate for the widest observed group, at most 32 symbols per
+    # image. Each extra (symbol, offset) column covers all 16 slots.
+    if len(p.pool_units) < 32 * (span + 1):
+        ctxs[s][0].mods[id][0].work.plans[0].pool_units = buf_resize(ctxs[s][0].mods[id][0].work.plans[0].pool_units, 32 * (span + 1))
+    if p.size[segment] > 0:
         ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = segment
     let head = p.pool_units[0]
     if head < 0:
         return
     let old = p.base[head]
     let offset = p.base[segment] - old
-    # A failed seal can leave a hole. Only a complete consecutive
-    # reservation with every original entry accounted for may be freed.
-    if symbol < 0 or im.text_n > stride or offset < 0 or offset >= 16 * page or offset % page != 0:
+    if span == 0 or offset < 0 or offset >= 16 * page or offset % page != 0:
         ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = -1
         return
-    ctxs[s][0].mods[id][0].work.plans[0].pool_units[offset // page] = segment
-    ctxs[s][0].mods[id][0].work.plans[0].pool_units[16 + offset // page] = symbol
-    if p.pool_next != p.pool_end or offset == 0:
+    let slot = offset // page
+    ctxs[s][0].mods[id][0].work.plans[0].pool_units[slot] = segment
+    ctxs[s][0].mods[id][0].work.plans[0].pool_units[16 + slot] = span
+    for j in 0..span:
+        let at = 32 + 32 * j + 2 * slot
+        ctxs[s][0].mods[id][0].work.plans[0].pool_units[at] = syms[j]
+        ctxs[s][0].mods[id][0].work.plans[0].pool_units[at + 1] = offsets[j]
+    # The final group may leave unused RW capacity in its reservation.
+    if slot == 0 or (p.pool_next != p.pool_end and p.left != span):
         return
+    fold_pool(s, id, page, slot + 1)
+
+def fold_pool(s: int, id: int, page: int, slots: int) -> void:
+    if slots < 2 or slots > 16:
+        return
+    let c = &ctxs[s][0]
+    let m = &c.mods[id][0]
     if not c.managed or c.nm != 1 or c.busy() or c.pending != 0 or len(c.frozen) != 0 or m.pins != 0 or m.linked_readers != 0:
         return
+    let p = &m.work.plans[0]
+    let head = p.pool_units[0]
+    let old = p.base[head]
+    let stride = page // 16
     let extent = p.size[head]
-    if extent != offset + page or p.pool_end != old + extent:
+    let used = slots * page
+    if used > extent or p.pool_end != old + extent or p.pool_next != old + used:
         return
-    let count = extent // page
-    for i in 0..count:
+    # A failed seal may leave a hole. Verify every slot and every original
+    # entry address, including interior exports of a multi-root image.
+    for i in 0..slots:
         let k = p.pool_units[i]
-        let addr = old + page * i
-        if k < 0 or k >= p.count or p.base[k] != addr or (i > 0 and p.size[k] != 0):
+        let n = p.pool_units[16 + i]
+        if n < 1 or n > 32 or len(p.pool_units) < 32 * (n + 1):
             return
-        let row = p.export_row(k, m.ne)
-        let sym = p.pool_units[16 + i]
-        if row < 0 or row >= m.ne or sym < 0 or sym >= c.ex.names.cnt:
+        if k < 0 or k > p.count - n or p.base[k] != old + page * i or (i > 0 and p.size[k] != 0):
             return
-        if c.ex.generation[sym] != m.handle or c.ex.row[sym] != row or c.ex.addr[sym] != addr or m.exp_addr[row] != addr:
-            return
+        for j in 0..n:
+            let at = 32 + 32 * j + 2 * i
+            let sym = p.pool_units[at]
+            let off = p.pool_units[at + 1]
+            let row = p.export_row(k + j, m.ne)
+            if row < 0 or row >= m.ne or sym < 0 or sym >= c.ex.names.cnt or off < 0 or off >= stride:
+                return
+            let addr = p.base[k] + off
+            if c.ex.generation[sym] != m.handle or c.ex.row[sym] != row or c.ex.addr[sym] != addr or m.exp_addr[row] != addr:
+                return
     let fresh = image_allocate(0, page)
     if fresh == 0:
         return
-    for i in 0..count:
+    for i in 0..slots:
         memcpy((fresh + i * stride) as object, (old + i * page) as object, stride)
     if not image_seal(fresh, page, page, 0):
         image_release(fresh, page)
         return
-    for i in 0..count:
+    for i in 0..slots:
         let k = p.pool_units[i]
-        let addr = fresh + i * stride
-        let sym = p.pool_units[16 + i]
-        let row = p.export_row(k, m.ne)
-        ctxs[s][0].ex.addr[sym] = addr
-        ctxs[s][0].mods[id][0].exp_addr[row] = addr
-        ctxs[s][0].mods[id][0].work.plans[0].base[k] = addr
+        let base = fresh + i * stride
+        for j in 0..p.pool_units[16 + i]:
+            let at = 32 + 32 * j + 2 * i
+            let sym = p.pool_units[at]
+            let addr = base + p.pool_units[at + 1]
+            let row = p.export_row(k + j, m.ne)
+            ctxs[s][0].ex.addr[sym] = addr
+            ctxs[s][0].mods[id][0].exp_addr[row] = addr
+        ctxs[s][0].mods[id][0].work.plans[0].base[k] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[head] = page
     ctxs[s][0].mods[id][0].work.plans[0].mapped -= extent - page
-    ctxs[s][0].mods[id][0].work.plans[0].executable -= extent - page
+    ctxs[s][0].mods[id][0].work.plans[0].executable -= used - page
+    ctxs[s][0].mods[id][0].work.plans[0].pool_next = 0
+    ctxs[s][0].mods[id][0].work.plans[0].pool_end = 0
     image_release(old, extent)
 
 # Validate the entire set before making any address visible. A stale
@@ -525,7 +554,13 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     if address == 0:
         # The plan could retire during compilation. Touch its pages only
         # under the registry guard, after validating every symbol row.
-        base = ctxs[s][0].mods[id][0].work.plans[0].seal_page(im, segment)
+        # A reader may have pinned the preceding full reservation while
+        # its last group was published. Retry once before reusing metadata.
+        if p.pool_next != 0 and p.pool_next == p.pool_end and p.pool_units[0] >= 0:
+            let extent = p.size[p.pool_units[0]]
+            if extent > im.rx_end and extent % im.rx_end == 0:
+                fold_pool(s, id, im.rx_end, extent // im.rx_end)
+        base = ctxs[s][0].mods[id][0].work.plans[0].seal_page(im, segment, span)
         if base == 0:
             return -3
         size = p.size[segment]
@@ -546,10 +581,10 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     if address == 0:
-        let symbol = -1
-        if count == 1 and im.nsym == 1 and offsets[0] == 0 and lw.mc.a.nrl == 0:
-            symbol = syms[0]
-        compact_pool(s, id, segment, im, symbol)
+        let width = 0
+        if count == span and im.nsym == span:
+            width = span
+        compact_pool(s, id, segment, im.rx_end, width, &syms, &offsets)
     if hot:
         # Readers already holding a pin can still be executing tier one.
         # Keep both mappings until retirement, at most two per unit.
@@ -607,7 +642,7 @@ def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image,
     let base = 0
     if im.sys_at == -1 and im.total == im.rx_end and im.rx_end > 0 and (cached or (obj.data.n == 0 and obj.ro.n == 0)):
         size = im.rx_end
-        if pool and size <= 16384 and im.text_n <= 4096:
+        if pool and size <= 16384 and im.text_n <= size // 16 and lw.mc.a.nrl == 0:
             return publish_unit(h, generation, index, hot, im, 0, size, cached, lw)
         base = image_allocate(0, size)
         if base != 0:

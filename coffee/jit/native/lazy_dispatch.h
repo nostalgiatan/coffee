@@ -97,7 +97,7 @@ typedef struct {
     int count, completed, cursor, head, tail, stopped;
     int hot_head, hot_tail;
     int budget, speculative, hot, pack;
-    int last_demand, stride, hint;
+    int last_demand, stride, hint, hints_left;
     int retry, retry_end;
     int64_t cpu_ns;
     enum { DORMANT, CALLER, ACTIVE, FINISHED, JOINING, JOINED } state;
@@ -127,13 +127,18 @@ static unit *unit_at(generation *g, int id, int create) {
     return *block ? &(*block)[id % BLOCK_UNITS] : NULL;
 }
 
-/* Observe only distinct foreground misses. Three equally spaced roots
- * suggest one lookahead. Cache hits and prefetches never train the scan. */
+/* Nonadjacent forecasts need a separate callback for every root. Bound
+ * this detour so a large grant still scans the low unvisited IDs. */
+enum { STRIDE_WINDOW = 8 };
+
+/* Only distinct foreground misses train the scan. Three equally spaced
+ * roots predict a run. Hits and background work never extend it. */
 static void promote(generation *g, int id, unit *u) {
     if (u->state != PENDING) return;
     if (g->pack) {
         int delta = g->last_demand < 0 ? 0 : id - g->last_demand;
         g->hint = delta && delta == g->stride ? id + delta : -1;
+        if (g->hint >= 0) g->hints_left = STRIDE_WINDOW;
         g->stride = delta;
         g->last_demand = id;
     }
@@ -203,10 +208,14 @@ static int compile_pack(generation *g, int id, int speculative) {
     int predicted = speculative && id == g->hint;
     if (speculative) {
         int step = predicted ? g->stride : 1;
-        /* Consume the suggestion before dropping the lock. A concurrent
-         * demand may install a new one. A non-unit stride gets one root. */
+        /* Schedule a sparse run one root at a time. Advance under lock
+         * before calling Coffee so a concurrent miss can replace the hint.
+         * The worker rechecks demand, heat and budget between callbacks. */
+        if (step != 1 && step != -1) {
+            g->hint = --g->hints_left > 0 ? id + step : -1;
+            return 0;
+        }
         g->hint = -1;
-        if (step != 1 && step != -1) return 0;
         while (n < 32 && n < g->budget - g->speculative) {
             int next = id + step * n;
             if (next < 0 || next >= g->count) break;

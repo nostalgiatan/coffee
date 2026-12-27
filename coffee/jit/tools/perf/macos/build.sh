@@ -33,8 +33,8 @@ build() {
         cp "$src/coffee/jit/posix/jit_posix.c" "$dir/posix/"
         python3 -B "$perf/sparse.py" "$bin/coffee2" "$dir" --prepare "$target"
         python3 -B "$perf/demand.py" "$bin/coffee2" "$dir" --prepare "$target"
+        "$bin/coffee2" "$perf/contention.cf" --target="$target" -j 1 -O1 --verify --emit-lib=runtime -o "$dir/contention.cflib"
         if [[ $name == candidate ]]; then
-            "$bin/coffee2" "$perf/contention.cf" --target="$target" -j 1 -O1 --verify --emit-lib=runtime -o "$dir/contention.cflib"
             python3 -B "$perf/../hybrid/check.py" "$bin/coffee2" "$dir" --prepare "$target"
             python3 -B "$perf/managed.py" "$bin/coffee2" "$dir" --prepare "$target"
         fi

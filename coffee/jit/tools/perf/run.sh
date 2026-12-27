@@ -101,15 +101,17 @@ for side in "${sides[@]}"; do
     test "$(wc -c < "$side/payload.cflib")" -ge 65536
     "$side/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$side/contention.cflib"
     ./contention "$side/libcfjit.so" "$side/contention.cflib" > "$out/$side-contention.csv"
-    if [[ $side == candidate ]]; then
-        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o scope
-        ./scope "$side/contention.cflib" > "$out/$side-scope.csv"
-    fi
 done
 order=("${sides[@]}")
 if [[ $round == 2 ]]; then order[0]=candidate; order[1]=previous; fi
+cmp previous/contention.cflib candidate/contention.cflib
 printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do
+    # Local comparisons can include revisions older than the scope API.
+    if [[ $side == candidate ]] || grep -q 'cfjit_scope_batch_i64(' "$side/src/coffee/jit/include/cfjit.h"; then
+        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o scope
+        ./scope "$side/contention.cflib" > "$out/$side-scope.csv"
+    fi
     options=()
     if [[ $side != candidate ]]; then options+=(--baseline); fi
     python3 -B "$perf/sparse.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-sparse.csv" "${options[@]}"
