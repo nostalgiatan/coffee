@@ -53,6 +53,7 @@ build candidate HEAD
 build previous "$previous"
 export PATH="$work/candidate:$PATH"
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_image*.cf tests/test_cflib*.cf)
+(cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_opt_{dom,graph_orders,header_edges,schedule_diff,loops,jam}.cf tests/test_modopt_reentry.cf)
 (cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_module_bytes.cf)
 bash "$jit/tools/test-bindings.sh"
 cd "$work"
@@ -61,7 +62,8 @@ clang -std=c11 -O2 -Wall -Wextra -Werror "$perf/first.c" -ldl -o first
 for side in previous candidate; do
     "$side/coffee2" "$perf/cold.cf" -j 1 -O1 --verify --shared -o "$side/cold.so"
     bash "$perf/kernels/build.sh" "$work/$side"
-    sha256sum "$side/cold.so" "$side/kernels" >> "$out/$side.sha256"
+    sha256sum "$side/cold.so" "$side/kernels" "$side/work.o" "$side/work.cflib" >> "$out/$side.sha256"
+    objdump -d "$side/work.o" "$side/reference.o" > "$out/$side-kernels.asm"
 done
 coffee2 "$perf/cold.cf" -j 1 -O1 --verify --emit-lib=runtime -o cold.cflib
 coffee2 "$jit/tests/isolated/sample.cf" -j 1 --verify --emit-lib=runtime -o sample.cflib
@@ -75,6 +77,15 @@ coffee2 wide.cf -j 1 --verify --emit-lib=runtime -o wide.cflib
 python3 - <<'PY'
 from pathlib import Path
 payload = 'abcdefghijklmnop' * 4096
+with Path('branches.cf').open('w') as out:
+    for i in range(256):
+        print(f"""c def price_{i}(qty: int, unit: int) -> int:
+    if qty < {i + 1}:
+        return qty * unit
+    if unit > {i + 100}:
+        return qty * (unit - 1)
+    return qty * unit - {i}
+""", file=out)
 Path('payload.cf').write_text('c def probe(i: int) -> int:\n    let s = "' + payload + '"\n    return int(s[i])\n')
 PY
 coffee2 payload.cf -j 1 --verify --emit-lib=runtime -o payload.cflib
@@ -88,4 +99,5 @@ for side in previous candidate; do
 done
 cc -std=c11 -O2 -Wall -Wextra -Werror -I "$jit/include" "$jit/tests/embed_reload.c" -ldl -o reload
 taskset -c "$cpu" python3 -B "$perf/measure.py" "$out" "$round" "$jit/tests/isolated/sample.cf"
+sha256sum previous/branches.o candidate/branches.o > "$out/branches.sha256"
 sha256sum --check "$out/modules.sha256"

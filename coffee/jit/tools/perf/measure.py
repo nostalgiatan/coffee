@@ -115,6 +115,19 @@ def sample(side, log, source, pair):
                     proc.kill()
         record("compile_sample", clock() - start)
         check(Path("compiled.cflib").stat().st_size > 0, "empty module")
+    obj = side / "branches.o"
+    for _ in range(4):
+        obj.unlink(missing_ok=True)
+        start = clock()
+        with subprocess.Popen([side / "coffee2", "branches.cf", "-j", "1", "-O1",
+                               "--verify", "--emit-obj", "-o", obj]) as proc:
+            try:
+                wait_exit(proc, 30)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        record("compile_branches", clock() - start)
+        check(obj.stat().st_size > 0, "empty object")
     rows = capture(["./lifecycle", "-r", "32", "-n", "16384", side / "libcfjit.so",
                     "sample.cflib", "two", "42", "20", "22"], str(log) + "-dynamic.time")
     for row in csv.DictReader(io.StringIO(rows)):

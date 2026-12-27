@@ -1,5 +1,6 @@
 from opt import *
 from verify import *
+from modopt import has_cycle
 
 def chain(n: int, stride: int, start: int) -> bool:
     let r = int(Rp.I64)
@@ -23,6 +24,8 @@ def chain(n: int, stride: int, start: int) -> bool:
             f.arg(y)
             f.br(b)
     let pre = verify(&f)
+    if has_cycle(&f) or f.may_cycle() != (start != 1 or stride != 1):
+        return False
     if pre.n != 0 or not merge_blocks(&mut f):
         return False
     let i = f.bfirst[0]
@@ -63,6 +66,8 @@ def island() -> bool:
     f.br(1)
     f.set_block(3)
     let y = f.param(3, r, -1)
+    if not f.may_cycle() or has_cycle(&f):
+        return False
     let t = f.ret_v(y)
     if not drop_unreachable(&mut f):
         return False
@@ -142,6 +147,19 @@ def rejected_extension() -> int:
     return 0
 
 def main() -> int:
+    let f = new_fun("self", int(Rp.Void))
+    f.new_block()
+    f.new_block()
+    f.set_block(0)
+    let edge = f.mk_edge(1)
+    f.switch(f.cint(int(Rp.I64), 0), edge)
+    f.set_block(1)
+    f.ret_void()
+    if f.may_cycle() or has_cycle(&f):
+        return 8
+    f.eto[edge] = 0
+    if not f.may_cycle() or not has_cycle(&f):
+        return 9
     # Every nonzero stride visits all 17 blocks, including reverse chains.
     for stride in 1..17:
         for start in 1..18:
