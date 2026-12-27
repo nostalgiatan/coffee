@@ -39,6 +39,8 @@ def check_module(level: &str) -> int:
     m += check_entry(&mut lw, &flags, "pure_chain", True)
     m += check_entry(&mut lw, &flags, "dead_call", True)
     m += check_entry(&mut lw, &flags, "branch_call", False)
+    m += check_entry(&mut lw, &flags, "branch_pure", True)
+    m += check_entry(&mut lw, &flags, "branch_unsafe_again", False)
     # Matching host at index zero. Neither the internal definition nor the
     # image's special syscall stub can be authorized by host registration.
     safe = new_buf(Names, 1)
@@ -81,6 +83,10 @@ def main() -> int:
     src.put("c def pure_chain(x: int) -> int:\n    return sum_odd(x) * 3\n")
     src.put("c def dead_call(x: int) -> int:\n    if False:\n        return host_plain(x)\n    return x + 1\n")
     src.put("c def branch_call(x: int) -> int:\n    if x < 0:\n        return host_plain(x)\n    return x + 1\n")
+    # Repeated successor numbers must be traversed again even after a
+    # rejected body leaves an unfinished queue.
+    src.put("c def branch_pure(x: int) -> int:\n    if x < 0:\n        return 0 - x\n    return x + 1\n")
+    src.put("c def branch_unsafe_again(x: int) -> int:\n    if x < 0:\n        return x - 1\n    return host_plain(x)\n")
     src.put("c def ordinary(x: int) -> int:\n    return host_plain(x)\n")
     src.put("c def cross_module(x: int) -> int:\n    return sibling(x)\n")
     src.put("c def bump(x: int) -> int:\n    counter += x\n    return counter\n")

@@ -68,18 +68,27 @@ def parallel_value(f: &Fun, v: int) -> bool:
             return False
     return rp_is_int(f.rep[x]) and (f.blk[x] >= 0 or f.op[x] == int(Op.Const))
 
-def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<Names>, imports: &buf<Names>, calls: &mut ParallelCalls) -> bool:
+# Reuse storage across functions in one analysis. Each function is visited
+# once, so a new ordinal ignores all marks left by an early rejection.
+class BlockWalk:
+    queue: buf<int>
+    marks: buf<int>
+
+def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<Names>, imports: &buf<Names>, calls: &mut ParallelCalls, walk: &mut BlockWalk) -> bool:
     if f.nb == 0 or (f.ret != int(Rp.Void) and not rp_is_int(f.ret)):
         return False
     # At -O0 even a plain return may leave an unreachable continuation.
-    let work = new_buf(int, f.nb)
-    let seen = new_buf(bool, f.nb)
-    seen[0] = True
+    if f.nb > len(walk.queue):
+        walk.queue = new_buf(int, f.nb)
+        walk.marks = new_buf(int, f.nb)
+    let mark = fn + 1
+    walk.queue[0] = 0
+    walk.marks[0] = mark
     let end = 1
     let pos = 0
     let steps = 0
     while pos < end:
-        let b = work[pos]
+        let b = walk.queue[pos]
         pos += 1
         let p = f.pfirst[b]
         if f.npar[b] < 0 or f.npar[b] > f.ni:
@@ -146,10 +155,10 @@ def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &buf<N
             for j in 0..f.eargn[e]:
                 if not parallel_value(f, f.pool[f.eargs[e] + j]):
                     return False
-            if not seen[to]:
-                work[end] = to
+            if walk.marks[to] != mark:
+                walk.queue[end] = to
                 end += 1
-                seen[to] = True
+                walk.marks[to] = mark
     return True
 
 # Map workers cannot touch a host allocator or host TLS, including via
@@ -171,13 +180,15 @@ def analyze_entries(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>) -> 
     let calls = ParallelCalls(host=new_buf(bool, nf), linked=new_buf(bool, nf), waiting=new_buf(int, nf), head=new_buf(int, nf), caller=new_buf(int, 16), prev=new_buf(int, 16), count=0)
     let work = new_buf(int, nf)
     let end = 0
-    let f = new_fun("", 0)
+    let walk = BlockWalk(queue=new_buf(int, 4), marks=new_buf(int, 4))
     for fn in 0..nf:
         let id = lw.lib.f_id[fn]
         if id < 0 or id >= len(defs) or defs[id] != fn + 1:
             continue
-        lw.lib.restore(fn, &mut f)
-        if not parallel_body(&f, fn, &lw.names, &defs, safe, imports, &mut calls):
+        # Code generation is finished. Restore the original IR into its
+        # scratch function, never analyze the backend's legalized body.
+        lw.lib.restore(fn, &mut lw.f)
+        if not parallel_body(&lw.f, fn, &lw.names, &defs, safe, imports, &mut calls, &mut walk):
             # An unsatisfied prerequisite, even if all earlier calls pass.
             calls.waiting[fn] += 1
         elif calls.waiting[fn] == 0:
