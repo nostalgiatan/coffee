@@ -2,6 +2,7 @@
 # has its own hidden globals and cannot exercise this case.
 from embed import *
 from drive import *
+from cflib_emit import build_runtime_lib
 
 def expect(what: int, got: int, want: int) -> int:
     if got != want:
@@ -54,6 +55,14 @@ def main() -> int:
     let first = load_bytes(a, &good)
     if first <= 0:
         return 11
+    if embed_machine == 62:
+        let pair = "c def inc(x: int) -> int:\n    return x + 1\n\nc def dec(x: int) -> int:\n    return x - 1\n"
+        let two = build_runtime_lib(bytes_of_str(&pair), len(pair), 0, "")
+        let both = load_bytes(a, &two)
+        let inc = int(cfjit_unsafe_sym(a, "inc" as object))
+        let dec = int(cfjit_unsafe_sym(a, "dec" as object))
+        if both <= 0 or inc == 0 or dec == 0 or inc == dec or (inc | dec) % 16 != 0:
+            return 21
     let m = 0
     let rows = fstats.n
     set_stats()

@@ -61,7 +61,7 @@ static uint32_t next(uint32_t *state) {
     return *state >> 16;
 }
 
-static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, int emit) {
+static int64_t sample_mix(int engine) {
     int64_t begin = now();
     if (engine == JIT) {
         for (int i = 0; i < CALLS; ++i) results[i] = checked("coffee_mix", keys + i, 1);
@@ -72,8 +72,12 @@ static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, 
     }
     int64_t mix_ns = now() - begin;
     if (memcmp(expected, results, sizeof results)) fail("mix result");
+    return mix_ns;
+}
 
-    begin = now();
+static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, int emit, int sorted) {
+    int64_t mix_ns = sorted ? 0 : sample_mix(engine);
+    int64_t begin = now();
     int64_t a = engine == JIT ? checked("coffee_filter", args, 3)
               : engine == AOT ? coffee_filter(args[0], args[1], args[2])
                               : clang_filter(args[0], args[1], args[2]);
@@ -87,9 +91,10 @@ static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, 
     int64_t branch_ns = now() - begin;
     if (b != score) fail("branch result");
     if (emit) {
-        printf("%s_mix %.6f\n", labels[engine], (double)mix_ns / CALLS);
-        printf("%s_filter %.0f\n", labels[engine], (double)filter_ns);
-        printf("%s_branch %.0f\n", labels[engine], (double)branch_ns);
+        const char *suffix = sorted ? "_sorted" : "";
+        if (!sorted) printf("%s_mix %.6f\n", labels[engine], (double)mix_ns / CALLS);
+        printf("%s_filter%s %.0f\n", labels[engine], suffix, (double)filter_ns);
+        printf("%s_branch%s %.0f\n", labels[engine], suffix, (double)branch_ns);
     }
 }
 
@@ -115,7 +120,16 @@ int main(int argc, char **argv) {
         int64_t sum = clang_filter(args[0], args[1], args[2]);
         int64_t score = clang_branch(args[0], args[1], args[2]);
         for (int i = 0; i < ENGINES; ++i)
-            sample((s + i) % ENGINES, args, sum, score, s >= 2);
+            sample((s + i) % ENGINES, args, sum, score, s >= 2, 0);
+    }
+    /* One of each 16-bit key in order, with a fresh value column. */
+    for (int i = 0; i < ROWS; ++i) keys[i] = i;
+    for (int s = 0; s < SAMPLES + 2; ++s) {
+        for (int i = 0; i < ROWS; ++i) values[i] = next(&state);
+        int64_t sum = clang_filter(args[0], args[1], args[2]);
+        int64_t score = clang_branch(args[0], args[1], args[2]);
+        for (int i = 0; i < ENGINES; ++i)
+            sample((s + i) % ENGINES, args, sum, score, s >= 2, 1);
     }
     if (cfjit_close(ctx)) fail("close context");
     return fflush(stdout) || ferror(stdout);
