@@ -74,11 +74,37 @@ def check_reservation() -> int:
         return 14
     return 0
 
+# The transient text path keeps layout and offsets, but no page of zeros.
+# Imports and cache images must continue to use the complete serializer.
+def check_unit_image() -> int:
+    let lw = unit_workspace()
+    if len(lw.sc.head) != 0 or lw.lib.nf != 0 or lw.names.cnt != 0:
+        return 20
+    lw.mc.o.ro.clear()
+    lw.mc.a.c.put_byte(42)
+    lw.mc.o.sym(&txt_of("local"))
+    lw.mc.o.s_def[0] = 0
+    lw.mc.o.s_sec[0] = 1
+    let dense = unit_image(&mut lw, False)
+    let full = unit_image(&mut lw, True)
+    if dense.b.n != 1 or dense.b.b[0] != 42 or dense.find(&txt_of("local")) != 0:
+        return 21
+    if full.b.n != full.total or full.rx_end != dense.rx_end or full.total != dense.total:
+        return 22
+    lw.mc.o.s_def[0] = -1
+    let imported = unit_image(&mut lw, False)
+    if imported.nimp != 1 or imported.b.n != imported.total:
+        return 23
+    return 0
+
 def main() -> int:
     let rc = check_layout()
     if rc != 0:
         return rc
     boot_native()
+    let unit = check_unit_image()
+    if unit != 0:
+        return unit
     let layout = check_reservation()
     if layout != 0:
         return layout

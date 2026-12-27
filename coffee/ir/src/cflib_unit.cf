@@ -194,6 +194,11 @@ def runtime_body_valid(f: &Fun, idx: &RuntimeIndex) -> bool:
 # head == 0 denotes a compact vector of zero-based directory ordinals.
 # Otherwise head and links are ordinals + 1, with zero ending the list.
 def rd_runtime_unit<T>(t: &buf<T>, src: &Lower, idx: &RuntimeIndex, head: int, next: &buf<int>, lw: &mut Lower) -> int:
+    return rd_runtime_selection(t, &src.names, src.rs.n, src.opt, idx, head, next, lw)
+
+# Delayed compilation needs only the spellings, representation count
+# and optimization level from the source reader.
+def rd_runtime_selection<T>(t: &buf<T>, names: &Names, reps: int, opt: int, idx: &RuntimeIndex, head: int, next: &buf<int>, lw: &mut Lower) -> int:
     if not idx.deferred or idx.size < 42 or idx.size > len(t) or rd_word(t, 4) != idx.checksum:
         return cfl_bad_index()
     if not cfl_matches_target(idx.flags) or idx.abi != cfl_abi() or idx.extensions != rv_ext:
@@ -204,7 +209,7 @@ def rd_runtime_unit<T>(t: &buf<T>, src: &Lower, idx: &RuntimeIndex, head: int, n
     let links = new_runtime_links()
     let empty = new_buf(int, 0)
     let name = new_txt()
-    lw.opt = src.opt
+    lw.opt = opt
     while cursor > 0 or (head == 0 and lw.lib.nf < len(next)):
         let n = lw.lib.nf
         let q = cursor - 1
@@ -219,17 +224,17 @@ def rd_runtime_unit<T>(t: &buf<T>, src: &Lower, idx: &RuntimeIndex, head: int, n
         if q < 0 or q >= len(idx.ids) or n >= len(idx.ids) or idx.scalar[q] != 1:
             return cfl_bad_index()
         let r = Rd(at=idx.offsets[q], end=idx.offsets[q + 1], bad=0)
-        let err = rd_funs(&mut r, t, lw, src.names.cnt, src.rs.n, 1, False, &mut empty)
+        let err = rd_funs(&mut r, t, lw, names.cnt, reps, 1, False, &mut empty)
         if err != 0:
             return err
-        if r.at != r.end or not runtime_matches(&lw.lib, n, &src.names, idx, q, &mut links):
+        if r.at != r.end or not runtime_matches(&lw.lib, n, names, idx, q, &mut links):
             return cfl_bad_index()
         lw.lib.restore(n, &mut lw.f)
         if not runtime_body_valid(&lw.f, idx):
             return cfl_bad_range()
         # Remap only the selected symbols. No module-sized table per unit.
         name.clear()
-        src.names.put(&mut name, idx.ids[q])
+        names.put(&mut name, idx.ids[q])
         lw.lib.f_id[n] = lw.names.intern(&name)
         if lw.lib.find(lw.lib.f_id[n]) != n:
             return cfl_bad_index()
@@ -241,7 +246,7 @@ def rd_runtime_unit<T>(t: &buf<T>, src: &Lower, idx: &RuntimeIndex, head: int, n
                     lw.lib.aux[i] = -1
                     continue
                 name.clear()
-                src.names.put(&mut name, lw.lib.aux[i])
+                names.put(&mut name, lw.lib.aux[i])
                 lw.lib.aux[i] = lw.names.intern(&name)
     # Each unique body defines exactly one name. Any missing dependency
     # would have added an extra name while remapping its call sites.

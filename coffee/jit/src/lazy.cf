@@ -1,3 +1,4 @@
+from unit_workspace import *
 from ldcore import ld_target_offset
 from lazy_index import *
 from lazy_cache import *
@@ -10,6 +11,8 @@ from libc import memcpy of c
 # A negative export address encodes -(unit + 1), never a machine pointer.
 class LazyPlan:
     source: buf<Lower>
+    view: buf<UnitInputView>
+    selection: buf<int>
     snapshot_bytes: buf<u8>
     directory: buf<RuntimeIndex>
     decoded: int
@@ -78,19 +81,36 @@ class LazyPlan:
     # a prerequisite. Use a dense work list and clear just the touched marks.
     # The registry protects scratch and source until the private Lower is ready.
     def collect_indexed(mut self, index: int, span: int, lw: &mut Lower) -> bool:
-        let todo = new_buf(int, 0)
-        if span == 1:
-            todo = entry_closure(&self.directory[0], index, &mut self.group)
-        else:
-            if span > 32 or index + span > self.count or self.eligible != 0 or self.directory[0].deps_at[self.count] != 0:
+        let idx = &self.directory[0]
+        if span == 1 and idx.deps_at[index] != idx.deps_at[index + 1]:
+            # A dependency closure is unbounded. Release it after decoding.
+            let closure = entry_closure(idx, index, &mut self.group)
+            let success = self.decode_selected(&closure, lw)
+            self.decoded += lw.lib.nf
+            return success
+        if span > 32 or index + span > self.count:
+            return False
+        if span > 1 and (self.eligible != 0 or idx.deps_at[self.count] != 0):
+            return False
+        # The registry serializes selection. Reuse a short vector for
+        # consecutive leaves without keeping an entire closure live.
+        if len(self.selection) != span:
+            self.selection = new_buf(int, span)
+        for k in 0..span:
+            if span > 1 and self.base[index + k] != 0:
                 return False
-            todo = new_buf(int, span)
-            for k in 0..span:
-                if self.base[index + k] != 0:
-                    return False
-                todo[k] = index + k
-        let rc = rd_runtime_unit(&self.snapshot_bytes, &self.source[0], &self.directory[0], 0, &todo, lw)
+            self.selection[k] = index + k
+        let ok = self.decode_selected(&self.selection, lw)
         self.decoded += lw.lib.nf
+        return ok
+
+    def decode_selected(self, todo: &buf<int>, lw: &mut Lower) -> bool:
+        let rc = 0
+        if len(self.view) != 0:
+            let src = &self.view[0]
+            rc = rd_runtime_selection(&self.snapshot_bytes, &src.names, src.reps, src.opt, &self.directory[0], 0, todo, lw)
+        else:
+            rc = rd_runtime_unit(&self.snapshot_bytes, &self.source[0], &self.directory[0], 0, todo, lw)
         return rc == 0 and lw.lib.nf == len(todo)
 
     # Pins keep native mappings alive. Neither retained generations nor
@@ -98,6 +118,8 @@ class LazyPlan:
     def discard_ir(mut self) -> void:
         self.pool_units = new_buf(int, 0)
         self.source = new_buf(Lower, 0)
+        self.view = new_buf(UnitInputView, 0)
+        self.selection = new_buf(int, 0)
         self.directory = new_buf(RuntimeIndex, 0)
         self.snapshot_bytes = new_buf(u8, 0)
         self.group = new_buf(int, 0)
@@ -227,7 +249,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, pool_units=new_buf(int, 0), source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, pool_units=new_buf(int, 0), source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 # Existing symbols, including host registrations, need the normal
@@ -295,7 +317,15 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
         lw.names.hs = new_buf(int, 0)
     else:
         plans[0].group = new_buf(int, 0)
-    plans[0].source[0] = lw
+    # Copy at most 128 KiB of spans so the primary compiler scratch can
+    # return to the allocator before first use. Transfer larger owners.
+    if indexed and len(lw.names.b) + len(lw.names.off) <= 16384:
+        plans[0].view = new_buf(UnitInputView, 1)
+        plans[0].view[0] = UnitInputView(names=clone lw.names, reps=lw.rs.n, opt=lw.opt)
+    else:
+        if indexed:
+            plans[0].source = new_buf(Lower, 1)
+        plans[0].source[0] = lw
     ctxs[s][0].mods[id][0].work = work
 
 # Copy only the selected component while the generation is protected.
@@ -320,7 +350,7 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
     if m.state != ModuleState.Live or len(m.work.plans) == 0:
         return -1
     let p = &m.work.plans[0]
-    if index < 0 or index >= p.count or len(p.source) == 0:
+    if index < 0 or index >= p.count or (len(p.source) == 0 and len(p.view) == 0):
         return -1
     if hot:
         if p.eligible == 0 or p.base[index] == 0 or p.heat[index] == 0 or p.base[index + p.count] != 0:
@@ -449,7 +479,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
         if depended_on(&ctxs[s][0], id):
             return -1
         segment += p.count
-    if segment >= len(p.base) or p.base[segment] != 0 or len(p.source) == 0:
+    if segment >= len(p.base) or p.base[segment] != 0 or (len(p.source) == 0 and len(p.view) == 0):
         return -1
     let rows = new_buf(int, im.nsym)
     let syms = new_buf(int, im.nsym)
@@ -531,7 +561,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     return 0
 
 def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
-    let lw = reader_lower()
+    let lw = unit_workspace()
     let allocation = collect_unit(h, generation, index, hot, &mut lw)
     if allocation < 0:
         return -1
@@ -560,7 +590,7 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
             keep_ro = True
     if not keep_ro:
         lw.mc.o.ro.clear()
-    let im = image_of(&mut lw)
+    let im = unit_image(&mut lw, cache)
     if serialize:
         codegen_unlock()
     if im.err != 0 or im.nimp != 0:

@@ -1,0 +1,70 @@
+# A unit starts at verified IR. It cannot lower an AST, build a source
+# scope, or record source variables. Keep those columns empty, including
+# the 4096 bucket lexical table. The active compiler fields have normal
+# constructors and grow on demand. Each invocation owns its scratch.
+from image import *
+from target import *
+
+def unit_symbols() -> Syms:
+    return Syms(hash=new_buf(int, 0), off=new_buf(int, 0), size=new_buf(int, 0),
+        kind=new_buf(int, 0), info=new_buf(int, 0), mod=new_buf(int, 0), used=new_buf(int, 0),
+        has_self=new_buf(bool, 0), release_at=new_buf(int, 0), tok=new_buf(int, 0),
+        ty=new_buf(int, 0), link=new_buf(int, 0), head=new_buf(int, 0), mh=new_buf(int, 0),
+        mx=new_buf(int, 0), mn=0, gen=0, mg=0, n=0, pool=new_buf(int, 0), pool_n=0)
+
+def unit_workspace() -> Lower:
+    let lw = Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0,
+        cd_name=new_buf(int, 0), cd_sig=new_buf(int, 0), cd_var=new_buf(int, 0), cd_n=0,
+        sc=unit_symbols(), v_rep=new_buf(int, 0), v_ty=new_buf(int, 0), v_slot=new_buf(int, 0),
+        dv_fn=new_buf(int, 0), dv_tid=new_buf(int, 0), dv_slot=new_buf(int, 0),
+        dv_par=new_buf(int, 0), dv_nm=new_buf(int, 0), dv_names=Txt(b=new_buf(int, 0), n=0),
+        dv_n=0, in_params=False, v_flag=new_buf(int, 0), tmp_v=new_buf(int, 0),
+        tmp_ty=new_buf(int, 0), tmp_n=0, no_own=0, own_st=new_buf(int, 0), own_n=0,
+        ld=new_buf(int, 0), glue_ty=new_buf(int, 0), glue_kind=new_buf(int, 0), glue_n=0,
+        glue_done=0, lay_ty=new_buf(int, 0), lay_off=new_buf(int, 0), lay_base=0, lay_n=0,
+        addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0,
+        main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1,
+        opt=1, mc=new_gen(), sbytes=Txt(b=new_buf(int, 0), n=0), mc_err=0, ver_err=0,
+        lib=layout_lib(16, 4, 4, 16, 32, 4), cur_id=-1, fc_gn=-1, fc_gen=-1, ch_from=new_buf(int, 0), ch_at=new_buf(int, 0), ch_n=0, fl_len=new_buf(int, 0), fl_from=new_buf(int, 0),
+        fl_pool=new_buf(int, 0), fl_n=0, penv=-1, ue=new_buf(int, 0), iq_node=new_buf(int, 0),
+        iq_env=new_buf(int, 0), iq_cls=new_buf(int, 0), iq_nm=new_buf(int, 0),
+        iq_index=new_buf(int, 0), iq_id=new_buf(int, 0), iq_method=new_buf(int, 0),
+        iq_listener=new_buf(int, 0), iq_seen=0, nf_tok=new_buf(int, 0), nf_node=new_buf(int, 0),
+        nf_id=new_buf(int, 0), nf_n=0, pnm=-1, tag=Txt(b=new_buf(int, 0), n=0), uses_rt=False,
+        ext_mode=False, ext_slot=new_buf(int, 4), gl_name=new_buf(int, 0), gl_size=new_buf(int, 0), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1,
+        error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 0),
+        pending_ty=new_buf(int, 0), pending_n=0, call_vals=new_buf(int, 0), call_top=0, nv=0,
+        dk=new_buf(int, 0), dv=new_buf(int, 0), dn=0, sealed=new_buf(int, 0),
+        inc_head=new_buf(int, 0), inc_var=new_buf(int, 0), inc_tail=new_buf(int, 0),
+        inc_next=new_buf(int, 0), inc_n=0, pe_head=new_buf(int, 0), pe_next=new_buf(int, 0),
+        pe_cap=new_buf(int, 0), lc=new_buf(int, 0), lb=new_buf(int, 0), nloops=0, ret_ty=0,
+        bad=0, bad_node=-1, bad_copy=False)
+    lw.mc.a.acc.sbx = target_sandbox
+    return lw
+
+# No layout bytes are needed between independent text and the end of its
+# RX page. Keep the native layout for the reservation, with only real text
+# in the temporary buffer. Cache records still use the full image format.
+def unit_image(lw: &mut Lower, cache: bool) -> Image:
+    let o = &lw.mc.o
+    let a = &lw.mc.a
+    if cache or a.nrl != 0 or a.c.n <= 0 or o.ns == 0 or o.data.n != 0 or o.ro.n != 0 or lw.sbytes.n != 0 or lw.gl_n != 0:
+        return image_of(lw)
+    for k in 0..o.ns:
+        if o.s_def[k] < 0 or o.s_sec[k] == 8 or o.s_def[k] >= a.c.n:
+            return image_of(lw)
+    let stub = image_round(a.c.n, 16)
+    let page = 4096
+    if target_os == os_macos():
+        page = 16384
+    let size = image_round(stub, page)
+    return Image(b=clone a.c, text_n=a.c.n, ro_at=size, data_at=size, stub_at=stub,
+        rx_end=size, ro_end=size, slot_at=size, total=size, names=clone o.names,
+        sym_name=clone o.s_name, sym_at=clone o.s_def, nsym=o.ns, imp_name=new_buf(int, 0),
+        imp_slot=new_buf(int, 0), nimp=0, err=0, lin=Txt(b=new_buf(int, 0), n=0),
+        lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
+
+class UnitInputView:
+    names: Names
+    reps: int
+    opt: int
