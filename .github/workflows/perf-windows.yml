@@ -1,0 +1,80 @@
+name: Windows runtime performance
+on:
+  workflow_dispatch:
+  push:
+    branches: ['perf/**']
+    paths:
+      - 'coffee/ir/src/**'
+      - 'coffee/driver/src/**'
+      - 'coffee/jit/src/**'
+      - 'coffee/jit/windows/**'
+      - 'coffee/jit/tools/perf/windows/**'
+      - 'coffee/jit/tools/perf/kernels/**'
+      - '.github/workflows/perf-windows.yml'
+permissions:
+  contents: read
+env:
+  BASE: d3b37c5501c68ddb07c502f0ebb1a0ff4cd49d1e
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build both Win64 compilers from the committed seeds
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          dest="$RUNNER_TEMP/drivers"
+          mkdir "$dest"
+          for side in previous candidate; do
+            rev=$BASE
+            if [[ $side == candidate ]]; then rev=$GITHUB_SHA; fi
+            src="$RUNNER_TEMP/$side"
+            mkdir "$src"
+            git archive "$rev" coffee library | tar -x -C "$src"
+            bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/bootstrap"
+            cmp "$src/bootstrap/seed" "$src/bootstrap/coffee2"
+            bash "$src/coffee/driver/tools/build-win64.sh" "$src/bootstrap/coffee2" "$src/win64"
+            cp "$src/win64/coffee2.exe" "$dest/$side.exe"
+          done
+          cd "$dest"
+          sha256sum previous.exe candidate.exe > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win64-drivers
+          path: ${{ runner.temp }}/drivers
+          if-no-files-found: error
+          retention-days: 3
+  native:
+    needs: bootstrap
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: win64-drivers
+          path: ${{ runner.temp }}/drivers
+      - name: Native Win64 correctness tests and paired timings
+        shell: pwsh
+        run: |
+          ./coffee/jit/tools/perf/windows/run.ps1 -Root "$env:RUNNER_TEMP" -Baseline $env:BASE -Round ${{ matrix.round }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-runtime-${{ matrix.round }}
+          path: ${{ runner.temp }}/reports
+          retention-days: 14
+          if-no-files-found: error

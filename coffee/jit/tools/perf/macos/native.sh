@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Link and run only the native architecture. No emulation or hardened runtime.
+set -euo pipefail
+objects=${1:?objects}
+out=${2:?fresh output directory}
+case "$3:$(uname -sm)" in
+    "macos-15:Darwin arm64") cpu=aarch64 ;;
+    "macos-15-intel:Darwin x86_64") cpu=x86_64 ;;
+    *) echo "unexpected runner or architecture" >&2; exit 1 ;;
+esac
+round=${4:?round}
+[[ $round == 1 || $round == 2 ]]
+mkdir "$out"
+jit=$PWD/coffee/jit
+perf=$jit/tools/perf
+here=$perf/macos
+arch=$(uname -m)
+target=$cpu-macos
+{ uname -smr; sw_vers; sysctl hw.model hw.ncpu hw.memsize hw.pagesize; clang --version; python3 -V; } > "$out/environment.txt"
+cd "$objects/$cpu"
+flags=(-arch "$arch" -O3 -std=c11 -Wall -Wextra -Werror -I "$jit/include" -I "$jit/portable")
+stack=(-Wl,-stack_size,0x2000000)
+clang "${flags[@]}" "$perf/first.c" "${stack[@]}" -o first
+clang "${flags[@]}" -dynamiclib "$perf/cold.c" -o cold-clang.dylib
+clang "${flags[@]}" -c "$perf/kernels/reference.c" -o reference.o
+for side in previous candidate; do
+    (cd "$side" && shasum -a 256 -c SHA256SUMS)
+    cp "$side/revision" "$out/$side.rev"
+    cp "$side/SHA256SUMS" "$out/$side.sha256"
+    cp "$side/compiler.sha256" "$out/$side-compiler.sha256"
+    obj="$side/cfjit.$target.o"
+    bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib"
+    support=("$here/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c" "$obj" -pthread)
+    clang "${flags[@]}" -dynamiclib "$side/cold.o" -o "$side/cold.dylib"
+    clang "${flags[@]}" -dynamiclib "${support[@]}" -o "$side/libcfjit.dylib"
+    clang "${flags[@]}" "${stack[@]}" "$perf/kernels/host.c" "$side/work.o" reference.o \
+        "${support[@]}" -o "$side/kernels"
+    clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
+    shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"
+done
+python3 -B "$here/measure.py" "$out" "$target" "$round"

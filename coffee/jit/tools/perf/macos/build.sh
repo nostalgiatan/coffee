@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run at the root of a full Coffee checkout on x86-64 Linux.
+set -euo pipefail
+out=${1:?fresh absolute output directory}
+[[ $out = /* && $(uname -sm) == "Linux x86_64" ]]
+mkdir "$out"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+perf=$PWD/coffee/jit/tools/perf
+build() {
+    local name=$1 rev=$2 src=$work/$1 bin=$work/$1/bin
+    mkdir -p "$src"
+    git archive "$rev" coffee library | tar -xf - -C "$src"
+    bash "$src/coffee/driver/tools/build-from-seed.sh" "$bin"
+    cmp "$bin/seed" "$bin/coffee2"
+    cmp "$bin/committed-aarch64" "$bin/seed-aarch64"
+    for cpu in x86_64 aarch64; do
+        local target=$cpu-macos dir=$out/$cpu/$name
+        mkdir -p "$dir"
+        git rev-parse "$rev^{commit}" > "$dir/revision"
+        (cd "$bin" && sha256sum coffee2 > "$dir/compiler.sha256")
+        bash "$src/coffee/jit/portable/build.sh" "$bin/coffee2" "$dir" "$target"
+        for input in "$perf/kernels/work.cf" "$perf/cold.cf"; do
+            local stem
+            stem=$(basename "$input" .cf)
+            local flags=("$input" --target="$target" -j 1 -O3 --verify)
+            "$bin/coffee2" "${flags[@]}" --emit-obj -o "$dir/$stem.o"
+            "$bin/coffee2" "${flags[@]}" --emit-lib=runtime -o "$dir/$stem.cflib"
+        done
+        (cd "$dir" && sha256sum revision compiler.sha256 *.o *.cflib > SHA256SUMS)
+    done
+}
+build previous d3b37c5501c68ddb07c502f0ebb1a0ff4cd49d1e
+build candidate HEAD
