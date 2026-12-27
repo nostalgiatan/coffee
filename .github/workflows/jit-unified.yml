@@ -27,7 +27,8 @@ jobs:
       - name: Extract seed compiler
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bootstrap"
+          cp "$RUNNER_TEMP/bootstrap/coffee2" "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
       - name: Build libcfjit and verify C ABI
         run: |
@@ -97,7 +98,8 @@ jobs:
       - name: Cross-build cfjit.dll, cfjit.exe, host.exe and UTF-8 fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/win64-jit"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bootstrap"
+          cp "$RUNNER_TEMP/bootstrap/coffee2" "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
           C="$RUNNER_TEMP/bin/coffee2"
           O="$RUNNER_TEMP/win64-jit"
@@ -107,7 +109,7 @@ jobs:
               --target=x86_64-windows -j 1 --verify --emit-lib=runtime \
               -o "$O/$f.cflib"
           done
-          cp "$O/worker_plugin.cflib" "$O/æµ‹è¯•æ’ä»¶.cflib"
+          cp "$O/worker_plugin.cflib" "$O/²âÊÔ²å¼þ.cflib"
           x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
             -I coffee/jit/include coffee/jit/tests/win64/host.c -lshell32 \
             -o "$O/host.exe"
@@ -139,7 +141,7 @@ jobs:
         shell: pwsh
         run: |
           $out = (Resolve-Path win64-jit).Path
-          & "$out\host.exe" "$out\cfjit.dll" "$out\first.cflib" "$out\second.cflib" "$out\cfjit.exe" "$out\æµ‹è¯•æ’ä»¶.cflib"
+          & "$out\host.exe" "$out\cfjit.dll" "$out\first.cflib" "$out\second.cflib" "$out\cfjit.exe" "$out\²âÊÔ²å¼þ.cflib"
           if ($LASTEXITCODE -ne 0) { throw "host.exe failed with exit code $LASTEXITCODE" }
       - name: Verify Python binding caps on Windows
         shell: pwsh
@@ -156,7 +158,8 @@ jobs:
       - name: Cross-build macOS JIT objects and fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/macos-jit"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bootstrap"
+          cp "$RUNNER_TEMP/bootstrap/coffee2" "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
           coffee/jit/portable/build.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/macos-jit" x86_64-macos aarch64-macos
       - uses: actions/upload-artifact@v7

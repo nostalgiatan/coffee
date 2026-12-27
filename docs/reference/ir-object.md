@@ -34,8 +34,9 @@ Exit 0 means the standalone reader decoded the contents for that target.
 Exit 1 covers read errors, invalid data and incompatibility. Invalid options
 return 2. The operation reports the profile, target, decoded function and
 global counts and literal storage. Runtime output also reports the encoded
-OS, CPU, ABI, ISA extensions, build flags, features and optimization bit.
-All positive optimization levels currently select the same optimized format.
+OS, CPU, ABI, ISA extensions, build flags, features and the producer's
+[optimization level](cli.md#code-generation-and-linking) as `opt=0` through
+`opt=3`. Portable libraries do not store the level.
 
 Use the [price example](../../coffee/jit/tests/win64/plugin.cf) for the
 commands above. Omit `--signature` to print the lowered entry signature
@@ -171,7 +172,7 @@ all exports. The checksum still reads the full file.
 
 ## Runtime layout
 
-At offset 12 a byte stores the optimization bit in bit 0 and the
+At offset 12 a byte stores the low bit of the optimization level in bit 0 and the
 [target OS](../../coffee/ir/src/target_system.cf) in bits 1–3.
 Bits 4–5 encode the required CPU. Values 1, 2 and 3 select x86-64,
 AArch64 and RV64 respectively. Zero is invalid. Bit 6 is set for a
@@ -185,7 +186,7 @@ the offsets and fills them as each span starts.
 | Byte 29 | Runtime layout version, currently 1 |
 | Byte 30 | ABI variant, 1 for Microsoft x64, 0 for the platform default on other CPUs and SysV x86-64 |
 | Byte 31 | Required ISA profile, 0 for base, 3 for RV64 RVA22, 7 for RV64 RVA23 |
-| Byte 32 | Build flags, bit 0 for debug and bit 1 for test. Other bits must be zero |
+| Byte 32 | Bit 0 for debug, bit 1 for test and bit 2 for the high bit of the optimization level. Bits 3–7 must be zero |
 | Bytes 33–36 | Feature list byte length N as u32 |
 | Bytes 37 to 37+N, end excluded | Comma-separated feature names in build order. Each name uses ASCII letters, digits, dot, hyphen or underscore. N may be zero |
 | Names, from byte 37+N | Count, then length and bytes per interned name |
@@ -195,6 +196,10 @@ the offsets and fills them as each span starts.
 | Functions | Six totals for functions, instructions, blocks, edges, pool entries and name bytes, followed by function records |
 | Function index | Count followed by one descriptor per function in record order |
 | Last four bytes | Absolute u32 offset of the function index |
+
+Decode the level as `(byte[12] & 1) | ((byte[32] >> 1) & 2)`.
+The reported build flags use only the low two bits of byte 32. Readers
+that require bit 2 to be zero reject `-O2` and `-O3` modules.
 
 Each descriptor starts with the absolute u32 offset of a function record.
 Zigzag integers follow in order, giving its name ID plus one, result

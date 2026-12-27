@@ -67,6 +67,13 @@ int64_t cfjit_owner_replace(cfjit_ctx, int64_t n, const void *data, int64_t len,
  * explicitly by cfjit_replace. Never spin on this from a callback. */
 int64_t cfjit_owner_drain(cfjit_ctx);
 
+/* Snapshot one live managed generation into four caller-owned int64_t
+ * slots. The slots count total groups, ready groups, completed hot upgrades
+ * and failed materializations (including failed upgrades), in that order.
+ * Eagerly compiled modules report four zeros. Returns 0 on success, or -1
+ * for an invalid owner, generation or output pointer without writing out. */
+int64_t cfjit_owner_progress(cfjit_ctx ctx, int64_t generation, int64_t *out);
+
 /* Unmaps live and retired modules and drops their metadata. Stop all direct
  * uses of module addresses first. Returns 0 on success, -1 for an invalid
  * context or -6 if busy, including while any job remains unreaped. */
@@ -120,6 +127,14 @@ int64_t cfjit_call_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, in
                         int64_t *out, char *err, int64_t errn);
 int64_t cfjit_call_void(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
                         char *err, int64_t errn);
+
+/* Trusted native call with 0..4 double arguments and a double result.
+ * Requires CFJIT_CAP_THREADED. The standalone cfjit.o returns -8.
+ * No implicit conversions. Mixed signatures and f32 entries return -2.
+ * Uses the same generation reservations and busy policy as checked integer
+ * calls. The caller owns all buffers. On failure *out is unchanged. */
+int64_t cfjit_call_f64v(cfjit_ctx ctx, const char *name, const double *args, int64_t argc,
+                        double *out, char *err, int64_t errn);
 
 /* Caller-owned, copyable binding for trusted integer entries. Bind once for
  * 0..8 integer arguments. The value contains no pointers and needs no release.

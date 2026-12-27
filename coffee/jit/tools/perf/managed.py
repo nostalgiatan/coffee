@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 
 from demand import I64, PTR, Binding, open_library
 
@@ -35,10 +36,29 @@ c def twice(x: int) -> int: return x * 2
 c def four(x: int) -> int: return twice(twice(x))
 """ + provider,
         }
+        # The mix body is over the default inline budget. Keep an
+        # ordinary Coffee call so an optimized group can inline it.
+        mixed = """def mix(x: int) -> int:
+    let y = (x * 3) ^ 1
+    y = (y * 5) ^ 2
+    y = (y * 7) ^ 3
+    y = (y * 9) ^ 4
+    y = (y * 11) ^ 5
+    return (y * 13) ^ 6
+
+c def apply(n: int) -> int:
+    let x = mix(n + 1)
+    for i in 0..n:
+        x = mix(x)
+    return x
+"""
+        for level in range(4):
+            sources[f"tier{level}"] = mixed + provider
         for name, body in sources.items():
             src.write_text(body, encoding="ascii")
             flags = [f"--target={target}"] if target else []
-            subprocess.run([compiler, src, "-j", "1", "-O1", "--verify", *flags,
+            opt = "-O" + name[-1] if name.startswith("tier") else "-O1"
+            subprocess.run([compiler, src, "-j", "1", opt, "--verify", *flags,
                             "--emit-lib=runtime", "-o", dest / f"owner-{name}.cflib"],
                            cwd=tmp, check=True, timeout=120)
 
@@ -50,6 +70,7 @@ def exercise(lib, folder):
         proc.restype = I64
         return proc
 
+    progress = fn("owner_progress", I64, I64, PTR)
     unload = fn("unload", I64, I64)
     replace = fn("owner_replace", I64, I64, PTR, I64, PTR, I64)
     drain = fn("owner_drain", I64)
@@ -78,7 +99,40 @@ def exercise(lib, folder):
         data = image(name)
         return replace(h, mod, data, len(data), err, len(err))
 
+    def counters(mod):
+        stats = (I64 * 4)()
+        assert progress(h, mod, stats) == 0 and stats[3] == 0, list(stats)
+        return list(stats)
+
+    def apply(n):
+        x = n + 1
+        for _ in range(n + 1):
+            for k in range(1, 7):
+                x = (x * (2 * k + 1)) ^ k
+        return I64(x).value
+
     try:
+        for level in range(4):
+            mod = load(f"tier{level}")
+            count, ready, upgraded, _ = counters(mod)
+            assert count > 1 and ready == upgraded == 0
+            key = Binding()
+            assert not lib.bind(h, b"apply", 1, ct.byref(key), err, len(err))
+            for k in range(128):
+                call(b"apply", k % 3, apply(k % 3))
+            want = int(level in (1, 2))
+            deadline = time.monotonic() + 15
+            while True:
+                stats = counters(mod)
+                if stats[1] == count and stats[2] == want:
+                    break
+                assert time.monotonic() < deadline, (level, stats)
+                time.sleep(.001)
+            # Existing bindings resolve the same row after tier promotion.
+            out = I64()
+            assert not lib.bound(h, ct.byref(key), ct.byref(I64(1)), 1, ct.byref(out), err, len(err))
+            assert out.value == apply(1)
+            assert unload(h, mod) == 0
         mod = load("provider")
         dependent = load("dependent")  # an import forces a cold provider
         call(b"use_value", 3, 260)

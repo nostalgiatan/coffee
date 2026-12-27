@@ -25,10 +25,10 @@ to inspect the program and worker entry points. With a cross-built executable,
 [Tea](../../docs/reference/tea.md#tea-jit) can infer the producer target from
 `--jit PATH` when using `--runner`.
 
-Runtime libraries with Linux syscalls also need matching CPU semantics. For example, build an ARM64 module
+Runtime v1 libraries require a matching OS, CPU, ABI and ISA profile. For example, build an ARM64 module
 with `coffee2 prog.cf --target=aarch64-linux --emit-lib=runtime -o prog.cflib` and run
 `cfjit prog.cflib` on ARM64. Rebuild the runtime library if the loader
-reports an incompatible OS or syscall architecture.
+reports a target mismatch or an unsupported version.
 
 Portable output defaults to `prog.cflib`. Runtime output defaults to
 `prog.runtime.<cpu>-<os>.cflib`. Use `-o` to preserve existing paths. The JIT accepts only
@@ -230,7 +230,21 @@ Before the sandbox code runs, `ir/src/sbxcheck.cf` checks its machine code (only
 
 `cfjit prog.cflib --cache` keeps the generated image next to the module. `tea jit` passes this flag. The native, sandbox and base-register variants use `prog.cflib.cim`, `prog.cflib.sbx.cim` and `prog.cflib.sbxb.cim`. AArch64 and RV64 add `.a64` or `.rv64` before `.cim`.
 
-The [CIM3 key](../ir/src/imgfile.cf) covers the running `cfjit` executable, the entire `.cflib` including optimization flags, the target architecture, the sandbox variant and the IR verification setting. Changing only a timestamp keeps the entry valid. A cache version, key or checksum mismatch causes regeneration. The hashes detect stale data and accidental damage. Keep native images in a trusted directory.
+The [Linux CLI cache](src/cim_cache.cf) uses CIM4. It stores the executable
+fingerprint, target CPU, OS, ABI, ISA extensions, sandbox mode, verifier
+setting, page size and module length. Each entry also includes a complete
+copy of the input `.cflib`. A hit requires byte-for-byte equality, the
+module checksum and target checks, and a valid [image record](../ir/src/imgfile.cf)
+with matching key, checksum, segment boundaries, entry and symbol offsets.
+The extra disk space per entry is the module size plus 76 bytes compared
+with CIM3. A timestamp change alone keeps the entry valid.
+
+Keep both files in a trusted directory. These checks detect stale files
+and accidental damage. An old or invalid entry triggers regeneration.
+The CLI writes a private staging file beside the cache and atomically
+replaces the entry only after a complete write and close. If publication
+fails, the generated image can still run. Embedded API calls do not use
+this persistent cache.
 
 The [CLI](src/main.cf) streams `/proc/self/exe` once per cache lookup. If it cannot read the executable, it generates normally without reading or writing the cache. `--lines` and `--gdb` also bypass the cache because their output needs fresh line marks. Runtime arguments, imports, stream permissions and quotas are applied at run time. The sandbox checks machine code before every execution, including cache hits.
 

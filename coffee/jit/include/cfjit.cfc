@@ -5,6 +5,8 @@ c def cfjit_owner_new() -> int:
 c def cfjit_owner_replace(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
 # Nonblocking. -6 while publishing or draining older checked invocations.
 c def cfjit_owner_drain(h: int) -> int:
+# Four int slots for total groups, ready groups, hot upgrades and failures.
+c def cfjit_owner_progress(h: int, generation: int, out: object) -> int:
 c def cfjit_close(h: int) -> int:
 c def cfjit_free(h: int) -> void:
 c def cfjit_register(h: int, name: str, fn_addr: object) -> int:
@@ -18,6 +20,8 @@ c def cfjit_replace(h: int, n: int, data: object, size: int, err: object, errn: 
 c def cfjit_swap(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
 c def cfjit_call_i64v(h: int, name: str, args: object, argc: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_void(h: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
+# Trusted 0..4 f64 arguments and f64 result. Standalone cfjit.o returns -8.
+c def cfjit_call_f64v(h: int, name: str, args: object, argc: int, out: object, err: object, errn: int) -> int:
 # A binding occupies five integer words. No release. Rebind after replacement.
 c def cfjit_bind_i64(h: int, name: str, argc: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:

@@ -1,0 +1,93 @@
+# Serialize and inspect cross-generated Linux images without loading code.
+from cim_cache import *
+from cflib_emit import *
+
+def rejects(t: &Txt, module: &Txt, mode: int) -> bool:
+    let empty = blank_image()
+    return read_cim4(t, module, 17, mode, True, &mut empty) == -2
+
+def round_trip(target_name: str, mode: int, imports: bool) -> int:
+    if set_target(&txt_word(target_name)) != 0:
+        return 1
+    let src = "def main() -> int: return 42\n"
+    let module = build_runtime_lib(bytes_of_str(&src), len(src), 1, "")
+    let a = new_asm()
+    let o = new_obj()
+    for i in 0..32:
+        a.c.put_byte(0)
+    let main_sym = o.sym(&txt_word("main"))
+    o.define(main_sym, 0, 32)
+    if imports:
+        o.sym(&txt_word("host_fn"))
+        o.sym(&txt_word("cf_syscall"))
+    o.ro.put("read only")
+    o.data.put("initial data")
+    let im = blank_image()
+    if mode == 0:
+        im = make_image(&o, &a)
+    else:
+        a.acc.sbx = True
+        a.acc.bm = mode == 2
+        im = make_image_sbx(&o, &a)
+    if im.err != 0 or module.n == 0:
+        return 2
+    let cache = write_cim4(&im, 0, &module, 17, mode, True)
+    let loaded = blank_image()
+    if read_cim4(&cache, &module, 17, mode, True, &mut loaded) != 0 or not im.b.same(&loaded.b) or not im.lin.same(&loaded.lin):
+        say(f"MISS CIM4 {target_name} mode={mode} imports={imports}\n")
+        return 3
+    # Every explicit identity field, the first and last module bytes and
+    # the payload checksum are independently required.
+    let start = cim4_header(17, mode, True, module.n).n
+    for k in 0..9:
+        let at = 4 + 8 * k
+        cache.b[at] = cache.b[at] ^ 1
+        if not rejects(&cache, &module, mode):
+            return 4
+        cache.b[at] = cache.b[at] ^ 1
+    for i in 0..3:
+        let at = start
+        if i == 1:
+            at += module.n - 1
+        if i == 2:
+            at = cache.n - 1
+        cache.b[at] = cache.b[at] ^ 1
+        if not rejects(&cache, &module, mode):
+            return 5
+        cache.b[at] = cache.b[at] ^ 1
+    # Even a matching snapshot must pass the module's own checksum and
+    # target checks before the existing image is considered.
+    let foreign = clone module
+    foreign.b[12] = foreign.b[12] ^ 2
+    if not rejects(&write_cim4(&im, 0, &foreign, 17, mode, True), &foreign, mode):
+        return 9
+    cfl_finish(&mut foreign)
+    if not rejects(&write_cim4(&im, 0, &foreign, 17, mode, True), &foreign, mode):
+        return 10
+    # Correctly checksummed but inconsistent image metadata.
+    if not rejects(&write_cim4(&im, 1, &module, 17, mode, True), &module, mode):
+        return 6
+    if imports:
+        im.imp_slot[0] += 1
+        if not rejects(&write_cim4(&im, 0, &module, 17, mode, True), &module, mode):
+            return 7
+        im.imp_slot[0] -= 1
+    im.sym_name[0] = im.names.n
+    if not rejects(&write_cim4(&im, 0, &module, 17, mode, True), &module, mode):
+        return 8
+    return 0
+
+def main() -> int:
+    for mode in 0..3:
+        for i in 0..2:
+            let rc = round_trip("x86_64-linux", mode, i == 1)
+            if rc != 0:
+                return rc
+            if mode != 1:
+                rc = round_trip("aarch64-linux", mode, i == 1)
+                if rc != 0:
+                    return rc
+                rc = round_trip("riscv64-linux", mode, i == 1)
+                if rc != 0:
+                    return rc
+    return 0

@@ -8,6 +8,17 @@
 #define same_thread(a, b) ((a) == (b))
 typedef DWORD thread_id;
 static void pause_test(void) { Sleep(1); }
+/* Hold the one-shot timer until explicitly signaled, or fail arming it.
+ * The worker and timer callbacks still run on real system threads. */
+enum { NORMAL_TIMER, HELD_TIMER, FAILED_TIMER };
+static int timer_mode;
+static BOOL arm_test_timer(HANDLE timer, const LARGE_INTEGER *due) {
+    LARGE_INTEGER interval = *due;
+    if (timer_mode == FAILED_TIMER) return FALSE;
+    if (timer_mode == HELD_TIMER) interval.QuadPart = -300000000LL;
+    return SetWaitableTimer(timer, &interval, 0, NULL, NULL, FALSE);
+}
+#define SetWaitableTimer(timer, due, ...) arm_test_timer(timer, due)
 #else
 #define _POSIX_C_SOURCE 200809L
 #include <time.h>
@@ -24,6 +35,9 @@ static void pause_test(void) {
 #endif
 #include <stdio.h>
 #include "../native/lazy_dispatch.h"
+#ifdef _WIN32
+#undef SetWaitableTimer
+#endif
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "lazy_dispatch:%d: %s\n", __LINE__, #c); exit(1); } } while (0)
 
@@ -41,7 +55,7 @@ int64_t cfjit_materialize(int64_t ctx, int64_t module, int64_t id) {
         while (parked) sleep_locked();
     }
     release();
-    return id == 5 ? -4 : 0;
+    return id == 5 || id == -4 ? -4 : 0;
 }
 
 typedef struct {
@@ -130,10 +144,67 @@ static void demand(void) {
     CHECK(cfjit_sched_pause(1));
     cfjit_sched_resume();
     CHECK(cfjit_sched_wait(42, 50, 5) == -4);
+    CHECK(cfjit_sched_heat(42, 50, 5) == -1);
     CHECK(!cfjit_sched_wait(42, 50, 3));
     CHECK(!cfjit_sched_cancel(42, 50));
     int expected[] = {4, 0, 5, 6, 1, 2, 3};
     CHECK(count == 7 && !memcmp(order, expected, sizeof expected));
+}
+
+static void hot_units(void) {
+    request waiting, cancel;
+    /* A one-unit module has no speculative tail. A hot request can still
+     * arrive between cold publication and return to the original caller. */
+    count = 0;
+    block_at = 0;
+    CHECK(cfjit_sched_start(42, 89, 1));
+    submit(&waiting, 89, 0);
+    await_state(89, -1);
+    CHECK(cfjit_sched_heat(42, 89, 0) == 1);
+    CHECK(!cfjit_sched_heat(42, 89, 0));
+    resume_compiler();
+    finish(&waiting, 0);
+    await_state(89, -3);
+    CHECK(!cfjit_sched_cancel(42, 89));
+    CHECK(count == 2 && order[0] == 0 && order[1] == -1);
+
+    count = 0;
+    block_at = 0;
+    CHECK(cfjit_sched_start(42, 90, 5));
+    CHECK(cfjit_sched_heat(42, 90, 0) == -1);
+    CHECK(!cfjit_sched_wait(42, 90, 2));
+    await_state(90, -1);
+    CHECK(cfjit_sched_heat(42, 90, 2) == 1);
+    CHECK(!cfjit_sched_heat(42, 90, 2));
+    CHECK(cfjit_sched_heat(42, 90, 0) == 1); /* Cold publication still in flight. */
+    submit(&waiting, 90, 4);
+    await_state(90, 4);
+    resume_compiler();
+    finish(&waiting, 0);
+    await_state(90, -3);
+    int expected[] = {2, 0, 4, -3, -1, 1, 3};
+    CHECK(count == 7 && !memcmp(order, expected, sizeof expected));
+
+    /* A finished thread may be unjoined or already joined. Both cases
+     * must allow another hot unit. Failure leaves the cold result usable. */
+    CHECK(cfjit_sched_heat(42, 90, 3) == 1);
+    await_state(90, -3);
+    CHECK(!cfjit_sched_wait(42, 90, 3));
+    CHECK(!cfjit_sched_heat(42, 90, 3));
+    CHECK(count == 8 && order[7] == -4);
+    block_at = -5;
+    CHECK(cfjit_sched_heat(42, 90, 4) == 1);
+    await_state(90, -1);
+    CHECK(!cfjit_sched_wait(42, 90, 4)); /* Never wait for hot code. */
+    CHECK(!cfjit_sched_heat(42, 90, 4));
+    CHECK(cfjit_sched_heat(42, 90, 1) == 1);
+    CHECK(!cfjit_sched_stop(42, 90));
+    CHECK(cfjit_sched_heat(42, 90, 1) == -1);
+    submit(&cancel, 90, -1);
+    await_state(90, -2);
+    resume_compiler();
+    finish(&cancel, 0);
+    CHECK(count == 9 && order[8] == -5);
 }
 
 static void retirement(void) {
@@ -204,22 +275,99 @@ static void snapshot(void) {
     CHECK(count == 6 && !memcmp(order, expected, sizeof expected));
 }
 
+#ifdef _WIN32
+static void deferred_launch(void) {
+    count = 0;
+    block_at = -1;
+    timer_mode = HELD_TIMER;
+    CHECK(cfjit_sched_start(42, 80, 5));
+    CHECK(!cfjit_sched_wait(42, 80, 1));
+    acquire();
+    int supported = lookup(42, 80)->wake != NULL;
+    release();
+    if (supported) {
+        CHECK(!cfjit_sched_wait(42, 80, 2));
+        CHECK(!cfjit_sched_wait(42, 80, 2));
+        CHECK(count == 2 && same_thread(threads[1], current_thread()));
+        CHECK(!cfjit_sched_stop(42, 80));
+        request a, b;
+        submit(&a, 80, -1);
+        submit(&b, 0, -1);
+        finish(&a, 0);
+        finish(&b, 0);
+        CHECK(!lookup(42, 0) && count == 2);
+
+        /* Expiry during a synchronous demand must not start a competing
+         * compiler or lose the background work when the caller returns. */
+        count = 0;
+        block_at = 2;
+        CHECK(cfjit_sched_start(42, 81, 4));
+        CHECK(!cfjit_sched_wait(42, 81, 1));
+        submit(&a, 81, 2);
+        await_state(81, -1);
+        LARGE_INTEGER due;
+        due.QuadPart = -1;
+        acquire();
+        generation *g = lookup(42, 81);
+        CHECK(SetWaitableTimer(g->timer, &due, 0, NULL, NULL, FALSE));
+        release();
+        for (int i = 0; i < 5000; ++i) {
+            acquire();
+            int expired = g->elapsed;
+            release();
+            if (expired) break;
+            pause_test();
+        }
+        acquire();
+        CHECK(g->elapsed && g->state == CALLER && count == 2);
+        release();
+        resume_compiler();
+        finish(&a, 0);
+        await_state(81, -3);
+        CHECK(!cfjit_sched_cancel(42, 81));
+        CHECK(count == 4 && order[2] == 0 && order[3] == 3);
+
+        /* Hot units bypass a pending timer without spawning a second
+         * worker when the timer eventually fires. */
+        count = 0;
+        block_at = -10;
+        CHECK(cfjit_sched_start(42, 82, 2));
+        CHECK(!cfjit_sched_wait(42, 82, 0));
+        CHECK(cfjit_sched_heat(42, 82, 0) == 1);
+        await_state(82, -3);
+        CHECK(!cfjit_sched_cancel(42, 82));
+        CHECK(count == 3 && order[1] == -1 && order[2] == 1);
+    } else {
+        CHECK(!cfjit_sched_cancel(42, 80));
+    }
+    timer_mode = FAILED_TIMER;
+    demand(); /* Arming failure still starts a normal dedicated worker. */
+    timer_mode = NORMAL_TIMER;
+}
+#endif
+
 int main(void) {
     bounds();
     demand();
+    hot_units();
     retirement();
     snapshot();
 #ifdef _WIN32
+    deferred_launch();
     DWORD before, after;
     CHECK(GetProcessHandleCount(GetCurrentProcess(), &before));
 #endif
     for (int i = 0; i < 16; ++i) {
         demand();
+        hot_units();
         retirement();
+#ifdef _WIN32
+        deferred_launch();
+#endif
     }
 #ifdef _WIN32
     CHECK(GetProcessHandleCount(GetCurrentProcess(), &after) && before == after);
 #endif
-    puts("PASS lazy dispatch: queue bounds, priority, errors, stop, join, replacement, snapshot");
+    puts("PASS lazy dispatch: queue bounds, priority, heating, errors, stop, join, replacement, snapshot");
     return 0;
 }

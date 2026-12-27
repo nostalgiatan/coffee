@@ -1,5 +1,46 @@
 from modopt import *
 
+# A single cache entry must serve the call before the loop, the call
+# inside it and then the first site again. Include the return in size.
+def site_limits(size: int, cost: int) -> bool:
+    let lib = new_lib()
+    let v = int(Rp.Void)
+    let body = new_fun("body", v)
+    body.set_block(body.new_block())
+    for k in 1..size:
+        body.call(v, -1, 90)
+    body.ret_void()
+    lib.save(&body, 0, 10)
+    lib.f_done[0] = 1
+    let f = new_fun("caller", v)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    let before = f.call(v, -1, 10)
+    f.br(head)
+    f.set_block(head)
+    let inside = f.call(v, -1, 10)
+    f.condbr(gate, f.mk_edge(head), f.mk_edge(done))
+    f.set_block(done)
+    f.ret_void()
+    if verify(&f).n != 0:
+        return False
+    for level in 1..4:
+        let bodies = new_buf(int, lib.nf)
+        let expected = cost
+        if cost > level:
+            expected = -1
+        let outside = cost == 1 or (cost == 2 and level == 3)
+        if (inline_site(&f, &mut lib, before, 20, &mut bodies, level) == 0) != outside:
+            return False
+        if bodies[0] != expected or (inline_site(&f, &mut lib, inside, 20, &mut bodies, level) == 0) != (expected > 0):
+            return False
+        if bodies[0] != expected or (inline_site(&f, &mut lib, before, 20, &mut bodies, level) == 0) != outside:
+            return False
+    return True
+
 # A previous selection left B finished. A sees the old 13-instruction
 # body. After B shrinks, both local callers must see its new body.
 def imported_cycle() -> int:
@@ -101,4 +142,10 @@ def main() -> int:
         lib.save(&glue, 3 + n, 30 + n)
         if body_fits(&lib, 3 + n, 80) != (n == 0):
             return 11
+    if not site_limits(12, 1) or not site_limits(13, 2):
+        return 12
+    if not site_limits(24, 2) or not site_limits(25, 3):
+        return 13
+    if not site_limits(40, 3) or not site_limits(41, -1):
+        return 14
     return imported_cycle()

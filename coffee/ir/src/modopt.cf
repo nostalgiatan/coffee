@@ -192,25 +192,31 @@ def in_loop(f: &Fun, b: int) -> bool:
                 sp = sp + 1
     return False
 
-# How many instructions a body may have to be inlined outside a loop (beyond the call's own
-# argument moves): the copy then costs about what the call did. Inside a loop the call is paid
-# many times, so a body up to `loop_inline` instructions is copied.
-let plain_inline = 4
-let loop_inline = 40
-
-# Only size and direct recursion depend solely on the saved body.
-def inline_body_ok(lib: &Lib, n: int) -> bool:
+# Cache the callee's cost class, never a caller-specific decision. A body
+# rejected on a cold edge may still fit inside a loop in another function.
+def inline_cost(lib: &Lib, n: int, level: int) -> int:
+    let cost = 1
     if not body_fits(lib, n, 12):
-        return False
+        if level < 2:
+            return -1
+        if body_fits(lib, n, 24):
+            cost = 2
+        elif level >= 3 and body_fits(lib, n, 40):
+            cost = 3
+        else:
+            return -1
     let i0 = lib.f_i0[n]
     for k in 0..lib.f_ni[n]:
         if lib.op[i0 + k] == int(Op.Call) and lib.aux[i0 + k] == lib.f_id[n] and lib.blk[i0 + k] >= 0:
-            return False
-    return True
+            return -1
+    return cost
 
 # Is the call `c` of `f` to one that may be inlined: a finished function of the module, small,
 # other than `f`, taking as many arguments as the call passes?
 def inlinable(f: &Fun, lib: &mut Lib, c: int, cur: int, bodies: &mut buf<int>) -> int:
+    return inline_site(f, lib, c, cur, bodies, 1)
+
+def inline_site(f: &Fun, lib: &mut Lib, c: int, cur: int, bodies: &mut buf<int>, level: int) -> int:
     if f.op[c] != int(Op.Call) or f.fwd[c] >= 0:
         return -1
     let n = lib.find(f.aux[c])
@@ -219,11 +225,12 @@ def inlinable(f: &Fun, lib: &mut Lib, c: int, cur: int, bodies: &mut buf<int>) -
     if lib.f_nb[n] == 0 or lib.npar[lib.f_b0[n]] != f.b[c] or lib.f_ret[n] != f.rep[c]:
         return -1
     if bodies[n] == 0:
-        bodies[n] = -1
-        if inline_body_ok(lib, n):
-            bodies[n] = 1
+        bodies[n] = inline_cost(lib, n, level)
     if bodies[n] < 0:
         return -1
+    if bodies[n] > 1 and (level < 3 or bodies[n] > 2):
+        if f.blk[c] < 0 or not in_loop(f, f.blk[c]):
+            return -1
     return n
 
 # Replaces the call `c` (in block `B`) by the body of function `n`: the block is split at the
@@ -364,11 +371,11 @@ def shift(v: int, by: int) -> int:
 
 def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> ExtractWork:
     let bodies = new_buf(int, lib.nf)
-    return inline_cached(f, lib, cur, &mut bodies)
+    return inline_cached(f, lib, cur, &mut bodies, 1)
 
 # Only a complete walk after the last inline can rule out extract work.
 # An early exit at either limit must keep both entry passes.
-def inline_cached(f: &mut Fun, lib: &mut Lib, cur: int, bodies: &mut buf<int>) -> ExtractWork:
+def inline_cached(f: &mut Fun, lib: &mut Lib, cur: int, bodies: &mut buf<int>, level: int) -> ExtractWork:
     for attempt in 0..16:
         if f.ni >= 3000:
             break
@@ -380,7 +387,7 @@ def inline_cached(f: &mut Fun, lib: &mut Lib, cur: int, bodies: &mut buf<int>) -
             while i >= 0:
                 let op = f.op[i]
                 if op == int(Op.Call):
-                    let n = inlinable(f, lib, i, cur, bodies)
+                    let n = inline_site(f, lib, i, cur, bodies, level)
                     if n >= 0:
                         inline_call(f, lib, i, n)
                         again = True
@@ -1130,16 +1137,19 @@ def module_opt(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool) -> void
     optimize_selected(lib, f, rs, debug_slots, &none)
 
 def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, external: &buf<int>) -> void:
+    optimize_level(lib, f, rs, debug_slots, external, 1)
+
+def optimize_level(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, external: &buf<int>, level: int) -> void:
     let order = call_order(lib, external)
     # Share decisions across callers of local and imported definitions.
-    # Zero means unseen, one accepts the body and minus one rejects it.
+    # Zero means unseen, positive entries encode size and minus one rejects it.
     let bodies = new_buf(int, lib.nf)
     let scratch = new_escape_scratch()
     for k in 0..len(order):
         let n = order[k]
         lib.restore(n, f)
         strength_start()
-        let initial = inline_cached(f, lib, lib.f_id[n], &mut bodies)
+        let initial = inline_cached(f, lib, lib.f_id[n], &mut bodies, level)
         optimize_entry(f, rs, True, initial)
         if dead_calls(f, lib):
             module_reentry(f, rs)
@@ -1161,7 +1171,10 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
                 module_reentry(f, rs)
         let jammed = jam_columns(f)
         let vectorized = 0
-        while vectorized < 4 and vectorize(f):
+        let vector_budget = 4
+        if level >= 3:
+            vector_budget = 8
+        while vectorized < vector_budget and vectorize(f):
             vectorized = vectorized + 1
         set_strength_on(True)
         if jammed or vectorized > 0:

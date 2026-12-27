@@ -1,21 +1,36 @@
 def isolated_arg_limit() -> int:
     return 8
 
+def f64_arg_limit() -> int:
+    return 4
+
+# Keep process isolation restricted to its original integer protocol.
+# Only the trusted bridge has a native floating-point dispatcher.
+def checked_arity(lib: &Lib, n: int) -> int:
+    if lib.f_ret[n] == int(Rp.F64):
+        return homogeneous_arity(lib, n, int(Rp.F64), f64_arg_limit())
+    return isolated_arity(lib, n)
+
 # call_addr lowers at most eight integer arguments. Walk the entire entry
 # parameter list, including any hidden error pointer, before discarding IR.
 def isolated_arity(lib: &Lib, n: int) -> int:
-    if lib.f_nb[n] <= 0 or (lib.f_ret[n] != int(Rp.I64) and lib.f_ret[n] != int(Rp.Void)):
+    if lib.f_ret[n] != int(Rp.I64) and lib.f_ret[n] != int(Rp.Void):
+        return -1
+    return homogeneous_arity(lib, n, int(Rp.I64), isolated_arg_limit())
+
+def homogeneous_arity(lib: &Lib, n: int, rep: int, limit: int) -> int:
+    if lib.f_nb[n] <= 0:
         return -1
     let b = lib.f_b0[n]
     let argc = lib.npar[b]
-    if argc < 0 or argc > isolated_arg_limit():
+    if argc < 0 or argc > limit:
         return -1
     let p = lib.pfirst[b]
     for i in 0..argc:
         if p < 0 or p >= lib.f_ni[n]:
             return -1
         let at = lib.f_i0[n] + p
-        if lib.op[at] != int(Op.Param) or lib.rep[at] != int(Rp.I64):
+        if lib.op[at] != int(Op.Param) or lib.rep[at] != rep:
             return -1
         p = lib.nx[at]
     if p != -1:

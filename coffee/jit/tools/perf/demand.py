@@ -10,7 +10,7 @@ import platform
 import statistics
 import subprocess
 import tempfile
-from time import perf_counter_ns as clock
+from time import perf_counter_ns as clock, process_time_ns, sleep
 
 I64, PTR = ct.c_int64, ct.c_void_p
 CALLS = 256
@@ -34,6 +34,9 @@ def open_library(path):
     lib.load = fn("load", I64, PTR, I64, PTR, I64)
     signature = (I64, PTR, PTR, I64, PTR, PTR, I64)
     lib.named = fn("call_i64v", *signature)
+    lib.progress = None
+    if hasattr(lib, "cfjit_owner_progress"):
+        lib.progress = fn("owner_progress", I64, I64, PTR)
     lib.bind = None
     if hasattr(lib, "cfjit_bind_i64"):
         lib.bind = fn("bind_i64", I64, PTR, I64, PTR, PTR, I64)
@@ -81,6 +84,7 @@ def sample(lib, image, size, count, ordinal):
     if ctx <= 0:
         raise RuntimeError("owner creation failed")
     times = {}
+    cpu_start = process_time_ns()
     try:
         start = clock()
         module = lib.load(ctx, image, size, err, len(err))
@@ -92,6 +96,7 @@ def sample(lib, image, size, count, ordinal):
         checked(rc, err)
         if result.value != 7 * arg.value + first + 1:
             raise RuntimeError("wrong first result")
+        times["cpu_to_first"] = process_time_ns() - cpu_start
         times.update(load=loaded - start, first=returned - loaded, load_to_first=returned - start)
         if count > 1:
             start = clock()
@@ -138,6 +143,48 @@ def sample(lib, image, size, count, ordinal):
         times["close"] = clock() - start
         if rc:
             raise RuntimeError(f"close returned {rc}")
+    times["cpu_through_close"] = process_time_ns() - cpu_start
+    return times
+
+
+def steady(lib, image, size, count, ordinal):
+    """Separate owner. Measure drained code without polling in the timed loop."""
+    ctx = lib.create()
+    if ctx <= 0:
+        raise RuntimeError("owner creation failed")
+    err = ct.create_string_buffer(512)
+    index = ordinal % count
+    key = ct.c_char_p(name(index).encode())
+    x, out = I64(ordinal + 1), I64()
+    args = (ctx, key, ct.byref(x), 1, ct.byref(out), err, len(err))
+    stats = (I64 * 4)()
+    try:
+        cpu = process_time_ns()
+        start = clock()
+        module = lib.load(ctx, image, size, err, len(err))
+        if module <= 0:
+            raise RuntimeError(err.value)
+        checked(lib.named(*args), err)
+        if lib.progress:
+            while True:
+                checked(lib.progress(ctx, module, stats), err)
+                if stats[3] or clock() - start > 15_000_000_000:
+                    raise RuntimeError(f"background compilation stalled {list(stats)}")
+                if stats[1] == stats[0]:
+                    break
+                sleep(.0002)
+        times = dict(all_ready=clock() - start, cpu_to_ready=process_time_ns() - cpu)
+        start = clock()
+        for _ in range(CALLS):
+            checked(lib.named(*args), err)
+        times["steady_named"] = (clock() - start) / CALLS
+        if out.value != x.value * 7 + index + 1:
+            raise RuntimeError("wrong steady result")
+    finally:
+        start = clock()
+        checked(lib.close(ctx), err)
+        closed = clock() - start
+    times["steady_close"] = closed
     return times
 
 
@@ -182,6 +229,8 @@ def main():
         image = ct.create_string_buffer(data)
         sample(lib, image, len(data), count, 0)
         samples = [sample(lib, image, len(data), count, i) for i in range(100)]
+        for i, row in enumerate(samples):
+            row.update(steady(lib, image, len(data), count, i))
         metrics = {k: summary([row[k] for row in samples]) for k in samples[0]}
         report["sizes"][str(count)] = dict(image_bytes=len(data),
                                           sha256=hashlib.sha256(data).hexdigest(),

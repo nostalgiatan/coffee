@@ -18,11 +18,13 @@ class EntryPin:
     addr: int
     mode: int
     generation: int
+    row: int
+    promote: int
     graph: buf<int>  # generation handles, including the linked root
     importers: int  # prefix holding module slots
 
 def entry_pin() -> EntryPin:
-    return EntryPin(addr=0, mode=0, generation=0, graph=new_buf(int, 0), importers=0)
+    return EntryPin(addr=0, mode=0, generation=0, row=-1, promote=0, graph=new_buf(int, 0), importers=0)
 
 # Match Names.find_span directly against the caller's NUL-terminated bytes.
 # The caller has validated the pointer. Keep no reference after lookup.
@@ -72,6 +74,7 @@ def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, p
     if not m.export_bytes(k, &names.b, names.off[symbol], names.off[symbol + 1]):
         return -1
     pin.generation = m.handle
+    pin.row = k
     pin.addr = m.exp_addr[k]
     pin.mode = m.exp_mode[k]
     return id
@@ -121,7 +124,7 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
 def try_pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
     let guard = lock_registry()
     let slot = ctx_slot(h)
-    let invalid = check_call(slot, name, args, argc, ret == int(Rp.I64) and int(out) == 0, err, errn)
+    let invalid = check_call(slot, name, args, argc, ret != int(Rp.Void) and int(out) == 0, err, errn)
     if invalid != 0:
         return invalid
     let symbol = find_c_name(&ctxs[slot][0].ex.names, name)
@@ -129,6 +132,8 @@ def try_pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: 
         return -100
     let root = find_entry_slot(&ctxs[slot][0], -1, symbol, argc, ret, pin)
     if root < 0:
+        if ret == int(Rp.F64):
+            return isolated_failure(JitCall.Entry, err, errn, "no matching homogeneous f64 entry")
         return entry_mismatch(argc, int(out) == 0, err, errn)
     return reserve_entry(slot, root, pin, pure, err, errn)
 
@@ -147,6 +152,13 @@ def reserve_entry(slot: int, root: int, pin: &mut EntryPin, pure: bool, err: obj
         ctxs[slot][0].exclusive = True
     if ctxs[slot][0].managed and pin.mode != int(AccessMode.Linked):
         ctxs[slot][0].mods[root][0].pins += 1
+        let m = &ctxs[slot][0].mods[root][0]
+        if len(m.lazy) > 0 and pin.row >= 0 and pin.row < len(m.lazy[0].unit):
+            let group = m.lazy[0].unit[pin.row] - 1
+            if group >= 0 and m.lazy[0].heat[group] <= 64:
+                ctxs[slot][0].mods[root][0].lazy[0].heat[group] += 1
+                if m.lazy[0].heat[group] == 65:
+                    pin.promote = group + 1
     return slot
 
 def invoke_trusted(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
@@ -163,6 +175,9 @@ def invoke_trusted(h: int, name: object, args: object, argc: int, ret: int, out:
     return 0
 
 def unpin_entry(slot: int, pin: &EntryPin) -> void:
+    if pin.promote > 0:
+        # Keep the pin, release the registry before touching the scheduler.
+        lazy_heat(ctxs[slot][0].handle, pin.generation, pin.promote - 1)
     let guard = lock_registry()
     if pin.mode != int(AccessMode.Exclusive):
         ctxs[slot][0].readers -= 1
@@ -182,3 +197,22 @@ c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object
 
 c def cfjit_call_void(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
     return invoke_trusted(h, name, args, argc, int(Rp.Void), 0 as object, err, errn)
+
+# The native gate uses the platform floating-point calling convention.
+# Never route doubles through the integer-only call_addr intrinsic.
+c def cfjit_call_f64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
+    if not threaded_embed():
+        return isolated_failure(JitCall.Rejected, err, errn, "f64 calls require the threaded runtime")
+    if argc < 0 or argc > f64_arg_limit() or (argc > 0 and int(args) == 0):
+        return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 4 f64 arguments")
+    let pin = entry_pin()
+    let slot = pin_entry(h, name, args, argc, int(Rp.F64), out, err, errn, &mut pin, False)
+    if slot < 0:
+        return slot
+    let ok = dispatch_f64(pin.addr, args, argc, out)
+    unpin_entry(slot, &pin)
+    if not ok:
+        return isolated_failure(JitCall.Rejected, err, errn, "unsupported f64 entry")
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    return 0

@@ -9,6 +9,34 @@
     fprintf(stderr, "embed_bound.c:%d: %s\n", __LINE__, #c); exit(1); \
 } } while (0)
 
+static void check_f64(cfjit_ctx ctx) {
+    char err[128];
+    const char *names[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
+    const double args[] = {1.25, -0.5, 4.0, 0.125, 0.0};
+    const double values[] = {-0.375, 1.25, 1.75, -0.75, 7.125};
+    CHECK(cfjit_caps() & CFJIT_CAP_THREADED);
+    for (int i = 0; i <= 4; i++) {
+        double result = 123.0;
+        err[0] = '!';
+        CHECK(!cfjit_call_f64v(ctx, names[i], i ? args : NULL, i, &result, err, sizeof err));
+        CHECK(!err[0] && result == values[i]);
+    }
+    double result = 123.0;
+    const char *wrong[] = {"zero", "fp_mixed", "fp_narrow", "fp_narrow_return",
+                           "fp_too_many", "fp1", "missing"};
+    const int arity[] = {0, 2, 1, 1, 4, 0, 1};
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++) {
+        CHECK(cfjit_call_f64v(ctx, wrong[i], args, arity[i], &result, err, sizeof err) == -2);
+        CHECK(err[0] && result == 123.0);
+    }
+    CHECK(cfjit_call_f64v(ctx, "fp1", args, 1, NULL, err, sizeof err) == -1);
+    CHECK(cfjit_call_f64v(ctx, "fp1", NULL, 1, &result, err, sizeof err) == -1);
+    CHECK(cfjit_call_f64v(ctx, "fp_too_many", args, 5, &result, err, sizeof err) == -1);
+    CHECK(result == 123.0);
+    int64_t x = 19;
+    CHECK(cfjit_call_i64v(ctx, "fp1", &x, 1, &x, err, sizeof err) == -2 && x == 19);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     FILE *f = fopen(argv[1], "rb");
@@ -22,6 +50,16 @@ int main(int argc, char **argv) {
     CHECK(ctx > 0 && peer > 0);
     int64_t mod = cfjit_load(ctx, data, n, err, sizeof err);
     CHECK(mod > 0 && cfjit_load(peer, data, n, err, sizeof err) > 0);
+    int64_t progress[] = {-1, -2, -3, -4, -5};
+    CHECK(cfjit_owner_progress(peer, mod, progress) == -1);
+    CHECK(cfjit_owner_progress(ctx, 0, progress) == -1);
+    CHECK(cfjit_owner_progress(ctx, mod, NULL) == -1);
+    for (int i = 0; i < 5; ++i) CHECK(progress[i] == -1 - i);
+    CHECK(!cfjit_owner_progress(ctx, mod, progress));
+    CHECK(progress[0] >= progress[1] && progress[1] >= 0 && progress[2] >= 0);
+    CHECK(!progress[3] && progress[4] == -5);
+    check_f64(ctx);
+    check_f64(peer);
     cfjit_bound_i64 key, saved;
     memset(&key, 0x5a, sizeof key);
     saved = key;
@@ -50,13 +88,19 @@ int main(int argc, char **argv) {
      * must cease to work at publication, even before explicit unload. */
     int64_t next = cfjit_replace(ctx, mod, data, n, err, sizeof err);
     CHECK(next > 0 && next != mod);
+    CHECK(!cfjit_owner_progress(ctx, next, progress));
+    for (int i = 0; i < 4; ++i) CHECK(progress[i] == 0);
+    CHECK(progress[4] == -5);
     value = -501;
     CHECK(cfjit_call_bound_i64v(ctx, &key, &x, 1, &value, err, sizeof err) == -2);
     CHECK(cfjit_map_bound_i64(ctx, &key, &x, 1, &value, 1, err, sizeof err) == -2);
     CHECK(value == -501 && err[0]);
     CHECK(!cfjit_unload(ctx, mod));
+    CHECK(cfjit_owner_progress(ctx, mod, progress) == -1);
+    for (int i = 0; i < 4; ++i) CHECK(progress[i] == 0);
     CHECK(!cfjit_bind_i64(ctx, "transform", 1, &key, err, sizeof err));
     CHECK(cfjit_swap(ctx, next, data, n, err, sizeof err) > 0);
+    check_f64(ctx);
     CHECK(cfjit_call_bound_i64v(ctx, &key, &x, 1, &value, err, sizeof err) == -2);
     free(data);
     CHECK(!cfjit_close(peer) && !cfjit_close(ctx));

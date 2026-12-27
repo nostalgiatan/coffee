@@ -63,6 +63,35 @@ fn checked_arity_batch_and_reuse() -> Result<()> {
 }
 
 #[test]
+fn binary64_uses_the_native_float_abi() -> Result<()> {
+    let ctx = Context::owner_new()?;
+    unsafe {
+        let old = ctx.load(image())?;
+        assert_eq!(ctx.call_f64("fp0", &[])?, -0.375);
+        for x in [
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+        ] {
+            assert_eq!(ctx.call_f64("fp1", &[x])?.to_bits(), x.to_bits());
+        }
+        assert!(ctx.call_f64("fp1", &[f64::NAN])?.is_nan());
+        assert_eq!(ctx.call_f64("fp2", &[0.25, -2.0])?, 2.25);
+        assert_eq!(ctx.call_f64("fp3", &[0.5, -2.0, 3.5])?, -6.5);
+        fails(ctx.bind_i64("fp1", 1), -2);
+        fails(ctx.call_f64("fp_mixed", &[1.0, 2.0]), -2);
+        fails(ctx.call_f64("fp_too_many", &[1.0; 5]), -1);
+        let new = ctx.owner_replace(old, image())?;
+        assert_eq!(ctx.call_f64("fp4", &[1.25, -0.5, 4.0, 0.125])?, 7.125);
+        ctx.unload(new)?;
+        fails(ctx.call_f64("fp0", &[]), -2);
+    }
+    ctx.close()
+}
+
+#[test]
 fn bound_calls_never_follow_a_replacement() -> Result<()> {
     let ctx = Context::owner_new()?;
     let data = image();

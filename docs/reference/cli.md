@@ -71,7 +71,9 @@ require a Linux host.
 |---|---|
 | `--target=TARGET` | Select a [code generation target](#code-generation-targets). By default, the Linux driver reads its own ELF header to identify x86-64, AArch64 or RV64. |
 | `-O0` | Disable the IR optimizer. |
-| `-O1`, `-O2`, `-O3` | Enable the same IR optimizations. The default is `-O1`. |
+| `-O1` | Default. Enable IR optimization. The inliner considers callees with up to 12 IR instructions. |
+| `-O2` | Raise the inlining limit to 24 instructions for calls inside loops. Keep the limit at 12 elsewhere. |
+| `-O3` | Consider up to 40 instructions inside loops and 24 elsewhere. Allow up to eight successful vectorization passes per function, up from four. |
 | `--strength=N` | Override loop optimizations for debugging. Use a single digit from 0 to 7. Add 1 for product strength reduction, 2 for address strength reduction and 4 for constant threading. Put this option after `--target`, which resets the mask. |
 | `--align` | Align each function to a 16-byte boundary. Tea enables this for release builds. Omitting it lets the compiler pack functions more tightly. |
 | `--coff-order=source` | Prefix Windows COFF function section suffixes with the emission index. Requires a non-incremental `--emit-obj` build. See [COFF ordering](windows-backend.md#coff-objects). |

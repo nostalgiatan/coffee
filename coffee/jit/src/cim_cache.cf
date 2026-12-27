@@ -1,0 +1,175 @@
+# Linux CLI only. CIM4 binds an existing checksummed image record to the
+# exact input module and a fixed-width identity. The directory must be
+# trusted. Neither an executable fingerprint nor a checksum authenticates it.
+from cflib import *
+from imgfile import *
+from cstr import *
+from files import *
+when target.os == "linux":
+    from host_io import tool_open, tool_process_id, tool_replace_path
+    from libc import write, close of c
+
+def cim4_header(tool: int, mode: int, verify: bool, size: int) -> Txt:
+    let h = txt_word("CIM4")
+    w64(&mut h, tool)
+    w64(&mut h, target_arch)
+    w64(&mut h, target_os)
+    w64(&mut h, cfl_abi())
+    w64(&mut h, rv_ext)
+    w64(&mut h, mode)
+    let checked = 0
+    if verify:
+        checked = 1
+    w64(&mut h, checked)
+    w64(&mut h, 4096)
+    w64(&mut h, size)
+    return h
+
+def write_cim4(im: &Image, at: int, module: &Txt, tool: int, mode: int, verify: bool) -> Txt:
+    let header = cim4_header(tool, mode, verify, module.n)
+    let payload = write_cim(im, at, cim_key(module, tool, target_arch, mode, verify))
+    let out = Txt(b=new_buf(int, header.n + module.n + payload.n), n=0)
+    out.put_all(&header)
+    out.put_all(module)
+    out.put_all(&payload)
+    return out
+
+def cim_name_valid(names: &Txt, at: int) -> bool:
+    if at < 0 or at >= names.n or (at != 0 and names.b[at - 1] != 0):
+        return False
+    # A final NUL bounds every string starting at a checked offset.
+    return names.b[at] != 0 and names.b[names.n - 1] == 0
+
+def cim_native_layout(im: &Image) -> bool:
+    if im.total != im.b.n or im.lin.n != 0 or im.lin_at != 0 or im.ss_base != 0 or im.ss_top != 0 or im.limit != 0 or im.data_lin != 0:
+        return False
+    if im.sys_at != -1 or im.hc_at != 0 or im.exit_at != 0 or im.stub_at != image_round(im.text_n, 16):
+        return False
+    let stride = 16
+    if target_arch == arch_x86_64():
+        stride = 8
+    if im.rx_end < im.stub_at + stride * im.nimp or im.ro_at != im.rx_end or im.rx_end % 4096 != 0:
+        return False
+    if im.ro_end < im.ro_at or im.ro_end % 4096 != 0 or im.data_at != im.ro_end:
+        return False
+    if im.slot_at < im.data_at or im.slot_at % 8 != 0 or im.slot_at != im.total - 8 * im.nimp:
+        return False
+    for k in 0..im.nimp:
+        if im.imp_slot[k] != im.slot_at + 8 * k:
+            return False
+    return True
+
+def cim_sandbox_layout(im: &Image) -> bool:
+    if im.total != 0 or im.rx_end != 0 or im.ro_at != 0 or im.ro_end != 0 or im.data_at != 0 or im.slot_at != 0 or im.stub_at != 0:
+        return False
+    let end = sbx_lin_at() + im.lin.n
+    if im.lin_at != sbx_lin_at() or im.data_lin < sbx_lin_at() + sbx_header() or im.data_lin > end or im.data_lin % 16 != 0:
+        return False
+    if im.ss_base != image_round(end, 4096) + sbx_guard() or im.ss_top != im.ss_base + sbx_stack_size() or im.limit != im.ss_top + sbx_heap_size():
+        return False
+    let stride = sbx_entry_stride()
+    let imports = im.b.n - stride * im.nimp
+    if imports < im.text_n:
+        return False
+    for k in 0..im.nimp:
+        if im.imp_slot[k] != imports + k * stride + stride // 2:
+            return False
+    if im.sys_at == -1:
+        return im.exit_at == 0 and im.hc_at == 0
+    let exit_size = 128
+    if target_arch == arch_x86_64():
+        exit_size = 64
+    return im.sys_at >= im.text_n and im.hc_at >= im.sys_at and im.hc_at < im.exit_at and im.exit_at <= imports - exit_size
+
+def cim_layout_ok(im: &Image, at: int, mode: int) -> bool:
+    if at < -1 or at >= im.text_n or im.text_n < 0 or im.text_n > im.b.n:
+        return False
+    let data = im.data_at
+    let end = im.slot_at
+    if mode == 0:
+        if not cim_native_layout(im):
+            return False
+    else:
+        if not cim_sandbox_layout(im):
+            return False
+        data = im.data_lin
+        end = im.lin_at + im.lin.n
+    for k in 0..im.nimp:
+        if not cim_name_valid(&im.names, im.imp_name[k]):
+            return False
+    for k in 0..im.nsym:
+        let pos = im.sym_at[k]
+        if not cim_name_valid(&im.names, im.sym_name[k]) or pos < 0 or (pos >= im.text_n and (pos < data or pos >= end)):
+            return False
+    return im.find(&txt_word("main")) == at
+
+# Recheck the module's own integrity and target before using the image.
+# The exact bytes below must also match the previously decoded input.
+def cim_module_ok(module: &Txt) -> bool:
+    if module.n < 12 or not is_cflib(module) or cfl_sum(module) != cfl_word(module, 4):
+        return False
+    if cfl_word(module, 8) != 0:
+        return True
+    if module.n < 42 or (module.b[12] & 192) != 64 or module.b[29] != cfl_runtime_version():
+        return False
+    return cfl_matches_target(module.b[12]) and module.b[30] == cfl_abi() and module.b[31] == rv_ext
+
+def read_cim4(t: &Txt, module: &Txt, tool: int, mode: int, verify: bool, im: &mut Image) -> int:
+    if tool == 0 or module.n < 12 or mode < 0 or mode > 2:
+        return -2
+    let header = cim4_header(tool, mode, verify, module.n)
+    let start = header.n + module.n
+    if t.n <= start:
+        return -2
+    for i in 0..header.n:
+        if t.b[i] != header.b[i]:
+            return -2
+    # Exact identity even when a module has the same size and fingerprint.
+    for i in 0..module.n:
+        if t.b[header.n + i] != module.b[i]:
+            return -2
+    if not cim_module_ok(module):
+        return -2
+    let record = Txt(b=new_buf(int, t.n - start), n=t.n - start)
+    cp_ints(int(buf_ptr(record.b)), 0, int(buf_ptr(t.b)), start, record.n)
+    let at = read_cim(&record, cim_key(module, tool, target_arch, mode, verify), im)
+    if at == -2 or not cim_layout_ok(im, at, mode):
+        return -2
+    return at
+
+when target.os == "linux":
+    # Keep ownership of the exclusive descriptor through the last byte.
+    def write_cache_fd(fd: int, bytes: &Txt) -> bool:
+        let chunk = new_buf(u8, 65536)
+        let offset = 0
+        while offset < bytes.n:
+            let n = bytes.n - offset
+            if n > len(chunk):
+                n = len(chunk)
+            for i in 0..n:
+                chunk[i] = u8(bytes.b[offset + i])
+            let done = 0
+            while done < n:
+                let w = write(fd, (int(buf_ptr(chunk)) + done) as object, n - done)
+                if w <= 0:
+                    close(fd)
+                    return False
+                done += w
+            offset += n
+        return close(fd) == 0
+
+    # A stale staging file or unwritable directory must not damage an
+    # existing entry or change the program's exit status.
+    def publish_cim4(path: &Txt, bytes: &Txt) -> bool:
+        let dest = txt_str(path)
+        let pid = tool_process_id()
+        for i in 0..8:
+            let stage = f"{dest}.tmp.{pid}.{i}"
+            let fd = tool_open(stage, 193, 384 as object)
+            if fd < 0:
+                continue
+            if write_cache_fd(fd, bytes) and tool_replace_path(stage, dest):
+                return True
+            remove_file(&txt_of(&stage))
+            return False
+        return False

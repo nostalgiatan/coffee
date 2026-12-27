@@ -30,6 +30,7 @@ static void cycle(const char *path) {
     CHECK(create && close_ctx);
     CHECK(!dlsym(lib, "cfjit_release_globals"));
     CHECK(!dlsym(lib, "cfjit_materialize"));
+    CHECK(!dlsym(lib, "cfjit_dispatch_f64"));
 
     /* Closing the last context must leave this library usable and must
      * never make a stale handle valid again. Exercise multiple slots. */

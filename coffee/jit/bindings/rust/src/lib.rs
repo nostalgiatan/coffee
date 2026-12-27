@@ -397,6 +397,29 @@ impl Context {
         Ok(out)
     }
 
+    /// Call a checked entry taking 0..4 `f64` arguments and returning `f64`.
+    /// Requires the threaded runtime. Mixed and narrow signatures fail with -2.
+    ///
+    /// # Safety
+    /// Meet [`Self::call_i64`]'s trust, argument and lifetime requirements.
+    pub unsafe fn call_f64(&self, name: &str, args: &[f64]) -> Result<f64> {
+        let mut out = 0.0;
+        unsafe {
+            invoke_entry(name, |name, err, n| {
+                ffi::cfjit_call_f64v(
+                    self.handle(),
+                    name,
+                    args.as_ptr(),
+                    args.len() as i64,
+                    &mut out,
+                    err,
+                    n,
+                )
+            })?;
+        }
+        Ok(out)
+    }
+
     /// Call a checked void entry.
     ///
     /// # Safety

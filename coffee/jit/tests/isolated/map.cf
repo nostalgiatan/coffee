@@ -1,4 +1,4 @@
-from cfjit import cfjit_new, cfjit_load, cfjit_map_i64, cfjit_close of c
+from cfjit import cfjit_new, cfjit_load, cfjit_map_i64, cfjit_close, cfjit_call_f64v, cfjit_caps of c
 from libc import open, read, close of c
 
 def sample(i: int) -> int:
@@ -76,6 +76,12 @@ def exercise(h: int) -> int:
         return 14
     if not rejected(h, "bump", 5, 1, -2) or not rejected(h, "bump", 5, 4, -2):
         return 15
+    let value = new_buf(f64, 1)
+    value[0] = 1.25
+    if (cfjit_caps() & 1) != 0 or cfjit_call_f64v(h, "zero", 0 as object, 0, buf_ptr(value), buf_ptr(err), len(err)) != -8:
+        return 17
+    if value[0] != 1.25 or err[0] == 0:
+        return 18
     return 73
 
 def main() -> int:

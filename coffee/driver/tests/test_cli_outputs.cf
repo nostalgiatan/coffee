@@ -36,6 +36,28 @@ def library_output(options: &str, filename: &str, debug: bool) -> int:
     say(f"MISS {options}, status {status}, expected CFL2 in {filename} and a map with -g\n{txt_str(&log)}")
     return 1
 
+# One small call and two calls to the same 13-instruction function.
+# -O1 removes tiny, -O2 also inlines mix in the loop, -O3 at both sites.
+def optimization_levels() -> int:
+    let src = "def tiny(x: int) -> int: return x + 1\n\ndef mix(x: int) -> int:\n    let y = (x * 3) ^ 1\n    y = (y * 5) ^ 2\n    y = (y * 7) ^ 3\n    y = (y * 9) ^ 4\n    y = (y * 11) ^ 5\n    return (y * 13) ^ 6\n\nc def apply(n: int) -> int:\n    let x = mix(tiny(n))\n    for i in 0..n:\n        x = mix(x)\n    return x\n"
+    if not write_complete(&txt_of("entry.cf"), &txt_of(&src)):
+        return 1
+    let m = rejected("-O4", 2, "unknown option '-O4'")
+    for level in 0..4:
+        m += expect_cli(&f"entry.cf -j 1 --verify -O{level} --emit-ir --emit-obj -o level.o", 0, "def apply(")
+        let ir = read_file(&txt_of("cli.log"))
+        let calls = 0
+        let at = find_in(&ir, 0, ir.n, "call i64 ")
+        while at >= 0:
+            calls += 1
+            at = find_in(&ir, at + 1, ir.n, "call i64 ")
+        if calls != 3 - level:
+            say(f"MISS -O{level} kept {calls} calls\n{txt_str(&ir)}")
+            m += 1
+        m += library_output(&f"--emit-lib=runtime -O{level} -o level.cflib", "level.cflib", False)
+        m += expect_cli("--check-lib level.cflib", 0, &f"opt={level} (decode only, no link)")
+    return m
+
 def library_modes() -> int:
     let m = library_output("--emit-lib", "entry.cflib", False)
     let portable = read_file(&txt_of("entry.cflib"))
@@ -95,6 +117,7 @@ def main() -> int:
     m += rejected("--emit-obj -o missing/out.o", 1, "cannot write")
     m += rejected("--emit-flat -o missing/out.cf", 1, "cannot write")
     m += rejected("--emit-lib=runtime -o missing/out.cflib", 1, "cannot write")
+    m += optimization_levels()
     if not write_complete(&entry, &txt_of("c def twice(x: int) -> int: return x + x\n")):
         return 1
     m += library_modes()

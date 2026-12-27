@@ -14,6 +14,11 @@ class LazyPlan:
     size: buf<int>
     left: int
     count: int
+    heat: buf<int>  # only units with remaining local calls can benefit
+    unit: buf<int>  # export row to unit + 1
+    eligible: int
+    promoted: int
+    failures: int
 
 def unit_root(parent: &mut buf<int>, n: int) -> int:
     let i = n
@@ -115,8 +120,23 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
         for n in 0..nf:
             lw.ext_slot[n] = 0
         return 0
+    let heat = new_buf(int, count)
+    let eligible = 0
+    if lw.opt == 1 or lw.opt == 2:
+        for n in 0..nf:
+            let g = group[n] - 1
+            if g >= 0 and heat[g] == 0:
+                let at = lib.f_i0[n]
+                for i in at..at + lib.f_ni[n]:
+                    if lib.op[i] == int(Op.Call) and lib.blk[i] >= 0 and lib.fwd[i] < 0:
+                        heat[g] = 1
+                        eligible += 1
+                        break
+    let slots = count
+    if eligible > 0:
+        slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, count), size=new_buf(int, count), left=count, count=count)
+    work.plans[0] = LazyPlan(source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
@@ -128,6 +148,8 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
     ctxs[s][0].mods[id][0].exp_arity = buf_resize(ctxs[s][0].mods[id][0].exp_arity, cap)
     ctxs[s][0].mods[id][0].exp_ret = buf_resize(ctxs[s][0].mods[id][0].exp_ret, cap)
     ctxs[s][0].mods[id][0].exp_mode = buf_resize(ctxs[s][0].mods[id][0].exp_mode, cap)
+    if plans[0].eligible > 0:
+        plans[0].unit = new_buf(int, cap)
     let word = new_txt()
     for fn in 0..nf:
         let g = plans[0].group[fn]
@@ -138,6 +160,8 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
         let row = ctxs[s][0].mods[id][0].ne
         if ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
             plans[0].row[fn] = row + 1
+            if plans[0].heat[g - 1] > 0:
+                plans[0].unit[row] = g
             let pos = ctxs[s][0].mods[id][0].keep(&word)
             ctxs[s][0].mods[id][0].exp_name[row] = pos
             ctxs[s][0].mods[id][0].exp_addr[row] = 0 - g
@@ -149,9 +173,15 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
     plans[0].source[0] = lw
     ctxs[s][0].mods[id][0].lazy = plans
 
-# Collect a private unit under the registry lock. Retiring the source from
-# this point cannot invalidate any pointer used by the code generator.
-def collect_unit(h: int, generation: int, index: int, lw: &mut Lower) -> bool:
+# Only one callback runs per generation. Move its source out for the
+# duration of the copy. Close can then drop the module immediately while
+# the compiler owns the detached buffers. Never retain registry pointers.
+class UnitInput:
+    source: buf<Lower>
+    links: buf<int>
+    first: int
+
+def detach_unit(h: int, generation: int, index: int, hot: bool, input: &mut UnitInput) -> bool:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -163,16 +193,48 @@ def collect_unit(h: int, generation: int, index: int, lw: &mut Lower) -> bool:
     if m.state != ModuleState.Live or len(m.lazy) == 0:
         return False
     let p = &m.lazy[0]
-    if index < 0 or index >= p.count or p.base[index] != 0 or len(p.source) == 0:
+    if index < 0 or index >= p.count or len(p.source) == 0:
         return False
-    let src = &p.source[0]
+    if hot:
+        if p.base[index] == 0 or p.heat[index] == 0 or p.base[index + p.count] != 0:
+            return False
+    elif p.base[index] != 0:
+        return False
+    input.first = p.head[index] - 1
+    let length = len(p.next)
+    input.links = buf_resize(ctxs[s][0].mods[id][0].lazy[0].next, length)
+    input.source = buf_resize(ctxs[s][0].mods[id][0].lazy[0].source, 1)
+    return True
+
+def restore_unit(h: int, generation: int, input: &mut UnitInput) -> bool:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0:
+        return False
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0 or ctxs[s][0].mods[id][0].state != ModuleState.Live:
+        return False
+    let length = len(input.links)
+    ctxs[s][0].mods[id][0].lazy[0].next = buf_resize(input.links, length)
+    ctxs[s][0].mods[id][0].lazy[0].source = buf_resize(input.source, 1)
+    return True
+
+def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower) -> bool:
+    let input = UnitInput(first=0, source=new_buf(Lower, 0), links=new_buf(int, 0))
+    if not detach_unit(h, generation, index, hot, &mut input):
+        return False
+    copy_input(&input, lw)
+    return restore_unit(h, generation, &mut input)
+
+def copy_input(input: &UnitInput, lw: &mut Lower) -> void:
+    let src = &input.source[0]
     # Only function IDs and direct calls in these pure components refer
     # to symbols. Intern their spellings locally so a unit is independent
     # of the number of cold exports in the rest of the module.
     let name = new_txt()
     lw.rs = clone src.rs
     lw.opt = src.opt
-    let fn = p.head[index] - 1
+    let fn = input.first
     while fn >= 0:
         src.lib.restore(fn, &mut lw.f)
         name.clear()
@@ -184,12 +246,11 @@ def collect_unit(h: int, generation: int, index: int, lw: &mut Lower) -> bool:
                 src.names.put(&mut name, lw.f.aux[i])
                 lw.f.aux[i] = lw.names.intern(&name)
         lw.keep_current()
-        fn = p.next[fn] - 1
-    return True
+        fn = input.links[fn] - 1
 
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
-def publish_unit(h: int, generation: int, index: int, im: &Image, base: int, size: int) -> bool:
+def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, base: int, size: int) -> bool:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -201,7 +262,14 @@ def publish_unit(h: int, generation: int, index: int, im: &Image, base: int, siz
     if m.state != ModuleState.Live or len(m.lazy) == 0:
         return False
     let p = &m.lazy[0]
-    if index < 0 or index >= p.count or p.base[index] != 0:
+    let segment = index
+    if hot:
+        # Existing import slots must keep following their provider. A hot
+        # recompile is optional. Leave a linked generation untouched.
+        if depended_on(&ctxs[s][0], id):
+            return False
+        segment += p.count
+    if segment >= len(p.base) or p.base[segment] != 0:
         return False
     let rows = new_buf(int, im.nsym)
     let syms = new_buf(int, im.nsym)
@@ -218,7 +286,12 @@ def publish_unit(h: int, generation: int, index: int, im: &Image, base: int, siz
             let off = im.find(&name)
             if sym < 0 or count >= im.nsym or not ld_target_offset(off, im.text_n):
                 return False
-            if ctxs[s][0].ex.generation[sym] != generation or ctxs[s][0].ex.row[sym] != row or m.exp_addr[row] != -1 - index:
+            if ctxs[s][0].ex.generation[sym] != generation or ctxs[s][0].ex.row[sym] != row or m.exp_addr[row] != ctxs[s][0].ex.addr[sym]:
+                return False
+            if hot:
+                if m.exp_addr[row] < p.base[index] or m.exp_addr[row] >= p.base[index] + p.size[index]:
+                    return False
+            elif m.exp_addr[row] != -1 - index:
                 return False
             rows[count] = row
             syms[count] = sym
@@ -228,20 +301,28 @@ def publish_unit(h: int, generation: int, index: int, im: &Image, base: int, siz
     for k in 0..count:
         ctxs[s][0].ex.addr[syms[k]] = base + offsets[k]
         ctxs[s][0].mods[id][0].exp_addr[rows[k]] = base + offsets[k]
-    ctxs[s][0].mods[id][0].lazy[0].base[index] = base
-    ctxs[s][0].mods[id][0].lazy[0].size[index] = size
-    ctxs[s][0].mods[id][0].lazy[0].left -= 1
-    if ctxs[s][0].mods[id][0].lazy[0].left == 0:
+    ctxs[s][0].mods[id][0].lazy[0].base[segment] = base
+    ctxs[s][0].mods[id][0].lazy[0].size[segment] = size
+    if hot:
+        # Readers already holding a pin can still be executing tier one.
+        # Keep both mappings until retirement, at most two per unit.
+        ctxs[s][0].mods[id][0].lazy[0].promoted += 1
+    else:
+        ctxs[s][0].mods[id][0].lazy[0].left -= 1
+    if p.left == 0 and p.eligible == p.promoted:
         ctxs[s][0].mods[id][0].lazy[0].source = new_buf(Lower, 0)
     return True
 
-c def cfjit_materialize(h: int, generation: int, index: int) -> int:
+def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
     let lw = reader_lower()
-    if not collect_unit(h, generation, index, &mut lw):
+    if not collect_unit(h, generation, index, hot, &mut lw):
         return -1
-    let serialize = threaded_embed() and embed_machine != 62
+    let serialize = threaded_embed() and (hot or embed_machine != 62)
     if serialize:
         codegen_lock()
+    if hot:
+        lw.opt = 3
+        lw.optimize_module()
     lw.generate_code(False)
     let im = image_of(&mut lw)
     if serialize:
@@ -253,9 +334,43 @@ c def cfjit_materialize(h: int, generation: int, index: int) -> int:
     if base == 0:
         return -3
     let size = page_round(im.total + 1)
-    if not publish_unit(h, generation, index, &im, base, size):
+    if not publish_unit(h, generation, index, hot, &im, base, size):
         image_release(base, size)
         return -1
+    return 0
+
+c def cfjit_materialize(h: int, generation: int, key: int) -> int:
+    let index = key
+    if key < 0:
+        index = -1 - key
+    let rc = compile_unit_image(h, generation, index, key < 0)
+    if rc < 0:
+        let guard = lock_registry()
+        let s = ctx_slot(h)
+        if s >= 0:
+            let id = ctxs[s][0].index_of(generation)
+            if id >= 0 and len(ctxs[s][0].mods[id][0].lazy) > 0:
+                ctxs[s][0].mods[id][0].lazy[0].failures += 1
+    return rc
+
+c def cfjit_owner_progress(h: int, generation: int, out: object) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0 or int(out) == 0 or not ctxs[s][0].managed:
+        return -1
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0 or ctxs[s][0].mods[id][0].state != ModuleState.Live:
+        return -1
+    let m = &ctxs[s][0].mods[id][0]
+    if len(m.lazy) == 0:
+        for j in 0..4:
+            poke64(int(out) + 8 * j, 0)
+    else:
+        let p = &m.lazy[0]
+        poke64(int(out), p.count)
+        poke64(int(out) + 8, p.count - p.left)
+        poke64(int(out) + 16, p.promoted)
+        poke64(int(out) + 24, p.failures)
     return 0
 
 def pending_unit(h: int, name: object, request: &mut buf<int>) -> int:

@@ -286,7 +286,7 @@ def write_runtime_config(lw: &Lower, flags: int, cfg: &BuildConfig) -> Txt:
         build = 1
     if cfg.test:
         build += 2
-    out.put_byte(build)
+    out.put_byte(build | ((flags & 2) << 1))
     put_u32(&mut out, cfg.features.n)
     out.put_all(&cfg.features)
     put_names(&mut out, &lw.names)
@@ -610,8 +610,9 @@ def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeI
     idx.flags = flags
     idx.abi = rd_at(t, 30)
     idx.extensions = rd_at(t, 31)
-    idx.build = rd_at(t, 32)
-    if idx.abi > 1 or idx.build > 3 or (idx.extensions != 0 and idx.extensions != 3 and idx.extensions != 7):
+    let build = rd_at(t, 32)
+    idx.build = build & 3
+    if idx.abi > 1 or build > 7 or (idx.extensions != 0 and idx.extensions != 3 and idx.extensions != 7):
         return cfl_bad_section()
     if not cfl_matches_target(flags) or idx.abi != cfl_abi() or idx.extensions != rv_ext:
         return cfl_bad_target()
@@ -754,7 +755,7 @@ def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeI
     else:
         lw.lib.fx = by_name
         lw.lib.fx_n = lw.lib.nf
-    lw.opt = flags & 1
+    lw.opt = (flags & 1) | ((build >> 1) & 2)
     return 0
 
 # ---- what is reached -----------------------------------------------------

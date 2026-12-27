@@ -12,7 +12,7 @@ from sbxfn import *
 from sbxcheck_rv import *
 from sbxcheck import *
 from sbxrules import *
-from imgfile import *
+from cim_cache import *
 from cstr import *
 from files import *
 from elf_target import linux_machine_target
@@ -202,6 +202,15 @@ def host_args() -> Txt:
             w.put_byte(raw.b[i])
     return out
 
+def module_read_error(path: &Txt, code: int) -> int:
+    if code == cfl_bad_version():
+        say(f"cfjit: {txt_str(path)}: unsupported CFL2 runtime version (code {code}). Rebuild with coffee2 --emit-lib=runtime.\n")
+    elif code == cfl_bad_target():
+        say(f"cfjit: {txt_str(path)}: incompatible CFL2 runtime target (code {code}). Rebuild for this host's OS, CPU, ABI and ISA profile.\n")
+    else:
+        say(f"cfjit: {txt_str(path)} is not a usable .cflib (code {code})\n")
+    return 2
+
 # The module in the file `path` (made with `coffee2 --emit-lib=runtime`; it may have no `main`) loaded and linked
 # against `syms`, and what it defines added to them. 0 when it worked; else a message was said.
 def load_with(path: &Txt, syms: &mut Exports) -> int:
@@ -213,12 +222,8 @@ def load_with(path: &Txt, syms: &mut Exports) -> int:
     rv_pcrel = target_arch == arch_riscv64()
     let lw = reader_lower()
     let e = read_cflib(&artifact, &mut lw)
-    if e == cfl_bad_target():
-        say(f"cfjit: {txt_str(path)} requires a different OS or syscall architecture. Rebuild for this host.\n")
-        return 2
     if e != 0:
-        say(f"cfjit: {txt_str(path)} is not a usable .cflib (code {e})\n")
-        return 2
+        return module_read_error(path, e)
     prune_unreached(&mut lw)
     lw.generate()
     if lw.ver_err > 0 or lw.mc_err > 0:
@@ -332,11 +337,10 @@ def main() -> int:
         tool = jit_tool_hash()
     let use_cache = tool != 0
     let cache_path = new_txt()
-    let key = 0
+    let mode = 0
     let im = blank_image()
     let at = 0 - 2
     if use_cache:
-        let mode = 0
         cache_path.put_all(&path)
         if sbx:
             mode = 1
@@ -349,10 +353,9 @@ def main() -> int:
         if rv64:
             cache_path.put(".rv64")
         cache_path.put(".cim")
-        key = cim_key(&artifact, tool, target_arch, mode, verify_on)
         let ct = read_file(&cache_path)
         if ct.n > 0:
-            at = read_cim(&ct, key, &mut im)
+            at = read_cim4(&ct, &artifact, tool, mode, verify_on, &mut im)
             if at == 0 - 2:
                 im = blank_image()
     if at == 0 - 2:
@@ -373,12 +376,8 @@ def main() -> int:
         lap(timing, "read file + key", t0)
         let e = read_cflib(&artifact, &mut lw)
         lap(timing, "read .cflib (done at)", t0)
-        if e == cfl_bad_target():
-            say("cfjit: incompatible OS or syscall architecture. Rebuild the runtime library for this host.\n")
-            return 2
         if e != 0:
-            say(f"cfjit: not a usable .cflib (code {e})\n")
-            return 2
+            return module_read_error(&path, e)
         if gdb_map.n > 0:
             read_var_map(&gdb_map, &mut lw)
         prune_unreached(&mut lw)
@@ -431,7 +430,7 @@ def main() -> int:
                 write_file(&sp, &sc)
         lap(timing, "before the drop of the IR", t0)
         if use_cache:
-            write_file(&cache_path, &write_cim(&im, at, key))
+            publish_cim4(&cache_path, &write_cim4(&im, at, &artifact, tool, mode, verify_on))
     lap(timing, "after the drop of the IR", t0)
     if flag_arg(&cmd, "--no-run"):
         return 0

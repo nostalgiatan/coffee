@@ -57,7 +57,10 @@ or remaining imports. Retry after the conflict clears. `close` releases all
 modules and `Drop` closes an open context. Stale and foreign handles fail
 with -1.
 
-Calls take 0 to 8 `i64` values. Names and executable paths reject embedded
+Integer calls take 0 to 8 `i64` values. Trusted `Context::call_f64` takes
+0 to 4 `f64` values and returns `f64` on a threaded runtime. It rejects
+mixed signatures and `f32` without converting them. Worker and sandbox
+protocols remain integer-only. Names and executable paths reject embedded
 NULs. Negative plugin results are ordinary `Ok` values. `Error` carries the
 status and diagnostic. For process calls, -5 indicates a signal or trap,
 -7 a timeout and -8 sandbox policy rejection. See the header for all codes.

@@ -16,6 +16,30 @@ def rejected_index(t: &Txt, at: int) -> bool:
     let named = reader_lower()
     return rd_runtime_entry(&bytes, bad.n, &mut named, &txt_word("first")) != 0
 
+# Level bits share the target and build bytes. Exercise each level with
+# both debug/test flags set and with both clear, including the byte reader.
+def level_round_trip(level: int, debug_test: bool) -> bool:
+    let src = "c def first(x: int) -> int: return x + 7\n"
+    let cfg = new_build_config()
+    cfg.debug = debug_test
+    cfg.test = debug_test
+    let build = 0
+    if debug_test:
+        build = 3
+    let map = new_txt()
+    let t = build_runtime_config(parse_bytes_flat(bytes_of_str(&src), len(src)), level, "", &mut map, &cfg)
+    if t.n < 37 or t.b[12] != 82 + (level & 1) or t.b[32] != build + ((level & 2) << 1):
+        return False
+    let lw = reader_lower()
+    let idx = new_runtime_index()
+    if read_cflib_indexed(&t, &mut lw, &mut idx) != 0 or lw.opt != level or idx.build != build:
+        return False
+    let bytes = new_buf(u8, t.n)
+    for k in 0..t.n:
+        bytes[k] = u8(t.b[k])
+    let named = reader_lower()
+    return rd_runtime_entry(&bytes, t.n, &mut named, &txt_word("first")) == 0 and named.opt == level
+
 def main() -> int:
     set_target(&txt_word("x86_64-linux"))
     let src = "c def first(x: int) -> int: return x + 7\nc def second(x: int, y: int) -> int: return x * y\n"
@@ -63,4 +87,14 @@ def main() -> int:
     set_target(&txt_word("riscv64-linux"))
     if read_cflib(&rv, &mut legacy) != cfl_bad_target():
         return 11
+    let reserved = clone rv
+    reserved.b[32] = 8
+    cfl_finish(&mut reserved)
+    set_target(&txt_word("riscv64-linux-rva22"))
+    if read_cflib(&reserved, &mut legacy) != cfl_bad_section():
+        return 12
+    set_target(&txt_word("x86_64-windows"))
+    for level in 0..4:
+        if not level_round_trip(level, False) or not level_round_trip(level, True):
+            return 13 + level
     return 0

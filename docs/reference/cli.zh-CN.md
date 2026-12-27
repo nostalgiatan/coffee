@@ -32,7 +32,9 @@ coffee2 -c header.h [-o output.cfc]
 | `--target=名字` | 选择[代码生成目标](#代码生成目标)。默认读取编译器自身的 ELF 头，识别 Linux x86-64、AArch64 或 RV64。 |
 | `--sandbox` | 启用沙盒代码生成。执行沙盒模块见 [cfjit](../../coffee/jit/README.md)。 |
 | `-O0` | 关闭 IR 优化器。 |
-| `-O1` `-O2` `-O3` | 打开 IR 优化器。默认 `-O1`。 |
+| `-O1` | 默认级别。开启 IR 优化，内联候选函数最多含 12 条 IR 指令。 |
+| `-O2` | 循环内的调用可内联最多含 24 条指令的函数，循环外的上限仍为 12 条。 |
+| `-O3` | 内联上限提高到循环内 40 条指令、循环外 24 条指令。每个函数最多可成功执行 8 轮向量化，前两级为 4 轮。 |
 | `--strength=N` | (调试用)N 是 0 到 7 的一位数,按位选循环优化:1 乘积强度削弱,2 地址强度削弱,4 常量线程化;覆盖目标的默认值。 |
 | `--emit-obj` | 写出 `.o` 后停止,不链接。 |
 | `-c` (`--gen-cfc`) | 输入是 C 头文件(`.h`),写出 `.cfc`:每个函数声明一行 `c def`。输出默认是 `<头文件去掉扩展名>.cfc`,`-o` 指定别的。不编译。类型对应:`char`/`short`/`int` 是 `int(1)+`/`int(2)+`/`int(4)+`,`unsigned` 加上写成 `-`,`long`/`long long`/`size_t`/`ssize_t` 是 `int`(`unsigned long` 是 `int(8)-`),`float` 是 `float(4)`,`double` 是 `float`,`_Bool` 是 `bool`,`char *` 和 `const char *` 参数是 `str`、结果是 `object`(和 `library/cfc/libc.cfc` 一样),`void *`、别的指针、函数指针是 `object`，数组参数按相应的指针类型转换,`...` 是 `args: object`,`enum` 是 `int(4)+`,`struct`/`union`(含 `typedef` 出来的名字)是 `type 名: object`,指向它的指针写成这个名字。写不出的(按值的结构体、`long double`)变成 `# skipped` 注释,`static` 函数不输出。头文件是当文本读的:不预处理、不跟 `#include`、不展开宏。 |

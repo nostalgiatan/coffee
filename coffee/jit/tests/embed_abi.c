@@ -12,6 +12,7 @@ CHECK_ABI(cfjit_new, cfjit_ctx (*)(void));
 CHECK_ABI(cfjit_owner_new, cfjit_ctx (*)(void));
 CHECK_ABI(cfjit_owner_replace, int64_t (*)(cfjit_ctx, int64_t, const void *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_owner_drain, int64_t (*)(cfjit_ctx));
+CHECK_ABI(cfjit_owner_progress, int64_t (*)(cfjit_ctx, int64_t, int64_t *));
 CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));
 CHECK_ABI(cfjit_close, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_register, int64_t (*)(cfjit_ctx, const char *, void *));
@@ -28,6 +29,8 @@ CHECK_ABI(cfjit_call_i64v, call_i64v);
 CHECK_ABI(cfjit_call_i64v_isolated, call_i64v);
 CHECK_ABI(cfjit_call_void, call_void);
 CHECK_ABI(cfjit_call_void_isolated, call_void);
+CHECK_ABI(cfjit_call_f64v, int64_t (*)(cfjit_ctx, const char *, const double *, int64_t,
+                                       double *, char *, int64_t));
 _Static_assert(sizeof(cfjit_bound_i64) == 5 * sizeof(int64_t), "integer binding size");
 CHECK_ABI(cfjit_bind_i64, int64_t (*)(cfjit_ctx, const char *, int64_t,
                                       cfjit_bound_i64 *, char *, int64_t));

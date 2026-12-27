@@ -1,6 +1,6 @@
 /* Private to the platform gate. The scheduler holds integer handles only.
  * Coffee owns source bytes, code generation and publication. It can start
- * a generation under its registry lock, but waits and cancels outside it.
+ * a generation under its registry lock, but waits, heats and joins outside it.
  * No worker enters Coffee holding the scheduler lock. */
 #ifndef CFJIT_LAZY_DISPATCH_H
 #define CFJIT_LAZY_DISPATCH_H
@@ -65,14 +65,21 @@ typedef struct {
     int64_t result;
     enum { PENDING, DEMANDED, COMPILING, COMPLETE } state;
     int next;
+    int heated, hot_next;
 } unit;
 
 typedef struct {
     int64_t ctx, module;
     unit *units;
     int count, completed, cursor, head, tail, stopped;
+    int hot_head, hot_tail;
     enum { DORMANT, CALLER, ACTIVE, FINISHED, JOINING, JOINED } state;
     worker_handle thread;
+#ifdef _WIN32
+    HANDLE timer;
+    PTP_WAIT wake;
+    int elapsed;
+#endif
 } generation;
 
 static generation groups[MAX_GROUPS];
@@ -96,24 +103,39 @@ static void promote(generation *g, int id) {
     g->tail = id;
 }
 
+static int has_work(const generation *g) {
+    return g->completed < g->count || g->hot_head >= 0;
+}
+
+/* Demand outranks a hot recompile, which outranks speculative cold work.
+ * Negative callback IDs encode -(unit + 1), including unit zero. */
 static int next_unit(generation *g) {
     if (g->head >= 0) {
         int id = g->head;
         g->head = g->units[id].next;
         return id;
     }
+    if (g->hot_head >= 0) {
+        int id = g->hot_head;
+        g->hot_head = g->units[id].hot_next;
+        return -1 - id;
+    }
     while (g->cursor < g->count) {
         int id = g->cursor++;
         if (g->units[id].state == PENDING) return id;
     }
-    return -1;
+    abort(); /* Only called with work available and no active compiler. */
 }
 
 static void compile_one(generation *g, int id) {
-    g->units[id].state = COMPILING;
+    if (id >= 0) g->units[id].state = COMPILING;
+    else if (g->units[-1 - id].result) return;
     release();
     int64_t result = cfjit_materialize(g->ctx, g->module, id);
     acquire();
+    /* Hot compilation is optional. Keep the cold result callable even if
+     * optimization failed or the new image could not be published. */
+    if (id < 0) return;
     g->units[id].result = result;
     g->units[id].state = COMPLETE;
     ++g->completed;
@@ -123,7 +145,7 @@ static void compile_one(generation *g, int id) {
 static WORKER_ENTRY compile_units(void *arg) {
     generation *g = arg;
     acquire();
-    while (!suspended && !g->stopped && g->completed < g->count)
+    while (!suspended && !g->stopped && has_work(g))
         compile_one(g, next_unit(g));
     if (g->state == ACTIVE) g->state = FINISHED;
     notify();
@@ -138,14 +160,78 @@ static void reap(generation *g) {
     release();
     join_worker(g->thread);
     acquire();
-    g->state = g->stopped || g->completed == g->count ? JOINED : DORMANT;
+    g->state = g->stopped || !has_work(g) ? JOINED : DORMANT;
     notify();
 }
 
+#ifdef _WIN32
+/* MinGW and older SDKs may not define the Windows 10 timer flag. Hosts
+ * without this timer mode use the ordinary immediate worker path. */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+/* Windows commits a large compiler stack on thread creation. Allow a
+ * short-lived module to close without starting that thread. The pool
+ * callback only launches the dedicated worker, never entering Coffee.
+ * Demands keep running on their callers even if the pool is saturated. */
+static void CALLBACK wake_worker(PTP_CALLBACK_INSTANCE instance, void *arg,
+                                 PTP_WAIT wait, TP_WAIT_RESULT result) {
+    (void)instance;
+    (void)wait;
+    (void)result;
+    generation *g = arg;
+    acquire();
+    g->elapsed = 1;
+    if (!suspended && !g->stopped && g->state == DORMANT &&
+        launch(&g->thread, compile_units, g)) g->state = ACTIVE;
+    release();
+}
+
+static int defer_worker(generation *g) {
+    if (g->elapsed) return 0;
+    if (g->wake) return 1; /* Later demands never reset the deadline. */
+    g->timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!g->timer) return 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -10000; /* One millisecond relative, in 100 ns ticks. */
+    if (SetWaitableTimer(g->timer, &due, 0, NULL, NULL, FALSE))
+        g->wake = CreateThreadpoolWait(wake_worker, g, NULL);
+    if (!g->wake) {
+        CloseHandle(g->timer);
+        g->timer = NULL;
+        return 0;
+    }
+    SetThreadpoolWait(g->wake, g->timer, NULL);
+    return 1;
+}
+
+/* A callback may already be waiting for the scheduler lock. The generation
+ * is stopped and stays reserved until both the callback and worker exit. */
+static void drain_wake(generation *g) {
+    if (!g->wake) return;
+    g->state = JOINING;
+    release();
+    SetThreadpoolWait(g->wake, NULL, NULL);
+    WaitForThreadpoolWaitCallbacks(g->wake, TRUE);
+    CloseThreadpoolWait(g->wake);
+    if (!CloseHandle(g->timer)) abort();
+    acquire();
+}
+#endif
+
 static void dispatch_tail(generation *g) {
-    if (g->stopped || g->completed == g->count) g->state = JOINED;
-    else if (!suspended && launch(&g->thread, compile_units, g)) g->state = ACTIVE;
-    else g->state = DORMANT;
+    if (g->stopped || !has_work(g)) {
+        g->state = JOINED;
+        return;
+    }
+    g->state = DORMANT;
+    if (suspended) return;
+#ifdef _WIN32
+    if (g->hot_head < 0 && defer_worker(g)) return;
+#endif
+    if (launch(&g->thread, compile_units, g)) g->state = ACTIVE;
 }
 
 int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
@@ -162,6 +248,7 @@ int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
             g->module = module;
             g->count = (int)count;
             g->head = -1;
+            g->hot_head = -1;
             ok = 1;
             break;
         }
@@ -202,6 +289,57 @@ int64_t cfjit_sched_wait(int64_t ctx, int64_t module, int64_t index) {
     return result;
 }
 
+/* Called without the Coffee registry lock. A published entry may already
+ * be executing before its cold callback has returned to the scheduler.
+ * The same worker finishes that callback before processing the hot FIFO.
+ * No wait for code generation here, only for an exited thread's join. */
+int64_t cfjit_sched_heat(int64_t ctx, int64_t module, int64_t index) {
+    int64_t result = -1;
+    acquire();
+    for (;;) {
+        result = -1;
+        generation *g = lookup(ctx, module);
+        if (!g || module <= 0 || g->stopped || index < 0 || index >= g->count) break;
+        unit *u = &g->units[index];
+        if (u->state != COMPILING && (u->state != COMPLETE || u->result)) break;
+        result = 0;
+        if (suspended) break;
+        if (u->heated) {
+            /* A previous asynchronous launch may have failed after the
+             * request was queued by a still-running cold callback. */
+            if (g->state == DORMANT && g->hot_head >= 0) {
+                dispatch_tail(g);
+                if (g->state == DORMANT) result = -6;
+            }
+            break;
+        }
+        if (g->state == FINISHED) {
+            reap(g);
+            continue;
+        }
+        if (g->state == JOINING) {
+            sleep_locked();
+            continue;
+        }
+        if (g->state == DORMANT || g->state == JOINED) {
+            if (!launch(&g->thread, compile_units, g)) {
+                result = -6;
+                break;
+            }
+            g->state = ACTIVE;
+        }
+        u->heated = 1;
+        u->hot_next = -1;
+        if (g->hot_head < 0) g->hot_head = (int)index;
+        else g->units[g->hot_tail].hot_next = (int)index;
+        g->hot_tail = (int)index;
+        result = 1;
+        break;
+    }
+    release();
+    return result;
+}
+
 static void stop_locked(int64_t ctx, int64_t module) {
     for (int i = 0; i < MAX_GROUPS; ++i) {
         generation *g = &groups[i];
@@ -228,6 +366,9 @@ int64_t cfjit_sched_cancel(int64_t ctx, int64_t module) {
             continue;
         }
         if (g->state == ACTIVE || g->state == FINISHED) reap(g);
+#ifdef _WIN32
+        drain_wake(g);
+#endif
         free(g->units);
         memset(g, 0, sizeof(*g));
         notify();

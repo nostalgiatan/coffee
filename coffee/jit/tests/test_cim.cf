@@ -4,7 +4,8 @@ from txt import *
 from cstr import *
 from files import *
 from cflib import *
-from imgfile import *
+from cim_cache import *
+from host_io import tool_process_id
 from libc import system, chmod, access, strstr, getenv of c
 
 # Build this checkout, even when PATH still contains a bootstrap cfjit.
@@ -59,20 +60,66 @@ def incompatible(tool: &Txt, cache: &Txt) -> int:
     let rv = cim_key(&artifact, digest, arch_riscv64(), 0, True)
     let data = read_file(cache)
     let im = blank_image()
-    let at = read_cim(&data, native, &mut im)
+    let at = read_cim4(&data, &artifact, digest, 0, True, &mut im)
     if at < 0 or native == arm or native == rv or arm == rv:
         say("MISS target keys or executable digest\n")
         return 1
-    if not write_complete(cache, &write_cim(&im, at, arm)):
+    # A valid image record alone has no exact module identity.
+    if not write_complete(cache, &write_cim(&im, at, native)):
         return 1
-    let m = check("foreign target key", "--no-run", 0, False)
-    data.b[3] = '2'
-    data.n -= 8
-    let checksum = fnv64(&data, data.n, fnv64_start())
-    w64(&mut data, checksum)
+    let m = check("CIM3 with current key", "--no-run", 0, False)
+    data.b[12] = arch_aarch64()
     if not write_complete(cache, &data):
         return m + 1
-    return m + check("CIM2 with current key", "--no-run", 0, False)
+    m += check("foreign target field", "--no-run", 0, False)
+    data.b[12] = arch_x86_64()
+    let start = cim4_header(digest, 0, True, artifact.n).n
+    data.b[start + artifact.n - 1] = data.b[start + artifact.n - 1] ^ 1
+    if not write_complete(cache, &data):
+        return m + 1
+    return m + check("wrong module copy with current key", "--no-run", 0, False)
+
+def atomic_publication() -> int:
+    let path = txt_of("publish.cim")
+    let old = txt_of("previous")
+    let fresh = txt_of("complete")
+    let stage = txt_of(&f"publish.cim.tmp.{tool_process_id()}.0")
+    if not write_complete(&path, &old) or not write_complete(&stage, &old) or system("ln publish.cim previous.cim") != 0:
+        return 1
+    # A hard link must still see the previous inode. A preexisting staging
+    # file belongs to someone else and cannot be truncated or removed.
+    if not publish_cim4(&path, &fresh) or not file_matches(&path, &fresh) or not file_matches(&stage, &old) or not file_matches(&txt_of("previous.cim"), &old):
+        return 1
+    if system("mkdir directory.cim") != 0 or publish_cim4(&txt_of("directory.cim"), &fresh):
+        return 1
+    let rejected = txt_of(&f"directory.cim.tmp.{tool_process_id()}.0")
+    if read_file(&rejected).n >= 0:
+        return 1
+    return 0
+
+# Both the command-line module and --with dependencies should tell users
+# when a rebuild is needed. Preserve app.cflib and its already warm cache.
+def reject_profile(legacy: bool, reason: &str) -> int:
+    let module = read_file(&txt_of("app.cflib"))
+    if module.n < 37:
+        return 1
+    if legacy:
+        module.b[12] = module.b[12] & 1
+    else:
+        module.b[12] = module.b[12] ^ 2
+    cfl_finish(&mut module)
+    if not write_complete(&txt_of("foreign.cflib"), &module):
+        return 1
+    for i in 0..2:
+        let args = "foreign.cflib --no-run"
+        if i == 1:
+            args = "app.cflib --with=foreign.cflib"
+        let status = system(f"./local-jit {args} --cache > mismatch.log 2>&1")
+        let log = read_file(&txt_of("mismatch.log"))
+        if status != 2 * 256 or int(strstr(txt_str(&log), f"foreign.cflib: {reason}")) == 0:
+            say(f"MISS {args} status {status}\n{txt_str(&log)}")
+            return 1
+    return 0
 
 # A return type mismatch survives .cflib decoding but fails IR verification.
 # Only generate the image. Never run this fixture.
@@ -112,6 +159,9 @@ def main() -> int:
         return 1
     let m = check("cold", "--no-run", 0, False)
     m += check("hit", "", 17, True)
+    m += atomic_publication()
+    m += reject_profile(True, "unsupported CFL2 runtime version")
+    m += reject_profile(False, "incompatible CFL2 runtime target")
     m += incompatible(&tool, &cache)
     tool.b[tool.n - 1] = 2
     if not write_complete(&local, &tool) or system("touch -r app.cflib local-jit") != 0:

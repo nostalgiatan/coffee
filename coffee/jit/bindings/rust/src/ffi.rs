@@ -50,6 +50,15 @@ unsafe extern "C" {
         err: *mut c_char,
         errn: i64,
     ) -> i64;
+    pub fn cfjit_call_f64v(
+        ctx: i64,
+        name: *const c_char,
+        args: *const f64,
+        argc: i64,
+        out: *mut f64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
     pub fn cfjit_call_void(
         ctx: i64,
         name: *const c_char,

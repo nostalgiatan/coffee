@@ -11,6 +11,9 @@ build() {
     local name=$1 rev=$2 src=$work/$1 bin=$work/$1/bin
     mkdir -p "$src"
     git archive "$rev" coffee library | tar -xf - -C "$src"
+    if [[ $name == candidate ]]; then
+        bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/refresh" --refresh
+    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$bin"
     cmp "$bin/seed" "$bin/coffee2"
     cmp "$bin/committed-aarch64" "$bin/seed-aarch64"
