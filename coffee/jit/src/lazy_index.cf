@@ -5,8 +5,10 @@ from libc import memcpy of c
 # Build a fresh registry from the checked directory. rd_descriptors rejects
 # repeated IDs and runtime_can_defer verifies that each spelling resolves to
 # its own ID. Reuse the reader's computed hashes, never hashes from the file.
-# Keep independent storage since compaction and IR retirement are unrelated.
-def initial_exports(names: &Names, idx: &RuntimeIndex, generation: int, epoch: int, previous: int) -> Exports:
+# Fill the two owners together. Registry compaction and module retirement
+# are independent, so neither table may borrow the reader's spelling buffer.
+def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, epoch: int, previous: int) -> Exports:
+    let idx = &plan.directory[0]
     let count = len(idx.ids)
     let bytes = 0
     for fn in 0..count:
@@ -21,6 +23,13 @@ def initial_exports(names: &Names, idx: &RuntimeIndex, generation: int, epoch: i
     let generations = new_buf(int, count)
     let rows = new_buf(int, count)
     let live = new_buf(int, count)
+    m.exp_name = new_buf(int, count)
+    m.exp_addr = new_buf(int, count)
+    m.exp_arity = new_buf(int, count)
+    m.exp_ret = new_buf(int, count)
+    m.exp_mode = new_buf(int, count)
+    m.arena = Txt(b=new_buf(int, bytes + count), n=bytes + count)
+    m.ne = count
     let pos = 0
     for fn in 0..count:
         let id = idx.ids[fn]
@@ -29,16 +38,50 @@ def initial_exports(names: &Names, idx: &RuntimeIndex, generation: int, epoch: i
         table.hs[fn] = hash
         table.nn[fn] = table.nh[bucket]
         table.nh[bucket] = fn + 1
+        # The arena has one extra NUL for every preceding export.
+        m.exp_name[fn] = pos + fn
         for k in names.off[id]..names.off[id + 1]:
-            table.b[pos] = names.b[k]
+            let c = names.b[k]
+            table.b[pos] = c
+            m.arena.b[pos + fn] = c
             pos += 1
+        m.arena.b[pos + fn] = 0
         table.off[fn + 1] = pos
         addr[fn] = -1 - fn
-        generations[fn] = generation
+        generations[fn] = m.handle
         rows[fn] = fn
         live[fn] = fn
+        plan.row[fn] = fn + 1
+        if plan.eligible > 0 and plan.heat[fn] > 0:
+            plan.unit[fn] = fn + 1
+        m.exp_addr[fn] = -1 - fn
+        m.exp_arity[fn] = idx.args_at[fn + 1] - idx.args_at[fn]
+        m.exp_ret[fn] = idx.returns[fn]
+        m.exp_mode[fn] = int(AccessMode.Pure)
     return Exports(epoch=epoch, names=table, addr=addr, generation=generations,
         row=rows, live=live, n=count, previous=previous)
+
+# Same header and checksum as rd_runtime_plan for an exact-size u8 snapshot.
+# XOR and multiplication cannot carry high bits into the low 32 bits.
+# Keep the dependency chain short by masking just the final accumulator.
+def packed_plan(bytes: &buf<u8>, lw: &mut Lower, idx: &mut RuntimeIndex, minimum: int) -> int:
+    let n = len(bytes)
+    idx.deferred = False
+    if n < 12 or rd_word(bytes, 0) != 843859523 or rd_word(bytes, 8) != 0:
+        return cfl_bad_magic()
+    let h = 2166136261
+    let at = 8
+    while at + 4 <= n:
+        h = (h ^ int(bytes[at])) * 16777619
+        h = (h ^ int(bytes[at + 1])) * 16777619
+        h = (h ^ int(bytes[at + 2])) * 16777619
+        h = (h ^ int(bytes[at + 3])) * 16777619
+        at += 4
+    for i in at..n:
+        h = (h ^ int(bytes[i])) * 16777619
+    if (h & 4294967295) != rd_word(bytes, 4):
+        return cfl_bad_sum()
+    return rd_runtime_body(bytes, n, lw, idx, True, minimum)
 
 def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if int(data) == 0 or n < 12 or n >= 9223372036854775807 // sizeof(int):
@@ -48,7 +91,7 @@ def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork,
     if rd_word(&bytes, 8) != 0:
         return read_cflib_entry(&bytes_txt(buf_ptr(bytes), n), lw, &new_txt())
     let idx = new_runtime_index()
-    let rc = rd_runtime_plan(&bytes, n, lw, &mut idx, 10)
+    let rc = packed_plan(&bytes, lw, &mut idx, 10)
     if rc != 0 or not idx.deferred:
         return rc
     let count = len(idx.ids)

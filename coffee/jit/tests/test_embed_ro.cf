@@ -31,11 +31,57 @@ def check_layout() -> int:
         return 5
     return 0
 
+def check_packed_tail(lib: &Txt) -> bool:
+    # The final one to three bytes must participate even if the directory
+    # itself is malformed. Compare the error with the generic reader.
+    for drop in 0..4:
+        let n = lib.n - drop
+        let bytes = new_buf(u8, n)
+        for i in 0..n:
+            bytes[i] = u8(lib.b[i])
+        for k in n - 4..n:
+            bytes[k] = u8(int(bytes[k]) ^ 128)
+            let lw = reader_lower()
+            let idx = new_runtime_index()
+            if packed_plan(&bytes, &mut lw, &mut idx, 1) != cfl_bad_sum():
+                return False
+            if rd_runtime_plan(&bytes, n, &mut lw, &mut idx, 1) != cfl_bad_sum():
+                return False
+            bytes[k] = u8(lib.b[k])
+    return True
+
+def check_reservation() -> int:
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let empty = make_image(&o, &a)
+    if published_image_size(&empty, &o) != page_round(1):
+        return 11
+    a.c.put_byte(1)
+    o.sym(&txt_of("external"))
+    let imp = make_image(&o, &a)
+    if imp.nimp != 1 or published_image_size(&imp, &o) != page_round(imp.total + 1):
+        return 12
+    o.s_def[0] = 0
+    o.s_sec[0] = 8
+    # A zero-size data symbol at the end still needs an owned address.
+    let data_end = make_image(&o, &a)
+    if data_end.total != data_end.rx_end or published_image_size(&data_end, &o) != page_round(data_end.total + 1):
+        return 13
+    o.s_sec[0] = 1
+    let text = make_image(&o, &a)
+    if published_image_size(&text, &o) != text.rx_end:
+        return 14
+    return 0
+
 def main() -> int:
     let rc = check_layout()
     if rc != 0:
         return rc
     boot_native()
+    let layout = check_reservation()
+    if layout != 0:
+        return layout
     let t = new_tys()
     let g = new_globals()
     let src = "c def plus(x: int) -> int:\n    return x + 2\n"
@@ -43,6 +89,8 @@ def main() -> int:
     if lw.bad != 0:
         return 6
     let lib = write_runtime_lib(&lw, 0)
+    if not check_packed_tail(&lib):
+        return 10
     let data = new_buf(u8, lib.n)
     for i in 0..lib.n:
         data[i] = u8(lib.b[i])
@@ -53,7 +101,7 @@ def main() -> int:
     let s = ctx_slot(h)
     let slot = ctxs[s][0].index_of(id)
     let m = &ctxs[s][0].mods[slot][0]
-    if m.size != page_round(m.executable + 1):
+    if m.size != m.executable or m.executable <= 0:
         return 8
     let arg = 40
     let out = 0

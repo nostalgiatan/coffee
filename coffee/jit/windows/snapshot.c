@@ -52,12 +52,12 @@ void cfjit_win_snapshot_register(int64_t ctx, const char *name, void *fn_addr) {
 typedef struct SnapEntry {
     int64_t ctx;
     int64_t mod_h;
-    unsigned char *cflib;
     int64_t cflib_n;
     uintptr_t base;
     int64_t data_at;
     int64_t rw_size;
     struct SnapEntry *next;
+    unsigned char cflib[];
 } SnapEntry;
 
 static SnapEntry *snap_head = NULL;
@@ -78,14 +78,12 @@ void cfjit_win_snapshot_record(int64_t ctx, int64_t mod_h, const void *data,
                                int64_t rw_size) {
     if (ctx <= 0 || mod_h <= 0 || !data || len <= 0 || rw_size < 0)
         return;
-    SnapEntry *e = (SnapEntry *)calloc(1, sizeof(*e));
+    /* The image and its list node have exactly the same lifetime. */
+    if ((uint64_t)len > SIZE_MAX - sizeof(SnapEntry))
+        return;
+    SnapEntry *e = (SnapEntry *)malloc(sizeof(*e) + (size_t)len);
     if (!e)
         return;
-    e->cflib = (unsigned char *)malloc((size_t)len);
-    if (!e->cflib) {
-        free(e);
-        return;
-    }
     memcpy(e->cflib, data, (size_t)len);
     e->ctx = ctx;
     e->mod_h = mod_h;
@@ -138,7 +136,6 @@ void cfjit_win_snapshot_drop(int64_t ctx, int64_t mod_h) {
      * without blocking unrelated snapshot readers on the allocator. */
     while (images) {
         SnapEntry *next = images->next;
-        free(images->cflib);
         free(images);
         images = next;
     }

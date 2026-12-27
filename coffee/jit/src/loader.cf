@@ -212,12 +212,15 @@ def export_image(im: &Image, base: int, syms: &mut Exports) -> void:
 # the address to load at, 0 for any (and a `want` that is taken is a failure).
 def link_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt) -> int:
     # Cached images carry the complete byte stream, without section lengths.
-    return link_segments(im, syms, want, missing, im.b.n, 0, 0)
+    return link_segments(im, syms, want, missing, im.b.n, 0, 0, page_round(im.total + 1))
 
 # Only for an image just built by make_image from this same object.
 # The allocation is fresh and zeroed. Keep the page layout and all
 # relocations, but avoid packing alignment gaps and unbound import slots.
 def link_compiled_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt, o: &Obj) -> int:
+    return link_compiled_sized(im, syms, want, missing, o, page_round(im.total + 1))
+
+def link_compiled_sized(im: &Image, syms: &Exports, want: int, missing: &mut Txt, o: &Obj, size: int) -> int:
     let code_end = im.text_n
     if im.nimp > 0:
         let stride = 16
@@ -228,10 +231,11 @@ def link_compiled_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt
     # import stubs. Keep the whole RX region if any symbol is unaccounted for.
     if im.nsym + im.nimp != o.ns:
         code_end = im.rx_end
-    return link_segments(im, syms, want, missing, code_end, o.ro.n, o.data.n)
+    return link_segments(im, syms, want, missing, code_end, o.ro.n, o.data.n, size)
 
-def link_segments(im: &Image, syms: &Exports, want: int, missing: &mut Txt, code_end: int, ro_n: int, data_n: int) -> int:
-    let size = page_round(im.total + 1)
+def link_segments(im: &Image, syms: &Exports, want: int, missing: &mut Txt, code_end: int, ro_n: int, data_n: int, size: int) -> int:
+    if size <= 0 or size < im.total:
+        return 0
     let base = image_allocate(want, size)
     if base == 0:
         return 0

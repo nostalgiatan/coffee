@@ -220,26 +220,16 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
-def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
-    let plans = &mut work.plans
+# Existing symbols, including host registrations, need the normal
+# first-definition-wins path. Mixed plans can also have private roots.
+def extend_lazy_exports(s: int, id: int, lw: &Lower, plans: &mut buf<LazyPlan>, cap: int) -> void:
     let indexed = len(plans[0].directory) > 0
     let nf = len(plans[0].row)
-    ctxs[s][0].mods[id][0].functions = nf
-    let cap = ctxs[s][0].mods[id][0].ne + nf
     ctxs[s][0].mods[id][0].exp_name = buf_resize(ctxs[s][0].mods[id][0].exp_name, cap)
     ctxs[s][0].mods[id][0].exp_addr = buf_resize(ctxs[s][0].mods[id][0].exp_addr, cap)
     ctxs[s][0].mods[id][0].exp_arity = buf_resize(ctxs[s][0].mods[id][0].exp_arity, cap)
     ctxs[s][0].mods[id][0].exp_ret = buf_resize(ctxs[s][0].mods[id][0].exp_ret, cap)
     ctxs[s][0].mods[id][0].exp_mode = buf_resize(ctxs[s][0].mods[id][0].exp_mode, cap)
-    if plans[0].eligible > 0:
-        plans[0].unit = new_buf(int, cap)
-    # Any existing symbols (including host registrations) need the normal
-    # first-definition-wins path. Only a fresh indexed image has row == fn.
-    let fresh = indexed and ctxs[s][0].ex.names.cnt == 0 and cap == nf and ctxs[s][0].mods[id][0].arena.n == 0
-    if fresh:
-        let generation = ctxs[s][0].mods[id][0].handle
-        ctxs[s][0].ex = initial_exports(&lw.names, &plans[0].directory[0], generation, ctxs[s][0].ex.epoch, ctxs[s][0].ex.previous)
-        ctxs[s][0].mods[id][0].arena.b = new_buf(int, ctxs[s][0].ex.names.n + nf)
     let word = new_txt()
     for fn in 0..nf:
         let g = fn + 1
@@ -252,8 +242,7 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
         let rep = 0
         if indexed:
             let idx = &plans[0].directory[0]
-            if not fresh:
-                lw.names.put(&mut word, idx.ids[fn])
+            lw.names.put(&mut word, idx.ids[fn])
             argc = idx.args_at[fn + 1] - idx.args_at[fn]
             rep = idx.returns[fn]
         else:
@@ -261,16 +250,11 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
             argc = isolated_arity(&lw.lib, fn)
             rep = lw.lib.f_ret[fn]
         let row = ctxs[s][0].mods[id][0].ne
-        if fresh or ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
+        if ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
             plans[0].row[fn] = row + 1
             if plans[0].eligible > 0 and plans[0].heat[g - 1] > 0:
                 plans[0].unit[row] = g
-            let pos = 0
-            if fresh:
-                let name_id = plans[0].directory[0].ids[fn]
-                pos = ctxs[s][0].mods[id][0].keep_indexed(&lw.names, name_id)
-            else:
-                pos = ctxs[s][0].mods[id][0].keep(&word)
+            let pos = ctxs[s][0].mods[id][0].keep(&word)
             ctxs[s][0].mods[id][0].exp_name[row] = pos
             ctxs[s][0].mods[id][0].exp_addr[row] = 0 - g
             ctxs[s][0].mods[id][0].exp_arity[row] = argc
@@ -278,6 +262,21 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
             ctxs[s][0].mods[id][0].exp_mode[row] = int(AccessMode.Pure)
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
+
+def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
+    let plans = &mut work.plans
+    let indexed = len(plans[0].directory) > 0
+    let nf = len(plans[0].row)
+    ctxs[s][0].mods[id][0].functions = nf
+    let cap = ctxs[s][0].mods[id][0].ne + nf
+    if plans[0].eligible > 0:
+        plans[0].unit = new_buf(int, cap)
+    if indexed and ctxs[s][0].ex.names.cnt == 0 and cap == nf and ctxs[s][0].mods[id][0].arena.n == 0:
+        let epoch = ctxs[s][0].ex.epoch
+        let previous = ctxs[s][0].ex.previous
+        ctxs[s][0].ex = ctxs[s][0].mods[id][0].index_exports(&lw.names, &mut plans[0], epoch, previous)
+    else:
+        extend_lazy_exports(s, id, &lw, plans, cap)
     if indexed:
         # The deferred reader only dereferences name IDs (off + b).
         # Lookup uses the directory and the registry's independently
