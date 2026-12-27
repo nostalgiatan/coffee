@@ -15,12 +15,12 @@ Use fresh output directories and a trusted checkout. These tests execute
 native code from the selected commits. Each run builds the compiler from
 the committed seed, checks the fixed point, builds static and shared JIT
 libraries and builds each revision's Rust host and driver offline. The
-candidate is HEAD. The reference commits are pinned in run.sh. Both
-jobs test the current image builder, C embedding ABI, bindings, failures,
-timeouts and cleanup before measurement. The first also compares the
-original implementation with the previous one. Both jobs also compare
-the intermediate revision immediately before the Rust call optimization
-with the candidate to isolate that change.
+candidate is HEAD. The default baseline is its first parent. Pass an
+explicit trusted baseline commit as argument three to compare across
+several changes. Both jobs verify both committed compiler seeds and
+test the image builder, C embedding ABI, bindings, failures, timeouts
+and cleanup before measurement. To replay the initial four-revision
+comparison, use the scripts from the measured commit `c26af0b`.
 
 Run on Linux x86-64 with glibc 2.33 or newer, procfs, pidfd support, Git,
 GNU build tools, taskset, GNU time, Python 3.10+ and current stable Rust.
@@ -48,6 +48,10 @@ two runners. Keep the two comparisons separate when hardware differs.
   checked call timer averages 4,096 calls. The serial map includes output
   allocation and writing 65,536 integers. Verification of every element
   and vector destruction follow the timed section.
+* The wide module has 128 exported functions sharing a long name prefix.
+  Each run checks rejection of a corrupted image and successful reuse of
+  that owner. All exports are called and verified between load and close
+  timers. Each side has 120 timed observations after warm-up.
 * Worker and sandbox timings include process startup, transfer, execution,
   waiting and reaping. The driver checks the child list after every call
   and verifies descriptor counts at exit. Host timings use the shipped
@@ -56,8 +60,7 @@ two runners. Keep the two comparisons separate when hardware differs.
 * Each .time file contains user CPU seconds, system CPU seconds and peak
   RSS in KiB for one command. The Rust measurement includes children.
   The .heap files compare live glibc allocations across 512 library reloads
-  after 128 warm-ups. The old leaking revision is measured for timing only
-  in that comparison. Monitor the previous and candidate heap gates.
+  after 128 warm-ups. Both revisions must pass the heap gate.
   Hashes, revision IDs, tool versions and CPU details accompany the data.
 
 Timing changes are diagnostic on shared runners. A failed semantic check,

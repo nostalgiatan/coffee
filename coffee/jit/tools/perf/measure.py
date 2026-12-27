@@ -106,7 +106,8 @@ def sample(side, log, source):
         record(name, float(ns))
     host(side / "cfjit-host", record)
     for name, n in [("hot_ns_per_call", 32), ("rust_map_64k", 32), ("worker", 16),
-                    ("sandbox", 16), ("callback_cycle", 32), ("tcp_ping", 128)]:
+                    ("sandbox", 16), ("callback_cycle", 32), ("tcp_ping", 128),
+                    ("wide_load", 12), ("wide_close", 12)]:
         check(len(data[name]) == n, f"incomplete {name}")
     return data
 
@@ -152,7 +153,4 @@ if __name__ == "__main__":
         result = capture(["./reload", side + "/libcfjit.so"], output / (side + ".time"))
         check("512 cfjit reloads: heap before=" in result, "missing glibc heap counters")
         (output / (side + ".heap")).write_text(result)
-    if not reverse:
-        compare("original", "previous", output, reverse, fixture)
     compare("previous", "candidate", output, reverse, fixture)
-    compare("intermediate", "candidate", output, reverse, fixture)

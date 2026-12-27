@@ -7,12 +7,42 @@ extern "C" fn scale(x: i64) -> i64 {
     x * 3
 }
 
+fn wide_module() -> Result<()> {
+    let image = fs::read("wide.cflib").unwrap();
+    let mut corrupt = image.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    let ctx = Context::owner_new()?;
+    // Rejection must leave the same owner usable.
+    assert_eq!(unsafe { ctx.load(&corrupt) }.unwrap_err().code, -1);
+    unsafe { ctx.load(&image)? };
+    ctx.close()?;
+    for round in 0..14 {
+        let ctx = Context::owner_new()?;
+        let start = Instant::now();
+        unsafe { ctx.load(&image)? };
+        let loaded = start.elapsed();
+        for i in 0..128 {
+            let name = format!("export_with_a_common_prefix_for_lookup_{i}");
+            assert_eq!(unsafe { ctx.call_i64(&name, &[round])? }, round + i);
+        }
+        let start = Instant::now();
+        ctx.close()?;
+        let closed = start.elapsed();
+        if round >= 2 {
+            println!("wide_load {}", loaded.as_nanos());
+            println!("wide_close {}", closed.as_nanos());
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let bin = env::args_os().nth(1).expect("cfjit path");
     let sample = fs::read("sample.cflib").unwrap();
     let imports = fs::read("first.cflib").unwrap();
     let fds = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = fds();
+    wide_module()?;
     let inputs: Vec<i64> = (-32768..32768).collect();
     // The fixture imports one synchronous unary callback. Both modules
     // use checked i64 entries and retain no pointers to the borrowed data.

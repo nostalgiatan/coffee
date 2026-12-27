@@ -1,0 +1,44 @@
+# Native publication must match the complete image loader byte for byte.
+# Compare mappings after binding imports, without executing synthetic code.
+from loader import *
+from image_host import image_release
+from image import *
+from cstr import *
+
+def compare_images(n: int, imports: int, with_syscall: bool) -> int:
+    let a = new_asm()
+    let o = new_obj()
+    let syms = new_exports()
+    for k in 0..n:
+        a.c.put_byte(1 + k % 255)
+    for k in 0..imports:
+        let name = txt_of(&f"import_{k}")
+        o.sym(&name)
+        syms.add(&name, 1234567 + k)
+    if with_syscall:
+        o.sym(&txt_of("cf_syscall"))
+    o.ro.put("tail")
+    o.data.put("123456789")
+    let im = make_image(&o, &a)
+    if im.err != 0 or im.nimp != imports:
+        return 1
+    let missing = new_txt()
+    let full = link_image(&im, &syms, 0, &mut missing)
+    if full == 0:
+        return 2
+    let fresh = link_compiled_image(&im, &syms, 0, &mut missing, &o)
+    let size = page_round(im.total + 1)
+    let status = 0
+    if fresh == 0:
+        status = 3
+    else:
+        for k in 0..im.total:
+            if peek8((full + k) as object) != peek8((fresh + k) as object):
+                status = 4
+                break
+        image_release(fresh, size)
+    image_release(full, size)
+    return status
+
+def main() -> int:
+    return compare_images(1, 0, False) + compare_images(4095, 3, False) + compare_images(4096, 0, False) + compare_images(16385, 1, True)

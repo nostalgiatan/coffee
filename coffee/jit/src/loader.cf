@@ -68,7 +68,10 @@ class Exports:
 
     # The address of the symbol spelled `w`, 0 when there is none.
     def find(self, w: &Txt) -> int:
-        let id = self.names.find(w)
+        return self.find_span(w, 0, w.n)
+
+    def find_span(self, w: &Txt, lo: int, hi: int) -> int:
+        let id = self.names.find_span(w, lo, hi)
         if id < 0:
             return 0
         return self.addr[id]
@@ -147,14 +150,16 @@ class Exports:
     def add(mut self, w: &Txt, a: int) -> void:
         self.add_entry(w, a, 0, 0)
 
-    def add_entry(mut self, w: &Txt, a: int, generation: int, row: int) -> void:
+    # Return whether this definition won. Publication need not hash the
+    # same spelling in a separate lookup before interning it.
+    def add_entry(mut self, w: &Txt, a: int, generation: int, row: int) -> bool:
         if a == 0:
-            return
+            return False
         let id = self.names.intern(w)
         if id >= len(self.addr):
             self.addr = buf_resize(self.addr, (id + 1) * 2)
         if self.addr[id] != 0:
-            return
+            return False
         if self.n >= len(self.live):
             self.live = buf_resize(self.live, (self.n + 1) * 2)
         self.addr[id] = a
@@ -166,23 +171,36 @@ class Exports:
             self.row[id] = row
         self.live[self.n] = id
         self.n = self.n + 1
+        return True
 
 def new_exports() -> Exports:
     return Exports(epoch=1, names=new_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
 
-# The name that starts at `at` in `names`.
-def name_txt(names: &Txt, at: int) -> Txt:
-    let w = new_txt()
+def name_end(names: &Txt, at: int) -> int:
+    let q = at
+    while q < names.n and names.b[q] != 0:
+        q += 1
+    return q
+
+# Append a single spelling without a terminator. Callers can write it
+# directly into owned storage or reuse one scratch buffer across a table.
+def append_name(w: &mut Txt, names: &Txt, at: int) -> void:
     let q = at
     while q < names.n and names.b[q] != 0:
         w.put_byte(names.b[q])
-        q = q + 1
+        q += 1
+
+def name_txt(names: &Txt, at: int) -> Txt:
+    let w = new_txt()
+    append_name(&mut w, names, at)
     return w
 
 # The image in memory at `base`: the symbols it defines are added to `syms`, except `main`.
 def export_image(im: &Image, base: int, syms: &mut Exports) -> void:
+    let w = new_txt()
     for k in 0..im.nsym:
-        let w = name_txt(&im.names, im.sym_name[k])
+        w.clear()
+        append_name(&mut w, &im.names, im.sym_name[k])
         if not w.is("main"):
             syms.add(&w, base + im.sym_at[k])
 
@@ -190,16 +208,40 @@ def export_image(im: &Image, base: int, syms: &mut Exports) -> void:
 # the image calls something `syms` does not define, whose name is then in `missing`. `want` is
 # the address to load at, 0 for any (and a `want` that is taken is a failure).
 def link_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt) -> int:
+    # Cached images carry the complete byte stream, without section lengths.
+    return link_segments(im, syms, want, missing, im.b.n, 0, 0)
+
+# Only for an image just built by make_image from this same object.
+# The allocation is fresh and zeroed. Keep the page layout and all
+# relocations, but avoid packing alignment gaps and unbound import slots.
+def link_compiled_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt, o: &Obj) -> int:
+    let code_end = im.text_n
+    if im.nimp > 0:
+        let stride = 16
+        if loader_arch() == arch_x86_64():
+            stride = 8
+        code_end = im.stub_at + stride * im.nimp
+    # cf_syscall has its own target-specific stub after the ordinary
+    # import stubs. Keep the whole RX region if any symbol is unaccounted for.
+    if im.nsym + im.nimp != o.ns:
+        code_end = im.rx_end
+    return link_segments(im, syms, want, missing, code_end, o.ro.n, o.data.n)
+
+def link_segments(im: &Image, syms: &Exports, want: int, missing: &mut Txt, code_end: int, ro_n: int, data_n: int) -> int:
     let size = page_round(im.total + 1)
     let base = image_allocate(want, size)
     if base == 0:
         return 0
-    copy_in(base, &im.b)
+    copy_span(base, &im.b, 0, code_end)
+    if ro_n > 0:
+        copy_span(base, &im.b, im.ro_at, im.ro_at + ro_n)
+    if data_n > 0:
+        copy_span(base, &im.b, im.data_at, im.data_at + data_n)
     for k in 0..im.nimp:
-        let w = name_txt(&im.names, im.imp_name[k])
-        let a = syms.find(&w)
+        let lo = im.imp_name[k]
+        let a = syms.find_span(&im.names, lo, name_end(&im.names, lo))
         if a == 0:
-            missing.put_all(&w)
+            append_name(missing, &im.names, lo)
             image_release(base, size)
             return 0
         poke64(base + im.imp_slot[k], a)
@@ -223,13 +265,16 @@ def load_image_at(im: &Image, want: int) -> int:
 
 # The bytes of `t` to the memory at `base`.
 def copy_in(base: int, t: &Txt) -> void:
-    let k = 0
-    while k + 8 <= t.n:
+    copy_span(base, t, 0, t.n)
+
+def copy_span(base: int, t: &Txt, lo: int, hi: int) -> void:
+    let k = lo
+    while k + 8 <= hi:
         let w = 0
         for q in 0..8:
             w = w | (t.b[k + q] << (8 * q))
         poke64(base + k, w)
         k = k + 8
-    while k < t.n:
+    while k < hi:
         poke8(base + k, t.b[k])
         k = k + 1

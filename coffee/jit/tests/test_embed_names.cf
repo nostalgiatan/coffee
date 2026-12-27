@@ -38,4 +38,38 @@ def main() -> int:
             return 7
     if bytes_txt(p, -1).n != 0 or bytes_txt(p, 9223372036854775807).n != 0:
         return 8
+    return check_export_spans()
+
+def check_export_spans() -> int:
+    let syms = new_exports()
+    let arena = new_txt()
+    arena.put("prefix")
+    let start = arena.n
+    for i in 0..300:
+        arena.put_byte('x')
+    let stop = arena.n
+    arena.put_byte(0)
+    arena.put("suffix")
+    if name_end(&arena, start) != stop:
+        return 9
+    let w = new_txt()
+    append_name(&mut w, &arena, start)
+    if w.n != 300 or not syms.add_entry(&w, 123, 7, 3):
+        return 10
+    if syms.add_entry(&w, 456, 9, 5) or syms.n != 1 or syms.generation[0] != 7 or syms.row[0] != 3:
+        return 11
+    # Reusing the scratch buffer must not mutate the interned spelling.
+    w.clear()
+    append_name(&mut w, &arena, stop + 1)
+    if not w.is("suffix") or syms.find_span(&arena, start, stop) != 123:
+        return 12
+    if syms.find_span(&arena, start, stop - 1) != 0 or syms.find_span(&arena, start, stop + 1) != 0:
+        return 13
+    syms.drop_range(123, 124)
+    w.clear()
+    append_name(&mut w, &arena, start)
+    if not syms.add_entry(&w, 456, 9, 5) or syms.find_span(&arena, start, stop) != 456:
+        return 14
+    if syms.n != 1 or syms.generation[0] != 9 or syms.row[0] != 5:
+        return 15
     return 0
