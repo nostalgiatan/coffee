@@ -1,5 +1,8 @@
 # Managed JIT and runtime v2 (0.13 development)
 
+See the [dev2 runtime measurements](dev2-runtime.md) for startup, code
+memory and teardown costs compared with dev1 on four native targets.
+
 ## Build and migration
 
 Rebuild runtime libraries from source with a matching compiler. Unversioned
@@ -62,10 +65,11 @@ build has no compiler worker.
    speculative work.
 
    For independent indexed functions without caching or tier promotion,
-   a prefetch can group up to 32 consecutive pending roots. Each root counts
-   against the budget. If a group fails, the scheduler publishes none of
-   it and retries each function separately. A demand starts no speculative
-   group unless the host has granted a budget.
+   the scheduler can compile up to 32 consecutive roots together. A demand
+   takes only adjacent requests already at the front of the queue. It
+   never waits to fill a group or pulls in unrequested neighbors. A separate
+   prefetch group spends one budget unit per root. If a group fails, the
+   scheduler publishes none of it and retries each function separately.
 4. A pure group with remaining local calls at level 1 or 2 becomes a
    candidate for level 3 after 64 checked calls into the group. Level 0
    stays unoptimized. A failed upgrade leaves the first mapping callable.
@@ -95,7 +99,16 @@ must still pass the existing legality checks.
 Decoded and generated counts include repeated work. A cache hit still
 decodes the selected IR. Read `cfjit_owner_cache_hits` separately.
 `cfjit_owner_executable_bytes` includes RX page padding, stubs and
-retained tiers. Total mapped bytes include data too. Neither is RSS.
+retained tiers. Total mapped bytes also include data and unused capacity.
+Neither counter measures RSS.
+
+After 16 independent indexed roots are ready, small single-root images
+with only code can share a reservation of up to 16 pages within their
+generation when the unit cache is off. Each slot starts writable and
+becomes executable once. The runtime never reopens a published page for
+writing. The reservation stays live until the generation retires. This
+reduces allocation and release calls. Serial calls can still use a whole
+executable page per root. Queued roots compiled together can share one.
 At shutdown Linux and macOS combine exactly adjacent owned mappings.
 Windows releases each allocation at its original address.
 
