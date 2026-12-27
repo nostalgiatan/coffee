@@ -15,14 +15,16 @@ compile() {
 printf 'from batch import *\n' > "$work/embed.cf"
 cat "$D/src/embed.cf" >> "$work/embed.cf"
 cp "$D/src/embed_core.cf" "$D/src/batch.cf" "$D/src/embed_gate.cf" "$D/native/batch_gate.cf" "$D/native/native_threads.cfc" "$work/"
+cp "$D/src/lazy.cf" "$work/"
 compile "$work" "$work/static.o"
 cc -c "$D/native/thread.S" -o "$work/thread.o"
 cc -nostdlib -r "$work/static.o" "$work/thread.o" -o "$work/cfjit.o"
-"${OBJCOPY:-objcopy}" --localize-hidden "$work/cfjit.o"
+"${OBJCOPY:-objcopy}" --localize-hidden --localize-symbol=cfjit_materialize "$work/cfjit.o"
 
 # Select the POSIX gate beside the entry file. Localize the combined
 # object so even static hosts see only the public c def functions.
 cp "$D/posix/batch_gate.cf" "$D/posix/embed_gate.cf" "$D/posix/jit_posix.cfc" "$D/posix/worker_client.cf" "$work/"
+cp "$D/native/lazy_gate.cf" "$D/native/lazy_dispatch.cfc" "$work/"
 compile "$work" "$work/core.o"
 cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/jit_posix.c" -o "$work/gate.o"
 cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/spawn.c" -o "$work/spawn.o"

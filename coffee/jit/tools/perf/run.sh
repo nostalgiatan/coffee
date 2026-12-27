@@ -22,8 +22,15 @@ build() {
     mkdir -p "$src"
     git rev-parse --verify "$2^{commit}" > "$out/$rev.rev"
     git archive "$(cat "$out/$rev.rev")" coffee library | tar -x -C "$src"
+    if [[ $rev == candidate ]]; then
+        bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst/refresh" --refresh
+        mkdir "$out/seeds"
+        cp "$src"/coffee/driver/seed/coffee2-{x86_64,aarch64}.gz "$out/seeds/"
+    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
     if [[ $rev == candidate ]]; then
+        cmp "$dst/refresh/coffee2" "$dst/coffee2"
+        cmp "$dst/refresh/seed-aarch64" "$dst/seed-aarch64"
         cmp "$dst/seed" "$dst/coffee2"
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
@@ -61,22 +68,18 @@ for side in "${sides[@]}"; do
     sha256sum "$side"/profile-*.cflib >> "$out/$side.sha256"
     wc -c "$side"/profile-*.cflib > "$out/$side-profile.txt"
     for image in "$side"/profile-*.cflib; do
-        coffee2 --check-lib "$image" --target=x86_64-linux >> "$out/$side-profile.txt"
+        "$side/coffee2" --check-lib "$image" --target=x86_64-linux >> "$out/$side-profile.txt"
     done
     "$side/coffee2" scoring.cf -j 1 -O3 --verify --emit-lib=runtime -o "$side/scoring.cflib"
     sha256sum "$side/scoring.cflib" >> "$out/$side.sha256"
     sha256sum "$side/cold.so" "$side/kernels" "$side/work.o" "$side/work.cflib" >> "$out/$side.sha256"
     objdump -d "$side/work.o" "$side/reference.o" > "$out/$side-kernels.asm"
 done
-coffee2 "$perf/cold.cf" -j 1 -O1 --verify --emit-lib=runtime -o cold.cflib
-coffee2 "$jit/tests/isolated/sample.cf" -j 1 --verify --emit-lib=runtime -o sample.cflib
-coffee2 "$jit/tests/win64/first.cf" -I "$jit/tests/win64" -j 1 --verify --emit-lib=runtime -o first.cflib
 # A module whose long public names share a prefix exercises repeated
 # symbol interning and the growth of the export table.
 for ((i=0; i<128; ++i)); do
     printf 'c def export_with_a_common_prefix_for_lookup_%d(x: int) -> int:\n    return x + %d\n\n' "$i" "$i"
 done > wide.cf
-coffee2 wide.cf -j 1 --verify --emit-lib=runtime -o wide.cflib
 python3 - <<'PY'
 from pathlib import Path
 payload = 'abcdefghijklmnop' * 4096
@@ -91,14 +94,21 @@ with Path('branches.cf').open('w') as out:
 """, file=out)
 Path('payload.cf').write_text('c def probe(i: int) -> int:\n    let s = "' + payload + '"\n    return int(s[i])\n')
 PY
-coffee2 payload.cf -j 1 --verify --emit-lib=runtime -o payload.cflib
-test "$(wc -c < payload.cflib)" -ge 65536
-sha256sum *.cflib > "$out/modules.sha256"
+for side in "${sides[@]}"; do
+    "$side/coffee2" "$perf/cold.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$side/cold.cflib"
+    "$side/coffee2" "$jit/tests/isolated/sample.cf" -j 1 --verify --emit-lib=runtime -o "$side/sample.cflib"
+    "$side/coffee2" "$jit/tests/win64/first.cf" -I "$jit/tests/win64" -j 1 --verify --emit-lib=runtime -o "$side/first.cflib"
+    "$side/coffee2" wide.cf -j 1 --verify --emit-lib=runtime -o "$side/wide.cflib"
+    "$side/coffee2" payload.cf -j 1 --verify --emit-lib=runtime -o "$side/payload.cflib"
+    test "$(wc -c < "$side/payload.cflib")" -ge 65536
+    python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
+done
+sha256sum */*.cflib > "$out/modules.sha256"
 cc -std=c11 -O2 -Wall -Wextra -Werror "$jit/tools/bench-lifecycle.c" -pthread -ldl -o lifecycle
 cc -std=c11 -O2 -Wall -Wextra -Werror -DTRACE_HEAP "$jit/tools/bench-lifecycle.c" -pthread -ldl -o heap
 for side in "${sides[@]}"; do
     taskset -c "$cpu" "$side/perf" --trace-wide > "$out/$side-wide-heap.csv"
-    taskset -c "$cpu" ./heap -r 32 -n 16384 "$side/libcfjit.so" sample.cflib two 42 20 22 \
+    taskset -c "$cpu" ./heap -r 32 -n 16384 "$side/libcfjit.so" "$side/sample.cflib" two 42 20 22 \
         > "$out/$side-trace.csv" 2> "$out/$side-heap.csv"
 done
 cc -std=c11 -O2 -Wall -Wextra -Werror -I "$jit/include" "$jit/tests/embed_reload.c" -ldl -o reload

@@ -98,6 +98,35 @@ pending. Retry later. `Ok(())` can coexist with active calls and mappings
 retained by ordinary `replace`. Join callers before closing. Both owner
 operations return -1 for an ordinary or closed context.
 
+## Repeated calls and batches
+
+`Context::bind_i64` checks a named integer function once and returns a
+copyable `BoundI64` borrowing the context. The same trust requirements as
+`call_i64` apply to every invocation. Each invocation still checks the
+signature, reserves a live generation and releases the reservation on
+return. Replacing or unloading the export invalidates its binding with
+code -2. Bind again to select the new version. No pointer to executable
+memory or borrowed name escapes the lookup.
+
+```rust
+use cfjit::{Context, Result};
+
+/// # Safety
+/// Load the trusted bound_fixture.cf image before calling this example.
+unsafe fn transform(ctx: &Context) -> Result<()> {
+    let entry = ctx.bind_i64("transform", 1)?;
+    assert_eq!(unsafe { entry.call(&[2])? }, 44);
+    let mut output = [0; 3];
+    unsafe { entry.map_into(&[-4, 0, 2], &mut output, 1)? };
+    assert_eq!(output, [-4, 28, 44]);
+    Ok(())
+}
+```
+
+Use `entry.map` to allocate a result vector or `entry.map_into` to reuse an
+output slice. Both reserve a pure unary entry once for a nonempty batch.
+The slices must have the same length. Errors leave the output unchanged.
+
 ## Offline integration tests
 
 Run the [shared host tests](../README.md#run-the-integration-tests) first to prepare
@@ -114,7 +143,9 @@ mkdir -p "$TMPDIR"
 cargo test --locked --offline -j 1 --manifest-path coffee/jit/bindings/rust/Cargo.toml
 ```
 
-Select a suite with `--test contexts`, `--test process` or `--test resources`.
+Select a suite with `--test contexts`, `--test bound`, `--test process` or `--test resources`.
+The binding suite compiles `tests/bound_fixture.cf` with `coffee2` on PATH,
+or accepts a trusted target-specific runtime image in `CFJIT_BOUND`.
 Append `--test contexts owner_` to run only the managed replacement tests.
 They use `coffee2` on PATH and `std::io::pipe` to exercise a pinned call.
 The resource test checks the shared context limit, managed `Drop` and

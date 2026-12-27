@@ -9,12 +9,14 @@ other profiles. Tools that supply `-o`, including Tea, keep their paths.
 | Profile | Producer | Consumers |
 |---|---|---|
 | Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, macOS and Windows, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
-| Runtime | `coffee2 app.cf --emit-lib=runtime -o app.cflib` | `cfjit app.cflib`, workers and embedding APIs for the matching OS and any recorded syscall CPU |
+| Runtime v1 | `coffee2 app.cf --emit-lib=runtime -o app.cflib` | `cfjit app.cflib`, workers and embedding APIs for the matching OS, CPU, ABI and ISA profile |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside
 the library. See [JIT entry points and isolation](../../coffee/jit/README.md)
 and the [source-free client walkthrough](../architecture/cflib.md).
-Rebuild libraries and regenerate native caches with the matching tools.
+Rebuild unversioned runtime libraries from source and regenerate native
+caches with the matching tools. Older readers reject the v1 marker.
+The portable format is unchanged.
 The old `--emit-cir` option, `CIR1` modules and `CFL1` libraries are retired.
 Renaming a file cannot upgrade it.
 
@@ -23,25 +25,35 @@ Renaming a file cannot upgrade it.
 Run the check on the build machine, using the destination target.
 
 ```sh
-coffee2 plugin.cf --emit-lib=runtime --target=x86_64-windows --verify
-coffee2 --check-lib plugin.runtime.x86_64-windows.cflib --target=x86_64-windows
+coffee2 plugin.cf --emit-lib=runtime --target=x86_64-windows --features=fast --verify
+coffee2 --check-lib plugin.runtime.x86_64-windows.cflib --target=x86_64-windows \
+  --features=fast --entry=price --signature='(i64,i64)->i64'
 ```
 
 Exit 0 means the standalone reader decoded the contents for that target.
 Exit 1 covers read errors, invalid data and incompatibility. Invalid options
 return 2. The operation reports the profile, target, decoded function and
 global counts and literal storage. Runtime output also reports the encoded
-OS, required syscall CPU and optimization bit. All positive optimization
-levels currently select the same optimized runtime format.
+OS, CPU, ABI, ISA extensions, build flags, features and optimization bit.
+All positive optimization levels currently select the same optimized format.
 
-The filename records the build target. The loader trusts only the checked
-contents. `cpu=any` means there are no retained Linux syscalls requiring a
-specific CPU. Architecture-specific source choices and external C ABIs
-still matter. Build each target from source, use distinct `-o` paths for
-different feature sets or ABI variants, and test imports and calls in the
-actual host. The check neither resolves external symbols nor executes the
-module. Portable inputs requiring application finalizers need an application
-link. Use the lowercase `.cflib` suffix when passing a library to `-I`.
+Use the [price example](../../coffee/jit/tests/win64/plugin.cf) for the
+commands above. Omit `--signature` to print the lowered entry signature
+without comparing it. A missing entry fails the check. The optional
+comparison uses the exact scalar spelling printed by the reader, including
+hidden parameters. An aggregate ID is local to its module and cannot be
+used for a signature comparison. This check does not establish ownership,
+borrowing or calling permissions. Verify those against the source API.
+
+The runtime reader checks the target recorded in the file independently
+of the filename. Even a pure function may depend on `when target.arch`.
+To enforce application build features, pass the expected nonempty set to
+`--check-lib`. Order and repetitions do not matter. Omitting this option
+reports the stored features without enforcing a set. Portable files have no
+build feature metadata. Use separate `-o` paths for ABI and feature variants.
+The check neither resolves external symbols nor executes the module.
+Test calls in the destination host. Portable inputs requiring application
+finalizers need an application link. Use the lowercase `.cflib` suffix with `-I`.
 
 ## Common header
 
@@ -161,24 +173,40 @@ all exports. The checksum still reads the full file.
 
 At offset 12 a byte stores the optimization bit in bit 0 and the
 [target OS](../../coffee/ir/src/target_system.cf) in bits 1–3.
-Bits 4–5 encode the CPU required by lowered Linux syscall numbers.
-Zero allows any supported CPU on the same OS, 1 selects x86-64, 2
-selects AArch64 and 3 selects RV64. Bits 6–7 are reserved and must
-be zero. The writer considers only retained function bodies. A
-module that kept `cf_syscall` calls requires a matching CPU, including
-when they came from an allocator. Rebuild older runtime libraries
-with syscall calls from source.
+Bits 4–5 encode the required CPU. Values 1, 2 and 3 select x86-64,
+AArch64 and RV64 respectively. Zero is invalid. Bit 6 is set for a
+versioned runtime. Bit 7 must be zero.
 Four u32 absolute offsets at 13, 17, 21 and 25 locate the representations,
 string data, globals and functions respectively. The writer reserves
 the offsets and fills them as each span starts.
 
 | Span | Contents |
 |---|---|
-| Names, from byte 29 | Count, then length and bytes per interned name |
+| Byte 29 | Runtime layout version, currently 1 |
+| Byte 30 | ABI variant, 1 for Microsoft x64, 0 for the platform default on other CPUs and SysV x86-64 |
+| Byte 31 | Required ISA profile, 0 for base, 3 for RV64 RVA22, 7 for RV64 RVA23 |
+| Byte 32 | Build flags, bit 0 for debug and bit 1 for test. Other bits must be zero |
+| Bytes 33–36 | Feature list byte length N as u32 |
+| Bytes 37 to 37+N, end excluded | Comma-separated feature names in build order. Each name uses ASCII letters, digits, dot, hyphen or underscore. N may be zero |
+| Names, from byte 37+N | Count, then length and bytes per interned name |
 | Representations | Count, then component count and representation IDs per aggregate |
 | Strings | The raw string pool, bounded by the next offset |
 | Globals | Count, then name ID and size for each global |
 | Functions | Six totals for functions, instructions, blocks, edges, pool entries and name bytes, followed by function records |
+| Function index | Count followed by one descriptor per function in record order |
+| Last four bytes | Absolute u32 offset of the function index |
+
+Each descriptor starts with the absolute u32 offset of a function record.
+Zigzag integers follow in order, giving its name ID plus one, result
+representation, parameter count and each entry parameter representation.
+The next offset bounds the record. The last record ends at the index.
+The [reader](../../coffee/ir/src/cflib_runtime.cf) independently measures
+the spans and validates the descriptors, names and parameter chains against
+every decoded function, even for a single requested entry. Successful
+`read_cflib_indexed` calls can retain the offsets and the name-to-function
+mapping without borrowing input memory. Retain the original checked bytes
+separately to use those offsets. The directory does not authorize skipping
+integrity checks or machine-code verification.
 
 The producer retains user entries and follows references to implicit
 runtime helpers. It omits unused helper bodies. The reader bounds totals
@@ -209,6 +237,8 @@ each encoded difference. Unused high bits in the last mask must be zero.
 [Column tests](../../coffee/ir/tests/test_cflib_layout.cf) cover group
 boundaries, signed extremes, truncation, offsets and row totals.
 [Round trips](../../coffee/ir/tests/test_cflib.cf) compare native output.
+[Runtime tests](../../coffee/ir/tests/test_cflib_runtime.cf) exercise version
+errors, feature syntax, corrupt indexes, signatures and target profiles.
 [Portable tests](../../coffee/ir/tests/test_portable_ir.cf) check selective
 decoding. Separate suites cover [boolean signatures](../../coffee/ir/tests/test_portable_bool.cf)
 and [borrow contracts](../../coffee/ir/tests/test_portable_borrow.cf).

@@ -121,12 +121,32 @@ int64_t cfjit_call_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, in
 int64_t cfjit_call_void(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
                         char *err, int64_t errn);
 
+/* Caller-owned, copyable binding for trusted integer entries. Bind once for
+ * 0..8 integer arguments. The value contains no pointers and needs no release.
+ * Keep it unchanged within this library instance. It neither retains the
+ * context nor pins a generation between calls. Each call checks the signature
+ * and pins the live generation under the same rules as cfjit_call_i64v.
+ * Replacement or unload invalidates the old binding (-2) even if the name
+ * is reused. Bind again to select a new generation. Closing the context
+ * returns subsequent calls to the invalid-context path (-1). Output values
+ * are written only on success. Keep diagnostic storage separate. */
+typedef struct { int64_t opaque[5]; } cfjit_bound_i64;
+int64_t cfjit_bind_i64(cfjit_ctx, const char *name, int64_t argc, cfjit_bound_i64 *out,
+                       char *err, int64_t errn);
+int64_t cfjit_call_bound_i64v(cfjit_ctx, const cfjit_bound_i64 *entry,
+                              const int64_t *args, int64_t argc, int64_t *out,
+                              char *err, int64_t errn);
+
 /* Trusted pure i64(i64) only. Apply to n > 0 elements with 1..16 threads
  * including the calling thread. Arrays may overlap. Failure leaves outputs
  * untouched. Returns -2 for unsupported entries (including host callbacks),
  * -1 for invalid arguments, -6 when busy or thread creation fails. */
 int64_t cfjit_map_i64(cfjit_ctx, const char *name, const int64_t *inputs, int64_t n,
                        int64_t *outputs, int64_t workers, char *err, int64_t errn);
+/* Same contract, with one generation reservation for the entire batch. */
+int64_t cfjit_map_bound_i64(cfjit_ctx, const cfjit_bound_i64 *entry,
+                            const int64_t *inputs, int64_t n, int64_t *outputs,
+                            int64_t workers, char *err, int64_t errn);
 
 /* Synchronous child process. The two unary forms take int64_t(int64_t). All forms return 0 on
  * normal return. Optional err[0..errn) gets a NUL-terminated diagnostic on failure or an empty

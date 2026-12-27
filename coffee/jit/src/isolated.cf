@@ -192,6 +192,9 @@ class ChildReply:
         return isolated_reply(int(status[0]), self.page, argc, out, err, errn)
 
 def invoke_isolated(h: int, data: object, n: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
+    let pause = ForkPause(held=True)
+    if not lazy_pause(1):
+        return isolated_failure(JitCall.System, err, errn, "background compilation is active")
     let slot = ctx_slot(h)
     let invalid = check_call(slot, name, args, argc, ret == int(Rp.I64) and int(out) == 0, err, errn)
     if invalid != 0:
@@ -200,6 +203,10 @@ def invoke_isolated(h: int, data: object, n: int, name: object, args: object, ar
         return isolated_failure(JitCall.System, err, errn, "context is busy")
     if embed_machine != 62 and embed_machine != 183 and embed_machine != 243:
         return isolated_failure(JitCall.System, err, errn, "unknown Linux host architecture")
+    if n == 0 and entry_pending(&ctxs[slot][0], find_c_name(&ctxs[slot][0].ex.names, name)):
+        let ready = materialize_entry(h, name, err, errn)
+        if ready < 0:
+            return ready
     let w = c_txt(name)
     let reply = ChildReply(page=-1, deadline=0)
     let pid = reply.start(0, err, errn)
@@ -207,6 +214,7 @@ def invoke_isolated(h: int, data: object, n: int, name: object, args: object, ar
         detach_jobs()
         isolated_child(slot, data, n, &w, args, argc, ret, reply.page)
         _exit(0)
+    pause.resume()
     return reply.collect(pid, argc, out, err, errn)
 
 # Call an already loaded function against a snapshot of the current context.

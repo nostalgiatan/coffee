@@ -79,6 +79,7 @@ foreach ($side in 'previous','candidate') {
             $plugin = Get-VerifiedArtifact 'worker_plugin.runtime.x86_64-windows.cflib'
             Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" $first $second "$out/cfjit.exe" $plugin
         }
+        Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../demand.py" $compiler "$out/cfjit.dll" "$reports/$side-demand.json"
         Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe', 'cold-clang.dll', 'cold.dll', 'first.exe' |
             ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
             Set-Content "$reports/$side.sha256"

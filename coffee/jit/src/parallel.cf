@@ -174,9 +174,12 @@ def parallel_entries(lw: &mut Lower, safe: &buf<Names>) -> buf<int>:
     return analyze_entries(lw, safe, &imports)
 
 def analyze_entries(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>) -> buf<int>:
+    let defs = parallel_symbols(lw)
+    return analyze_definitions(lw, safe, imports, &defs)
+
+def analyze_definitions(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>, defs: &buf<int>) -> buf<int>:
     let nf = lw.lib.nf
     let flags = new_buf(int, nf)
-    let defs = parallel_symbols(lw)
     let calls = ParallelCalls(host=new_buf(bool, nf), linked=new_buf(bool, nf), waiting=new_buf(int, nf), head=new_buf(int, nf), caller=new_buf(int, 16), prev=new_buf(int, 16), count=0)
     let work = new_buf(int, nf)
     let end = 0
@@ -188,7 +191,7 @@ def analyze_entries(lw: &mut Lower, safe: &buf<Names>, imports: &buf<Names>) -> 
         # Code generation is finished. Restore the original IR into its
         # scratch function, never analyze the backend's legalized body.
         lw.lib.restore(fn, &mut lw.f)
-        if not parallel_body(&lw.f, fn, &lw.names, &defs, safe, imports, &mut calls, &mut walk):
+        if not parallel_body(&lw.f, fn, &lw.names, defs, safe, imports, &mut calls, &mut walk):
             # An unsatisfied prerequisite, even if all earlier calls pass.
             calls.waiting[fn] += 1
         elif calls.waiting[fn] == 0:

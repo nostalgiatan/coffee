@@ -13,6 +13,7 @@ when not build.feature("coffee.single"):
     from mach_exe import link_mach_executable
     from wasm import wasm_program
 from cflib_emit import *
+from library_check import *
 from minrt import *
 from cstr import *
 from files import *
@@ -75,6 +76,8 @@ class Cli:
     runtime_lib: bool
     emit_lib: bool
     check_lib: bool
+    lib_entry: Txt
+    lib_signature: Txt
     shared: bool
     # where `--lines` puts the line table
     lines_path: Txt
@@ -160,7 +163,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, lib_entry=new_txt(), lib_signature=new_txt(), shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -197,6 +200,7 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     let want_jobs = False
     let want_edit = False
     let have_target = False
+    let check_words = 3
     let source_order = False
     when not build.feature("coffee.single"):
         set_coff_source_order(False)
@@ -304,6 +308,7 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
             elif w.is("--coff-order=source"):
                 source_order = True
             elif has_prefix(&w, "--features="):
+                check_words += 1
                 if not fl.cfg.add_features(&slice(&w, 11, w.n)):
                     say("error: expected --features=name[,name...]\n")
                     cli.set_bad()
@@ -332,6 +337,18 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 cli.emit_lib = True
             elif w.is("--check-lib"):
                 cli.check_lib = True
+            elif has_prefix(&w, "--entry="):
+                if cli.lib_entry.n != 0 or w.n == 8:
+                    say("error: expected one --entry=NAME\n")
+                    cli.set_bad()
+                cli.lib_entry = slice(&w, 8, w.n)
+                check_words += 1
+            elif has_prefix(&w, "--signature="):
+                if cli.lib_signature.n != 0 or w.n == 12:
+                    say("error: expected one --signature=SIGNATURE\n")
+                    cli.set_bad()
+                cli.lib_signature = slice(&w, 12, w.n)
+                check_words += 1
             elif w.is("--shared"):
                 cli.shared = True
                 set_elf_hide()
@@ -345,6 +362,7 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                     cli.set_bad()
                     return cli
                 have_target = True
+                check_words += 1
                 let tn = slice(&w, 9, w.n)
                 if not fl.cfg.select(&tn):
                     say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux, wasm32-none)\n")
@@ -403,8 +421,11 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
             cli.set_bad()
         when not build.feature("coffee.single"):
             set_coff_source_order(True)
-    if cli.check_lib and ((have_target and n != 4) or (not have_target and n != 3) or cli.input.n == 0 or cli.scalar != 0 or cli.wasm or target_os == os_none()):
-        say("error: --check-lib requires one file and an optional hosted --target=NAME\n")
+    if cli.check_lib and (n != check_words or cli.input.n == 0 or cli.scalar != 0 or cli.wasm or target_os == os_none()):
+        say("error: --check-lib requires one file, a hosted target and inspection options only\n")
+        cli.set_bad()
+    if (cli.lib_entry.n > 0 and not cli.check_lib) or (cli.lib_signature.n > 0 and cli.lib_entry.n == 0):
+        say("error: use --check-lib FILE --entry=NAME [--signature=SIGNATURE]\n")
         cli.set_bad()
     return cli
 
@@ -438,7 +459,7 @@ def print_usage() -> void:
 
 def usage(status: int) -> int:
     print_usage()
-    say("       coffee2 --check-lib FILE [--target=NAME]\n")
+    say("       coffee2 --check-lib FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]\n")
     say("       coffee2 -h | --help | --version\n")
     fflush(0)
     return status
@@ -536,13 +557,14 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
 
 # Use the standalone loader. Do not resolve imports, generate code or execute
 # initializers. A portable static application may also bind finalizers.
-def check_library(cli: &Cli) -> int:
+def check_library(cli: &Cli, cfg: &BuildConfig) -> int:
     let src = cli.read_input()
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
         return 1
     let lw = reader_lower()
-    let err = read_cflib(&src, &mut lw)
+    let idx = new_runtime_index()
+    let err = read_cflib_indexed(&src, &mut lw, &mut idx)
     if err == cfl_bad_magic():
         say("error: missing or truncated CFL2 header\n")
         return 1
@@ -557,8 +579,17 @@ def check_library(cli: &Cli) -> int:
         if err != 0:
             say("error: CFL2 portable standalone decode failed (finalizers require an application link)\n")
             return 1
+        if cfg.features.n > 0:
+            say("error: portable CFL2 does not record build features\n")
+            return 1
         say(f"CFL2 portable target={target_name}: decode OK\n")
     else:
+        if err == cfl_bad_version():
+            say("error: unsupported CFL2 runtime version, rebuild with --emit-lib=runtime\n")
+            return 1
+        if err == cfl_bad_index():
+            say("error: CFL2 runtime function index or signature mismatch\n")
+            return 1
         if err == cfl_bad_syscall():
             say("error: CFL2 runtime contains a forbidden syscall\n")
             return 1
@@ -567,21 +598,22 @@ def check_library(cli: &Cli) -> int:
             return 1
         let flags = src.b[12]
         let os_id = (flags & cfl_os_mask()) >> 1
-        let cpu = "any"
-        if flags >> 4 != 0:
-            cpu = library_cpu((flags >> 4) - 1)
-        if os_id >= os_none() or (err != 0 and cfl_matches_target(flags)):
-            say("error: invalid CFL2 runtime target tag\n")
-            return 1
+        let cpu = library_cpu(((flags >> 4) & 3) - 1)
         let info = f"CFL2 runtime os={platform_directory(os_id)} cpu={cpu} target={target_name}"
         if err != 0:
-            say(f"error: {info}: target mismatch\n")
+            say(f"error: {info}: target mismatch (ms={idx.abi}, extensions={idx.extensions}, requested ms={cfl_abi()}, extensions={rv_ext})\n")
+            return 1
+        if cfg.features.n > 0 and not same_lib_features(&cfg.features, &idx.features):
+            say(f"error: CFL2 feature mismatch (built with [{txt_str(&idx.features)}], requested [{txt_str(&cfg.features)}])\n")
             return 1
         say(f"{info}: decode OK\n")
+        say(f"version={cfl_runtime_version()} abi={cfg.abi()} extensions={idx.extensions} build={idx.build} features=[{txt_str(&idx.features)}]\n")
     say(f"functions={lw.lib.nf} globals={lw.gl_n} literal_bytes={lw.sbytes.n}")
     if not portable:
         say(f" opt={lw.opt}")
     say(" (decode only, no link)\n")
+    if cli.lib_entry.n > 0:
+        return check_library_entry(&cli.lib_entry, &cli.lib_signature, &src, &mut lw, &idx, portable)
     return 0
 
 def compile_request(allow_reuse: bool, short: bool) -> int:
@@ -628,7 +660,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             return 2
         cli.jobs = 1
     if cli.check_lib:
-        return check_library(&cli)
+        return check_library(&cli, &fl.cfg)
     if cli.edit_at > 0 and cli.frozen_at == 0:
         say("error: --edit-module requires --frozen-imports and --modules\n")
         return 2
@@ -937,7 +969,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         let vmap = new_txt()
         if cli.debug:
             set_debug_vars()
-        let artifact = build_runtime_lib_ast(tree, lib_opt, fl.cfc_str(), &mut vmap)
+        let artifact = build_runtime_config(tree, lib_opt, fl.cfc_str(), &mut vmap, &fl.cfg)
         if t_on:
             phase("compile")
         set_diag_source(False)

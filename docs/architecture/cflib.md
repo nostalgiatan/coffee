@@ -9,19 +9,19 @@ records. A portable consumer chooses the machine and calling convention.
 A linked executable runs without the compiler or JIT.
 
 Use `--emit-lib=runtime` for applications, OS services and JIT modules
-with strings, global data or aggregates. This profile stores a target OS,
-a CPU constraint for retained Linux syscalls, section offsets and exact
-column counts. The reader allocates the arrays
+with strings, global data or aggregates. Runtime v1 stores the target OS,
+CPU, ABI, ISA profile, build features, section offsets and column counts.
+The reader checks each function's offset and signature and allocates the arrays
 before decoding the first function. Only reachable implicit helpers are
 included. For the same [two functions](examples/cflib/scale.cf), the
-runtime library takes 726 bytes at `-O0` and the portable one takes 155.
+runtime library takes 755 bytes at `-O0` on x86-64 Linux and the portable one takes 155.
 The default names are `scale.cflib` and `scale.runtime.<cpu>-<os>.cflib`.
 Use `-o` to preserve a specific path. See the [target check](../reference/ir-object.md#check-a-library-before-transfer).
 
 For a Linux guest, [Tea](../reference/tea.md#tea-jit) reads the JIT
 executable before emitting a runtime library. Check the guest with
-`qemu-aarch64 ./cfjit.aarch64 --print-target`. If the OS or syscall
-architecture differs, rebuild the runtime module for that target.
+`qemu-aarch64 ./cfjit.aarch64 --print-target`. Rebuild unversioned
+runtime modules and any modules with a different target from source.
 
 ## Ownership at the portable boundary
 

@@ -13,8 +13,9 @@ export TMPDIR="$work" TMP="$work" TEMP="$work"
 
 # Coffee searches beside each importer first. Stage complete source files so
 # the Win32 platform and thread gates replace only their Linux counterparts.
-cp "$D/src/"{embed_core,embed_owner,embed_config,loader,batch}.cf "$work/"
+cp "$D/src/"{embed_core,embed_owner,embed_config,loader,batch,lazy}.cf "$work/"
 cp "$D/windows/"{library.cf,embed_gate.cf,batch_gate.cf,jit_win.cfc} "$work/"
+cp "$D/native/"{lazy_gate.cf,lazy_dispatch.cfc} "$work/"
 cp "$P/"{image_host.cf,kernel32.cfc} "$work/"
 inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
     -I "$R/ir/src" -I "$R/own/src" -I "$R/types/src" -I "$R/sema/src" \

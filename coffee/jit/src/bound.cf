@@ -1,0 +1,92 @@
+# A binding borrows no caller memory and holds no pin between calls.
+# The registry owns the only copy of the machine address. Generation
+# handles never recycle and export rows are immutable for that generation.
+c def cfjit_bind_i64(h: int, name: object, argc: int, out: object, err: object, errn: int) -> int:
+    let rc = try_bind_i64(h, name, argc, out, err, errn)
+    while rc == -100:
+        let ready = materialize_entry(h, name, err, errn)
+        if ready < 0:
+            return ready
+        rc = try_bind_i64(h, name, argc, out, err, errn)
+    return rc
+
+def try_bind_i64(h: int, name: object, argc: int, out: object, err: object, errn: int) -> int:
+    let guard = lock_registry()
+    let slot = ctx_slot(h)
+    if slot < 0 or int(out) == 0 or int(name) == 0 or peek8(name) == 0:
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid context, name or binding pointer")
+    if argc < 0 or argc > isolated_arg_limit():
+        return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
+    if ctxs[slot][0].exclusive:
+        return isolated_failure(JitCall.System, err, errn, "context is busy")
+    let c = &ctxs[slot][0]
+    let symbol = find_c_name(&c.ex.names, name)
+    if entry_pending(c, symbol):
+        return -100
+    let pin = entry_pin()
+    if find_entry_slot(c, -1, symbol, argc, int(Rp.I64), &mut pin) < 0:
+        return entry_mismatch(argc, False, err, errn)
+    let p = int(out)
+    poke64(p, h)
+    poke64(p + 8, pin.generation)
+    poke64(p + 16, c.ex.row[symbol])
+    poke64(p + 24, symbol)
+    poke64(p + 32, c.ex.epoch)
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    return 0
+
+# Check both directions of the module/export relation under the lock.
+# Compaction renumbers symbols but keeps live module rows unchanged.
+def bound_root(c: &Ctx, p: int, argc: int, pin: &mut EntryPin) -> int:
+    if peek64(p) != c.handle:
+        return -1
+    let id = c.index_of(peek64(p + 8))
+    if id < 0:
+        return -1
+    let m = &c.mods[id][0]
+    let row = peek64(p + 16)
+    if m.state != ModuleState.Live or row < 0 or row >= m.ne:
+        return -1
+    if m.exp_arity[row] != argc or m.exp_ret[row] != int(Rp.I64):
+        return -1
+    let symbol = peek64(p + 24)
+    if c.ex.epoch == 0 or peek64(p + 32) != c.ex.epoch:
+        let lo = m.exp_name[row]
+        symbol = c.ex.names.find_span(&m.arena, lo, name_end(&m.arena, lo))
+    if symbol < 0 or symbol >= len(c.ex.generation) or c.ex.generation[symbol] != m.handle:
+        return -1
+    if c.ex.row[symbol] != row or c.ex.addr[symbol] != m.exp_addr[row] or m.exp_addr[row] <= 0:
+        return -1
+    pin.generation = m.handle
+    pin.addr = m.exp_addr[row]
+    pin.mode = m.exp_mode[row]
+    return id
+
+def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
+    if int(entry) == 0 or int(out) == 0:
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid binding or result pointer")
+    if argc < 0 or argc > isolated_arg_limit() or (argc > 0 and int(args) == 0):
+        return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
+    let guard = lock_registry()
+    let slot = ctx_slot(h)
+    if slot < 0:
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid context")
+    if ctxs[slot][0].exclusive:
+        return isolated_failure(JitCall.System, err, errn, "context is busy")
+    let root = bound_root(&ctxs[slot][0], int(entry), argc, pin)
+    if root < 0:
+        return isolated_failure(JitCall.Entry, err, errn, "stale binding or incompatible integer entry")
+    return reserve_entry(slot, root, pin, pure, err, errn)
+
+c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
+    let pin = entry_pin()
+    let slot = pin_bound_entry(h, entry, args, argc, out, err, errn, &mut pin, False)
+    if slot < 0:
+        return slot
+    let value = isolated_dispatch(pin.addr, int(args), argc)
+    poke64(int(out), value)
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    unpin_entry(slot, &pin)
+    return 0

@@ -31,11 +31,14 @@ for side in previous candidate; do
     obj="$side/cfjit.$target.o"
     bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib"
     support=("$here/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c" "$obj" -pthread)
+    nm -g "$obj" > "$side/symbols"
+    if ! grep -q ' _cfjit_materialize$' "$side/symbols"; then support+=(-DCFJIT_LEGACY_OBJECT); fi
     clang "${flags[@]}" -dynamiclib "$side/cold.o" -o "$side/cold.dylib"
     clang "${flags[@]}" -dynamiclib "${support[@]}" -o "$side/libcfjit.dylib"
     clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
+    python3 -B "$perf/demand.py" "$side" "$side/libcfjit.dylib" "$out/$side-demand.json"
     shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"
 done
 python3 -B "$here/measure.py" "$out" "$target" "$round"

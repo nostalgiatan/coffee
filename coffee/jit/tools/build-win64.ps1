@@ -14,13 +14,14 @@ $out = (New-Item -ItemType Directory -Path $Output).FullName
 $stage = (New-Item -ItemType Directory -Path "$out/stage").FullName
 
 # Match build-win64.sh. Coffee resolves imports beside the importer first.
-foreach ($unit in 'embed_core', 'embed_owner', 'embed_config', 'loader', 'batch') {
+foreach ($unit in 'embed_core', 'embed_owner', 'embed_config', 'loader', 'batch', 'lazy') {
     Copy-Item -LiteralPath "$jit/src/$unit.cf" -Destination $stage
 }
 foreach ($file in 'library.cf', 'embed_gate.cf', 'batch_gate.cf', 'jit_win.cfc') {
     Copy-Item -LiteralPath "$jit/windows/$file" -Destination $stage
 }
 Copy-Item -LiteralPath "$platform/image_host.cf", "$platform/kernel32.cfc" -Destination $stage
+Copy-Item -LiteralPath "$jit/native/lazy_gate.cf", "$jit/native/lazy_dispatch.cfc" -Destination $stage
 $inc = @('-I', $stage, '-I', $platform)
 foreach ($part in 'jit', 'ld', 'driver', 'ir', 'own', 'types', 'sema', 'parser', 'lexer') {
     $inc += @('-I', "$src/$part/src")

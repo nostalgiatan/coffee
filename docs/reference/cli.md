@@ -59,7 +59,7 @@ require a Linux host.
 | `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Mac direct links allow [selected libSystem calls](../../coffee/ld/tests/mach-imports.md). With `--emit-obj`, the library supplies declarations and calls remain unresolved. Linux `--incremental` caches generated objects. |
 | `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. On x64 and ARM64 Windows, emit a [single-object DLL](../../coffee/ld/tests/pe-shared.md) with named function exports, defaulting to `<input>.dll`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
-| `--check-lib FILE [--target=NAME]` | Validate and decode CFL2 for a target without linking or executing code. |
+| `--check-lib FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]` | [Check a library](ir-object.md#check-a-library-before-transfer) for a target, feature set and lowered entry signature without linking or executing code. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
 | `-c`, `--gen-cfc` | [Convert a C header to Coffee declarations](#import-a-c-header) and stop. |
@@ -334,7 +334,7 @@ qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 
 `coffee2 --target=TARGET` chooses the output. An optional `--target=TARGET`
 after the module name checks the running JIT and exits with status 2 on
-a mismatch. Rebuild a runtime library if its OS or recorded syscall CPU
+a mismatch. Rebuild a runtime library if its OS, CPU, ABI or ISA profile
 differs. [Tea](tea.md#tea-jit) can infer the build target with `--runner`.
 Use `cfjit --help` for program and worker options.
 

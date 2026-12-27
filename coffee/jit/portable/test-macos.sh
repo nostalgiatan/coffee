@@ -18,6 +18,12 @@ esac
 stage=$(mktemp -d "$out/test.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
-cc -arch "$arch" -std=c11 -pthread -DCFJIT_THREADED -Wall -Wextra -Werror -I "$here/../include" \
+# The A/B harness can also supply an object predating the lazy callback.
+flags=(-DCFJIT_THREADED)
+nm -g "$1" > "$stage/symbols"
+if ! grep -q ' _cfjit_materialize$' "$stage/symbols"; then flags+=(-DCFJIT_LEGACY_OBJECT); fi
+cc -arch "$arch" -std=c11 -O2 -Wall -Wextra -Werror -pthread "$here/../tests/lazy_dispatch.c" -o "$stage/schedule"
+"$stage/schedule"
+cc -arch "$arch" -std=c11 -pthread "${flags[@]}" -Wall -Wextra -Werror -I "$here/../include" \
    "$here/host.c" "$here/io.c" "$here/../posix/jit_posix.c" "$1" -Wl,-stack_size,0x2000000 -o "$stage/host"
 "$stage/host" "$2" "$3"

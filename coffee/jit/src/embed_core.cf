@@ -17,6 +17,7 @@ from job_record import *
 from parallel import *
 from embed_config import *
 from embed_gate import *
+from lazy import *
 
 # Keep references into the registry inside the critical section. The
 # caller may retain a slot across an unlock only after marking it busy.
@@ -63,6 +64,24 @@ class LoadedModule:
     exp_arity: buf<int>
     exp_ret: buf<int>
     exp_mode: buf<int>
+    lazy: buf<LazyPlan>
+
+    def contains_address(self, addr: int) -> bool:
+        if addr >= self.base and addr < self.base + self.size:
+            return True
+        if len(self.lazy) > 0:
+            for k in 0..self.lazy[0].count:
+                let base = self.lazy[0].base[k]
+                if addr >= base and addr - base < self.lazy[0].size[k]:
+                    return True
+        return False
+
+    def release_images(self) -> void:
+        if len(self.lazy) > 0:
+            for k in 0..self.lazy[0].count:
+                if self.lazy[0].base[k] != 0:
+                    image_release(self.lazy[0].base[k], self.lazy[0].size[k])
+        image_release(self.base, self.size)
 
     def refresh_slots(self) -> void:
         for k in 0..len(self.imp_slot):
@@ -165,8 +184,8 @@ class Ctx:
     def busy(self) -> bool:
         return self.publishing or self.exclusive or self.readers != 0
 
-    def publish(mut self, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
-        return publish_image(self, im, lw, flags, why)
+    def publish(mut self, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int) -> int:
+        return publish_image(self, im, lw, flags, why, reserved)
 
     def bind_imports(mut self, old: int, lo: int, hi: int, apply: bool, err: object, errn: int) -> bool:
         return rebind(self, old, lo, hi, apply, err, errn)
@@ -214,7 +233,7 @@ class Ctx:
         for i in 0..len(self.mods):
             if len(self.mods[i]) > 0:
                 let m = &self.mods[i][0]
-                if addr >= m.base and addr < m.base + m.size:
+                if m.contains_address(addr):
                     return i
         return -1
 
@@ -243,7 +262,7 @@ class Ctx:
             return -1
         let m = &self.mods[id][0]
         let addr = self.ex.addr[symbol]
-        if m.state != ModuleState.Live or addr < m.base or addr >= m.base + m.size:
+        if m.state != ModuleState.Live or not m.contains_address(addr):
             return -1
         return id
 
@@ -442,8 +461,8 @@ class Ctx:
         let base = self.mods[id][0].base
         let size = self.mods[id][0].size
         drop_snapshot(self.handle, self.mods[id][0].handle)
-        self.ex.drop_range(base, base + size)
-        image_release(base, size)
+        self.ex.drop_owner(base, base + size, self.mods[id][0].handle)
+        self.mods[id][0].release_images()
         self.mods[id] = new_buf(LoadedModule, 0)
         self.nm -= 1
         # Only occasionally copy the surviving records when the table
@@ -536,11 +555,21 @@ def put_err_name(err: object, n: int, before: &str, name: &Txt, after: &str) -> 
     put_err(err, n, &m)
 
 # Compile into private buffers. No registry references or user callbacks.
-def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt) -> int:
-    if read_module_bytes(data, n, lw, &new_txt()) != 0:
+def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt, owner: int, work: &mut LazyWork) -> int:
+    let status = read_module_bytes(data, n, lw, &new_txt())
+    if status == cfl_bad_version():
+        why.put("unsupported CFL2 runtime version, rebuild the module")
+        return -1
+    if status == cfl_bad_target():
+        why.put("incompatible CFL2 target, rebuild for this host")
+        return -1
+    if status != 0:
         why.put("not a usable .cflib")
         return -1
     prune_unreached(lw)
+    if owner > 0 and lazy_partition(lw, work, owner) < 0:
+        why.put("invalid IR in deferred function")
+        return -2
     lw.generate_code(False)
     if lw.ver_err > 0 or lw.mc_err > 0:
         why.put("the code could not be made")
@@ -553,7 +582,7 @@ def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>,
 
 # Publish under the registry lock. The caller turns this private slot
 # into an opaque handle only after checking all imports.
-def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
+def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int) -> int:
     let missing = new_txt()
     let base = link_compiled_image(im, &c.ex, 0, &mut missing, &lw.mc.o)
     if base == 0:
@@ -568,7 +597,9 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
     # image before allocating the longer-lived symbol tables. Rollback only
     # needs the live mapping, and snapshots read from that mapping.
     im.b = Txt(b=new_buf(int, 0), n=0)
-    let handle = fresh_handle()
+    let handle = reserved
+    if handle == 0:
+        handle = fresh_handle()
     if handle == 0:
         image_release(base, page_round(im.total + 1))
         why.put("module handle space exhausted")
@@ -581,7 +612,7 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
     let arena = Txt(b=new_buf(int, im.names.n), n=0)
     let m = LoadedModule(handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=page_round(im.total + 1), arena=arena,
         imp_name=new_buf(int, offsets), imp_epoch=c.ex.epoch, imp_hint=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
-        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym))
+        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym), lazy=new_buf(LazyPlan, 0))
     for k in 0..im.nimp:
         # Copy each import into its final arena once. The spelling must
         # survive both the temporary image and export table compaction.
@@ -646,6 +677,12 @@ c def cfjit_free(h: int) -> void:
     cfjit_close(h)
 
 c def cfjit_close(h: int) -> int:
+    let rc = close_context(h)
+    if rc == 1:
+        return lazy_cancel(h, 0)
+    return rc
+
+def close_context(h: int) -> int:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -656,12 +693,16 @@ c def cfjit_close(h: int) -> int:
     # together before unmapping any data that a snapshot reader could copy.
     drop_snapshot(h, 0)
     let c = &ctxs[s][0]
+    let join = 0
     for id in 0..len(c.mods):
         if len(c.mods[id]) > 0:
             let m = &c.mods[id][0]
-            image_release(m.base, m.size)
+            if len(m.lazy) > 0 and join == 0:
+                lazy_stop(h, 0)
+                join = 1
+            m.release_images()
     ctxs[s] = new_buf(Ctx, 0)
-    return 0
+    return join
 
 # An alias into another context would become dangling when its owner closes.
 def module_address(skip: int, addr: int) -> bool:
@@ -723,17 +764,21 @@ c def cfjit_unsafe_sym(h: int, name: object) -> object:
 # Retained modules can still be called by address in ordinary contexts.
 # Keep every import dependency until its mapping actually goes away.
 def depended_on(c: &Ctx, id: int) -> bool:
-    let lo = c.mods[id][0].base
-    let hi = lo + c.mods[id][0].size
     for j in 0..len(c.mods):
         if j != id and len(c.mods[j]) > 0:
             let m = &c.mods[j][0]
             for k in 0..len(m.imp_addr):
-                if m.imp_addr[k] >= lo and m.imp_addr[k] < hi:
+                if c.mods[id][0].contains_address(m.imp_addr[k]):
                     return True
     return False
 
 c def cfjit_unload(h: int, n: int) -> int:
+    let rc = unload_module(h, n)
+    if rc == 1:
+        return lazy_cancel(h, n)
+    return rc
+
+def unload_module(h: int, n: int) -> int:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -743,8 +788,12 @@ c def cfjit_unload(h: int, n: int) -> int:
         return -1
     if ctxs[s][0].busy() or depended_on(&ctxs[s][0], id):
         return -2
+    let join = 0
+    if len(ctxs[s][0].mods[id][0].lazy) > 0:
+        lazy_stop(h, n)
+        join = 1
     ctxs[s][0].remove(id)
-    return 0
+    return join
 
 # Check every affected import before writing any slot. Retired callers
 # also keep their dependencies until they themselves are unloaded.
@@ -753,11 +802,11 @@ def rebind(c: &mut Ctx, old: int, lo: int, hi: int, apply: bool, err: object, er
         if j == old or len(c.mods[j]) == 0:
             continue
         for k in 0..len(c.mods[j][0].imp_addr):
-            if c.mods[j][0].imp_addr[k] >= lo and c.mods[j][0].imp_addr[k] < hi:
+            if c.mods[old][0].contains_address(c.mods[j][0].imp_addr[k]):
                 let at = c.mods[j][0].imp_name[k]
                 let end = c.mods[j][0].import_end(k)
                 let a = c.ex.find_span(&c.mods[j][0].arena, at, end)
-                if a == 0 or (a >= lo and a < hi):
+                if a <= 0 or c.mods[old][0].contains_address(a):
                     let w = name_txt(&c.mods[j][0].arena, at)
                     put_err_name(err, errn, "the new module lacks '", &w, "', which another module calls")
                     return False
@@ -818,8 +867,12 @@ def edit_module(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
         return s
     if not threaded_embed():
         let settings = enter_embed_compile(embed_machine)
-        return finish_edit(s, edit, n, data, len_, err, errn)
-    return finish_edit(s, edit, n, data, len_, err, errn)
+        return finish_edit(s, edit, n, data, len_, err, errn, False)
+    let demand = edit == ModuleEdit.Load and ctxs[s][0].managed and lazy_supported()
+    let result = finish_edit(s, edit, n, data, len_, err, errn, demand)
+    if result > 0 and edit != ModuleEdit.Load and lazy_supported():
+        lazy_cancel(h, n)
+    return result
 
 # Only managed modules with imports need a table for linked-call analysis.
 def linked_imports(managed: bool, im: &Image) -> buf<Names>:
@@ -834,7 +887,7 @@ def linked_imports(managed: bool, im: &Image) -> buf<Names>:
         imports[0].add_bytes(&w)
     return imports
 
-def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int) -> int:
+def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int, demand: bool) -> int:
     # x86-64 keeps its working state per compilation. Serialize only the
     # remaining backends, independently of registry and execution.
     let serialize = threaded_embed() and embed_machine != 62
@@ -843,12 +896,20 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     let lw = reader_lower()
     let images = new_buf(Image, 1)
     let why = new_txt()
-    let status = prepare_image(data, len_, &mut lw, &mut images, &mut why)
+    let work = LazyWork(plans=new_buf(LazyPlan, 0), handle=0)
+    let owner = 0
+    if demand:
+        owner = ctxs[s][0].handle
+    let status = prepare_image(data, len_, &mut lw, &mut images, &mut why, owner, &mut work)
     if serialize:
         codegen_unlock()
+    if status == 0 and ctxs[s][0].managed and images[0].nimp > 0:
+        status = resolve_lazy_imports(ctxs[s][0].handle, &images[0], err, errn)
+        if status < 0:
+            why.put("cannot materialize required import")
     # This reservation keeps host registrations immutable during analysis.
     let flags = new_buf(int, 0)
-    if status == 0:
+    if status == 0 and (len(work.plans) == 0 or images[0].nsym > 0):
         let imports = linked_imports(ctxs[s][0].managed, &images[0])
         flags = analyze_entries(&mut lw, &ctxs[s][0].safe_hosts, &imports)
     let guard = lock_registry()
@@ -859,14 +920,20 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     else:
         ctxs[s][0].exclusive = False
     if status < 0:
+        if work.handle > 0:
+            lazy_cancel(owner, work.handle)
         put_err(err, errn, &why)
         return status
     if edit == ModuleEdit.Load:
-        let added = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why)
+        let added = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle)
         if added < 0:
+            if work.handle > 0:
+                lazy_cancel(owner, work.handle)
             put_err(err, errn, &why)
             return added
         let mh = ctxs[s][0].mods[added][0].handle
+        if len(work.plans) > 0:
+            install_lazy(s, added, lw, &mut work)
         record_snapshot(ctxs[s][0].handle, mh, data, len_, ctxs[s][0].mods[added][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
         return mh
     let c = &ctxs[s][0]
@@ -876,8 +943,8 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # Include host aliases in the rollback snapshot. The candidate must
     # link without depending on the definitions it is replacing.
     let original = clone c.ex
-    ctxs[s][0].ex.drop_range(lo, hi)
-    let id = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why)
+    ctxs[s][0].ex.drop_owner(lo, hi, n)
+    let id = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle)
     if id < 0:
         ctxs[s][0].ex = original
         put_err(err, errn, &why)
@@ -891,6 +958,8 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # compact the table, so save the public handle before dropping the owner.
     let handle = c.mods[id][0].handle
     record_snapshot(c.handle, handle, data, len_, c.mods[id][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
+    if len(c.mods[old][0].lazy) > 0:
+        lazy_stop(c.handle, n)
     if edit == ModuleEdit.Replace:
         ctxs[s][0].mods[old][0].retire(ModuleState.Retained)
     elif c.mods[old][0].pins > 0:

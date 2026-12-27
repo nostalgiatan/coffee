@@ -144,12 +144,22 @@ fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
         .status()
         .unwrap();
     assert!(status.success());
-    let ctx = Arc::new(Context::owner_new()?);
     let data = std::fs::read(image).unwrap();
+    exercise_publication(&data, false)?;
+    exercise_publication(&data, true)
+}
+
+fn exercise_publication(data: &[u8], prebound: bool) -> Result<()> {
+    let ctx = Arc::new(Context::owner_new()?);
     let plugin = fixture("CFJIT_PLUGIN");
     let provider = unsafe { ctx.load(&plugin)? };
     assert_eq!(unsafe { ctx.call_i64("bump", &[1])? }, 1);
-    let old = unsafe { ctx.load(&data)? };
+    let old = unsafe { ctx.load(data)? };
+    let held = if prebound {
+        Some(ctx.bind_i64("hold", 2)?)
+    } else {
+        None
+    };
     let sample = fixture("CFJIT_SAMPLE");
     thread::scope(|scope| -> Result<()> {
         // Dropping the release writer also wakes the guest on an early exit.
@@ -157,10 +167,11 @@ fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
         let (wait, mut release) = pipe().unwrap();
         let caller = Arc::clone(&ctx);
         let call = scope.spawn(move || unsafe {
-            caller.call_i64(
-                "hold",
-                &[notify.as_raw_fd().into(), wait.as_raw_fd().into()],
-            )
+            let args = [notify.as_raw_fd().into(), wait.as_raw_fd().into()];
+            match held {
+                Some(entry) => entry.call(&args),
+                None => caller.call_i64("hold", &args),
+            }
         });
         let mut signal = [0];
         ready.read_exact(&mut signal).unwrap();
@@ -169,7 +180,7 @@ fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
         fails(unsafe { ctx.owner_replace(provider, &sample) }, -5); // missing bump
         let current = unsafe { ctx.owner_replace(provider, &plugin)? };
         fails(ctx.owner_drain(), -6);
-        let new = unsafe { ctx.owner_replace(old, &data)? };
+        let new = unsafe { ctx.owner_replace(old, data)? };
         let current = unsafe { ctx.owner_replace(current, &plugin)? };
         fails(ctx.owner_drain(), -6);
         fails(ctx.close(), -6);
@@ -177,6 +188,9 @@ fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
         release.write_all(&[41]).unwrap();
         assert_eq!(call.join().unwrap()?, 42);
         ctx.owner_drain()?;
+        if let Some(entry) = held {
+            fails(unsafe { entry.call(&[-1, -1]) }, -2);
+        }
         fails(ctx.unload(old), -1);
         fails(ctx.unload(provider), -1);
         assert_eq!(unsafe { ctx.call_i64("bump", &[41])? }, 41);

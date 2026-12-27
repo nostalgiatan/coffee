@@ -31,7 +31,7 @@ def wait_exit(proc, timeout):
 
 
 def host(binary, record):
-    image = Path("sample.cflib").read_bytes()
+    image = (binary.parent / "sample.cflib").read_bytes()
     start = clock()
     with subprocess.Popen([binary, "--tcp", "127.0.0.1:0"], stdout=subprocess.PIPE,
                           text=True) as proc:
@@ -85,7 +85,7 @@ def cold_starts(side, record, pair):
     # Clock starts before creating a new C host. The child returns its
     # timestamps after checking the result and tearing down the library.
     targets = [("clang", ["./cold-clang.so"]), ("aot", [side / "cold.so"]),
-               ("jit", [side / "libcfjit.so", "cold.cflib"])]
+               ("jit", [side / "libcfjit.so", side / "cold.cflib"])]
     for i in range(12):
         first = (pair + i) % 3
         for label, files in targets[first:] + targets[:first]:
@@ -137,7 +137,7 @@ def sample(side, log, source, pair):
         record("compile_branches", clock() - start)
         check(obj.stat().st_size > 0, "empty object")
     rows = capture(["./lifecycle", "-r", "32", "-n", "16384", side / "libcfjit.so",
-                    "sample.cflib", "two", "42", "20", "22"], str(log) + "-dynamic.time")
+                    side / "sample.cflib", "two", "42", "20", "22"], str(log) + "-dynamic.time")
     for row in csv.DictReader(io.StringIO(rows)):
         for name, value in row.items():
             if name not in ("library", "round", "hot_calls"):

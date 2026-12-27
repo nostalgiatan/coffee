@@ -1,6 +1,12 @@
 // Cross-platform subset of jit/include/cfjit.h. Never export pointers to callers.
 use std::ffi::{c_char, c_void};
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Binding {
+    pub opaque: [i64; 5],
+}
+
 unsafe extern "C" {
     pub fn cfjit_caps() -> i64;
     pub fn cfjit_new() -> i64;
@@ -49,6 +55,33 @@ unsafe extern "C" {
         name: *const c_char,
         args: *const i64,
         argc: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_bind_i64(
+        ctx: i64,
+        name: *const c_char,
+        argc: i64,
+        out: *mut Binding,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_call_bound_i64v(
+        ctx: i64,
+        entry: *const Binding,
+        args: *const i64,
+        argc: i64,
+        out: *mut i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_map_bound_i64(
+        ctx: i64,
+        entry: *const Binding,
+        inputs: *const i64,
+        n: i64,
+        outputs: *mut i64,
+        workers: i64,
         err: *mut c_char,
         errn: i64,
     ) -> i64;

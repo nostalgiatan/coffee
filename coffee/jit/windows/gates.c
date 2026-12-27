@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
+#include "../native/lazy_dispatch.h"
 
 static SRWLOCK registry = SRWLOCK_INIT;
 static SRWLOCK codegen = SRWLOCK_INIT;

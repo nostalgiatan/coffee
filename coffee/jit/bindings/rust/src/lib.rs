@@ -67,7 +67,7 @@ fn entry(name: &str) -> Result<CString> {
 }
 
 /// # Safety
-/// Only for the synchronous call_i64v / call_void ABI. On every negative
+/// Only for the synchronous checked entry and binding ABI. On every negative
 /// status the callee must write a terminated diagnostic within the buffer.
 /// Neither pointer may be retained after the call.
 #[inline]
@@ -87,8 +87,16 @@ unsafe fn invoke_entry(
         owned = entry(name)?;
         owned.as_ptr()
     };
+    unsafe { invoke_checked(|err, n| invoke(ptr, err, n)) }
+}
+
+/// # Safety
+/// The callee must write a NUL-terminated diagnostic on every negative
+/// return and must not retain the supplied pointer.
+#[inline]
+unsafe fn invoke_checked(invoke: impl FnOnce(*mut c_char, i64) -> i64) -> Result<()> {
     let mut err = [MaybeUninit::<u8>::uninit(); 4096];
-    let rc = invoke(ptr, err.as_mut_ptr().cast(), err.len() as i64);
+    let rc = invoke(err.as_mut_ptr().cast(), err.len() as i64);
     if rc < 0 {
         // SAFETY: read only the initialized prefix through the first NUL.
         let msg = unsafe { CStr::from_ptr(err.as_ptr().cast()) };
@@ -105,6 +113,87 @@ pub struct Module(i64);
 /// The library never recycles handles, so even a racing close cannot redirect
 /// an operation to a new context. Zero marks a successfully closed context.
 pub struct Context(AtomicI64);
+
+/// A checked integer entry tied to one module generation. Copies borrow
+/// the context without keeping the module loaded. Rebind after replacement
+/// or unload (-2). Explicit close makes subsequent calls fail with -1.
+#[derive(Clone, Copy)]
+pub struct BoundI64<'ctx> {
+    context: &'ctx Context,
+    entry: ffi::Binding,
+}
+
+impl fmt::Debug for BoundI64<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoundI64").finish_non_exhaustive()
+    }
+}
+
+impl BoundI64<'_> {
+    /// Call the selected generation with its checked arity.
+    ///
+    /// # Safety
+    /// Meet [`Context::call_i64`]'s trust, argument and lifetime requirements.
+    pub unsafe fn call(&self, args: &[i64]) -> Result<i64> {
+        let mut out = 0;
+        unsafe {
+            invoke_checked(|err, n| {
+                ffi::cfjit_call_bound_i64v(
+                    self.context.handle(),
+                    &self.entry,
+                    args.as_ptr(),
+                    args.len() as i64,
+                    &mut out,
+                    err,
+                    n,
+                )
+            })?;
+        }
+        Ok(out)
+    }
+
+    /// Map one pure unary entry with a single reservation for the entire batch.
+    ///
+    /// # Safety
+    /// Meet [`Context::map_i64`]'s requirements for all inputs.
+    pub unsafe fn map(&self, inputs: &[i64], workers: i64) -> Result<Vec<i64>> {
+        let mut outputs = Vec::with_capacity(inputs.len());
+        unsafe {
+            self.map_raw(inputs, outputs.as_mut_ptr(), workers)?;
+            // Every element is initialized and all workers joined on success.
+            outputs.set_len(inputs.len());
+        }
+        Ok(outputs)
+    }
+
+    /// Reuse an output slice of the same length. Failure leaves it unchanged.
+    ///
+    /// # Safety
+    /// Meet [`Self::map`]'s requirements.
+    pub unsafe fn map_into(&self, inputs: &[i64], outputs: &mut [i64], workers: i64) -> Result<()> {
+        if inputs.len() != outputs.len() {
+            return Err(Error::new(-1, "input and output lengths differ"));
+        }
+        unsafe { self.map_raw(inputs, outputs.as_mut_ptr(), workers) }
+    }
+
+    unsafe fn map_raw(&self, inputs: &[i64], outputs: *mut i64, workers: i64) -> Result<()> {
+        unsafe {
+            invoke_checked(|err, n| {
+                ffi::cfjit_map_bound_i64(
+                    self.context.handle(),
+                    &self.entry,
+                    inputs.as_ptr(),
+                    inputs.len() as i64,
+                    outputs,
+                    workers,
+                    err,
+                    n,
+                )
+            })
+        }
+    }
+}
 
 impl Context {
     pub fn new() -> Result<Self> {
@@ -264,6 +353,22 @@ impl Context {
             -2 => Err(Error::new(-2, "context busy or module still imported")),
             rc => Err(Error::new(rc, "invalid context or module")),
         }
+    }
+
+    /// Resolve a trusted integer entry with 0..8 integer arguments. The
+    /// returned binding borrows this context and never retains the name.
+    pub fn bind_i64(&self, name: &str, argc: usize) -> Result<BoundI64<'_>> {
+        let mut entry = ffi::Binding { opaque: [0; 5] };
+        // SAFETY: binding copies its metadata and returns synchronous diagnostics.
+        unsafe {
+            invoke_entry(name, |name, err, n| {
+                ffi::cfjit_bind_i64(self.handle(), name, argc as i64, &mut entry, err, n)
+            })?;
+        }
+        Ok(BoundI64 {
+            context: self,
+            entry,
+        })
     }
 
     /// Call an entry after native signature checks.

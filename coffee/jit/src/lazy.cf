@@ -1,0 +1,287 @@
+from ldcore import ld_target_offset
+
+# An immutable CFL2 generation can have several executable mappings. The
+# first contains the state, imports and all code with escaping addresses.
+# Additional units contain only closed sets of checked integer functions.
+# A negative export address encodes -(unit + 1), never a machine pointer.
+class LazyPlan:
+    source: buf<Lower>
+    group: buf<int>
+    head: buf<int>
+    next: buf<int>
+    row: buf<int>
+    base: buf<int>
+    size: buf<int>
+    left: int
+    count: int
+
+def unit_root(parent: &mut buf<int>, n: int) -> int:
+    let i = n
+    while parent[i] != i:
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    return i
+
+# Partition direct-call components. Keep both ends together, even for a
+# shared callee. Never duplicate a data segment, call target or address.
+class LazyWork:
+    plans: buf<LazyPlan>
+    handle: int
+
+# Reserve before code generation. A full queue must fall back to eager
+# generation from this same verified input, without rereading user memory.
+# While unpublished this group is dormant, so rollback never joins a worker.
+def reserve_lazy(owner: int, count: int) -> int:
+    let guard = lock_registry()
+    let key = fresh_handle()
+    if key > 0 and lazy_start(owner, key, count) != 0:
+        return key
+    return 0
+
+def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
+    let nf = lw.lib.nf
+    if nf < 2 or lw.names.find(&txt_word("main")) >= 0:
+        return 0
+    let empty = new_buf(Names, 0)
+    let defs = parallel_symbols(lw)
+    let flags = analyze_definitions(lw, &empty, &empty, &defs)
+    let parent = new_buf(int, nf)
+    let eager = new_buf(bool, nf)
+    let w = new_txt()
+    for n in 0..nf:
+        parent[n] = n
+        let id = lw.lib.f_id[n]
+        if id < 0 or id >= len(defs) or defs[id] != n + 1 or lw.ext_slot[n] != 0:
+            return 0
+        w.clear()
+        lw.names.put(&mut w, id)
+        if w.n == 0 or w.b[0] == '.':
+            return 0
+        eager[n] = flags[n] != int(AccessMode.Pure) or isolated_arity(&lw.lib, n) < 0
+    let lib = &lw.lib
+    for n in 0..nf:
+        let at = lib.f_i0[n]
+        for i in at..at + lib.f_ni[n]:
+            let op = lib.op[i]
+            if op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.FnAddr) or op == int(Op.Drop) or op == int(Op.Clone):
+                let key = lib.aux[i]
+                if key >= 0 and key < len(defs) and defs[key] > 0:
+                    let x = unit_root(&mut parent, n)
+                    let y = unit_root(&mut parent, defs[key] - 1)
+                    parent[x] = y
+                else:
+                    eager[n] = True
+                if op == int(Op.FnAddr):
+                    eager[n] = True
+            # Allocation and remainder can introduce implicit calls.
+            elif op == int(Op.Alloc) or op == int(Op.Free) or op == int(Op.FRem):
+                return 0
+    for n in 0..nf:
+        let root = unit_root(&mut parent, n)
+        if eager[n]:
+            eager[root] = True
+    let group = new_buf(int, nf)
+    let heads = new_buf(int, nf)
+    let links = new_buf(int, nf)
+    let count = 0
+    let members = 0
+    let width = 1
+    if nf > 16:
+        width = 8
+    if nf > 256:
+        width = 16
+    let units = 0
+    # Bound mapping overhead for large libraries. No component is split.
+    for n in 0..nf:
+        if parent[n] == n and not eager[n]:
+            if members == 0:
+                count += 1
+            group[n] = count
+            members = (members + 1) % width
+            units += 1
+    if units < 2 or count > 65536:
+        return 0
+    for n in 0..nf:
+        let g = group[parent[n]]
+        if g > 0:
+            group[n] = g
+            links[n] = heads[g - 1]
+            heads[g - 1] = n + 1
+            lw.lib.restore(n, &mut lw.f)
+            let vd = verify(&lw.f)
+            if vd.n > 0:
+                return -2
+            lw.ext_slot[n] = 1
+    work.handle = reserve_lazy(owner, count)
+    if work.handle == 0:
+        for n in 0..nf:
+            lw.ext_slot[n] = 0
+        return 0
+    work.plans = new_buf(LazyPlan, 1)
+    work.plans[0] = LazyPlan(source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, count), size=new_buf(int, count), left=count, count=count)
+    return 0
+
+def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
+    let plans = buf_resize(work.plans, 1)
+    let nf = lw.lib.nf
+    let cap = ctxs[s][0].mods[id][0].ne + nf
+    ctxs[s][0].mods[id][0].exp_name = buf_resize(ctxs[s][0].mods[id][0].exp_name, cap)
+    ctxs[s][0].mods[id][0].exp_addr = buf_resize(ctxs[s][0].mods[id][0].exp_addr, cap)
+    ctxs[s][0].mods[id][0].exp_arity = buf_resize(ctxs[s][0].mods[id][0].exp_arity, cap)
+    ctxs[s][0].mods[id][0].exp_ret = buf_resize(ctxs[s][0].mods[id][0].exp_ret, cap)
+    ctxs[s][0].mods[id][0].exp_mode = buf_resize(ctxs[s][0].mods[id][0].exp_mode, cap)
+    let word = new_txt()
+    for fn in 0..nf:
+        let g = plans[0].group[fn]
+        if g == 0:
+            continue
+        word.clear()
+        lw.names.put(&mut word, lw.lib.f_id[fn])
+        let row = ctxs[s][0].mods[id][0].ne
+        if ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
+            plans[0].row[fn] = row + 1
+            let pos = ctxs[s][0].mods[id][0].keep(&word)
+            ctxs[s][0].mods[id][0].exp_name[row] = pos
+            ctxs[s][0].mods[id][0].exp_addr[row] = 0 - g
+            ctxs[s][0].mods[id][0].exp_arity[row] = isolated_arity(&lw.lib, fn)
+            ctxs[s][0].mods[id][0].exp_ret[row] = lw.lib.f_ret[fn]
+            ctxs[s][0].mods[id][0].exp_mode[row] = int(AccessMode.Pure)
+            ctxs[s][0].mods[id][0].ne += 1
+    ctxs[s][0].mods[id][0].trim_index()
+    plans[0].source[0] = lw
+    ctxs[s][0].mods[id][0].lazy = plans
+
+# Collect a private unit under the registry lock. Retiring the source from
+# this point cannot invalidate any pointer used by the code generator.
+def collect_unit(h: int, generation: int, index: int, lw: &mut Lower) -> bool:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0:
+        return False
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0:
+        return False
+    let m = &ctxs[s][0].mods[id][0]
+    if m.state != ModuleState.Live or len(m.lazy) == 0:
+        return False
+    let p = &m.lazy[0]
+    if index < 0 or index >= p.count or p.base[index] != 0 or len(p.source) == 0:
+        return False
+    let src = &p.source[0]
+    lw.names = clone src.names
+    lw.rs = clone src.rs
+    lw.opt = src.opt
+    let fn = p.head[index] - 1
+    while fn >= 0:
+        src.lib.restore(fn, &mut lw.f)
+        lw.cur_id = src.lib.f_id[fn]
+        lw.keep_current()
+        fn = p.next[fn] - 1
+    return True
+
+# Validate the entire set before making any address visible. A stale
+# completion cannot change a replacement, even after slot compaction.
+def publish_unit(h: int, generation: int, index: int, im: &Image, base: int, size: int) -> bool:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0:
+        return False
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0:
+        return False
+    let m = &ctxs[s][0].mods[id][0]
+    if m.state != ModuleState.Live or len(m.lazy) == 0:
+        return False
+    let p = &m.lazy[0]
+    if index < 0 or index >= p.count or p.base[index] != 0:
+        return False
+    let rows = new_buf(int, im.nsym)
+    let syms = new_buf(int, im.nsym)
+    let offsets = new_buf(int, im.nsym)
+    let count = 0
+    let name = new_txt()
+    let fn = p.head[index] - 1
+    while fn >= 0:
+        let row = p.row[fn] - 1
+        if row >= 0:
+            name.clear()
+            append_name(&mut name, &m.arena, m.exp_name[row])
+            let sym = ctxs[s][0].ex.names.find(&name)
+            let off = im.find(&name)
+            if sym < 0 or count >= im.nsym or not ld_target_offset(off, im.text_n):
+                return False
+            if ctxs[s][0].ex.generation[sym] != generation or ctxs[s][0].ex.row[sym] != row or m.exp_addr[row] != -1 - index:
+                return False
+            rows[count] = row
+            syms[count] = sym
+            offsets[count] = off
+            count += 1
+        fn = p.next[fn] - 1
+    for k in 0..count:
+        ctxs[s][0].ex.addr[syms[k]] = base + offsets[k]
+        ctxs[s][0].mods[id][0].exp_addr[rows[k]] = base + offsets[k]
+    ctxs[s][0].mods[id][0].lazy[0].base[index] = base
+    ctxs[s][0].mods[id][0].lazy[0].size[index] = size
+    ctxs[s][0].mods[id][0].lazy[0].left -= 1
+    if ctxs[s][0].mods[id][0].lazy[0].left == 0:
+        ctxs[s][0].mods[id][0].lazy[0].source = new_buf(Lower, 0)
+    return True
+
+c def cfjit_materialize(h: int, generation: int, index: int) -> int:
+    let lw = reader_lower()
+    if not collect_unit(h, generation, index, &mut lw):
+        return -1
+    let serialize = threaded_embed() and embed_machine != 62
+    if serialize:
+        codegen_lock()
+    lw.generate_code(False)
+    let im = image_of(&mut lw)
+    if serialize:
+        codegen_unlock()
+    if lw.ver_err > 0 or lw.mc_err > 0 or im.err != 0 or im.nimp != 0:
+        return -2
+    let missing = new_txt()
+    let base = link_compiled_image(&mut im, &new_exports(), 0, &mut missing, &lw.mc.o)
+    if base == 0:
+        return -3
+    let size = page_round(im.total + 1)
+    if not publish_unit(h, generation, index, &im, base, size):
+        image_release(base, size)
+        return -1
+    return 0
+
+def pending_unit(h: int, name: object, request: &mut buf<int>) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0:
+        return -1
+    let c = &ctxs[s][0]
+    let symbol = find_c_name(&c.ex.names, name)
+    if not entry_pending(c, symbol):
+        return 0
+    request[0] = c.ex.generation[symbol]
+    request[1] = -1 - c.ex.addr[symbol]
+    return 1
+
+def materialize_entry(h: int, name: object, err: object, errn: int) -> int:
+    let request = new_buf(int, 2)
+    let pending = pending_unit(h, name, &mut request)
+    if pending <= 0:
+        if pending < 0:
+            put_err_lit(err, errn, "no such context")
+        return pending
+    let rc = lazy_wait(h, request[0], request[1])
+    if rc < 0:
+        put_err_lit(err, errn, "entry compilation failed or module retired")
+    return rc
+
+def resolve_lazy_imports(h: int, im: &Image, err: object, errn: int) -> int:
+    for k in 0..im.nimp:
+        let word = name_txt(&im.names, im.imp_name[k])
+        let bytes = new_buf(u8, word.n + 1)
+        for i in 0..word.n:
+            bytes[i] = u8(word.b[i])
+        let rc = materialize_entry(h, buf_ptr(bytes), err, errn)
+        if rc < 0:
+            return rc
+    return 0

@@ -29,6 +29,7 @@ static void cycle(const char *path) {
     int64_t (*close_ctx)(cfjit_ctx) = dlsym(lib, "cfjit_close");
     CHECK(create && close_ctx);
     CHECK(!dlsym(lib, "cfjit_release_globals"));
+    CHECK(!dlsym(lib, "cfjit_materialize"));
 
     /* Closing the last context must leave this library usable and must
      * never make a stale handle valid again. Exercise multiple slots. */

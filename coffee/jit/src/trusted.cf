@@ -1,4 +1,5 @@
 from entry_call import *
+from bound import *
 
 # The ABI returns the negated tag. Keep the order stable.
 enum JitCall:
@@ -56,7 +57,7 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
 # The slot is valid only until the registry unlocks. Keep the generation
 # handle in the pin so a return can still find it after table compaction.
 def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, pin: &mut EntryPin) -> int:
-    if symbol < 0 or symbol >= len(c.ex.generation) or c.ex.addr[symbol] == 0:
+    if symbol < 0 or symbol >= len(c.ex.generation) or c.ex.addr[symbol] <= 0:
         return -1
     let id = c.index_of(c.ex.generation[symbol])
     if id < 0 or (module_id >= 0 and id != module_id):
@@ -100,18 +101,39 @@ def check_call(slot: int, name: object, args: object, argc: int, missing_result:
         return isolated_failure(JitCall.System, err, errn, "context is busy")
     return 0
 
+# Negative addresses denote declarations whose code has not been published.
+def entry_pending(c: &Ctx, symbol: int) -> bool:
+    return symbol >= 0 and symbol < len(c.ex.addr) and c.ex.addr[symbol] < 0
+
 # Trusted calls and isolated calls share signature checks and dispatch.
 # Hold the reservation across callbacks, never the registry mutex.
 def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
+    let slot = try_pin_entry(h, name, args, argc, ret, out, err, errn, pin, pure)
+    while slot == -100:
+        let ready = materialize_entry(h, name, err, errn)
+        if ready < 0:
+            return ready
+        slot = try_pin_entry(h, name, args, argc, ret, out, err, errn, pin, pure)
+    return slot
+
+# Return -100 only internally. Release the guard before materialization,
+# then resolve afresh since both the context and module could have changed.
+def try_pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
     let guard = lock_registry()
     let slot = ctx_slot(h)
     let invalid = check_call(slot, name, args, argc, ret == int(Rp.I64) and int(out) == 0, err, errn)
     if invalid != 0:
         return invalid
     let symbol = find_c_name(&ctxs[slot][0].ex.names, name)
+    if entry_pending(&ctxs[slot][0], symbol):
+        return -100
     let root = find_entry_slot(&ctxs[slot][0], -1, symbol, argc, ret, pin)
     if root < 0:
         return entry_mismatch(argc, int(out) == 0, err, errn)
+    return reserve_entry(slot, root, pin, pure, err, errn)
+
+# Called only with the registry locked, after checking the live generation.
+def reserve_entry(slot: int, root: int, pin: &mut EntryPin, pure: bool, err: object, errn: int) -> int:
     if pure and pin.mode != int(AccessMode.Pure):
         return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
     if pin.mode == int(AccessMode.Linked):

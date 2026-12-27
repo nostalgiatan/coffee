@@ -41,6 +41,22 @@ def spawn_worker(data: object, n: int, name: object, args: object, argc: int, is
         if start < 0:
             return 16
         deadline = start + timeout_ms
+    let pause = ForkPause(held=True)
+    if deadline > 0:
+        while not lazy_pause(0):
+            let now = cf_host_monotonic_ms()
+            if now < 0:
+                return 16
+            if now >= deadline:
+                return 124
+            usleep(1000)
+        let now = cf_host_monotonic_ms()
+        if now < 0:
+            return 16
+        if now >= deadline:
+            return 124
+    elif not lazy_pause(1):
+        return 16
     let fds = new_buf(i32, 2)
     let reply = new_buf(int, 2)
     if pipe(int(buf_ptr(fds))) != 0:
@@ -60,6 +76,7 @@ def spawn_worker(data: object, n: int, name: object, args: object, argc: int, is
     let rc = 16
     if pid > 0:
         rc = supervise_worker(pid, deadline)
+    pause.resume()
     if rc == 0:
         let got = read(int(fds[0]), buf_ptr(reply), 16)
         while got < 0 and cf_host_interrupted() != 0:

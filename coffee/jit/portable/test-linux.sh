@@ -38,6 +38,8 @@ else
     first=$out/first.$target.cflib
     second=$out/second.$target.cflib
     link=(-pthread -DCFJIT_THREADED "$jit/posix/jit_posix.c")
+    cc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$jit/tests/lazy_dispatch.c" -o "$out/schedule"
+    "$out/schedule"
 fi
 # A Coffee definition of unlink would intercept a host's POSIX file cleanup.
 nm -g --defined-only "$core" > "$out/exports"

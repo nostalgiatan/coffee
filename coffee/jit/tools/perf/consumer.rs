@@ -26,8 +26,13 @@ unsafe extern "C" {
     fn mallinfo2() -> Heap;
 }
 
+fn fixture(name: &str) -> Vec<u8> {
+    let executable = env::current_exe().unwrap();
+    fs::read(executable.with_file_name(name)).unwrap()
+}
+
 fn wide_module(trace: bool) -> Result<()> {
-    let image = fs::read("wide.cflib").unwrap();
+    let image = fixture("wide.cflib");
     let mut corrupt = image.clone();
     *corrupt.last_mut().unwrap() ^= 1;
     let ctx = Context::owner_new()?;
@@ -79,12 +84,12 @@ fn main() -> Result<()> {
     if bin == "--trace-wide" {
         return wide_module(true);
     }
-    let sample = fs::read("sample.cflib").unwrap();
-    let imports = fs::read("first.cflib").unwrap();
+    let sample = fixture("sample.cflib");
+    let imports = fixture("first.cflib");
     let fds = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = fds();
     wide_module(false)?;
-    let payload = fs::read("payload.cflib").unwrap();
+    let payload = fixture("payload.cflib");
     for i in 0..14 {
         let ctx = Context::owner_new()?;
         let start = Instant::now();

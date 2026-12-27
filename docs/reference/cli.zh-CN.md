@@ -43,7 +43,7 @@ coffee2 -c header.h [-o output.cfc]
 | `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 内置链接器支持[部分 libSystem 调用](../../coffee/ld/tests/mach-imports.md)。`--emit-obj` 直接读取库声明，保留未解析符号。Linux 的 `--incremental` 缓存原生对象。 |
 | `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。Windows x64 和 ARM64 可从单个对象生成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)，默认输出 `<输入>.dll`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
-| `--check-lib FILE [--target=NAME]` | 校验并解码 CFL2，报告库类型和目标兼容性。不会链接或执行。 |
+| `--check-lib FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]` | [检查 CFL2](ir-object.md#check-a-library-before-transfer) 的目标、构建特性集合和入口的 IR 签名。不会链接或执行。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--diagnostics=json` | 每条解析、作用域、类型或所有权错误输出一行 JSON。不能和 `--time`、`--stats`、`--lint-perf`、`--emit-ir` 同用。 |
@@ -114,7 +114,7 @@ coffee2 app.cf --target=aarch64-linux --emit-lib=runtime -o app.cflib
 qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 ```
 
-`coffee2 --target=TARGET` 选择产物架构。在 `cfjit` 的模块名后加 `--target=TARGET` 可核对当前架构，不匹配时返回 2。运行时库的系统或记录的系统调用架构不匹配时需重新生成。[Tea](tea.zh-CN.md#tea-jit) 配合 `--runner` 可自动选择编译目标。用 `cfjit --help` 查看程序及 worker 选项。
+`coffee2 --target=TARGET` 选择产物架构。在 `cfjit` 的模块名后加 `--target=TARGET` 可核对当前架构，不匹配时返回 2。运行时库的系统、CPU、ABI 或指令集配置不匹配时需重新生成。[Tea](tea.zh-CN.md#tea-jit) 配合 `--runner` 可自动选择编译目标。用 `cfjit --help` 查看程序及 worker 选项。
 
 ## 增量缓存
 

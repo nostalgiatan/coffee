@@ -27,13 +27,18 @@ jobs:
       - name: Extract seed compiler
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bootstrap"
+          cp "$RUNNER_TEMP/bootstrap/coffee2" "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
       - name: Build libcfjit and verify C ABI
         run: |
           coffee/jit/tools/build-lib.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/linux-jit"
           gcc -std=c11 -Wall -Wextra -Werror -O2 -I coffee/jit/include \
             -c coffee/jit/tests/embed_abi.c -o "$RUNNER_TEMP/linux-jit/embed_abi.o"
+      - name: Exercise lazy scheduling and shutdown
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -O2 -pthread coffee/jit/tests/lazy_dispatch.c -o "$RUNNER_TEMP/schedule"
+          "$RUNNER_TEMP/schedule"
       - name: Verify Python binding caps
         run: |
           CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" python3 -B - <<'EOF'
@@ -93,7 +98,8 @@ jobs:
       - name: Cross-build cfjit.dll, cfjit.exe, host.exe and UTF-8 fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/win64-jit"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bootstrap"
+          cp "$RUNNER_TEMP/bootstrap/coffee2" "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
           C="$RUNNER_TEMP/bin/coffee2"
           O="$RUNNER_TEMP/win64-jit"
@@ -107,6 +113,8 @@ jobs:
           x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
             -I coffee/jit/include coffee/jit/tests/win64/host.c -lshell32 \
             -o "$O/host.exe"
+          x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
+            coffee/jit/tests/lazy_dispatch.c -o "$O/schedule.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: win64-jit
@@ -124,6 +132,11 @@ jobs:
         with:
           name: win64-jit
           path: win64-jit
+      - name: Exercise lazy scheduling and shutdown
+        shell: pwsh
+        run: |
+          & .\win64-jit\schedule.exe
+          if ($LASTEXITCODE -ne 0) { throw "schedule.exe failed with exit code $LASTEXITCODE" }
       - name: Run native Windows JIT host suite (sandbox, RPC 32x8, async jobs, UTF-8)
         shell: pwsh
         run: |
@@ -145,7 +158,8 @@ jobs:
       - name: Cross-build macOS JIT objects and fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/macos-jit"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bootstrap"
+          cp "$RUNNER_TEMP/bootstrap/coffee2" "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
           coffee/jit/portable/build.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/macos-jit" x86_64-macos aarch64-macos
       - uses: actions/upload-artifact@v7

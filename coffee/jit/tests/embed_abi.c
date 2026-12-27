@@ -28,6 +28,14 @@ CHECK_ABI(cfjit_call_i64v, call_i64v);
 CHECK_ABI(cfjit_call_i64v_isolated, call_i64v);
 CHECK_ABI(cfjit_call_void, call_void);
 CHECK_ABI(cfjit_call_void_isolated, call_void);
+_Static_assert(sizeof(cfjit_bound_i64) == 5 * sizeof(int64_t), "integer binding size");
+CHECK_ABI(cfjit_bind_i64, int64_t (*)(cfjit_ctx, const char *, int64_t,
+                                      cfjit_bound_i64 *, char *, int64_t));
+CHECK_ABI(cfjit_call_bound_i64v, int64_t (*)(cfjit_ctx, const cfjit_bound_i64 *,
+                                              const int64_t *, int64_t, int64_t *, char *, int64_t));
+CHECK_ABI(cfjit_map_bound_i64, int64_t (*)(cfjit_ctx, const cfjit_bound_i64 *,
+                                           const int64_t *, int64_t, int64_t *, int64_t,
+                                           char *, int64_t));
 
 CHECK_ABI(cfjit_submit_i64v, call_void);
 CHECK_ABI(cfjit_submit_void, call_void);

@@ -147,6 +147,14 @@ static void check_entries(cfjit_ctx c) {
     check_map(c, "other", in, 3, out, 3, -6);
     CHECK(attempt == 3 && joined == 1);
     attempt = 0;
+    cfjit_bound_i64 bound;
+    CHECK(!cfjit_bind_i64(c, "other", 1, &bound, err, sizeof err));
+    attempt = 1;
+    joined = 0;
+    CHECK(cfjit_map_bound_i64(c, &bound, in, 3, out, 3, err, sizeof err) == -6);
+    CHECK(err[0] && attempt == 3 && joined == 1);
+    CHECK(out[0] == 41 && out[1] == 42 && out[2] == 43);
+    attempt = 0;
     check_map(c, "other", in, 1, out, 16, 0);
     CHECK(out[0] == 1 && out[1] == 42 && out[2] == 43);
     check_map(c, "other", in, 3, in, 16, 0);

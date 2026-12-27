@@ -1,0 +1,72 @@
+# Inspection works on a fully decoded module. No code generation or lookup
+# in the process's dynamic symbol table is needed.
+from cflib import *
+from files import *
+from cstr import *
+
+def lib_feature_set(t: &Txt) -> Names:
+    let names = new_names()
+    let start = 0
+    for i in 0..t.n + 1:
+        if i == t.n or t.b[i] == ',':
+            if i > start:
+                names.intern(&slice(t, start, i))
+            start = i + 1
+    return names
+
+def same_lib_features(expected: &Txt, actual: &Txt) -> bool:
+    if expected.same(actual):
+        return True
+    let a = lib_feature_set(expected)
+    let b = lib_feature_set(actual)
+    if a.cnt != b.cnt:
+        return False
+    let name = new_txt()
+    for id in 0..a.cnt:
+        name.clear()
+        a.put(&mut name, id)
+        if b.find(&name) < 0:
+            return False
+    return True
+
+# Never recursively expand the aggregate DAG from a file into unbounded
+# text. Its local representation ID alone cannot establish ABI equality.
+def lib_rep(out: &mut Txt, rs: &Reps, rep: int) -> bool:
+    if rep >= rp_first_agg():
+        out.put("aggregate#")
+        out.put_int(rep)
+        return False
+    put_rep(out, rs, rep)
+    return True
+
+def check_library_entry(entry: &Txt, expected: &Txt, src: &Txt, lw: &mut Lower, idx: &RuntimeIndex, portable: bool) -> int:
+    let id = lw.names.find(entry)
+    let n = idx.lookup(id)
+    if portable:
+        # Private helper names are synthesized by the portable decoder.
+        let x = cfl_index(src)
+        if id >= 0 and id < x.count and x.names[id].same(entry):
+            n = lw.lib.find(id)
+    if n < 0:
+        say(f"error: CFL2 entry '{txt_str(entry)}' not found\n")
+        return 1
+    let lib = &lw.lib
+    let block = lib.f_b0[n]
+    let p = lib.pfirst[block]
+    let signature = txt_of("(")
+    let scalar = True
+    for k in 0..lib.npar[block]:
+        if k != 0:
+            signature.put(",")
+        let at = lib.f_i0[n] + p
+        if not lib_rep(&mut signature, &lw.rs, lib.rep[at]):
+            scalar = False
+        p = lib.nx[at]
+    signature.put(")->")
+    if not lib_rep(&mut signature, &lw.rs, lib.f_ret[n]):
+        scalar = False
+    say(f"entry={txt_str(entry)} signature={txt_str(&signature)}\n")
+    if expected.n > 0 and (not scalar or not expected.same(&signature)):
+        say("error: CFL2 entry signature mismatch or aggregate requires a typed caller\n")
+        return 1
+    return 0

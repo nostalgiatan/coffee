@@ -18,6 +18,9 @@ c def cfjit_replace(h: int, n: int, data: object, size: int, err: object, errn: 
 c def cfjit_swap(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
 c def cfjit_call_i64v(h: int, name: str, args: object, argc: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_void(h: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
+# A binding occupies five integer words. No release. Rebind after replacement.
+c def cfjit_bind_i64(h: int, name: str, argc: int, out: object, err: object, errn: int) -> int:
+c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_i64_isolated(h: int, name: str, arg: int, out: object, err: object, errn: int) -> int:
 c def cfjit_run_i64_isolated(h: int, data: object, n: int, name: str, arg: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_i64v_isolated(h: int, name: str, args: object, argc: int, out: object, err: object, errn: int) -> int:
@@ -35,6 +38,7 @@ c def cfjit_cancel(h: int, job: int) -> int:
 c def cfjit_cancel_all(h: int) -> int:
 # Trusted unary integer map, available in the packaged cfjit.o. No callbacks.
 c def cfjit_map_i64(h: int, name: str, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
+c def cfjit_map_bound_i64(h: int, entry: object, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
 # Cross-platform worker process API (Linux POSIX libraries and Windows x86-64 DLL).
 c def cfjit_run(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, mode: int, timeout_ms: int, heap_mb: int, err: object, errn: int) -> int:
 c def cfjit_run_i64v_worker(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, timeout_ms: int, err: object, errn: int) -> int:

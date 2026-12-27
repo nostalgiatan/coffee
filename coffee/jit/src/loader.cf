@@ -118,11 +118,14 @@ class Exports:
         self.previous = self.n
 
     def drop_range(mut self, lo: int, hi: int) -> void:
+        self.drop_owner(lo, hi, 0)
+
+    def drop_owner(mut self, lo: int, hi: int, owner: int) -> void:
         let j = 0
         let chars = 0
         for k in 0..self.n:
             let id = self.live[k]
-            if self.addr[id] >= lo and self.addr[id] < hi:
+            if (self.addr[id] >= lo and self.addr[id] < hi) or (owner > 0 and len(self.generation) > 0 and self.generation[id] == owner):
                 self.addr[id] = 0
                 if len(self.generation) > 0:
                     self.generation[id] = 0
@@ -240,7 +243,7 @@ def link_segments(im: &Image, syms: &Exports, want: int, missing: &mut Txt, code
     for k in 0..im.nimp:
         let lo = im.imp_name[k]
         let a = syms.find_span(&im.names, lo, name_end(&im.names, lo))
-        if a == 0:
+        if a <= 0:
             append_name(missing, &im.names, lo)
             image_release(base, size)
             return 0

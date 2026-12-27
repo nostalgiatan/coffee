@@ -1,0 +1,66 @@
+# Recompute checksums on purpose to exercise the structural checks after
+# integrity verification. The unused second entry must be checked as well.
+from cflib_emit import *
+
+def rejected_index(t: &Txt, at: int) -> bool:
+    let bad = new_txt()
+    bad.put_all(t)
+    bad.b[at] = bad.b[at] ^ 2
+    cfl_finish(&mut bad)
+    let lw = reader_lower()
+    if read_cflib(&bad, &mut lw) == 0:
+        return False
+    let bytes = new_buf(u8, bad.n)
+    for k in 0..bad.n:
+        bytes[k] = u8(bad.b[k])
+    let named = reader_lower()
+    return rd_runtime_entry(&bytes, bad.n, &mut named, &txt_word("first")) != 0
+
+def main() -> int:
+    set_target(&txt_word("x86_64-linux"))
+    let src = "c def first(x: int) -> int: return x + 7\nc def second(x: int, y: int) -> int: return x * y\n"
+    let cfg = new_build_config()
+    cfg.debug = True
+    cfg.test = True
+    if not cfg.add_features(&txt_word("fast,api.two")):
+        return 1
+    let map = new_txt()
+    let t = build_runtime_config(parse_bytes_flat(bytes_of_str(&src), len(src)), 0, "", &mut map, &cfg)
+    let lw = reader_lower()
+    let idx = new_runtime_index()
+    if read_cflib_indexed(&t, &mut lw, &mut idx) != 0 or lw.lib.nf != 2 or lw.opt != 0 or idx.build != 3 or not idx.features.is("fast,api.two"):
+        return 2
+    let directory = cfl_word(&t, t.n - 4)
+    if len(idx.offsets) != 3 or idx.offsets[2] != directory or idx.lookup(lw.names.find(&txt_word("second"))) != 1 or idx.lookup(-1) != -1:
+        return 3
+    for n in 0..2:
+        let r = Rd(at=idx.offsets[n], end=idx.offsets[n + 1], bad=0)
+        if r.var(&t) != lw.lib.f_id[n] + 1 or r.var(&t) != int(Rp.I64):
+            return 4
+    # Directory count, both absolute offsets, signature and trailing offset.
+    if not rejected_index(&t, directory) or not rejected_index(&t, directory + 1) or not rejected_index(&t, directory + 9) or not rejected_index(&t, t.n - 5) or not rejected_index(&t, t.n - 4):
+        return 5
+    if not rejected_index(&t, idx.offsets[1]) or not rejected_index(&t, idx.offsets[1] + 1):
+        return 6
+    let old = clone t
+    old.b[12] = 0
+    let legacy = reader_lower()
+    if read_cflib(&old, &mut legacy) != cfl_bad_sum():
+        return 7
+    cfl_finish(&mut old)
+    if read_cflib(&old, &mut legacy) != cfl_bad_version() or not rejected_index(&t, 29):
+        return 8
+    let malformed = clone t
+    malformed.b[37] = ','
+    cfl_finish(&mut malformed)
+    if read_cflib(&malformed, &mut legacy) != cfl_bad_section():
+        return 9
+    set_target(&txt_word("riscv64-linux-rva22"))
+    let rv = build_runtime_lib(bytes_of_str(&src), len(src), 1, "")
+    let good = reader_lower()
+    if read_cflib(&rv, &mut good) != 0:
+        return 10
+    set_target(&txt_word("riscv64-linux"))
+    if read_cflib(&rv, &mut legacy) != cfl_bad_target():
+        return 11
+    return 0

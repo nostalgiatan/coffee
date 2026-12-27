@@ -52,18 +52,18 @@ Linux 的 `cfjit_owner_replace` 在独占调用执行期间保留原有的传递
 
 [托管调用](../../coffee/jit/tests/leases/host.cf)可沿无环依赖链并发执行。每层模块的导入都要通过检查，末端为无状态整数或无返回值函数，或明确允许并发的宿主回调。读取期间保留调用方以及每个独立提供方。发生替换后，依赖旧地址槽的新调用暂时返回 `-6`，最后一个读者退出时更新槽位。依赖可变状态仍需独占。跨库自定义析构还处于[设计阶段](../../coffee/ir/tests/portable-drop-plan.md)。
 
-在 Linux 上用 [Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 时，编译前会读取来宾 JIT 的文件头。可用 `qemu-aarch64 ./cfjit.aarch64 --print-target` 确认架构。操作系统或系统调用架构不匹配时，需为该目标重新生成运行时库。
+在 Linux 上用 [Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 时，编译前会读取来宾 JIT 的文件头。可用 `qemu-aarch64 ./cfjit.aarch64 --print-target` 确认架构。操作系统、CPU、ABI 或指令集配置不匹配时，需为该目标重新生成运行时库。
 
-用 `--emit-lib=runtime` 生成绑定操作系统的 JIT 库，可包含字符串、全局量和聚合类型。写入时裁掉未引用的隐式辅助函数。保留 Linux 系统调用的库会标明所需 CPU，纯计算库仍可在同一系统内跨 CPU 加载。格式提前记录各段偏移和各列行数，读取时一次分配。可移植库默认生成 `scale.cflib`，运行时库默认生成 `scale.runtime.<cpu>-<os>.cflib`。脚本依赖旧路径时可用 `-o`。双函数样例在 `-O0` 下分别为 155 和 726 字节。旧格式须从源码重建。
+用 `--emit-lib=runtime` 生成绑定目标的 JIT 库，可包含字符串、全局量和聚合类型。写入时裁掉未引用的隐式辅助函数。即使纯计算函数也可能由 `when target.arch` 选定实现，因此运行时 v1 严格校验 CPU。格式记录构建特性、各段偏移和各列行数，读取器逐一核对函数索引及签名。可移植库默认生成 `scale.cflib`，运行时库默认生成 `scale.runtime.<cpu>-<os>.cflib`。脚本依赖旧路径时可用 `-o`。双函数样例在 x86-64 Linux 的 `-O0` 下分别为 155 和 755 字节。无版本号的旧运行时库须从源码重建。
 
 发往 Windows 前可以在 Linux 上执行以下检查。
 
 ```sh
 coffee2 scale.cf --emit-lib=runtime --target=x86_64-windows --verify
-coffee2 --check-lib scale.runtime.x86_64-windows.cflib --target=x86_64-windows
+coffee2 --check-lib scale.runtime.x86_64-windows.cflib --target=x86_64-windows --entry=scale --signature='(i64)->i64'
 ```
 
-检查器读取内容并校验，文件名只标明编译目标。重命名不会改变兼容性。检查成功说明该目标能解码，宿主仍需提供导入函数、匹配 ABI 并实际调用入口。为不同平台分发时保留目标后缀，调试用的 `.map` 应与对应产物一起移动。
+检查器读取内容并校验，文件名只标明编译目标。重命名不会改变兼容性。用 `--entry=名称` 显示入口的 IR 签名，附加 `--signature` 可比较标量签名。传入 `--features=a,b` 会比对构建特性集合，省略时仅显示已记录的特性。检查成功说明该目标能解码，宿主仍需提供导入函数、核对所有权及借用约定并实际调用入口。为不同平台分发时保留目标后缀，调试用的 `.map` 应与对应产物一起移动。
 
 [索引](../../coffee/ir/src/cflib_index.cf)包含校验和、记录长度、参数数量和导出名。正文按函数编码，内部调用使用序号，省去私有名称和源码行号。[读取器](../../coffee/ir/src/portable_ir.cf)校验整个文件，只解码所选函数。格式仍在演进，只加载可信输入。校验和用于发现损坏，工具链可以读出 IR。
 

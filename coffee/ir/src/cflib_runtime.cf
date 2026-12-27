@@ -1,0 +1,36 @@
+# Runtime v1 stores the function directory after all column records. The
+# decoder measures each span independently before checking the directory.
+from cflib import *
+
+def rd_validate_index<T>(r: &mut Rd, t: &buf<T>, lib: &Lib, nreps: int, names: &Names, idx: &RuntimeIndex, by_name: &mut buf<int>) -> bool:
+    for n in 0..lib.nf:
+        if r.left() < 7 or rd_word(t, r.at) != idx.offsets[n]:
+            return False
+        r.at += 4
+        let id = lib.f_id[n]
+        if rd_var(r, t) != id + 1 or rd_var(r, t) != lib.f_ret[n] or lib.f_nb[n] == 0:
+            return False
+        if id >= 0:
+            let start = names.off[id]
+            if by_name[id] != 0 or names.off[id + 1] - start != lib.f_nn[n]:
+                return False
+            for k in 0..lib.f_nn[n]:
+                if names.b[start + k] != lib.nm[lib.f_n0[n] + k]:
+                    return False
+            by_name[id] = n + 1
+        let block = lib.f_b0[n]
+        let argc = rd_count(r, t, 1)
+        if r.bad != 0 or argc != lib.npar[block] or argc > lib.f_ni[n]:
+            return False
+        let p = lib.pfirst[block]
+        for k in 0..argc:
+            if p < 0 or p >= lib.f_ni[n]:
+                return False
+            let at = lib.f_i0[n] + p
+            let rep = rd_var(r, t)
+            if rep <= 0 or rep >= 8 + nreps or lib.op[at] != int(Op.Param) or rep != lib.rep[at]:
+                return False
+            p = lib.nx[at]
+        if p != -1:
+            return False
+    return r.bad == 0 and r.at == r.end

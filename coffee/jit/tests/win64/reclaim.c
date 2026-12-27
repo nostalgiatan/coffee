@@ -30,6 +30,7 @@ static int64_t identity(int64_t x) { return x; }
 static void cycle(const char *path, int registrations) {
     HMODULE dll = LoadLibraryA(path);
     CHECK(dll && !GetProcAddress(dll, "cfjit_release_globals"));
+    CHECK(!GetProcAddress(dll, "cfjit_materialize"));
     int64_t (*create)(void) = (void *)GetProcAddress(dll, "cfjit_owner_new");
     int64_t (*offer)(int64_t, const char *, void *) =
         (void *)GetProcAddress(dll, "cfjit_register");

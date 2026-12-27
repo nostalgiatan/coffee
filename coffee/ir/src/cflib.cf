@@ -6,6 +6,7 @@
 # `generate` and `object` work as if the front end had run.
 from lower import *
 from portable_ir import *
+from cflib_runtime import *
 
 # error codes of `read_cflib`
 def cfl_bad_magic() -> int:
@@ -26,8 +27,36 @@ def cfl_bad_target() -> int:
 def cfl_bad_syscall() -> int:
     return 6
 
-# Bit 0 is optimization. Bits 1..3 select the host runtime. The target
-# CPU is chosen by the host when it lowers portable IR to machine code.
+def cfl_bad_version() -> int:
+    return 7
+
+def cfl_bad_index() -> int:
+    return 8
+
+def cfl_runtime_version() -> int:
+    return 1
+
+# The index owns no views into the input. offsets[n..n+1] bounds one
+# encoded record in the checked snapshot. by_name[id] is its ordinal + 1.
+class RuntimeIndex:
+    flags: int
+    abi: int
+    extensions: int
+    build: int
+    features: Txt
+    offsets: buf<int>
+    by_name: buf<int>
+
+    def lookup(self, id: int) -> int:
+        if id < 0 or id >= len(self.by_name):
+            return -1
+        return self.by_name[id] - 1
+
+def new_runtime_index() -> RuntimeIndex:
+    return RuntimeIndex(flags=0, abi=0, extensions=0, build=0, features=new_txt(), offsets=new_buf(int, 0), by_name=new_buf(int, 0))
+
+# Bit 6 rejects unversioned readers. Runtime source may have selected an
+# architecture or ABI branch before lowering, even for simple arithmetic.
 def cfl_os_mask() -> int:
     return 14
 
@@ -35,29 +64,16 @@ def cfl_os_flag() -> int:
     return target_os << 1
 
 def cfl_matches_target(flags: int) -> bool:
-    let cpu = flags >> 4
-    return (flags & cfl_os_mask()) == cfl_os_flag() and (cpu == 0 or cpu == target_arch + 1)
+    return (flags & cfl_os_mask()) == cfl_os_flag() and ((flags >> 4) & 3) == target_arch + 1
+
+def cfl_abi() -> int:
+    if tg_win64():
+        return 1
+    return 0
 
 # The lowering of syscall() interns this reserved linker symbol in NAME.
 def cfl_forbidden_syscall(lw: &Lower) -> bool:
     return target_os != os_linux() and lw.names.find(&txt_word("cf_syscall")) >= 0
-
-# Linux syscall numbers are already constants in lowered functions. An
-# interned name alone may belong to an omitted helper, so inspect only
-# records the writer actually kept. Pure modules have no CPU requirement.
-def cfl_syscall_cpu(lw: &Lower) -> int:
-    let symbol = lw.names.find(&txt_word("cf_syscall"))
-    if symbol >= 0:
-        for n in 0..lw.lib.nf:
-            if lw.ext_slot[n] != 0:
-                continue
-            let start = lw.lib.f_i0[n]
-            for i in start..start + lw.lib.f_ni[n]:
-                if lw.lib.aux[i] == symbol:
-                    let op = lw.lib.op[i]
-                    if op == int(Op.CCall) or op == int(Op.Call) or op == int(Op.FnAddr):
-                        return target_arch + 1
-    return 0
 
 # ---- writing -------------------------------------------------------------
 
@@ -146,7 +162,7 @@ def put_reps(t: &mut Txt, rs: &Reps) -> void:
         for k in 0..rs.count[r]:
             put_var(t, rs.pool[rs.start[r] + k])
 
-def put_funs(t: &mut Txt, lw: &Lower) -> void:
+def put_funs(t: &mut Txt, lw: &Lower) -> bool:
     let lib = &lw.lib
     let count = 0
     let ni = 0
@@ -174,10 +190,40 @@ def put_funs(t: &mut Txt, lw: &Lower) -> void:
     put_var(t, ne)
     put_var(t, np)
     put_var(t, nn)
+    let offsets = new_buf(int, lib.nf)
     for n in 0..lib.nf:
         if lw.ext_slot[n] != 0:
             continue
+        offsets[n] = t.n
         put_fun_record(t, lib, n)
+    let directory = t.n
+    put_var(t, count)
+    for n in 0..lib.nf:
+        if lw.ext_slot[n] != 0:
+            continue
+        put_u32(t, offsets[n])
+        put_var(t, lib.f_id[n] + 1)
+        put_var(t, lib.f_ret[n])
+        if lib.f_nb[n] == 0:
+            return False
+        let block = lib.f_b0[n]
+        let argc = lib.npar[block]
+        if argc < 0 or argc > lib.f_ni[n]:
+            return False
+        put_var(t, argc)
+        let p = lib.pfirst[block]
+        for k in 0..argc:
+            if p < 0 or p >= lib.f_ni[n]:
+                return False
+            let at = lib.f_i0[n] + p
+            if lib.op[at] != int(Op.Param):
+                return False
+            put_var(t, lib.rep[at])
+            p = lib.nx[at]
+        if p != -1:
+            return False
+    put_u32(t, directory)
+    return t.n <= 4294967295
 
 # Both containers share the exact same column encoding.
 def put_fun_record(t: &mut Txt, lib: &Lib, n: int) -> void:
@@ -221,14 +267,28 @@ def put_fun_record(t: &mut Txt, lib: &Lib, n: int) -> void:
 
 # The module of `lw` as a `.cflib` file. The target owns the OS bit.
 def write_runtime_lib(lw: &Lower, flags: int) -> Txt:
+    return write_runtime_config(lw, flags, &new_build_config())
+
+def write_runtime_config(lw: &Lower, flags: int, cfg: &BuildConfig) -> Txt:
     if cfl_forbidden_syscall(lw):
         say("error: non-Linux CFL2 does not support syscall() (cf_syscall)\n")
         return new_txt()
     # A zero export-directory count denotes a runtime-bound library.
     let out = cfl_start(0)
-    out.put_byte((flags & 1) | cfl_os_flag() | (cfl_syscall_cpu(lw) << 4))
+    out.put_byte(64 | (flags & 1) | cfl_os_flag() | ((target_arch + 1) << 4))
     for k in 0..4:
         put_u32(&mut out, 0)
+    out.put_byte(cfl_runtime_version())
+    out.put_byte(cfl_abi())
+    out.put_byte(rv_ext)
+    let build = 0
+    if cfg.debug:
+        build = 1
+    if cfg.test:
+        build += 2
+    out.put_byte(build)
+    put_u32(&mut out, cfg.features.n)
+    out.put_all(&cfg.features)
     put_names(&mut out, &lw.names)
     let reps = out.n
     cfl_patch(&mut out, 13, reps)
@@ -244,7 +304,9 @@ def write_runtime_lib(lw: &Lower, flags: int) -> Txt:
         put_var(&mut out, lw.gl_size[k])
     let functions = out.n
     cfl_patch(&mut out, 25, functions)
-    put_funs(&mut out, lw)
+    if not put_funs(&mut out, lw):
+        say("error: invalid runtime function signature or CFL2 offset overflow\n")
+        return new_txt()
     cfl_finish(&mut out)
     return out
 
@@ -415,10 +477,13 @@ def chains_ok(lib: &Lib, i0: int, ni: int, b0: int, nb: int) -> bool:
     return True
 
 def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int, count: int, fixed: bool) -> int:
-    return rd_funs(r, &t.b, lw, nnames, nreps, count, fixed)
+    let offsets = new_buf(int, 0)
+    return rd_funs(r, &t.b, lw, nnames, nreps, count, fixed, &mut offsets)
 
-def rd_funs<T>(r: &mut Rd, t: &buf<T>, lw: &mut Lower, nnames: int, nreps: int, count: int, fixed: bool) -> int:
+def rd_funs<T>(r: &mut Rd, t: &buf<T>, lw: &mut Lower, nnames: int, nreps: int, count: int, fixed: bool, offsets: &mut buf<int>) -> int:
     for q in 0..count:
+        if len(offsets) > 0:
+            offsets[q] = r.at
         let id = rd_var(r, t) - 1
         let ret = rd_var(r, t)
         let ni = rd_count(r, t, 6)
@@ -498,31 +563,79 @@ def rd_funs<T>(r: &mut Rd, t: &buf<T>, lw: &mut Lower, nnames: int, nreps: int, 
 
 # Puts the module in `t` into `lw`, a fresh `Lower`. 0 when it read, else an error code.
 def read_cflib(t: &Txt, lw: &mut Lower) -> int:
+    let idx = new_runtime_index()
+    return read_cflib_indexed(t, lw, &mut idx)
+
+def read_cflib_indexed(t: &Txt, lw: &mut Lower, idx: &mut RuntimeIndex) -> int:
     if t.n < 12 or not is_cflib(t):
         return cfl_bad_magic()
     if cfl_word(t, 8) > 0:
+        if idx.flags != 0:
+            idx.flags = 0
+            idx.abi = 0
+            idx.extensions = 0
+            idx.build = 0
+            idx.features.clear()
+            idx.by_name = new_buf(int, 0)
+            idx.offsets = new_buf(int, 0)
         return load_portable(t, lw, &new_txt())
     if cfl_sum(t) != cfl_word(t, 4):
         return cfl_bad_sum()
-    return rd_runtime(&t.b, t.n, lw)
+    return rd_runtime_index(&t.b, t.n, lw, idx)
 
 def rd_word<T>(t: &buf<T>, at: int) -> int:
     return rd_at(t, at) | (rd_at(t, at + 1) << 8) | (rd_at(t, at + 2) << 16) | (rd_at(t, at + 3) << 24)
 
 def rd_runtime<T>(t: &buf<T>, size: int, lw: &mut Lower) -> int:
-    if size > len(t) or size < 29 or rd_at(t, 12) > 63:
+    let idx = new_runtime_index()
+    return rd_runtime_body(t, size, lw, &mut idx, False)
+
+# Always validate the whole module. Seed Lib.find for named callers but
+# leave missing-entry diagnostics and root selection to the caller.
+def rd_runtime_entry<T>(t: &buf<T>, size: int, lw: &mut Lower, entry: &Txt) -> int:
+    let idx = new_runtime_index()
+    return rd_runtime_body(t, size, lw, &mut idx, False)
+
+def rd_runtime_index<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex) -> int:
+    return rd_runtime_body(t, size, lw, idx, True)
+
+def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex, retain: bool) -> int:
+    if size > len(t) or size < 29:
         return cfl_bad_section()
     let flags = rd_at(t, 12)
-    let cpu = flags >> 4
-    if not cfl_matches_target(flags):
+    if (flags & 64) == 0 or size < 30 or rd_at(t, 29) != cfl_runtime_version():
+        return cfl_bad_version()
+    if size < 42 or flags >= 128 or (flags & 48) == 0 or (flags & cfl_os_mask()) >= os_none() << 1:
+        return cfl_bad_section()
+    idx.flags = flags
+    idx.abi = rd_at(t, 30)
+    idx.extensions = rd_at(t, 31)
+    idx.build = rd_at(t, 32)
+    if idx.abi > 1 or idx.build > 3 or (idx.extensions != 0 and idx.extensions != 3 and idx.extensions != 7):
+        return cfl_bad_section()
+    if not cfl_matches_target(flags) or idx.abi != cfl_abi() or idx.extensions != rv_ext:
         return cfl_bad_target()
     let reps = rd_word(t, 13)
     let strings = rd_word(t, 17)
     let globals = rd_word(t, 21)
     let functions = rd_word(t, 25)
-    if reps <= 29 or strings <= reps or globals < strings or functions <= globals or functions >= size:
+    let directory = rd_word(t, size - 4)
+    let nfeatures = rd_word(t, 33)
+    let names_at = 37 + nfeatures
+    if reps <= names_at or strings <= reps or globals < strings or functions <= globals or functions >= directory or directory >= size - 4:
         return cfl_bad_section()
-    let r = Rd(at=29, end=reps, bad=0)
+    idx.features.clear()
+    let start = 37
+    for k in 37..names_at:
+        let c = rd_at(t, k)
+        if c == ',':
+            if start == k or k + 1 == names_at:
+                return cfl_bad_section()
+            start = k + 1
+        elif not config_name_byte(c):
+            return cfl_bad_section()
+        idx.features.put_byte(c)
+    let r = Rd(at=names_at, end=reps, bad=0)
     let nnames = rd_count(&mut r, t, 1)
     if r.bad != 0:
         return cfl_bad_section()
@@ -611,7 +724,7 @@ def rd_runtime<T>(t: &buf<T>, size: int, lw: &mut Lower) -> int:
     if r.bad != 0 or r.at != r.end:
         return cfl_bad_section()
     # Pre-size each column from live row counts, never producer capacities.
-    r = Rd(at=functions, end=size, bad=0)
+    r = Rd(at=functions, end=directory, bad=0)
     let count = rd_count(&mut r, t, 7)
     let ni = rd_count(&mut r, t, 6)
     let nb = rd_count(&mut r, t, 5)
@@ -620,16 +733,27 @@ def rd_runtime<T>(t: &buf<T>, size: int, lw: &mut Lower) -> int:
     let nn = rd_count(&mut r, t, 1)
     if r.bad != 0 or count * 7 + ni * 6 + nb * 5 + ne * 4 + np + nn > r.left():
         return cfl_bad_section()
+    let records = Rd(at=directory, end=size - 4, bad=0)
+    if rd_count(&mut records, t, 7) != count or records.bad != 0:
+        return cfl_bad_index()
     lw.lib = layout_lib(ni, nb, ne, np, nn, count)
     if count > len(lw.ext_slot):
         lw.ext_slot = new_buf(int, count)
-    let fe = rd_funs(&mut r, t, lw, nnames, nreps, count, True)
+    idx.offsets = new_buf(int, count + 1)
+    idx.offsets[count] = directory
+    let fe = rd_funs(&mut r, t, lw, nnames, nreps, count, True, &mut idx.offsets)
     if fe != 0:
         return fe
     if r.at != r.end or lw.lib.ni != ni or lw.lib.nb != nb or lw.lib.ne != ne or lw.lib.np != np or lw.lib.nmn != nn:
         return cfl_bad_section()
-    if cpu != cfl_syscall_cpu(lw):
-        return cfl_bad_target()
+    let by_name = new_buf(int, nnames)
+    if not rd_validate_index(&mut records, t, &lw.lib, nreps, &lw.names, idx, &mut by_name):
+        return cfl_bad_index()
+    if retain:
+        idx.by_name = by_name
+    else:
+        lw.lib.fx = by_name
+        lw.lib.fx_n = lw.lib.nf
     lw.opt = flags & 1
     return 0
 

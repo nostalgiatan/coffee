@@ -1,5 +1,8 @@
 /* Private POSIX storage. The registry lock must work before cf_init runs. */
 #include <pthread.h>
+#ifndef CFJIT_LEGACY_OBJECT
+#include "../native/lazy_dispatch.h"
+#endif
 #include <stdint.h>
 
 static pthread_mutex_t registry = PTHREAD_MUTEX_INITIALIZER;
