@@ -43,21 +43,39 @@ fn main() -> Result<()> {
     let fds = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = fds();
     wide_module()?;
+    let payload = fs::read("payload.cflib").unwrap();
+    for i in 0..14 {
+        let ctx = Context::owner_new()?;
+        let start = Instant::now();
+        unsafe { ctx.load(&payload)? };
+        let elapsed = start.elapsed();
+        for index in [0, 32768 + i, 65535] {
+            assert_eq!(unsafe { ctx.call_i64("probe", &[index])? }, 97 + index % 16);
+        }
+        ctx.close()?;
+        if i >= 2 {
+            println!("payload_load {}", elapsed.as_nanos());
+        }
+    }
     let inputs: Vec<i64> = (-32768..32768).collect();
     // The fixture imports one synchronous unary callback. Both modules
     // use checked i64 entries and retain no pointers to the borrowed data.
     for i in 0..34 {
+        let callback_ns;
         let start = Instant::now();
         let owner = Context::owner_new()?;
         unsafe {
             owner.register("host_scale", scale as *mut std::ffi::c_void)?;
             owner.load(&imports)?;
+            let ready = Instant::now();
             assert_eq!(owner.call_i64("compute", &[i])?, i * 3 + 1);
+            callback_ns = ready.elapsed().as_nanos();
         }
         let loaded = start.elapsed();
         owner.close()?;
         let full = start.elapsed();
         if i >= 2 {
+            println!("rust_first_callback {callback_ns}");
             println!("callback_setup {}", loaded.as_nanos());
             println!("callback_close {}", (full - loaded).as_nanos());
             println!("callback_cycle {}", full.as_nanos());

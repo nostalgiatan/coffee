@@ -9,7 +9,7 @@ import select
 import statistics
 import subprocess
 import sys
-from time import perf_counter_ns as clock
+from time import monotonic_ns, perf_counter_ns as clock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings/python"))
 from cfjit_client import CfjitClient
@@ -73,7 +73,31 @@ def capture(cmd, log):
                           check=True, text=True, stdout=subprocess.PIPE, timeout=90).stdout
 
 
-def sample(side, log, source):
+def cold_starts(side, record, pair):
+    # Clock starts before creating a new C host. The child returns its
+    # timestamps after checking the result and tearing down the library.
+    targets = [("clang", ["./cold-clang.so"]), ("aot", [side / "cold.so"]),
+               ("jit", [side / "libcfjit.so", "cold.cflib"])]
+    for i in range(12):
+        first = (pair + i) % 3
+        for label, files in targets[first:] + targets[:first]:
+            cmd = ["./first", files[0], str(pair * 12 + i + 1), *files[1:]]
+            launch = monotonic_ns()
+            output = subprocess.check_output(cmd, text=True, timeout=10)
+            entered, start, opened, resolved, ready, returned = map(int, output.split())
+            check(launch < entered <= start < opened <= resolved <= ready < returned,
+                  "invalid startup timestamps")
+            record(label + "_exec_to_main", entered - launch)
+            record(label + "_cold_open", opened - start)
+            record(label + "_cold_resolve", resolved - opened)
+            if label == "jit":
+                record("jit_cold_prepare", ready - resolved)
+            record(label + "_first_ffi", returned - ready)
+            record(label + "_open_to_result", returned - start)
+            record(label + "_exec_to_result", returned - launch)
+
+
+def sample(side, log, source, pair):
     data = {}
 
     def record(key, ns):
@@ -105,9 +129,19 @@ def sample(side, log, source):
         name, ns = line.split()
         record(name, float(ns))
     host(side / "cfjit-host", record)
+    cold_starts(side, record, pair)
+    kernels = capture([side / "kernels", side.resolve()], str(log) + "-kernels.time")
+    for line in kernels.splitlines():
+        name, ns = line.split()
+        record(name, float(ns))
+    for label in ("clang", "aot", "jit"):
+        check(len(data[label + "_exec_to_result"]) == 12, "missing first-call samples")
+        for task in ("mix", "filter", "branch"):
+            check(len(data[f"{label}_{task}"]) == 16, "missing kernel samples")
     for name, n in [("hot_ns_per_call", 32), ("rust_map_64k", 32), ("worker", 16),
                     ("sandbox", 16), ("callback_cycle", 32), ("tcp_ping", 128),
-                    ("wide_load", 12), ("wide_close", 12)]:
+                    ("wide_load", 12), ("wide_close", 12),
+                    ("rust_first_callback", 32), ("payload_load", 12)]:
         check(len(data[name]) == n, f"incomplete {name}")
     return data
 
@@ -124,7 +158,7 @@ def compare(a, b, out, reverse, source):
         for label in order:
             print(f"{a} vs {b} pair {pair + 1} {label}", flush=True)
             log = out / f"{a}-{b}-{pair}-{label}"
-            raw = sample(Path(label), log, source)
+            raw = sample(Path(label), log, source, pair)
             runs.append(dict(pair=pair, side=label, ns=raw))
     (out / f"{a}-{b}.json").write_text(json.dumps(runs) + "\n")
     keys = runs[0]["ns"].keys()

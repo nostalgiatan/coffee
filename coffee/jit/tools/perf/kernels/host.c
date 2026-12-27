@@ -1,0 +1,116 @@
+/* Run ./kernels DIR against trusted modules only. Startup and correctness
+ * checks are outside the timers. mix reports ns/call over 4096 scalar calls.
+ * filter and branch report ns/65536 rows (rows/s = 65536e9 / ns).
+ * Clang and AOT call through the C ABI. JIT includes checked dispatch. */
+#define _POSIX_C_SOURCE 200809L
+#include "cfjit.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum { ROWS = 65536, CALLS = 4096, SAMPLES = 16 };
+enum { CLANG, AOT, JIT, ENGINES };
+static const char *const labels[] = {"clang", "aot", "jit"};
+static int64_t keys[ROWS], values[ROWS], expected[CALLS], results[CALLS];
+static cfjit_ctx ctx;
+
+extern int64_t clang_mix(int64_t), coffee_mix(int64_t);
+extern int64_t clang_filter(int64_t, int64_t, int64_t);
+extern int64_t coffee_filter(int64_t, int64_t, int64_t);
+extern int64_t clang_branch(int64_t, int64_t, int64_t);
+extern int64_t coffee_branch(int64_t, int64_t, int64_t);
+
+static void fail(const char *message) {
+    fprintf(stderr, "kernel benchmark: %s\n", message);
+    exit(1);
+}
+
+static int64_t now(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) fail("clock_gettime");
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+static void load(const char *dir) {
+    char path[4096], err[512] = {0};
+    int n = snprintf(path, sizeof path, "%s/work.cflib", dir);
+    if (n < 0 || (size_t)n >= sizeof path) fail("module path");
+    FILE *f = fopen(path, "rb");
+    if (!f || fseek(f, 0, SEEK_END)) fail("open module");
+    long bytes = ftell(f);
+    if (bytes <= 0 || fseek(f, 0, SEEK_SET)) fail("module length");
+    void *data = malloc((size_t)bytes);
+    if (!data || fread(data, 1, (size_t)bytes, f) != (size_t)bytes || fclose(f))
+        fail("read module");
+    ctx = cfjit_owner_new();
+    if (ctx <= 0) fail("new context");
+    if (cfjit_load(ctx, data, bytes, err, sizeof err) <= 0) fail(err);
+    free(data);
+}
+
+static int64_t checked(const char *name, const int64_t *args, int64_t n) {
+    int64_t out;
+    char err[512];
+    if (cfjit_call_i64v(ctx, name, args, n, &out, err, sizeof err)) fail(err);
+    return out;
+}
+
+static uint32_t next(uint32_t *state) {
+    *state = *state * 1664525u + 1013904223u;
+    return *state >> 16;
+}
+
+static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, int emit) {
+    int64_t begin = now();
+    if (engine == JIT) {
+        for (int i = 0; i < CALLS; ++i) results[i] = checked("coffee_mix", keys + i, 1);
+    } else if (engine == AOT) {
+        for (int i = 0; i < CALLS; ++i) results[i] = coffee_mix(keys[i]);
+    } else {
+        for (int i = 0; i < CALLS; ++i) results[i] = clang_mix(keys[i]);
+    }
+    int64_t mix_ns = now() - begin;
+    if (memcmp(expected, results, sizeof results)) fail("mix result");
+
+    begin = now();
+    int64_t a = engine == JIT ? checked("coffee_filter", args, 3)
+              : engine == AOT ? coffee_filter(args[0], args[1], args[2])
+                              : clang_filter(args[0], args[1], args[2]);
+    int64_t filter_ns = now() - begin;
+    if (a != sum) fail("filter result");
+
+    begin = now();
+    int64_t b = engine == JIT ? checked("coffee_branch", args, 3)
+              : engine == AOT ? coffee_branch(args[0], args[1], args[2])
+                              : clang_branch(args[0], args[1], args[2]);
+    int64_t branch_ns = now() - begin;
+    if (b != score) fail("branch result");
+    if (emit) {
+        printf("%s_mix %.6f\n", labels[engine], (double)mix_ns / CALLS);
+        printf("%s_filter %.0f\n", labels[engine], (double)filter_ns);
+        printf("%s_branch %.0f\n", labels[engine], (double)branch_ns);
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) fail("expected build directory");
+    load(argv[1]);
+    const int64_t args[] = {(intptr_t)keys, (intptr_t)values, ROWS};
+    uint32_t state = 42;
+    for (int s = 0; s < SAMPLES + 2; ++s) {
+        /* Same reproducible input stream for every build. Rotate which
+         * engine goes first. No timed code constructs the inputs. */
+        for (int i = 0; i < ROWS; ++i) {
+            keys[i] = next(&state);
+            values[i] = next(&state);
+        }
+        for (int i = 0; i < CALLS; ++i) expected[i] = clang_mix(keys[i]);
+        int64_t sum = clang_filter(args[0], args[1], args[2]);
+        int64_t score = clang_branch(args[0], args[1], args[2]);
+        for (int i = 0; i < ENGINES; ++i)
+            sample((s + i) % ENGINES, args, sum, score, s >= 2);
+    }
+    if (cfjit_close(ctx)) fail("close context");
+    return fflush(stdout) || ferror(stdout);
+}

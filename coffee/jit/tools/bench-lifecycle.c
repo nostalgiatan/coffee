@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef TRACE_HEAP
+#include <malloc.h>
+#endif
 
 struct workload {
     const char *entry;
@@ -69,9 +72,19 @@ static void sample(const struct workload *w, const char *path, char label, int r
         if (call(ctx, w->entry, w->args, w->argc, &out, err, sizeof err)) fail(err);
         if (out != w->expected) fail("unexpected repeated result");
     }
+#ifdef TRACE_HEAP
+    struct mallinfo2 before = mallinfo2();
+#endif
     int64_t hot = now();
     if (close_ctx(ctx)) fail("cfjit_close failed");
     int64_t closed = now();
+#ifdef TRACE_HEAP
+    struct mallinfo2 after = mallinfo2();
+    if (round >= 0)
+        fprintf(stderr, "%d,%zu,%zu,%zu,%zu,%zu,%zu\n", round + 1,
+                before.arena, after.arena, before.uordblks, after.uordblks,
+                before.hblkhd, after.hblkhd);
+#endif
     if (dlclose(lib)) fail(dlerror());
     int64_t end = now();
     if (round >= 0)
@@ -111,6 +124,9 @@ int main(int argc, char **argv) {
     if (!w.bytes || fread(w.bytes, 1, w.size, f) != (size_t)w.size || fclose(f))
         fail("cannot read module");
 
+#ifdef TRACE_HEAP
+    fputs("round,arena_pre,arena_post,used_pre,used_post,mapped_pre,mapped_post\n", stderr);
+#endif
     puts("library,round,dlopen_ns,dlsym_ns,owner_new_ns,load_ns,first_ns,"
          "hot_calls,hot_ns_per_call,close_ns,dlclose_ns");
     int count = libs[1] ? 2 : 1;

@@ -1,0 +1,27 @@
+# The trusted host owns both columns and keeps them live during each call.
+# Inputs are 16-bit samples. Intermediates fit in signed 64-bit integers.
+c def coffee_mix(x: int) -> int:
+    let y = (x * 1103515245 + 12345) & 2147483647
+    y = y ^ (y >> 11)
+    return (y * 1664525 + 1013904223) & 2147483647
+
+c def coffee_filter(keys: int, values: int, n: int) -> int:
+    let total = 0
+    for i in 0..n:
+        let key = peek64(keys + 8 * i)
+        if key >= 8192 and key < 32768:
+            total += peek64(values + 8 * i)
+    return total
+
+c def coffee_branch(keys: int, values: int, n: int) -> int:
+    let score = 0
+    for i in 0..n:
+        let key = peek64(keys + 8 * i)
+        let value = peek64(values + 8 * i)
+        if key < 16384:
+            score += value * 3
+        elif key < 49152:
+            score -= value
+        else:
+            score += value >> 2
+    return score
