@@ -8,6 +8,34 @@ pub struct Binding {
 }
 
 unsafe extern "C" {
+    pub fn cfjit_with_scope(
+        ctx: i64,
+        generation: i64,
+        name: *const c_char,
+        kind: i64,
+        argc: i64,
+        callback: unsafe extern "C" fn(i64, *mut c_void),
+        user: *mut c_void,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_scope_revoke(token: i64) -> i64;
+    pub fn cfjit_scope_i64v(token: i64, args: *const i64, argc: i64, out: *mut i64) -> i64;
+    pub fn cfjit_scope_f64v(token: i64, args: *const f64, argc: i64, out: *mut f64) -> i64;
+    pub fn cfjit_scope_batch_i64(
+        token: i64,
+        args: *const i64,
+        argc: i64,
+        rows: i64,
+        out: *mut i64,
+    ) -> i64;
+    pub fn cfjit_scope_batch_f64(
+        token: i64,
+        args: *const f64,
+        argc: i64,
+        rows: i64,
+        out: *mut f64,
+    ) -> i64;
     pub fn cfjit_caps() -> i64;
     pub fn cfjit_new() -> i64;
     pub fn cfjit_owner_new() -> i64;

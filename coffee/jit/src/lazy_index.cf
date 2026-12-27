@@ -1,0 +1,91 @@
+# The packed image is a private snapshot. Do not reread the host buffer
+# on fallback, on a cold call, or during a hot recompile.
+from libc import memcpy of c
+
+def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
+    if int(data) == 0 or n < 12 or n >= 9223372036854775807 // sizeof(int):
+        return cfl_bad_magic()
+    let bytes = new_buf(u8, n)
+    memcpy(buf_ptr(bytes), data, n)
+    if rd_word(&bytes, 8) != 0:
+        return read_cflib_entry(&bytes_txt(buf_ptr(bytes), n), lw, &new_txt())
+    let idx = new_runtime_index()
+    let rc = rd_runtime_plan(&bytes, n, lw, &mut idx, 10)
+    if rc != 0 or not idx.deferred:
+        return rc
+    let count = len(idx.ids)
+    work.handle = reserve_lazy(owner, count)
+    if work.handle == 0:
+        # A full scheduler must not leave a module with no callable bodies.
+        return rd_runtime_finish(&bytes, lw, &mut idx)
+    lazy_cache_prepare(owner, work.handle, buf_ptr(bytes), n)
+    let heat = new_buf(int, count)
+    let groups = new_buf(int, count)
+    let heads = new_buf(int, count)
+    let eligible = 0
+    for fn in 0..count:
+        groups[fn] = fn + 1
+        heads[fn] = fn + 1
+        if (lw.opt == 1 or lw.opt == 2) and idx.eligible[fn] != 0:
+            heat[fn] = 1
+            eligible += 1
+    let slots = count
+    if eligible > 0:
+        slots *= 2
+    let directory = new_buf(RuntimeIndex, 1)
+    directory[0] = idx
+    work.plans = new_buf(LazyPlan, 1)
+    work.plans[0] = LazyPlan(source=new_buf(Lower, 1), snapshot_bytes=bytes, directory=directory,
+        decoded=0, cache_hits=0, produced=0, mapped=0, group=groups, head=heads, next=new_buf(int, count),
+        row=new_buf(int, count), base=new_buf(int, slots), size=new_buf(int, slots),
+        left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    return 0
+
+c def cfjit_owner_budget(h: int, generation: int, units: int) -> int:
+    if h <= 0 or generation <= 0 or units < 0 or units > 1048576:
+        return -1
+    # Generation handles cannot be recycled. Scheduler lookup rejects
+    # stopped owners and eager modules, including racing replacements.
+    return lazy_budget(h, generation, units)
+
+c def cfjit_owner_metrics(h: int, generation: int, out: object) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0 or int(out) == 0 or not ctxs[s][0].managed:
+        return -1
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0:
+        return -1
+    let m = &ctxs[s][0].mods[id][0]
+    if m.state != ModuleState.Live:
+        return -1
+    let decoded = m.functions
+    let generated = m.generated
+    let mapped = m.size
+    if len(m.work.plans) == 0:
+        for k in 4..8:
+            poke64(int(out) + k * 8, 0)
+    else:
+        if lazy_stats(h, generation, (int(out) + 32) as object) != 0:
+            return -1
+        decoded = m.work.plans[0].decoded
+        generated += m.work.plans[0].produced
+        mapped += m.work.plans[0].mapped
+    poke64(int(out), m.functions)
+    poke64(int(out) + 8, decoded)
+    poke64(int(out) + 16, generated)
+    poke64(int(out) + 24, mapped)
+    return 0
+
+
+c def cfjit_owner_cache_hits(h: int, generation: int) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0 or not ctxs[s][0].managed:
+        return -1
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0 or ctxs[s][0].mods[id][0].state != ModuleState.Live:
+        return -1
+    if len(ctxs[s][0].mods[id][0].work.plans) == 0:
+        return 0
+    return ctxs[s][0].mods[id][0].work.plans[0].cache_hits

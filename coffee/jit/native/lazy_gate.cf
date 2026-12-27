@@ -1,7 +1,18 @@
 # Staged next to the threaded embed gates. No registry lock across a wait
 # or join. A module handle of zero stops or joins the whole context.
 from lazy_dispatch import cfjit_sched_start, cfjit_sched_wait, cfjit_sched_heat, cfjit_sched_stop, cfjit_sched_cancel, cfjit_sched_pause, cfjit_sched_resume, cfjit_dispatch_f64 of c
+from lazy_dispatch import cfjit_sched_budget, cfjit_sched_stats of c
 from fork_gate import *
+from lazy_dispatch import cfjit_scope_run, cfjit_scope_invalidate, cfjit_scope_apply of c
+
+def scope_run(token: int, kind: int, argc: int, addr: int, callback: object, user: object) -> void:
+    cfjit_scope_run(token, kind, argc, addr, callback, user)
+
+def scope_invalidate(token: int) -> int:
+    return cfjit_scope_invalidate(token)
+
+def scope_apply(token: int, kind: int, args: object, argc: int, rows: int, out: object) -> int:
+    return cfjit_scope_apply(token, kind, args, argc, rows, out)
 
 def dispatch_f64(addr: int, args: object, argc: int, out: object) -> bool:
     return cfjit_dispatch_f64(addr, args, argc, out) == 1
@@ -11,6 +22,14 @@ def lazy_supported() -> bool:
 
 def lazy_start(h: int, mod_h: int, count: int) -> int:
     return cfjit_sched_start(h, mod_h, count)
+
+# A cumulative speculative budget. May join an exited scan, so configure
+# outside the registry. Stats never join or acquire the registry lock.
+def lazy_budget(h: int, mod_h: int, units: int) -> int:
+    return cfjit_sched_budget(h, mod_h, units)
+
+def lazy_stats(h: int, mod_h: int, out: object) -> int:
+    return cfjit_sched_stats(h, mod_h, out)
 
 def lazy_wait(h: int, mod_h: int, index: int) -> int:
     return cfjit_sched_wait(h, mod_h, index)

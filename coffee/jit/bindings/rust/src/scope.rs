@@ -1,0 +1,144 @@
+use super::{Context, Error, Module, Result, ffi, invoke_entry};
+use std::ffi::c_void;
+use std::marker::PhantomData;
+use std::panic::{self, AssertUnwindSafe};
+use std::rc::Rc;
+
+/// A checked entry pinned for the duration of one synchronous callback.
+/// The lifetime prevents escape and the scope cannot cross threads.
+///
+/// ```compile_fail
+/// fn escape(ctx: &cfjit::Context) {
+///     let _ = ctx.with_i64::<1, _>(None, "transform", |entry| entry);
+/// }
+/// ```
+pub struct Scope<'scope, T, const N: usize> {
+    token: i64,
+    lifetime: PhantomData<(&'scope mut T, Rc<()>)>,
+}
+
+impl<T, const N: usize> Scope<'_, T, N> {
+    /// Reject further calls now. The pin is released at callback return.
+    pub fn revoke(self) -> Result<()> {
+        status(unsafe { ffi::cfjit_scope_revoke(self.token) })
+    }
+}
+
+fn status(rc: i64) -> Result<()> {
+    match rc {
+        0 => Ok(()),
+        -1 => Err(Error::new(rc, "invalid scope arguments")),
+        -2 => Err(Error::new(rc, "inactive or incompatible scope")),
+        -6 => Err(Error::new(rc, "scope is already executing")),
+        _ => Err(Error::new(rc, "scope unavailable")),
+    }
+}
+
+struct Invocation<F, R> {
+    body: Option<F>,
+    result: Option<std::thread::Result<R>>,
+}
+
+unsafe extern "C" fn invoke<T, const N: usize, F, R>(token: i64, user: *mut c_void)
+where
+    F: for<'s> FnOnce(Scope<'s, T, N>) -> R,
+{
+    // The host invokes exactly once synchronously. Catch unwinding here so
+    // the native frame and generation pin are always released first.
+    let state = unsafe { &mut *user.cast::<Invocation<F, R>>() };
+    state.result = Some(panic::catch_unwind(AssertUnwindSafe(|| {
+        state.body.take().expect("scope invoked twice")(Scope {
+            token,
+            lifetime: PhantomData,
+        })
+    })));
+}
+
+impl Context {
+    fn with_scope<T, const N: usize, R, F>(
+        &self,
+        module: Option<Module>,
+        name: &str,
+        kind: i64,
+        body: F,
+    ) -> Result<R>
+    where
+        F: for<'s> FnOnce(Scope<'s, T, N>) -> R,
+    {
+        let mut state = Invocation {
+            body: Some(body),
+            result: None::<std::thread::Result<R>>,
+        };
+        unsafe {
+            invoke_entry(name, |key, err, n| {
+                ffi::cfjit_with_scope(
+                    self.handle(),
+                    module.map_or(0, |m| m.0),
+                    key,
+                    kind,
+                    N as i64,
+                    invoke::<T, N, F, R>,
+                    (&mut state as *mut Invocation<F, R>).cast(),
+                    err,
+                    n,
+                )
+            })?;
+        }
+        match state.result.expect("missing scope callback") {
+            Ok(value) => Ok(value),
+            Err(payload) => panic::resume_unwind(payload),
+        }
+    }
+}
+
+macro_rules! scoped_entry {
+    ($ty:ty, $kind:literal, $open:ident, $call:ident, $batch:ident) => {
+        impl Context {
+            /// Pin a checked entry for one closure. Pass a module to require a
+            /// specific generation, or None to select the current definition.
+            pub fn $open<const N: usize, R>(
+                &self,
+                module: Option<Module>,
+                name: &str,
+                body: impl for<'s> FnOnce(Scope<'s, $ty, N>) -> R,
+            ) -> Result<R> {
+                self.with_scope::<$ty, N, R, _>(module, name, $kind, body)
+            }
+        }
+
+        impl<const N: usize> Scope<'_, $ty, N> {
+            /// Call the pinned version once.
+            ///
+            /// # Safety
+            /// The guest must be trusted, memory safe for these arguments
+            /// and concurrent use, and return normally without escaping addresses.
+            pub unsafe fn call(&self, args: &[$ty; N]) -> Result<$ty> {
+                let mut out = <$ty>::default();
+                status(unsafe { ffi::$call(self.token, args.as_ptr(), N as i64, &mut out) })?;
+                Ok(out)
+            }
+
+            /// Execute one call per row. Output length must match input length.
+            ///
+            /// # Safety
+            /// Meet [`Self::call`]'s requirements for every row.
+            pub unsafe fn batch_into(&self, args: &[[$ty; N]], out: &mut [$ty]) -> Result<()> {
+                if args.len() != out.len() || out.is_empty() {
+                    return Err(Error::new(-1, "expected matching nonempty slices"));
+                }
+                status(unsafe {
+                    ffi::$batch(
+                        self.token,
+                        args.as_ptr().cast(),
+                        N as i64,
+                        out.len() as i64,
+                        out.as_mut_ptr(),
+                    )
+                })
+            }
+        }
+    };
+}
+
+scoped_entry!(i64, 1, with_i64, cfjit_scope_i64v, cfjit_scope_batch_i64);
+scoped_entry!(f64, 2, with_f64, cfjit_scope_f64v, cfjit_scope_batch_f64);

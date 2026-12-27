@@ -1,0 +1,62 @@
+# The optional cache serves verified native, closed RX images only. The
+# caller still decodes the selected IR and seals and publishes normally.
+from imgfile import *
+from cache_gate import *
+from cflib import *
+
+def lazy_cache_prepare(h: int, generation: int, bytes: object, n: int) -> void:
+    unit_cache_prepare(h, generation, bytes, n)
+
+# Fixed fields, no truncation. The host independently checks the build
+# identity and the exact source snapshot shared by this generation.
+def lazy_cache_key(index: int, hot: bool, opt: int) -> int:
+    if index < 0 or index >= 1048576 or opt < 0 or opt > 3 or not verify_on or target_sandbox:
+        return -1
+    if target_arch < 0 or target_arch >= 256 or target_os < 0 or target_os >= 256:
+        return -1
+    if rv_ext < 0 or rv_ext >= 256 or cfl_abi() < 0 or cfl_abi() >= 256:
+        return -1
+    let key = index | (opt << 20) | (target_arch << 24) | (target_os << 32) | (rv_ext << 40) | (cfl_abi() << 48)
+    if hot:
+        key = key | (1 << 22)
+    return key
+
+def unit_rx_layout(im: &Image) -> bool:
+    if im.err != 0 or im.nimp != 0 or im.nsym <= 0 or im.text_n <= 0 or im.text_n > im.b.n:
+        return False
+    if im.total != im.b.n or im.rx_end != im.total or im.rx_end != image_round(im.text_n, 4096):
+        return False
+    if im.stub_at != image_round(im.text_n, 16) or im.ro_at != im.total or im.ro_end != im.total or im.data_at != im.total or im.slot_at != im.total:
+        return False
+    if im.lin.n != 0 or im.lin_at != 0 or im.data_lin != 0 or im.ss_base != 0 or im.ss_top != 0 or im.limit != 0:
+        return False
+    if im.sys_at != -1 or im.hc_at != 0 or im.exit_at != 0 or im.names.n <= 0 or im.names.b[im.names.n - 1] != 0:
+        return False
+    for k in 0..im.nsym:
+        let pos = im.sym_name[k]
+        if pos < 0 or pos >= im.names.n or im.names.b[pos] == 0 or (pos != 0 and im.names.b[pos - 1] != 0):
+            return False
+        if im.sym_at[k] < 0 or im.sym_at[k] >= im.text_n:
+            return False
+    return im.find(&txt_word("main")) == -1
+
+def lazy_cache_read(h: int, generation: int, index: int, hot: bool, opt: int, im: &mut Image) -> bool:
+    let key = lazy_cache_key(index, hot, opt)
+    if key < 0:
+        return False
+    let raw = unit_cache_fetch(h, generation, key)
+    if int(raw) == 0:
+        return False
+    let record = bytes_txt((int(raw) + 8) as object, peek64(int(raw)))
+    unit_cache_drop(raw)
+    if read_cim(&record, key, im) != -1:
+        return False
+    return unit_rx_layout(im)
+
+def lazy_cache_write(h: int, generation: int, index: int, hot: bool, opt: int, im: &Image) -> void:
+    if not unit_cache_enabled(h, generation) or not unit_rx_layout(im):
+        return
+    let key = lazy_cache_key(index, hot, opt)
+    if key >= 0:
+        let record = write_cim(im, -1, key)
+        unit_cache_store(h, generation, key, buf_ptr(record.b), record.n)

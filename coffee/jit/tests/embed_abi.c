@@ -13,6 +13,16 @@ CHECK_ABI(cfjit_owner_new, cfjit_ctx (*)(void));
 CHECK_ABI(cfjit_owner_replace, int64_t (*)(cfjit_ctx, int64_t, const void *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_owner_drain, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_owner_progress, int64_t (*)(cfjit_ctx, int64_t, int64_t *));
+CHECK_ABI(cfjit_owner_budget, int64_t (*)(cfjit_ctx, int64_t, int64_t));
+CHECK_ABI(cfjit_owner_metrics, int64_t (*)(cfjit_ctx, int64_t, int64_t *));
+CHECK_ABI(cfjit_owner_cache_hits, int64_t (*)(cfjit_ctx, int64_t));
+CHECK_ABI(cfjit_with_scope, int64_t (*)(cfjit_ctx, int64_t, const char *, int64_t,
+                                        int64_t, cfjit_scope_fn, void *, char *, int64_t));
+CHECK_ABI(cfjit_scope_revoke, int64_t (*)(cfjit_scope));
+CHECK_ABI(cfjit_scope_i64v, int64_t (*)(cfjit_scope, const int64_t *, int64_t, int64_t *));
+CHECK_ABI(cfjit_scope_f64v, int64_t (*)(cfjit_scope, const double *, int64_t, double *));
+CHECK_ABI(cfjit_scope_batch_i64, int64_t (*)(cfjit_scope, const int64_t *, int64_t, int64_t, int64_t *));
+CHECK_ABI(cfjit_scope_batch_f64, int64_t (*)(cfjit_scope, const double *, int64_t, int64_t, double *));
 CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));
 CHECK_ABI(cfjit_close, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_register, int64_t (*)(cfjit_ctx, const char *, void *));

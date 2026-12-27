@@ -74,6 +74,21 @@ int64_t cfjit_owner_drain(cfjit_ctx);
  * for an invalid owner, generation or output pointer without writing out. */
 int64_t cfjit_owner_progress(cfjit_ctx ctx, int64_t generation, int64_t *out);
 
+/* Set the cumulative speculative work limit (0..1048576 units, default 0).
+ * Returns 0 on success, -1 for invalid input or -6 on scheduler failure. */
+int64_t cfjit_owner_budget(cfjit_ctx ctx, int64_t generation, int64_t units);
+
+/* Write eight int64_t values for a managed generation. In order these are
+ * logical functions, decoded functions, functions compiled to machine code,
+ * mapped bytes, background CPU ns (-1 if unavailable), completed demand
+ * units, completed hot upgrades and completed speculative units. Repeated
+ * decoding and compilation count each execution. Returns 0 on success or
+ * -1 on invalid input, leaving output unchanged. */
+int64_t cfjit_owner_metrics(cfjit_ctx ctx, int64_t generation, int64_t *out);
+/* Cache hits for this live managed generation. Zero means no hits.
+ * Returns -1 for an invalid managed context or generation. */
+int64_t cfjit_owner_cache_hits(cfjit_ctx ctx, int64_t generation);
+
 /* Unmaps live and retired modules and drops their metadata. Stop all direct
  * uses of module addresses first. Returns 0 on success, -1 for an invalid
  * context or -6 if busy, including while any job remains unreaped. */
@@ -167,6 +182,33 @@ int64_t cfjit_map_i64(cfjit_ctx, const char *name, const int64_t *inputs, int64_
 int64_t cfjit_map_bound_i64(cfjit_ctx, const cfjit_bound_i64 *entry,
                             const int64_t *inputs, int64_t n, int64_t *outputs,
                             int64_t workers, char *err, int64_t errn);
+
+/* Synchronous version-pinned calls in a threaded runtime. A generation of
+ * zero selects the current definition. Otherwise the export must belong to
+ * that live module. kind selects homogeneous i64 (0..8 arguments) or f64
+ * (0..4). The callback must return normally on this thread. No longjmp or
+ * unwinding across the ABI. The reservation lasts until callback return,
+ * including across owner replacement. Nothing retains the token afterward.
+ * As for every trusted call the host must validate the guest and inputs. */
+enum { CFJIT_SCOPE_I64 = 1, CFJIT_SCOPE_F64 = 2 };
+typedef int64_t cfjit_scope;
+typedef void (*cfjit_scope_fn)(cfjit_scope token, void *user);
+int64_t cfjit_with_scope(cfjit_ctx, int64_t generation, const char *name,
+                         int64_t kind, int64_t argc, cfjit_scope_fn callback,
+                         void *user, char *err, int64_t errn);
+/* Only the innermost callback on the current thread may use its token.
+ * Revocation prevents subsequent calls and does not release a pin early.
+ * Status codes are 0 on success, -1 invalid arguments, -2 expired token
+ * or wrong signature, -6 reentrant use and -8 standalone runtime.
+ * Batches use rows > 0 and row-major, disjoint input/output arrays.
+ * args may be NULL with zero arguments. Failure leaves output unchanged. */
+int64_t cfjit_scope_revoke(cfjit_scope);
+int64_t cfjit_scope_i64v(cfjit_scope, const int64_t *args, int64_t argc, int64_t *out);
+int64_t cfjit_scope_f64v(cfjit_scope, const double *args, int64_t argc, double *out);
+int64_t cfjit_scope_batch_i64(cfjit_scope, const int64_t *args, int64_t argc,
+                              int64_t rows, int64_t *out);
+int64_t cfjit_scope_batch_f64(cfjit_scope, const double *args, int64_t argc,
+                              int64_t rows, double *out);
 
 /* Synchronous child process. The two unary forms take int64_t(int64_t). All forms return 0 on
  * normal return. Optional err[0..errn) gets a NUL-terminated diagnostic on failure or an empty

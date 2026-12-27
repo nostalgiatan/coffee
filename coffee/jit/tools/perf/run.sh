@@ -22,8 +22,15 @@ build() {
     mkdir -p "$src"
     git rev-parse --verify "$2^{commit}" > "$out/$rev.rev"
     git archive "$(cat "$out/$rev.rev")" coffee library | tar -x -C "$src"
+    if [[ $rev == candidate ]]; then
+        bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst/refresh" --refresh
+        mkdir "$out/seeds"
+        cp "$src"/coffee/driver/seed/coffee2-{x86_64,aarch64}.gz "$out/seeds/"
+    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
     if [[ $rev == candidate ]]; then
+        cmp "$dst/refresh/coffee2" "$dst/coffee2"
+        cmp "$dst/refresh/seed-aarch64" "$dst/seed-aarch64"
         cmp "$dst/seed" "$dst/coffee2"
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
@@ -98,6 +105,13 @@ for side in "${sides[@]}"; do
     test "$(wc -c < "$side/payload.cflib")" -ge 65536
     "$side/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$side/contention.cflib"
     ./contention "$side/libcfjit.so" "$side/contention.cflib" > "$out/$side-contention.csv"
+    if [[ $side == candidate ]]; then
+        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o scope
+        ./scope "$side/contention.cflib" > "$out/$side-scope.csv"
+    fi
+    options=()
+    if [[ $side != candidate ]]; then options+=(--baseline); fi
+    python3 -B "$perf/sparse.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-sparse.csv" "${options[@]}"
     python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
 done
 sha256sum */*.cflib > "$out/modules.sha256"

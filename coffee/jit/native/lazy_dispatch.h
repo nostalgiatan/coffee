@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAX_GROUPS = 16, MAX_UNITS = 65536, STACK_BYTES = 32 * 1024 * 1024 };
+enum { MAX_GROUPS = 16, MAX_UNITS = 1048576, BLOCK_UNITS = 256, STACK_BYTES = 32 * 1024 * 1024 };
 
 #ifdef _WIN32
 #include <windows.h>
@@ -30,8 +30,19 @@ static void join_worker(worker_handle thread) {
     if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0 || !CloseHandle(thread))
         abort();
 }
+static int64_t thread_cpu_ns(void) {
+    FILETIME created, exited, kernel, user;
+    ULARGE_INTEGER k, u;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return -1;
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    return (int64_t)((k.QuadPart + u.QuadPart) * 100);
+}
 #else
 #include <pthread.h>
+#include <time.h>
 typedef pthread_t worker_handle;
 #define WORKER_ENTRY void *
 static pthread_mutex_t schedule_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -53,6 +64,14 @@ static int launch(worker_handle *thread, void *(*fn)(void *), void *arg) {
 static void join_worker(worker_handle thread) {
     if (pthread_join(thread, NULL)) abort();
 }
+static int64_t thread_cpu_ns(void) {
+#if defined(CLOCK_THREAD_CPUTIME_ID) || defined(__APPLE__)
+    struct timespec t;
+    if (!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t))
+        return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
+    return -1;
+}
 #endif
 
 extern int64_t cfjit_materialize(int64_t, int64_t, int64_t)
@@ -70,9 +89,15 @@ typedef struct {
 
 typedef struct {
     int64_t ctx, module;
-    unit *units;
+    unit **blocks;
+#ifdef CFJIT_UNIT_CACHE_TOOL
+    void *cache;
+#endif
+    int block_count;
     int count, completed, cursor, head, tail, stopped;
     int hot_head, hot_tail;
+    int budget, speculative, hot;
+    int64_t cpu_ns;
     enum { DORMANT, CALLER, ACTIVE, FINISHED, JOINING, JOINED } state;
     worker_handle thread;
 #ifdef _WIN32
@@ -87,24 +112,33 @@ static int suspended;
 
 static generation *lookup(int64_t ctx, int64_t module) {
     for (int i = 0; i < MAX_GROUPS; ++i)
-        if (groups[i].units && groups[i].ctx == ctx && (!module || groups[i].module == module))
+        if (groups[i].blocks && groups[i].ctx == ctx && (!module || groups[i].module == module))
             return &groups[i];
     return NULL;
 }
 
+/* The index of a 100,000-unit module is about 3 KiB on a 64-bit host.
+ * Cold units with no demand or prefetch need no queue or result record. */
+static unit *unit_at(generation *g, int id, int create) {
+    unit **block = &g->blocks[id / BLOCK_UNITS];
+    if (!*block && create) *block = calloc(BLOCK_UNITS, sizeof(unit));
+    return *block ? &(*block)[id % BLOCK_UNITS] : NULL;
+}
+
 /* A unit can enter the demand FIFO only once. Background work needs
  * only a cursor and skips all previously promoted units. */
-static void promote(generation *g, int id) {
-    if (g->units[id].state != PENDING) return;
-    g->units[id].state = DEMANDED;
-    g->units[id].next = -1;
+static void promote(generation *g, int id, unit *u) {
+    if (u->state != PENDING) return;
+    u->state = DEMANDED;
+    u->next = -1;
     if (g->head < 0) g->head = id;
-    else g->units[g->tail].next = id;
+    else unit_at(g, g->tail, 0)->next = id;
     g->tail = id;
 }
 
 static int has_work(const generation *g) {
-    return g->completed < g->count || g->hot_head >= 0;
+    return g->head >= 0 || g->hot_head >= 0 ||
+           (g->speculative < g->budget && g->completed < g->count);
 }
 
 /* Demand outranks a hot recompile, which outranks speculative cold work.
@@ -112,41 +146,62 @@ static int has_work(const generation *g) {
 static int next_unit(generation *g) {
     if (g->head >= 0) {
         int id = g->head;
-        g->head = g->units[id].next;
+        g->head = unit_at(g, id, 0)->next;
         return id;
     }
     if (g->hot_head >= 0) {
         int id = g->hot_head;
-        g->hot_head = g->units[id].hot_next;
+        g->hot_head = unit_at(g, id, 0)->hot_next;
         return -1 - id;
     }
     while (g->cursor < g->count) {
-        int id = g->cursor++;
-        if (g->units[id].state == PENDING) return id;
+        int id = g->cursor;
+        unit *u = unit_at(g, id, 1);
+        if (!u) {
+            /* An optional scan must never prevent an explicit request
+             * from retrying this block. Stop until a new budget is set. */
+            g->budget = g->speculative;
+            return MAX_UNITS;
+        }
+        ++g->cursor;
+        if (u->state == PENDING) return id;
     }
     abort(); /* Only called with work available and no active compiler. */
 }
 
 static void compile_one(generation *g, int id) {
-    if (id >= 0) g->units[id].state = COMPILING;
-    else if (g->units[-1 - id].result) return;
+    if (id == MAX_UNITS) return;
+    unit *u = unit_at(g, id < 0 ? -1 - id : id, 0);
+    int speculative = u->state == PENDING;
+    if (id >= 0) u->state = COMPILING;
+    else if (u->result) return;
     release();
     int64_t result = cfjit_materialize(g->ctx, g->module, id);
     acquire();
     /* Hot compilation is optional. Keep the cold result callable even if
      * optimization failed or the new image could not be published. */
-    if (id < 0) return;
-    g->units[id].result = result;
-    g->units[id].state = COMPLETE;
+    if (id < 0) {
+        ++g->hot;
+        return;
+    }
+    u->result = result;
+    u->state = COMPLETE;
+    g->speculative += speculative;
     ++g->completed;
     notify();
 }
 
 static WORKER_ENTRY compile_units(void *arg) {
     generation *g = arg;
+    int64_t before = thread_cpu_ns();
     acquire();
-    while (!suspended && !g->stopped && has_work(g))
+    while (!suspended && !g->stopped && has_work(g)) {
         compile_one(g, next_unit(g));
+        int64_t now = thread_cpu_ns();
+        if (before < 0 || now < before) g->cpu_ns = -1;
+        else if (g->cpu_ns >= 0) g->cpu_ns += now - before;
+        before = now;
+    }
     if (g->state == ACTIVE) g->state = FINISHED;
     notify();
     release();
@@ -183,7 +238,7 @@ static void CALLBACK wake_worker(PTP_CALLBACK_INSTANCE instance, void *arg,
     generation *g = arg;
     acquire();
     g->elapsed = 1;
-    if (!suspended && !g->stopped && g->state == DORMANT &&
+    if (!suspended && !g->stopped && g->state == DORMANT && g->head < 0 && has_work(g) &&
         launch(&g->thread, compile_units, g)) g->state = ACTIVE;
     release();
 }
@@ -221,17 +276,21 @@ static void drain_wake(generation *g) {
 }
 #endif
 
-static void dispatch_tail(generation *g) {
+static int dispatch_tail(generation *g) {
     if (g->stopped || !has_work(g)) {
         g->state = JOINED;
-        return;
+        return 0;
     }
     g->state = DORMANT;
-    if (suspended) return;
+    /* Waiting callers can take the demand FIFO immediately. Do not turn
+     * a foreground miss into a timer or thread startup dependency. */
+    if (suspended || g->head >= 0) return 0;
 #ifdef _WIN32
-    if (g->hot_head < 0 && defer_worker(g)) return;
+    if (g->hot_head < 0 && defer_worker(g)) return 0;
 #endif
-    if (launch(&g->thread, compile_units, g)) g->state = ACTIVE;
+    if (!launch(&g->thread, compile_units, g)) return -6;
+    g->state = ACTIVE;
+    return 0;
 }
 
 int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
@@ -241,9 +300,11 @@ int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
     if (!suspended && !lookup(ctx, module)) {
         for (int i = 0; i < MAX_GROUPS; ++i) {
             generation *g = &groups[i];
-            if (g->units) continue;
-            g->units = calloc((size_t)count, sizeof(unit));
-            if (!g->units) break;
+            if (g->blocks) continue;
+            int blocks = ((int)count + BLOCK_UNITS - 1) / BLOCK_UNITS;
+            g->blocks = calloc((size_t)blocks, sizeof(unit *));
+            if (!g->blocks) break;
+            g->block_count = blocks;
             g->ctx = ctx;
             g->module = module;
             g->count = (int)count;
@@ -255,6 +316,50 @@ int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
     }
     release();
     return ok;
+}
+
+/* Lifetime cap, not a refill. A change to zero prevents the next speculative
+ * unit from starting, leaving demand, hot work and the active unit alone.
+ * Like wait and heat, configure outside the registry lock. */
+int64_t cfjit_sched_budget(int64_t ctx, int64_t module, int64_t units) {
+    if (module <= 0 || units < 0 || units > MAX_UNITS) return -1;
+    int64_t result = -1;
+    acquire();
+    for (;;) {
+        generation *g = lookup(ctx, module);
+        if (!g || g->stopped) break;
+        if (g->state == FINISHED) {
+            reap(g);
+            continue;
+        }
+        if (g->state == JOINING) {
+            sleep_locked();
+            continue;
+        }
+        g->budget = (int)units;
+        result = 0;
+        if (g->completed && (g->state == DORMANT || g->state == JOINED))
+            result = dispatch_tail(g);
+        break;
+    }
+    release();
+    return result;
+}
+
+/* Count completed callbacks, including failures. CPU is cumulative worker
+ * time through the last completed unit, never wall time or caller time. */
+int64_t cfjit_sched_stats(int64_t ctx, int64_t module, void *out) {
+    if (module <= 0 || !out) return -1;
+    acquire();
+    generation *g = lookup(ctx, module);
+    if (!g || g->stopped) {
+        release();
+        return -1;
+    }
+    int64_t values[] = {g->cpu_ns, g->completed - g->speculative, g->hot, g->speculative};
+    release();
+    memcpy(out, values, sizeof values);
+    return 0;
 }
 
 int64_t cfjit_sched_wait(int64_t ctx, int64_t module, int64_t index) {
@@ -269,12 +374,17 @@ int64_t cfjit_sched_wait(int64_t ctx, int64_t module, int64_t index) {
             reap(g);
             continue;
         }
-        if (g->units[index].state == COMPLETE) {
-            result = g->units[index].result;
+        unit *u = unit_at(g, (int)index, 1);
+        if (!u) {
+            result = -6;
             break;
         }
-        promote(g, (int)index);
-        if (g->state == DORMANT) {
+        if (u->state == COMPLETE) {
+            result = u->result;
+            break;
+        }
+        promote(g, (int)index, u);
+        if (g->state == DORMANT || g->state == JOINED) {
             /* The first demand skips thread startup and scheduler latency.
              * If background startup fails, later demands still make progress
              * through this same path, with the same cached diagnostics. */
@@ -300,17 +410,14 @@ int64_t cfjit_sched_heat(int64_t ctx, int64_t module, int64_t index) {
         result = -1;
         generation *g = lookup(ctx, module);
         if (!g || module <= 0 || g->stopped || index < 0 || index >= g->count) break;
-        unit *u = &g->units[index];
-        if (u->state != COMPILING && (u->state != COMPLETE || u->result)) break;
+        unit *u = unit_at(g, (int)index, 0);
+        if (!u || (u->state != COMPILING && (u->state != COMPLETE || u->result))) break;
         result = 0;
         if (suspended) break;
         if (u->heated) {
             /* A previous asynchronous launch may have failed after the
              * request was queued by a still-running cold callback. */
-            if (g->state == DORMANT && g->hot_head >= 0) {
-                dispatch_tail(g);
-                if (g->state == DORMANT) result = -6;
-            }
+            if (g->state == DORMANT && g->hot_head >= 0) result = dispatch_tail(g);
             break;
         }
         if (g->state == FINISHED) {
@@ -321,7 +428,7 @@ int64_t cfjit_sched_heat(int64_t ctx, int64_t module, int64_t index) {
             sleep_locked();
             continue;
         }
-        if (g->state == DORMANT || g->state == JOINED) {
+        if ((g->state == DORMANT || g->state == JOINED) && g->head < 0) {
             if (!launch(&g->thread, compile_units, g)) {
                 result = -6;
                 break;
@@ -331,7 +438,7 @@ int64_t cfjit_sched_heat(int64_t ctx, int64_t module, int64_t index) {
         u->heated = 1;
         u->hot_next = -1;
         if (g->hot_head < 0) g->hot_head = (int)index;
-        else g->units[g->hot_tail].hot_next = (int)index;
+        else unit_at(g, g->hot_tail, 0)->hot_next = (int)index;
         g->hot_tail = (int)index;
         result = 1;
         break;
@@ -343,7 +450,7 @@ int64_t cfjit_sched_heat(int64_t ctx, int64_t module, int64_t index) {
 static void stop_locked(int64_t ctx, int64_t module) {
     for (int i = 0; i < MAX_GROUPS; ++i) {
         generation *g = &groups[i];
-        if (g->units && g->ctx == ctx && (!module || g->module == module)) g->stopped = 1;
+        if (g->blocks && g->ctx == ctx && (!module || g->module == module)) g->stopped = 1;
     }
     notify();
 }
@@ -369,7 +476,11 @@ int64_t cfjit_sched_cancel(int64_t ctx, int64_t module) {
 #ifdef _WIN32
         drain_wake(g);
 #endif
-        free(g->units);
+        for (int i = 0; i < g->block_count; ++i) free(g->blocks[i]);
+#ifdef CFJIT_UNIT_CACHE_TOOL
+        free(g->cache);
+#endif
+        free(g->blocks);
         memset(g, 0, sizeof(*g));
         notify();
     }

@@ -11,6 +11,9 @@ build() {
     local name=$1 rev=$2 src=$work/$1 bin=$work/$1/bin
     mkdir -p "$src"
     git archive "$rev" coffee library | tar -xf - -C "$src"
+    if [[ $name == candidate ]]; then
+        bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/refresh" --refresh
+    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$bin"
     cmp "$bin/seed" "$bin/coffee2"
     cmp "$bin/committed-aarch64" "$bin/seed-aarch64"
@@ -27,6 +30,11 @@ build() {
             "$bin/coffee2" "${flags[@]}" --emit-obj -o "$dir/$stem.o"
             "$bin/coffee2" "${flags[@]}" --emit-lib=runtime -o "$dir/$stem.cflib"
         done
+        # Link each side against its own scheduler and platform gate.
+        mkdir -p "$dir/native" "$dir/posix"
+        cp "$src/coffee/jit/native/"*.h "$dir/native/"
+        cp "$src/coffee/jit/posix/jit_posix.c" "$dir/posix/"
+        python3 -B "$perf/sparse.py" "$bin/coffee2" "$dir" --prepare "$target"
         python3 -B "$perf/demand.py" "$bin/coffee2" "$dir" --prepare "$target"
         if [[ $name == candidate ]]; then
             python3 -B "$perf/managed.py" "$bin/coffee2" "$dir" --prepare "$target"
@@ -34,7 +42,7 @@ build() {
         local profile_flags=("$perf/cold.cf" --target="$target" -j 1 -O1 --verify)
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib -o "$dir/profile-portable.cflib"
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib=runtime -o "$dir/profile-runtime.cflib"
-        (cd "$dir" && sha256sum revision compiler.sha256 *.o *.cflib > SHA256SUMS)
+        (cd "$dir" && sha256sum revision compiler.sha256 *.o *.cflib native/*.h posix/*.c > SHA256SUMS)
         if [[ $name == candidate ]]; then
             for image in "$dir"/*.cflib; do
                 "$bin/coffee2" --check-lib "$image" --target="$target"
@@ -42,5 +50,5 @@ build() {
         fi
     done
 }
-build previous 299248f5347720e51755931a474ac81e2589a16d
+build previous 0c67905729fd23e9225357f4a12746243a56f321
 build candidate HEAD

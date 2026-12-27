@@ -7,6 +7,7 @@
 from lower import *
 from portable_ir import *
 from cflib_runtime import *
+from cflib_unit import *
 
 # error codes of `read_cflib`
 def cfl_bad_magic() -> int:
@@ -34,7 +35,7 @@ def cfl_bad_index() -> int:
     return 8
 
 def cfl_runtime_version() -> int:
-    return 1
+    return 2
 
 # The index owns no views into the input. offsets[n..n+1] bounds one
 # encoded record in the checked snapshot. by_name[id] is its ordinal + 1.
@@ -46,6 +47,30 @@ class RuntimeIndex:
     features: Txt
     offsets: buf<int>
     by_name: buf<int>
+    ids: buf<int>
+    returns: buf<int>
+    args_at: buf<int>
+    args: buf<int>
+    deps_at: buf<int>
+    deps: buf<int>
+    eligible: buf<int>
+    scalar: buf<int>
+    deferred: bool
+    size: int
+    checksum: int
+
+    def reserve(mut self, count: int, names: int) -> void:
+        self.by_name = new_buf(int, names)
+        self.offsets = new_buf(int, count + 1)
+        self.ids = new_buf(int, count)
+        self.returns = new_buf(int, count)
+        self.args_at = new_buf(int, count + 1)
+        self.args = new_buf(int, count)
+        self.deps_at = new_buf(int, count + 1)
+        self.deps = new_buf(int, 0)
+        self.eligible = new_buf(int, count)
+        self.scalar = new_buf(int, count)
+        self.deferred = False
 
     def lookup(self, id: int) -> int:
         if id < 0 or id >= len(self.by_name):
@@ -53,7 +78,7 @@ class RuntimeIndex:
         return self.by_name[id] - 1
 
 def new_runtime_index() -> RuntimeIndex:
-    return RuntimeIndex(flags=0, abi=0, extensions=0, build=0, features=new_txt(), offsets=new_buf(int, 0), by_name=new_buf(int, 0))
+    return RuntimeIndex(flags=0, abi=0, extensions=0, build=0, features=new_txt(), offsets=new_buf(int, 0), by_name=new_buf(int, 0), ids=new_buf(int, 0), returns=new_buf(int, 0), args_at=new_buf(int, 0), args=new_buf(int, 0), deps_at=new_buf(int, 0), deps=new_buf(int, 0), eligible=new_buf(int, 0), scalar=new_buf(int, 0), deferred=False, size=0, checksum=0)
 
 # Bit 6 rejects unversioned readers. Runtime source may have selected an
 # architecture or ABI branch before lowering, even for simple arithmetic.
@@ -191,12 +216,20 @@ def put_funs(t: &mut Txt, lw: &Lower) -> bool:
     put_var(t, np)
     put_var(t, nn)
     let offsets = new_buf(int, lib.nf)
+    let defs = new_buf(int, lw.names.cnt)
+    let ordinal = 0
     for n in 0..lib.nf:
         if lw.ext_slot[n] != 0:
             continue
         offsets[n] = t.n
+        ordinal += 1
+        if lib.f_id[n] >= 0:
+            if lib.f_id[n] >= len(defs) or defs[lib.f_id[n]] != 0:
+                return False
+            defs[lib.f_id[n]] = ordinal
         put_fun_record(t, lib, n)
     let directory = t.n
+    let links = new_runtime_links()
     put_var(t, count)
     for n in 0..lib.nf:
         if lw.ext_slot[n] != 0:
@@ -222,6 +255,10 @@ def put_funs(t: &mut Txt, lw: &Lower) -> bool:
             p = lib.nx[at]
         if p != -1:
             return False
+        links.scan(lib, n, &defs)
+        put_var(t, links.tag())
+        for k in 0..links.count:
+            put_var(t, links.targets[k])
     put_u32(t, directory)
     return t.n <= 4294967295
 
@@ -576,7 +613,7 @@ def read_cflib_indexed(t: &Txt, lw: &mut Lower, idx: &mut RuntimeIndex) -> int:
             idx.extensions = 0
             idx.build = 0
             idx.features.clear()
-            idx.by_name = new_buf(int, 0)
+            idx.reserve(0, 0)
             idx.offsets = new_buf(int, 0)
         return load_portable(t, lw, &new_txt())
     if cfl_sum(t) != cfl_word(t, 4):
@@ -588,18 +625,18 @@ def rd_word<T>(t: &buf<T>, at: int) -> int:
 
 def rd_runtime<T>(t: &buf<T>, size: int, lw: &mut Lower) -> int:
     let idx = new_runtime_index()
-    return rd_runtime_body(t, size, lw, &mut idx, False)
+    return rd_runtime_body(t, size, lw, &mut idx, False, -1)
 
 # Always validate the whole module. Seed Lib.find for named callers but
 # leave missing-entry diagnostics and root selection to the caller.
 def rd_runtime_entry<T>(t: &buf<T>, size: int, lw: &mut Lower, entry: &Txt) -> int:
     let idx = new_runtime_index()
-    return rd_runtime_body(t, size, lw, &mut idx, False)
+    return rd_runtime_body(t, size, lw, &mut idx, False, -1)
 
 def rd_runtime_index<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex) -> int:
-    return rd_runtime_body(t, size, lw, idx, True)
+    return rd_runtime_body(t, size, lw, idx, True, -1)
 
-def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex, retain: bool) -> int:
+def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex, retain: bool, minimum: int) -> int:
     if size > len(t) or size < 29:
         return cfl_bad_section()
     let flags = rd_at(t, 12)
@@ -735,27 +772,41 @@ def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeI
     if r.bad != 0 or count * 7 + ni * 6 + nb * 5 + ne * 4 + np + nn > r.left():
         return cfl_bad_section()
     let records = Rd(at=directory, end=size - 4, bad=0)
-    if rd_count(&mut records, t, 7) != count or records.bad != 0:
+    if rd_count(&mut records, t, 8) != count or records.bad != 0:
         return cfl_bad_index()
+    idx.reserve(count, nnames)
+    idx.size = size
+    idx.checksum = rd_word(t, 4)
+    idx.offsets[count] = directory
+    if not rd_descriptors(&mut records, t, idx, r.at, nreps):
+        return cfl_bad_index()
+    lw.opt = (flags & 1) | ((build >> 1) & 2)
+    if minimum >= 0 and count >= minimum and runtime_can_defer(lw, idx):
+        if not rd_record_headers(t, lw, idx, ni, nb, ne, np, nn):
+            return cfl_bad_index()
+        idx.deferred = True
+        return 0
+    return rd_all_records(t, lw, idx, retain, ni, nb, ne, np, nn)
+
+def rd_all_records<T>(t: &buf<T>, lw: &mut Lower, idx: &mut RuntimeIndex, retain: bool, ni: int, nb: int, ne: int, np: int, nn: int) -> int:
+    let count = len(idx.ids)
+    let r = Rd(at=idx.offsets[0], end=idx.offsets[count], bad=0)
     lw.lib = layout_lib(ni, nb, ne, np, nn, count)
     if count > len(lw.ext_slot):
         lw.ext_slot = new_buf(int, count)
-    idx.offsets = new_buf(int, count + 1)
-    idx.offsets[count] = directory
-    let fe = rd_funs(&mut r, t, lw, nnames, nreps, count, True, &mut idx.offsets)
+    let measured = new_buf(int, count)
+    let fe = rd_funs(&mut r, t, lw, lw.names.cnt, lw.rs.n, count, True, &mut measured)
     if fe != 0:
         return fe
     if r.at != r.end or lw.lib.ni != ni or lw.lib.nb != nb or lw.lib.ne != ne or lw.lib.np != np or lw.lib.nmn != nn:
         return cfl_bad_section()
-    let by_name = new_buf(int, nnames)
-    if not rd_validate_index(&mut records, t, &lw.lib, nreps, &lw.names, idx, &mut by_name):
-        return cfl_bad_index()
-    if retain:
-        idx.by_name = by_name
-    else:
-        lw.lib.fx = by_name
+    let links = new_runtime_links()
+    for n in 0..count:
+        if measured[n] != idx.offsets[n] or not runtime_matches(&lw.lib, n, &lw.names, idx, n, &mut links):
+            return cfl_bad_index()
+    if not retain:
+        lw.lib.fx = buf_resize(idx.by_name, lw.names.cnt)
         lw.lib.fx_n = lw.lib.nf
-    lw.opt = (flags & 1) | ((build >> 1) & 2)
     return 0
 
 # ---- what is reached -----------------------------------------------------

@@ -3,6 +3,8 @@
 //! sandbox policy. [`Context`] executes trusted code inside the host.
 
 mod ffi;
+mod scope;
+pub use scope::Scope;
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::MaybeUninit;

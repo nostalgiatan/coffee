@@ -1,0 +1,120 @@
+/* Link to the threaded runtime and pass tests/fixtures/bound_fixture.cf
+ * compiled for the current target. */
+#include "cfjit.h"
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+#define CHECK(c) do { if (!(c)) { \
+    fprintf(stderr, "embed_scope.c:%d: %s\n", __LINE__, #c); exit(1); \
+} } while (0)
+
+struct state {
+    cfjit_ctx ctx;
+    cfjit_scope outer;
+    int64_t module, size;
+    const void *image;
+};
+
+static void rejected(cfjit_scope token) {
+    int64_t x = 51;
+    CHECK(cfjit_scope_i64v(token, NULL, 0, &x) == -2 && x == 51);
+    CHECK(cfjit_scope_revoke(token) == -2);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI foreign(void *p)
+#else
+static void *foreign(void *p)
+#endif
+{
+    rejected(((struct state *)p)->outer);
+    return 0;
+}
+
+static void nested(cfjit_scope token, void *p) {
+    struct state *state = p;
+    int64_t out = 1;
+    rejected(state->outer);
+    CHECK(!cfjit_scope_i64v(token, NULL, 0, &out) && out == -9000000001LL);
+    CHECK(!cfjit_scope_revoke(token));
+    rejected(token);
+}
+
+static void outer(cfjit_scope token, void *p) {
+    struct state *s = p;
+    s->outer = token;
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 0, foreign, p, 0, NULL);
+    CHECK(thread && WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(thread));
+#else
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, foreign, p));
+    CHECK(!pthread_join(thread, NULL));
+#endif
+    CHECK(!cfjit_with_scope(s->ctx, s->module, "zero", CFJIT_SCOPE_I64, 0, nested, s, NULL, 0));
+    int64_t out = 51;
+    CHECK(cfjit_scope_i64v(token, NULL, 1, &out) == -2 && out == 51);
+    CHECK(!cfjit_scope_i64v(token, NULL, 0, &out) && out == -9000000001LL);
+    CHECK(cfjit_close(s->ctx) == -6);
+}
+
+static void replace(cfjit_scope token, void *p) {
+    struct state *s = p;
+    int64_t x = 3, value = -1;
+    CHECK(!cfjit_scope_i64v(token, &x, 1, &value) && value == 3);
+    int64_t next = cfjit_owner_replace(s->ctx, s->module, s->image, s->size, NULL, 0);
+    CHECK(next > 0 && next != s->module && cfjit_owner_drain(s->ctx) == -6);
+    s->module = next;
+    int64_t args[] = {2, 4, 8}, out[] = {3, 3, 3};
+    CHECK(cfjit_scope_batch_i64(token, args, 1, 0, out) == -1);
+    CHECK(cfjit_scope_batch_i64(token, args, 1, INT64_MAX, out) == -1);
+    CHECK(cfjit_scope_batch_i64(token, args, 1, 3, args) == -1);
+    CHECK(out[0] == 3 && out[1] == 3 && out[2] == 3);
+    CHECK(!cfjit_scope_batch_i64(token, args, 1, 3, out));
+    CHECK(out[0] == 5 && out[1] == 9 && out[2] == 17);
+}
+
+static void floating(cfjit_scope token, void *p) {
+    (void)p;
+    double args[] = {1.25, -0.5, 4.0, 0.125}, value = 0;
+    CHECK(!cfjit_scope_f64v(token, args, 4, &value) && value == 7.125);
+    int64_t out = 99, input[4] = {0};
+    CHECK(cfjit_scope_i64v(token, input, 4, &out) == -2 && out == 99);
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    FILE *f = fopen(argv[1], "rb");
+    CHECK(f && !fseek(f, 0, SEEK_END));
+    long n = ftell(f);
+    CHECK(n > 0 && !fseek(f, 0, SEEK_SET));
+    void *data = malloc((size_t)n);
+    CHECK(data && fread(data, 1, (size_t)n, f) == (size_t)n && !fclose(f));
+    struct state s = {cfjit_owner_new(), 0, 0, n, data};
+    char err[128];
+    CHECK(s.ctx > 0);
+    int64_t old = cfjit_load(s.ctx, data, n, err, sizeof err);
+    CHECK(old > 0);
+    s.module = old;
+    CHECK(cfjit_with_scope(s.ctx, old, "zero", CFJIT_SCOPE_I64, 0, NULL, &s, err, sizeof err) == -1);
+    CHECK(!cfjit_with_scope(s.ctx, old, "zero", CFJIT_SCOPE_I64, 0, outer, &s, err, sizeof err));
+    rejected(s.outer);
+    CHECK(!cfjit_with_scope(s.ctx, old, "bump", CFJIT_SCOPE_I64, 1, replace, &s, err, sizeof err));
+    CHECK(!cfjit_owner_drain(s.ctx) && !err[0]);
+    CHECK(cfjit_with_scope(s.ctx, old, "zero", CFJIT_SCOPE_I64, 0, outer, &s, err, sizeof err) == -2);
+    int64_t x = 2, value = -1;
+    CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 2);
+    CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", CFJIT_SCOPE_F64, 4, floating, NULL, err, sizeof err));
+    CHECK(!cfjit_close(s.ctx));
+    rejected(s.outer);
+    free(data);
+    puts("ok");
+    return 0;
+}

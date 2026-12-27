@@ -1,4 +1,6 @@
 from ldcore import ld_target_offset
+from lazy_index import *
+from lazy_cache import *
 
 # An immutable CFL2 generation can have several executable mappings. The
 # first contains the state, imports and all code with escaping addresses.
@@ -6,6 +8,12 @@ from ldcore import ld_target_offset
 # A negative export address encodes -(unit + 1), never a machine pointer.
 class LazyPlan:
     source: buf<Lower>
+    snapshot_bytes: buf<u8>
+    directory: buf<RuntimeIndex>
+    decoded: int
+    cache_hits: int
+    produced: int
+    mapped: int
     group: buf<int>
     head: buf<int>
     next: buf<int>
@@ -20,10 +28,40 @@ class LazyPlan:
     promoted: int
     failures: int
 
+    # Follow outgoing edges only. Another caller of the same helper is not
+    # a prerequisite. Use a dense work list and clear just the touched marks.
+    # The registry protects scratch and source until the private Lower is ready.
+    def collect_indexed(mut self, index: int, lw: &mut Lower) -> bool:
+        let todo = new_buf(int, 1)
+        todo[0] = index
+        self.group[index] = 1
+        let size = 1
+        let at = 0
+        while at < size:
+            let fn = todo[at]
+            for k in self.directory[0].deps_at[fn]..self.directory[0].deps_at[fn + 1]:
+                let child = self.directory[0].deps[k]
+                if self.group[child] == 0:
+                    self.group[child] = 1
+                    if size == len(todo):
+                        todo = buf_resize(todo, size * 2)
+                    todo[size] = child
+                    size += 1
+            at += 1
+        for i in 0..size:
+            self.group[todo[i]] = 0
+        if len(todo) != size:
+            todo = buf_resize(todo, size)
+        let rc = rd_runtime_unit(&self.snapshot_bytes, &self.source[0], &self.directory[0], 0, &todo, lw)
+        self.decoded += lw.lib.nf
+        return rc == 0 and lw.lib.nf == size
+
     # Pins keep native mappings alive. Neither retained generations nor
     # fully compiled plans need the compiler or its scheduling indexes.
     def discard_ir(mut self) -> void:
         self.source = new_buf(Lower, 0)
+        self.directory = new_buf(RuntimeIndex, 0)
+        self.snapshot_bytes = new_buf(u8, 0)
         self.group = new_buf(int, 0)
         self.head = new_buf(int, 0)
         self.next = new_buf(int, 0)
@@ -58,7 +96,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let nf = lw.lib.nf
     # Small modules cost less to generate as one image than to split,
     # launch a worker and reclaim its stack. Require a useful tail.
-    if nf < 128 or lw.names.find(&txt_word("main")) >= 0:
+    if nf < 10 or lw.names.find(&txt_word("main")) >= 0:
         return 0
     let empty = new_buf(Names, 0)
     let defs = parallel_symbols(lw)
@@ -110,16 +148,13 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let heads = new_buf(int, nf)
     let links = new_buf(int, nf)
     let count = 0
-    let members = 0
-    let width = 16
-    # Bound mapping overhead for large libraries. No component is split.
+    # The full reader handles stateful libraries. Keep inseparable
+    # components intact, without pulling unrelated siblings into a unit.
     for n in 0..nf:
         if parent[n] == n and not eager[n]:
-            if members == 0:
-                count += 1
+            count += 1
             group[n] = count
-            members = (members + 1) % width
-    if count < 2 or count > 65536:
+    if count < 2:
         return 0
     for n in 0..nf:
         let g = group[parent[n]]
@@ -153,12 +188,14 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
-def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
-    let plans = buf_resize(work.plans, 1)
-    let nf = lw.lib.nf
+def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
+    let plans = &mut work.plans
+    let indexed = len(plans[0].directory) > 0
+    let nf = len(plans[0].row)
+    ctxs[s][0].mods[id][0].functions = nf
     let cap = ctxs[s][0].mods[id][0].ne + nf
     ctxs[s][0].mods[id][0].exp_name = buf_resize(ctxs[s][0].mods[id][0].exp_name, cap)
     ctxs[s][0].mods[id][0].exp_addr = buf_resize(ctxs[s][0].mods[id][0].exp_addr, cap)
@@ -173,7 +210,17 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
         if g == 0:
             continue
         word.clear()
-        lw.names.put(&mut word, lw.lib.f_id[fn])
+        let argc = 0
+        let rep = 0
+        if indexed:
+            let idx = &plans[0].directory[0]
+            lw.names.put(&mut word, idx.ids[fn])
+            argc = idx.args_at[fn + 1] - idx.args_at[fn]
+            rep = idx.returns[fn]
+        else:
+            lw.names.put(&mut word, lw.lib.f_id[fn])
+            argc = isolated_arity(&lw.lib, fn)
+            rep = lw.lib.f_ret[fn]
         let row = ctxs[s][0].mods[id][0].ne
         if ctxs[s][0].ex.add_entry(&word, 0 - g, ctxs[s][0].mods[id][0].handle, row):
             plans[0].row[fn] = row + 1
@@ -182,14 +229,19 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
             let pos = ctxs[s][0].mods[id][0].keep(&word)
             ctxs[s][0].mods[id][0].exp_name[row] = pos
             ctxs[s][0].mods[id][0].exp_addr[row] = 0 - g
-            ctxs[s][0].mods[id][0].exp_arity[row] = isolated_arity(&lw.lib, fn)
-            ctxs[s][0].mods[id][0].exp_ret[row] = lw.lib.f_ret[fn]
+            ctxs[s][0].mods[id][0].exp_arity[row] = argc
+            ctxs[s][0].mods[id][0].exp_ret[row] = rep
             ctxs[s][0].mods[id][0].exp_mode[row] = int(AccessMode.Pure)
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
-    plans[0].group = new_buf(int, 0)
+    # Indexed units reuse group as a visited bitmap under the registry.
+    if indexed:
+        for k in 0..nf:
+            plans[0].group[k] = 0
+    else:
+        plans[0].group = new_buf(int, 0)
     plans[0].source[0] = lw
-    ctxs[s][0].mods[id][0].lazy = plans
+    ctxs[s][0].mods[id][0].work = work
 
 # Copy only the selected component while the generation is protected.
 # Resizing a buffer of Lower would deep-copy the entire module. The
@@ -203,9 +255,9 @@ def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower)
     if id < 0:
         return False
     let m = &ctxs[s][0].mods[id][0]
-    if m.state != ModuleState.Live or len(m.lazy) == 0:
+    if m.state != ModuleState.Live or len(m.work.plans) == 0:
         return False
-    let p = &m.lazy[0]
+    let p = &m.work.plans[0]
     if index < 0 or index >= p.count or len(p.source) == 0:
         return False
     if hot:
@@ -213,6 +265,8 @@ def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower)
             return False
     elif p.base[index] != 0:
         return False
+    if len(p.directory) > 0:
+        return ctxs[s][0].mods[id][0].work.plans[0].collect_indexed(index, lw)
     let src = &p.source[0]
     # Only function IDs and direct calls in these pure components refer
     # to symbols. Intern their spellings locally so a unit is independent
@@ -237,7 +291,7 @@ def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower)
 
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
-def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, base: int, size: int) -> bool:
+def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, base: int, size: int, cached: bool) -> bool:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -246,9 +300,9 @@ def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, bas
     if id < 0:
         return False
     let m = &ctxs[s][0].mods[id][0]
-    if m.state != ModuleState.Live or len(m.lazy) == 0:
+    if m.state != ModuleState.Live or len(m.work.plans) == 0:
         return False
-    let p = &m.lazy[0]
+    let p = &m.work.plans[0]
     let segment = index
     if hot:
         # Existing import slots must keep following their provider. A hot
@@ -288,22 +342,33 @@ def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, bas
     for k in 0..count:
         ctxs[s][0].ex.addr[syms[k]] = base + offsets[k]
         ctxs[s][0].mods[id][0].exp_addr[rows[k]] = base + offsets[k]
-    ctxs[s][0].mods[id][0].lazy[0].base[segment] = base
-    ctxs[s][0].mods[id][0].lazy[0].size[segment] = size
+    if cached:
+        ctxs[s][0].mods[id][0].work.plans[0].cache_hits += 1
+    else:
+        ctxs[s][0].mods[id][0].work.plans[0].produced += im.nsym
+    ctxs[s][0].mods[id][0].work.plans[0].mapped += size
+    ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
+    ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     if hot:
         # Readers already holding a pin can still be executing tier one.
         # Keep both mappings until retirement, at most two per unit.
-        ctxs[s][0].mods[id][0].lazy[0].promoted += 1
+        ctxs[s][0].mods[id][0].work.plans[0].promoted += 1
     else:
-        ctxs[s][0].mods[id][0].lazy[0].left -= 1
+        ctxs[s][0].mods[id][0].work.plans[0].left -= 1
     if p.left == 0 and p.eligible == p.promoted:
-        ctxs[s][0].mods[id][0].lazy[0].discard_ir()
+        ctxs[s][0].mods[id][0].work.plans[0].discard_ir()
     return True
 
 def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
     let lw = reader_lower()
     if not collect_unit(h, generation, index, hot, &mut lw):
         return -1
+    let opt = lw.opt
+    let cache = unit_cache_enabled(h, generation)
+    if cache:
+        let existing = blank_image()
+        if lazy_cache_read(h, generation, index, hot, opt, &mut existing):
+            return install_unit(h, generation, index, hot, &mut existing, &lw.mc.o, True)
     let serialize = threaded_embed() and (hot or embed_machine != 62)
     if serialize:
         codegen_lock()
@@ -315,17 +380,42 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
         if serialize:
             codegen_unlock()
         return -2
+    # new_obj reserves a read-only zero block for undefined aggregates.
+    # A scalar unit without any relocation to that section cannot use it.
+    let keep_ro = lw.sbytes.n != 0
+    for r in 0..lw.mc.a.nrl:
+        if lw.mc.a.rl_sym[r] == 1:
+            keep_ro = True
+    if not keep_ro:
+        lw.mc.o.ro.clear()
     let im = image_of(&mut lw)
     if serialize:
         codegen_unlock()
     if im.err != 0 or im.nimp != 0:
         return -2
-    let missing = new_txt()
-    let base = link_compiled_image(&mut im, &new_exports(), 0, &mut missing, &lw.mc.o)
+    if cache:
+        lazy_cache_write(h, generation, index, hot, opt, &im)
+    return install_unit(h, generation, index, hot, &mut im, &lw.mc.o, False)
+
+def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image, obj: &Obj, cached: bool) -> int:
+    # A closed code-only image needs no trailing writable page. This also
+    # lets Linux coalesce adjacent RX mappings for large demand sets.
+    let size = page_round(im.total + 1)
+    let base = 0
+    if im.sys_at == -1 and im.total == im.rx_end and im.rx_end > 0 and (cached or (obj.data.n == 0 and obj.ro.n == 0)):
+        size = im.rx_end
+        base = image_allocate(0, size)
+        if base != 0:
+            copy_span(base, &im.b, 0, im.text_n)
+            if not image_seal(base, size, size, 0):
+                image_release(base, size)
+                return -3
+    else:
+        let missing = new_txt()
+        base = link_compiled_image(im, &new_exports(), 0, &mut missing, obj)
     if base == 0:
         return -3
-    let size = page_round(im.total + 1)
-    if not publish_unit(h, generation, index, hot, &im, base, size):
+    if not publish_unit(h, generation, index, hot, im, base, size, cached):
         image_release(base, size)
         return -1
     return 0
@@ -340,8 +430,8 @@ c def cfjit_materialize(h: int, generation: int, key: int) -> int:
         let s = ctx_slot(h)
         if s >= 0:
             let id = ctxs[s][0].index_of(generation)
-            if id >= 0 and len(ctxs[s][0].mods[id][0].lazy) > 0:
-                ctxs[s][0].mods[id][0].lazy[0].failures += 1
+            if id >= 0 and len(ctxs[s][0].mods[id][0].work.plans) > 0:
+                ctxs[s][0].mods[id][0].work.plans[0].failures += 1
     return rc
 
 c def cfjit_owner_progress(h: int, generation: int, out: object) -> int:
@@ -353,11 +443,11 @@ c def cfjit_owner_progress(h: int, generation: int, out: object) -> int:
     if id < 0 or ctxs[s][0].mods[id][0].state != ModuleState.Live:
         return -1
     let m = &ctxs[s][0].mods[id][0]
-    if len(m.lazy) == 0:
+    if len(m.work.plans) == 0:
         for j in 0..4:
             poke64(int(out) + 8 * j, 0)
     else:
-        let p = &m.lazy[0]
+        let p = &m.work.plans[0]
         poke64(int(out), p.count)
         poke64(int(out) + 8, p.count - p.left)
         poke64(int(out) + 16, p.promoted)

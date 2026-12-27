@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "../native/lazy_dispatch.h"
 #include "../native/f64_dispatch.h"
+#include "../native/scope_dispatch.h"
 
 static SRWLOCK registry = SRWLOCK_INIT;
 static SRWLOCK codegen = SRWLOCK_INIT;

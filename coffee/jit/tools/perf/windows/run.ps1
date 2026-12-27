@@ -82,6 +82,9 @@ foreach ($side in 'previous','candidate') {
         if ($side -eq 'candidate') {
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../managed.py" $compiler "$out/cfjit.dll"
         }
+        $sparseArgs = @()
+        if ($side -ne 'candidate') { $sparseArgs += '--baseline' }
+        Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../sparse.py" $compiler "$out/cfjit.dll" "$reports/$side-sparse.csv" @sparseArgs
         Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../demand.py" $compiler "$out/cfjit.dll" "$reports/$side-demand.json"
         Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe', 'cold-clang.dll', 'cold.dll', 'first.exe' |
             ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |

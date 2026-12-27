@@ -47,6 +47,12 @@ static thread_id threads[16];
 int64_t cfjit_materialize(int64_t ctx, int64_t module, int64_t id) {
     CHECK(ctx == 42 && module > 0);
     acquire();  /* Would deadlock if the scheduler called us under its lock. */
+    if (module == 101) {
+        CHECK(id == count);
+        ++count;
+        release();
+        return 0;
+    }
     CHECK(count < 16);
     order[count] = (int)id;
     threads[count++] = current_thread();
@@ -87,9 +93,10 @@ static void await_state(int module, int id) {
         acquire();
         generation *g = lookup(42, module);
         CHECK(g != NULL);
+        unit *u = id >= 0 ? unit_at(g, id, 0) : NULL;
         int ready = id == -3 ? g->state == FINISHED || g->state == JOINED :
                     id == -2 ? g->state == JOINING :
-                    id == -1 ? parked : g->units[id].state == DEMANDED;
+                    id == -1 ? parked : u && u->state == DEMANDED;
         release();
         if (ready) return;
         pause_test();
@@ -120,11 +127,78 @@ static void bounds(void) {
     CHECK(!count);
 }
 
+static void check_stats(int module, int requests, int hot, int speculative) {
+    int64_t values[4] = {-2, -2, -2, -2};
+    CHECK(!cfjit_sched_stats(42, module, values));
+    CHECK(values[0] >= -1 && values[1] == requests && values[2] == hot && values[3] == speculative);
+}
+
+static void scale_and_budget(void) {
+    count = 0;
+    block_at = 0;
+    int64_t stats[4] = {-1, -1, -1, -1};
+    CHECK(cfjit_sched_start(42, 100, MAX_UNITS));
+    CHECK(cfjit_sched_budget(42, 100, -1) == -1);
+    CHECK(cfjit_sched_budget(42, 100, MAX_UNITS + 1) == -1);
+    CHECK(cfjit_sched_stats(42, 100, NULL) == -1);
+    CHECK(!cfjit_sched_wait(42, 100, MAX_UNITS - 1));
+    CHECK(!cfjit_sched_wait(42, 100, MAX_UNITS - 1));
+    CHECK(!cfjit_sched_stats(42, 100, stats));
+    CHECK(!stats[0] && stats[1] == 1 && !stats[2] && !stats[3]);
+    generation *g = lookup(42, 100);
+    CHECK(g && g->state == JOINED && count == 1);
+    for (int i = 0; i < g->block_count - 1; ++i) CHECK(!g->blocks[i]);
+#ifdef _WIN32
+    CHECK(!g->wake && !g->timer);
+#endif
+    /* Zero prefetch must not suppress hot work. */
+    CHECK(cfjit_sched_heat(42, 100, MAX_UNITS - 1) == 1);
+    await_state(100, -3);
+    CHECK(count == 2 && order[1] == -MAX_UNITS);
+    check_stats(100, 1, 1, 0);
+
+    CHECK(!cfjit_sched_budget(42, 100, 4));
+    await_state(100, -1);
+    check_stats(100, 1, 1, 0);  /* The parked unit is not complete yet. */
+    CHECK(!cfjit_sched_budget(42, 100, 0));
+    request r;
+    submit(&r, 100, 100000);
+    await_state(100, 100000);
+    resume_compiler();
+    finish(&r, 0);
+    await_state(100, -3);
+    check_stats(100, 2, 1, 1);
+    CHECK(count == 4 && order[2] == 0 && order[3] == 100000);
+
+    /* Raising the cap to the amount already spent must not refill it. */
+    CHECK(!cfjit_sched_budget(42, 100, 1));
+    CHECK(!cfjit_sched_wait(42, 100, 2));
+    CHECK(count == 5 && order[4] == 2);
+    CHECK(!cfjit_sched_budget(42, 100, 3));
+    await_state(100, -3);
+    CHECK(count == 7 && order[5] == 1 && order[6] == 3);
+    check_stats(100, 3, 1, 3);
+    CHECK(!cfjit_sched_stop(42, 100));
+    CHECK(cfjit_sched_budget(42, 100, 4) == -1);
+    CHECK(cfjit_sched_stats(42, 100, stats) == -1 && stats[1] == 1);
+    CHECK(!cfjit_sched_cancel(42, 100));
+
+    /* Cover every page boundary including the final short block. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 101, 100003));
+    for (int i = 0; i < 100003; ++i) CHECK(!cfjit_sched_wait(42, 101, i));
+    CHECK(count == 100003);
+    check_stats(101, 100003, 0, 0);
+    CHECK(!cfjit_sched_cancel(42, 101));
+}
+
 static void demand(void) {
     request a, b, c;
     count = 0;
     block_at = 0;
     CHECK(cfjit_sched_start(42, 50, 7));
+    CHECK(!cfjit_sched_budget(42, 50, 4));
+    check_stats(50, 0, 0, 0);
     CHECK(!cfjit_sched_wait(42, 50, 4));
     await_state(50, -1);
     CHECK(same_thread(threads[0], current_thread()));
@@ -146,6 +220,7 @@ static void demand(void) {
     CHECK(cfjit_sched_wait(42, 50, 5) == -4);
     CHECK(cfjit_sched_heat(42, 50, 5) == -1);
     CHECK(!cfjit_sched_wait(42, 50, 3));
+    check_stats(50, 3, 0, 4);
     CHECK(!cfjit_sched_cancel(42, 50));
     int expected[] = {4, 0, 5, 6, 1, 2, 3};
     CHECK(count == 7 && !memcmp(order, expected, sizeof expected));
@@ -171,6 +246,7 @@ static void hot_units(void) {
     count = 0;
     block_at = 0;
     CHECK(cfjit_sched_start(42, 90, 5));
+    CHECK(!cfjit_sched_budget(42, 90, 3));
     CHECK(cfjit_sched_heat(42, 90, 0) == -1);
     CHECK(!cfjit_sched_wait(42, 90, 2));
     await_state(90, -1);
@@ -192,6 +268,7 @@ static void hot_units(void) {
     CHECK(!cfjit_sched_wait(42, 90, 3));
     CHECK(!cfjit_sched_heat(42, 90, 3));
     CHECK(count == 8 && order[7] == -4);
+    check_stats(90, 2, 3, 3);
     block_at = -5;
     CHECK(cfjit_sched_heat(42, 90, 4) == 1);
     await_state(90, -1);
@@ -226,6 +303,7 @@ static void retirement(void) {
 
     block_at = 0;
     CHECK(cfjit_sched_start(42, 62, 4));
+    CHECK(!cfjit_sched_budget(42, 62, 2));
     CHECK(!cfjit_sched_wait(42, 62, 1));
     await_state(62, -1);
     submit(&waiting, 62, 3);
@@ -249,6 +327,7 @@ static void snapshot(void) {
     count = 0;
     block_at = 0;
     CHECK(cfjit_sched_start(42, 70, 6));
+    CHECK(!cfjit_sched_budget(42, 70, 4));
     CHECK(!cfjit_sched_wait(42, 70, 2));
     await_state(70, -1);
     CHECK(!cfjit_sched_pause(0)); /* Polling must not block on the compiler. */
@@ -281,6 +360,7 @@ static void deferred_launch(void) {
     block_at = -1;
     timer_mode = HELD_TIMER;
     CHECK(cfjit_sched_start(42, 80, 5));
+    CHECK(!cfjit_sched_budget(42, 80, 4));
     CHECK(!cfjit_sched_wait(42, 80, 1));
     acquire();
     int supported = lookup(42, 80)->wake != NULL;
@@ -302,6 +382,7 @@ static void deferred_launch(void) {
         count = 0;
         block_at = 2;
         CHECK(cfjit_sched_start(42, 81, 4));
+        CHECK(!cfjit_sched_budget(42, 81, 2));
         CHECK(!cfjit_sched_wait(42, 81, 1));
         submit(&a, 81, 2);
         await_state(81, -1);
@@ -332,6 +413,7 @@ static void deferred_launch(void) {
         count = 0;
         block_at = -10;
         CHECK(cfjit_sched_start(42, 82, 2));
+        CHECK(!cfjit_sched_budget(42, 82, 1));
         CHECK(!cfjit_sched_wait(42, 82, 0));
         CHECK(cfjit_sched_heat(42, 82, 0) == 1);
         await_state(82, -3);
@@ -348,6 +430,7 @@ static void deferred_launch(void) {
 
 int main(void) {
     bounds();
+    scale_and_budget();
     demand();
     hot_units();
     retirement();
@@ -368,6 +451,6 @@ int main(void) {
 #ifdef _WIN32
     CHECK(GetProcessHandleCount(GetCurrentProcess(), &after) && before == after);
 #endif
-    puts("PASS lazy dispatch: queue bounds, priority, heating, errors, stop, join, replacement, snapshot");
+    puts("PASS lazy dispatch: 100003 demands, sparse blocks, budgets, CPU, priority, heat, shutdown, fork pause");
     return 0;
 }

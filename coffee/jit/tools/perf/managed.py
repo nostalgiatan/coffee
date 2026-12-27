@@ -71,6 +71,7 @@ def exercise(lib, folder):
         return proc
 
     progress = fn("owner_progress", I64, I64, PTR)
+    metrics = fn("owner_metrics", I64, I64, PTR)
     unload = fn("unload", I64, I64)
     replace = fn("owner_replace", I64, I64, PTR, I64, PTR, I64)
     drain = fn("owner_drain", I64)
@@ -124,7 +125,7 @@ def exercise(lib, folder):
             deadline = time.monotonic() + 15
             while True:
                 stats = counters(mod)
-                if stats[1] == count and stats[2] == want:
+                if stats[1] == 1 and stats[2] == want:
                     break
                 assert time.monotonic() < deadline, (level, stats)
                 time.sleep(.001)
@@ -134,9 +135,25 @@ def exercise(lib, folder):
             assert out.value == apply(1)
             assert unload(h, mod) == 0
         mod = load("provider")
+        work = (I64 * 8)(*([-5] * 8))
+        assert metrics(h, -1, work) == -1 and list(work) == [-5] * 8
+        assert metrics(h, mod, work) == 0 and list(work[:3]) == [512, 0, 0], list(work)
+        assert lib.budget(h, mod, -1) == -1
+        assert lib.budget(h, mod, 1048577) == -1
         dependent = load("dependent")  # an import forces a cold provider
         call(b"use_value", 3, 260)
         assert unload(h, mod) == -2
+        assert metrics(h, mod, work) == 0 and list(work[:3]) == [512, 1, 1], list(work)
+        assert lib.budget(h, mod, 2) == 0
+        deadline = time.monotonic() + 15
+        while True:
+            assert metrics(h, mod, work) == 0
+            if work[7] == 2:
+                break
+            assert time.monotonic() < deadline, list(work)
+            time.sleep(.001)
+        assert list(work[:3]) == [512, 3, 3], list(work)
+        assert lib.budget(h, mod, 0) == 0
         key = Binding()
         assert lib.bind(h, b"value_127", 1, ct.byref(key), err, len(err)) == 0
         assert swap(mod, "partial") == -5

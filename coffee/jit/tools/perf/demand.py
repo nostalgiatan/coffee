@@ -37,6 +37,9 @@ def open_library(path):
     lib.progress = None
     if hasattr(lib, "cfjit_owner_progress"):
         lib.progress = fn("owner_progress", I64, I64, PTR)
+    lib.budget = None
+    if hasattr(lib, "cfjit_owner_budget"):
+        lib.budget = fn("owner_budget", I64, I64, I64)
     lib.bind = None
     if hasattr(lib, "cfjit_bind_i64"):
         lib.bind = fn("bind_i64", I64, PTR, I64, PTR, PTR, I64)
@@ -166,6 +169,9 @@ def steady(lib, image, size, count, ordinal):
             raise RuntimeError(err.value)
         checked(lib.named(*args), err)
         if lib.progress:
+            checked(lib.progress(ctx, module, stats), err)
+            if lib.budget and stats[0]:
+                checked(lib.budget(ctx, module, stats[0]), err)
             while True:
                 checked(lib.progress(ctx, module, stats), err)
                 if stats[3] or clock() - start > 15_000_000_000:

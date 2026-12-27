@@ -7,6 +7,10 @@ c def cfjit_owner_replace(h: int, n: int, data: object, size: int, err: object, 
 c def cfjit_owner_drain(h: int) -> int:
 # Four int slots for total groups, ready groups, hot upgrades and failures.
 c def cfjit_owner_progress(h: int, generation: int, out: object) -> int:
+c def cfjit_owner_budget(h: int, generation: int, units: int) -> int:
+# Eight int slots for managed generation metrics, in cfjit.h order.
+c def cfjit_owner_metrics(h: int, generation: int, out: object) -> int:
+c def cfjit_owner_cache_hits(h: int, generation: int) -> int:
 c def cfjit_close(h: int) -> int:
 c def cfjit_free(h: int) -> void:
 c def cfjit_register(h: int, name: str, fn_addr: object) -> int:
@@ -43,6 +47,13 @@ c def cfjit_cancel_all(h: int) -> int:
 # Trusted unary integer map, available in the packaged cfjit.o. No callbacks.
 c def cfjit_map_i64(h: int, name: str, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
 c def cfjit_map_bound_i64(h: int, entry: object, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
+# Synchronous callback token, valid only within this thread and scope.
+c def cfjit_with_scope(h: int, generation: int, name: str, kind: int, argc: int, callback: object, user: object, err: object, errn: int) -> int:
+c def cfjit_scope_revoke(token: int) -> int:
+c def cfjit_scope_i64v(token: int, args: object, argc: int, out: object) -> int:
+c def cfjit_scope_f64v(token: int, args: object, argc: int, out: object) -> int:
+c def cfjit_scope_batch_i64(token: int, args: object, argc: int, rows: int, out: object) -> int:
+c def cfjit_scope_batch_f64(token: int, args: object, argc: int, rows: int, out: object) -> int:
 # Cross-platform worker process API (Linux POSIX libraries and Windows x86-64 DLL).
 c def cfjit_run(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, mode: int, timeout_ms: int, heap_mb: int, err: object, errn: int) -> int:
 c def cfjit_run_i64v_worker(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, timeout_ms: int, err: object, errn: int) -> int:

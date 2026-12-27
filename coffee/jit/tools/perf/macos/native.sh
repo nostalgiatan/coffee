@@ -30,7 +30,7 @@ for side in previous candidate; do
     cp "$side/compiler.sha256" "$out/$side-compiler.sha256"
     obj="$side/cfjit.$target.o"
     bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib"
-    support=("$here/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c" "$obj" -pthread)
+    support=("$here/setup.c" "$jit/portable/io.c" "$side/posix/jit_posix.c" "$obj" -pthread)
     nm -g "$obj" > "$side/symbols"
     if ! grep -q ' _cfjit_materialize$' "$side/symbols"; then support+=(-DCFJIT_LEGACY_OBJECT); fi
     clang "${flags[@]}" -dynamiclib "$side/cold.o" -o "$side/cold.dylib"
@@ -41,6 +41,9 @@ for side in previous candidate; do
     if [[ $side == candidate ]]; then
         python3 -B "$perf/managed.py" "$side" "$side/libcfjit.dylib"
     fi
+    options=()
+    if [[ $side != candidate ]]; then options+=(--baseline); fi
+    python3 -B "$perf/sparse.py" "$side" "$side/libcfjit.dylib" "$out/$side-sparse.csv" "${options[@]}"
     python3 -B "$perf/demand.py" "$side" "$side/libcfjit.dylib" "$out/$side-demand.json"
     shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"
 done

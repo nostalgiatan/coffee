@@ -9,13 +9,13 @@ other profiles. Tools that supply `-o`, including Tea, keep their paths.
 | Profile | Producer | Consumers |
 |---|---|---|
 | Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, macOS and Windows, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
-| Runtime v1 | `coffee2 app.cf --emit-lib=runtime -o app.cflib` | `cfjit app.cflib`, workers and embedding APIs for the matching OS, CPU, ABI and ISA profile |
+| Runtime v2 | `coffee2 app.cf --emit-lib=runtime -o app.cflib` | `cfjit app.cflib`, workers and embedding APIs for the matching OS, CPU, ABI and ISA profile |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside
 the library. See [JIT entry points and isolation](../../coffee/jit/README.md)
 and the [source-free client walkthrough](../architecture/cflib.md).
-Rebuild unversioned runtime libraries from source and regenerate native
-caches with the matching tools. Older readers reject the v1 marker.
+Rebuild unversioned and v1 runtime libraries from source and regenerate
+native caches with the matching tools. Older readers reject version 2.
 The portable format is unchanged.
 The old `--emit-cir` option, `CIR1` modules and `CFL1` libraries are retired.
 Renaming a file cannot upgrade it.
@@ -40,7 +40,9 @@ OS, CPU, ABI, ISA extensions, build flags, features and the producer's
 
 Use the [price example](../../coffee/jit/tests/win64/plugin.cf) for the
 commands above. Omit `--signature` to print the lowered entry signature
-without comparing it. A missing entry fails the check. The optional
+without comparing it. For a runtime entry the checker also prints the
+encoded record size in bytes and the count of local direct calls, including
+repeated calls to the same function. A missing entry fails the check. The optional
 comparison uses the exact scalar spelling printed by the reader, including
 hidden parameters. An aggregate ID is local to its module and cannot be
 used for a signature comparison. This check does not establish ownership,
@@ -183,7 +185,7 @@ the offsets and fills them as each span starts.
 
 | Span | Contents |
 |---|---|
-| Byte 29 | Runtime layout version, currently 1 |
+| Byte 29 | Runtime layout version, currently 2 |
 | Byte 30 | ABI variant, 1 for Microsoft x64, 0 for the platform default on other CPUs and SysV x86-64 |
 | Byte 31 | Required ISA profile, 0 for base, 3 for RV64 RVA22, 7 for RV64 RVA23 |
 | Byte 32 | Bit 0 for debug, bit 1 for test and bit 2 for the high bit of the optimization level. Bits 3–7 must be zero |
@@ -198,23 +200,38 @@ the offsets and fills them as each span starts.
 | Last four bytes | Absolute u32 offset of the function index |
 
 Decode the level as `(byte[12] & 1) | ((byte[32] >> 1) & 2)`.
-The reported build flags use only the low two bits of byte 32. Readers
-that require bit 2 to be zero reject `-O2` and `-O3` modules.
+The reported build flags use only the low two bits of byte 32.
 
 Each descriptor starts with the absolute u32 offset of a function record.
 Zigzag integers follow in order, giving its name ID plus one, result
 representation, parameter count and each entry parameter representation.
+A final zigzag integer packs the local call count in bits 2 and above.
+Bit 0 signals a remaining direct Coffee call and bit 1 identifies scalar
+instructions with no external calls. One zigzag callee ordinal follows
+per local direct call, in instruction row order. Ordinals start at zero.
+Calls detached by inlining have no successor and contribute no dependency.
 The next offset bounds the record. The last record ends at the index.
-The [reader](../../coffee/ir/src/cflib_runtime.cf) independently measures
-the spans and validates the descriptors, names and parameter chains against
-every decoded function, even for a single requested entry. Successful
-`read_cflib_indexed` calls can retain the offsets and the name-to-function
-mapping without borrowing input memory. Retain the original checked bytes
-separately to use those offsets. The directory does not authorize skipping
-integrity checks or machine-code verification.
+
+The [full reader](../../coffee/ir/src/cflib_runtime.cf) measures record
+spans and checks names, signatures, call flags and dependency lists against
+every decoded function. `--check-lib` performs this check even for a single
+requested entry. `read_cflib_indexed` retains the descriptors and the
+name-to-function mapping without borrowing input memory.
+
+The [selective reader](../../coffee/ir/src/cflib_unit.cf) accepts a private,
+immutable snapshot. `rd_runtime_plan` checks the whole-file checksum, target,
+metadata, all descriptor and record boundaries, name bytes and column totals.
+Only acyclic modules with supported scalar signatures and local calls may
+defer column decoding. Other modules use the full reader. Each requested
+unit must include all its callees. `rd_runtime_unit` decodes those records,
+checks their signatures and dependencies against the directory, validates
+call arguments and runs the IR verifier before code generation. An invalid
+cold body may therefore fail on first use. Use `--check-lib` for a complete
+decode before deployment. If scheduling fails, `rd_runtime_finish` decodes
+all bodies from the same snapshot without reinstalling global data.
 
 The producer retains user entries and follows references to implicit
-runtime helpers. It omits unused helper bodies. The reader bounds totals
+runtime helpers. It omits unused helper bodies. The full reader bounds totals
 against remaining bytes, [allocates columns](../../coffee/ir/src/lib.cf)
 once, checks each function fits and verifies final counts. Names, OS
 calls and runtime data can bind a module to the selected system. The

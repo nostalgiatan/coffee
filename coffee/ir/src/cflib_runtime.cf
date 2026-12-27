@@ -1,36 +1,134 @@
-# Runtime v1 stores the function directory after all column records. The
-# decoder measures each span independently before checking the directory.
+# Runtime v2 appends an ordered list of local direct calls to each signature.
+# The producer and both readers compute the same list from the actual IR.
 from cflib import *
 
-def rd_validate_index<T>(r: &mut Rd, t: &buf<T>, lib: &Lib, nreps: int, names: &Names, idx: &RuntimeIndex, by_name: &mut buf<int>) -> bool:
-    for n in 0..lib.nf:
-        if r.left() < 7 or rd_word(t, r.at) != idx.offsets[n]:
+class RuntimeLinks:
+    targets: buf<int>
+    count: int
+    scalar: int
+    eligible: int
+
+    def tag(self) -> int:
+        return (self.count << 2) | (self.scalar << 1) | self.eligible
+
+    def scan(mut self, lib: &Lib, n: int, defs: &buf<int>) -> void:
+        self.count = 0
+        self.scalar = 1
+        self.eligible = 0
+        let start = lib.f_i0[n]
+        for i in start..start + lib.f_ni[n]:
+            let op = lib.op[i]
+            if lib.rep[i] < 0 or lib.rep[i] >= int(Rp.Ptr):
+                self.scalar = 0
+            if op == int(Op.Call) or op == int(Op.CCall):
+                # Every live call precedes a terminator. unlink_inst clears
+                # nx but preserves the old block number for forwarding rows.
+                if lib.nx[i] < 0:
+                    continue
+                let id = lib.aux[i]
+                if id < 0 or id >= len(defs) or defs[id] <= 0:
+                    self.scalar = 0
+                    continue
+                if self.count >= len(self.targets):
+                    self.targets = buf_resize(self.targets, (self.count + 1) * 2)
+                self.targets[self.count] = defs[id] - 1
+                self.count += 1
+                if op == int(Op.Call) and lib.fwd[i] < 0:
+                    self.eligible = 1
+            elif not runtime_scalar_op(op):
+                self.scalar = 0
+
+def new_runtime_links() -> RuntimeLinks:
+    return RuntimeLinks(targets=new_buf(int, 0), count=0, scalar=0, eligible=0)
+
+# No pointers, memory, escaping function addresses or implicit helper calls.
+def runtime_scalar_op(op: int) -> bool:
+    if op == int(Op.Param) or op == int(Op.Const) or op == int(Op.Undef):
+        return True
+    if (op >= int(Op.Add) and op <= int(Op.FDiv)) or (op >= int(Op.FNeg) and op <= int(Op.Bitcast)):
+        return True
+    return (op >= int(Op.Br) and op <= int(Op.Unreachable)) or op == int(Op.SMulHi) or op == int(Op.UMulHi)
+
+def rd_descriptors<T>(r: &mut Rd, t: &buf<T>, idx: &mut RuntimeIndex, first: int, nreps: int) -> bool:
+    let count = len(idx.ids)
+    let end = idx.offsets[count]
+    for n in 0..count:
+        if r.left() < 8:
             return False
+        let at = rd_word(t, r.at)
         r.at += 4
-        let id = lib.f_id[n]
-        if rd_var(r, t) != id + 1 or rd_var(r, t) != lib.f_ret[n] or lib.f_nb[n] == 0:
+        if at < first or at >= end or (n > 0 and at <= idx.offsets[n - 1]):
+            return False
+        idx.offsets[n] = at
+        let id = rd_var(r, t) - 1
+        let ret = rd_var(r, t)
+        if id < -1 or id >= len(idx.by_name) or ret < 0 or ret >= 8 + nreps:
             return False
         if id >= 0:
-            let start = names.off[id]
-            if by_name[id] != 0 or names.off[id + 1] - start != lib.f_nn[n]:
+            if idx.by_name[id] != 0:
                 return False
-            for k in 0..lib.f_nn[n]:
-                if names.b[start + k] != lib.nm[lib.f_n0[n] + k]:
-                    return False
-            by_name[id] = n + 1
-        let block = lib.f_b0[n]
+            idx.by_name[id] = n + 1
+        idx.ids[n] = id
+        idx.returns[n] = ret
         let argc = rd_count(r, t, 1)
-        if r.bad != 0 or argc != lib.npar[block] or argc > lib.f_ni[n]:
-            return False
-        let p = lib.pfirst[block]
+        let base = idx.args_at[n]
+        if base + argc > len(idx.args):
+            idx.args = buf_resize(idx.args, (base + argc) * 2)
         for k in 0..argc:
-            if p < 0 or p >= lib.f_ni[n]:
-                return False
-            let at = lib.f_i0[n] + p
             let rep = rd_var(r, t)
-            if rep <= 0 or rep >= 8 + nreps or lib.op[at] != int(Op.Param) or rep != lib.rep[at]:
+            if rep <= 0 or rep >= 8 + nreps:
                 return False
-            p = lib.nx[at]
-        if p != -1:
+            idx.args[base + k] = rep
+        idx.args_at[n + 1] = base + argc
+        let tag = rd_var(r, t)
+        let edges = tag >> 2
+        if r.bad != 0 or tag < 0 or edges > r.left() or ((tag & 1) != 0 and edges == 0):
             return False
-    return r.bad == 0 and r.at == r.end
+        idx.scalar[n] = (tag >> 1) & 1
+        idx.eligible[n] = tag & 1
+        base = idx.deps_at[n]
+        if base + edges > len(idx.deps):
+            idx.deps = buf_resize(idx.deps, (base + edges) * 2)
+        for k in 0..edges:
+            let target = rd_var(r, t)
+            if target < 0 or target >= count:
+                return False
+            idx.deps[base + k] = target
+        idx.deps_at[n + 1] = base + edges
+    return r.bad == 0 and r.at == r.end and idx.offsets[0] == first
+
+# Compare the decoded function at slot n to its original directory row q.
+# A unit may contain the functions in any order.
+def runtime_matches(lib: &Lib, n: int, names: &Names, idx: &RuntimeIndex, q: int, links: &mut RuntimeLinks) -> bool:
+    let id = lib.f_id[n]
+    if id != idx.ids[q] or lib.f_ret[n] != idx.returns[q] or lib.f_nb[n] == 0:
+        return False
+    if id >= 0:
+        let start = names.off[id]
+        if names.off[id + 1] - start != lib.f_nn[n]:
+            return False
+        for k in 0..lib.f_nn[n]:
+            if names.b[start + k] != lib.nm[lib.f_n0[n] + k]:
+                return False
+    let block = lib.f_b0[n]
+    let argc = idx.args_at[q + 1] - idx.args_at[q]
+    if argc != lib.npar[block] or argc > lib.f_ni[n]:
+        return False
+    let p = lib.pfirst[block]
+    for k in 0..argc:
+        if p < 0 or p >= lib.f_ni[n]:
+            return False
+        let at = lib.f_i0[n] + p
+        if lib.op[at] != int(Op.Param) or idx.args[idx.args_at[q] + k] != lib.rep[at]:
+            return False
+        p = lib.nx[at]
+    if p != -1:
+        return False
+    links.scan(lib, n, &idx.by_name)
+    let base = idx.deps_at[q]
+    if links.scalar != idx.scalar[q] or links.eligible != idx.eligible[q] or links.count != idx.deps_at[q + 1] - base:
+        return False
+    for k in 0..links.count:
+        if links.targets[k] != idx.deps[base + k]:
+            return False
+    return True

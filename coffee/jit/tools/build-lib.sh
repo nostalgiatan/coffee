@@ -25,8 +25,13 @@ cc -nostdlib -r "$work/static.o" "$work/thread.o" -o "$work/cfjit.o"
 # object so even static hosts see only the public c def functions.
 cp "$D/posix/batch_gate.cf" "$D/posix/embed_gate.cf" "$D/posix/jit_posix.cfc" "$D/posix/worker_client.cf" "$work/"
 cp "$D/native/lazy_gate.cf" "$D/native/lazy_dispatch.cfc" "$work/"
+cp "$D/src/lazy_cache.cf" "$D/posix/cache_gate.cf" "$D/posix/cache_io.cfc" "$work/"
 compile "$work" "$work/core.o"
-cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/jit_posix.c" -o "$work/gate.o"
+# A cache entry must match this exact embedded compiler, including the
+# serializer, verification and native adapter. Avoid path-dependent IDs.
+cache_id=$(cat "$work/core.o" "$D/posix/jit_posix.c" "$D/posix/unit_cache.h" "$D/native/lazy_dispatch.h" | sha256sum)
+cache_id=${cache_id%% *}
+cc -fPIC -fvisibility=hidden -pthread -DCFJIT_UNIT_CACHE_TOOL="\"$cache_id\"" -c "$D/posix/jit_posix.c" -o "$work/gate.o"
 cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/spawn.c" -o "$work/spawn.o"
 cc -nostdlib -r "$work/core.o" "$work/gate.o" "$work/spawn.o" -o "$work/threaded.o"
 "${OBJCOPY:-objcopy}" --localize-hidden "$work/threaded.o"

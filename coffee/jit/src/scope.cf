@@ -1,0 +1,65 @@
+# One checked reservation for a synchronous host callback. The TLS gate
+# publishes only the one-use token, and restores the enclosing frame before
+# we drop the pin. Scope arguments never escape into the module registry.
+c def cfjit_with_scope(h: int, generation: int, name: object, kind: int, argc: int, callback: object, user: object, err: object, errn: int) -> int:
+    if not threaded_embed():
+        return isolated_failure(JitCall.Rejected, err, errn, "call scopes require a threaded runtime")
+    if int(callback) == 0 or generation < 0 or int(name) == 0 or peek8(name) == 0:
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid callback, generation or name")
+    if kind != 1 and kind != 2:
+        return isolated_failure(JitCall.Invalid, err, errn, "expected an i64 or f64 signature")
+    if argc < 0 or argc > isolated_arg_limit() or (kind == 2 and argc > f64_arg_limit()):
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid scope arity")
+    let ret = int(Rp.I64)
+    if kind == 2:
+        ret = int(Rp.F64)
+    let pin = entry_pin()
+    let slot = -1
+    let token = 0
+    while True:
+        let guard = lock_registry()
+        slot = ctx_slot(h)
+        if slot < 0:
+            return isolated_failure(JitCall.Invalid, err, errn, "invalid context")
+        if ctxs[slot][0].exclusive:
+            return isolated_failure(JitCall.System, err, errn, "context is busy")
+        let symbol = find_c_name(&ctxs[slot][0].ex.names, name)
+        if generation > 0 and (symbol < 0 or symbol >= len(ctxs[slot][0].ex.generation) or ctxs[slot][0].ex.generation[symbol] != generation):
+            return isolated_failure(JitCall.Entry, err, errn, "entry does not belong to this generation")
+        if entry_pending(&ctxs[slot][0], symbol):
+            guard.held = False
+            registry_unlock()
+            let ready = materialize_entry(h, name, err, errn)
+            if ready < 0:
+                return ready
+            continue
+        let root = find_entry_slot(&ctxs[slot][0], -1, symbol, argc, ret, &mut pin)
+        if root < 0:
+            return isolated_failure(JitCall.Entry, err, errn, "no matching scope entry")
+        token = fresh_handle()
+        if token == 0:
+            return isolated_failure(JitCall.System, err, errn, "scope handles exhausted")
+        let status = reserve_entry(slot, root, &mut pin, False, err, errn)
+        if status < 0:
+            return status
+        break
+    scope_run(token, kind, argc, pin.addr, callback, user)
+    unpin_entry(slot, &pin)
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    return 0
+
+c def cfjit_scope_revoke(token: int) -> int:
+    return scope_invalidate(token)
+
+c def cfjit_scope_i64v(token: int, args: object, argc: int, out: object) -> int:
+    return scope_apply(token, 1, args, argc, 1, out)
+
+c def cfjit_scope_f64v(token: int, args: object, argc: int, out: object) -> int:
+    return scope_apply(token, 2, args, argc, 1, out)
+
+c def cfjit_scope_batch_i64(token: int, args: object, argc: int, rows: int, out: object) -> int:
+    return scope_apply(token, 1, args, argc, rows, out)
+
+c def cfjit_scope_batch_f64(token: int, args: object, argc: int, rows: int, out: object) -> int:
+    return scope_apply(token, 2, args, argc, rows, out)

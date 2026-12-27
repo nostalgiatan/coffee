@@ -1,0 +1,250 @@
+# Open a private immutable snapshot. The checksum covers all functions.
+# Only an opt-in caller gets an index-only result. Everyone else uses the
+# full decoder, including --check-lib and the static linker.
+from cflib import *
+
+def rd_runtime_plan<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex, minimum: int) -> int:
+    idx.deferred = False
+    if size < 12 or size > len(t) or rd_word(t, 0) != 843859523 or rd_word(t, 8) != 0:
+        return cfl_bad_magic()
+    let h = 2166136261
+    for i in 8..size:
+        h = ((h ^ rd_at(t, i)) * 16777619) & 4294967295
+    if h != rd_word(t, 4):
+        return cfl_bad_sum()
+    return rd_runtime_body(t, size, lw, idx, True, minimum)
+
+# A failed scheduling reservation must reuse the original snapshot and
+# the already initialized metadata. In particular, never add literals twice.
+def rd_runtime_finish<T>(t: &buf<T>, lw: &mut Lower, idx: &mut RuntimeIndex) -> int:
+    if not idx.deferred or idx.size < 42 or idx.size > len(t) or rd_word(t, 4) != idx.checksum or lw.lib.nf != 0:
+        return cfl_bad_index()
+    if not cfl_matches_target(idx.flags) or idx.abi != cfl_abi() or idx.extensions != rv_ext:
+        return cfl_bad_target()
+    idx.deferred = False
+    let count = len(idx.ids)
+    let r = Rd(at=rd_word(t, 25), end=idx.offsets[count], bad=0)
+    if r.at >= r.end or rd_count(&mut r, t, 7) != count:
+        return cfl_bad_section()
+    let ni = rd_count(&mut r, t, 6)
+    let nb = rd_count(&mut r, t, 5)
+    let ne = rd_count(&mut r, t, 4)
+    let np = rd_count(&mut r, t, 1)
+    let nn = rd_count(&mut r, t, 1)
+    if r.bad != 0 or r.at != idx.offsets[0] or count * 7 + ni * 6 + nb * 5 + ne * 4 + np + nn > r.left():
+        return cfl_bad_section()
+    return rd_all_records(t, lw, idx, True, ni, nb, ne, np, nn)
+
+# Check every record envelope against its descriptor and the six totals.
+# Column values are decoded and checked only when their unit is selected.
+def rd_record_headers<T>(t: &buf<T>, lw: &Lower, idx: &RuntimeIndex, ni: int, nb: int, ne: int, np: int, nn: int) -> bool:
+    let left_i = ni
+    let left_b = nb
+    let left_e = ne
+    let left_p = np
+    let left_n = nn
+    for q in 0..len(idx.ids):
+        let r = Rd(at=idx.offsets[q], end=idx.offsets[q + 1], bad=0)
+        let id = idx.ids[q]
+        if rd_var(&mut r, t) != id + 1 or rd_var(&mut r, t) != idx.returns[q]:
+            return False
+        let ins = rd_count(&mut r, t, 6)
+        let blocks = rd_count(&mut r, t, 5)
+        let edges = rd_count(&mut r, t, 4)
+        let pool = rd_count(&mut r, t, 1)
+        let name = rd_count(&mut r, t, 1)
+        if r.bad != 0 or blocks == 0 or ins < idx.args_at[q + 1] - idx.args_at[q] + 1 or ins < idx.deps_at[q + 1] - idx.deps_at[q]:
+            return False
+        if name != lw.names.off[id + 1] - lw.names.off[id] or name + ins * 6 + ((ins + 7) // 8) * 7 + blocks * 5 + edges * 4 + pool > r.left():
+            return False
+        for k in 0..name:
+            if rd_var(&mut r, t) != lw.names.b[lw.names.off[id] + k]:
+                return False
+        if r.bad != 0:
+            return False
+        left_i -= ins
+        left_b -= blocks
+        left_e -= edges
+        left_p -= pool
+        left_n -= name
+    return left_i == 0 and left_b == 0 and left_e == 0 and left_p == 0 and left_n == 0
+
+# A registry may advertise these scalar signatures before code generation.
+# The records must agree before dispatch. Configuration with any mixed
+# signature, linked import or recursive dependency takes the full path.
+def runtime_can_defer(lw: &Lower, idx: &RuntimeIndex) -> bool:
+    let count = len(idx.ids)
+    if count == 0 or lw.lib.nf != 0 or lw.names.find(&txt_word("main")) >= 0:
+        return False
+    let name = new_txt()
+    for g in 0..lw.gl_n:
+        name.clear()
+        lw.names.put(&mut name, lw.gl_name[g])
+        if idx.lookup(lw.names.find(&name)) >= 0:
+            return False
+    for q in 0..count:
+        let id = idx.ids[q]
+        if id < 0 or idx.scalar[q] == 0:
+            return False
+        name.clear()
+        lw.names.put(&mut name, id)
+        if name.n == 0 or name.b[0] == '.' or lw.names.find(&name) != id:
+            return False
+        if name.is("malloc") or name.is("free") or name.is("fmod") or name.is("fmodf") or name.is("cf_syscall"):
+            return False
+        let rep = int(Rp.I64)
+        let limit = 8
+        if idx.returns[q] == int(Rp.F64):
+            rep = int(Rp.F64)
+            limit = 4
+        elif idx.returns[q] != int(Rp.I64) and idx.returns[q] != int(Rp.Void):
+            return False
+        if idx.args_at[q + 1] - idx.args_at[q] > limit:
+            return False
+        for k in idx.args_at[q]..idx.args_at[q + 1]:
+            if idx.args[k] != rep:
+                return False
+    if idx.deps_at[count] == 0:
+        return True
+    let incoming = new_buf(int, count)
+    for k in 0..idx.deps_at[count]:
+        incoming[idx.deps[k]] += 1
+    let queue = new_buf(int, count)
+    let end = 0
+    for q in 0..count:
+        if incoming[q] == 0:
+            queue[end] = q
+            end += 1
+    let pos = 0
+    while pos < end:
+        let q = queue[pos]
+        pos += 1
+        for k in idx.deps_at[q]..idx.deps_at[q + 1]:
+            let to = idx.deps[k]
+            incoming[to] -= 1
+            if incoming[to] == 0:
+                queue[end] = to
+                end += 1
+    return end == count
+
+# verify() expects valid block, operand and pool indices. Check those
+# preconditions first, including caller/callee agreement for direct calls.
+def runtime_value(f: &Fun, v: int) -> int:
+    let x = v
+    let steps = 0
+    while x >= 0 and x < f.ni:
+        if f.fwd[x] == -1:
+            if f.blk[x] < 0 and f.op[x] != int(Op.Const):
+                return -1
+            return f.rep[x]
+        steps += 1
+        if steps >= f.ni:
+            return -1
+        x = f.fwd[x]
+    return -1
+
+def runtime_body_valid(f: &Fun, idx: &RuntimeIndex) -> bool:
+    let steps = 0
+    for b in 0..f.nb:
+        let p = f.pfirst[b]
+        if f.npar[b] < 0 or f.npar[b] > f.ni:
+            return False
+        for k in 0..f.npar[b]:
+            if p < 0 or p >= f.ni or f.op[p] != int(Op.Param) or f.blk[p] != b or f.rep[p] <= 0:
+                return False
+            p = f.nx[p]
+            steps += 1
+        if p != -1 or f.bfirst[b] < 0 or f.blast[b] < 0:
+            return False
+        let i = f.bfirst[b]
+        while i >= 0:
+            steps += 1
+            let op = f.op[i]
+            if steps > f.ni or f.blk[i] != b or (i == f.blast[b]) != (f.nx[i] == -1):
+                return False
+            let target = -1
+            if op == int(Op.Call) or op == int(Op.CCall):
+                target = idx.lookup(f.aux[i])
+                if target < 0 or f.rep[i] != idx.returns[target] or f.b[i] != idx.args_at[target + 1] - idx.args_at[target]:
+                    return False
+                if f.a[i] < 0 or f.a[i] > f.np - f.b[i]:
+                    return False
+            elif op == int(Op.Switch):
+                if f.aux[i] < 0 or f.aux[i] > f.np or f.b[i] < 0 or f.b[i] > (f.np - f.aux[i]) // 2:
+                    return False
+            elif op == int(Op.Param) or op == int(Op.Const) or op == int(Op.Undef):
+                return False
+            for k in 0..f.nval(i):
+                let rep = runtime_value(f, f.val_at(i, k))
+                if rep <= 0 or (target >= 0 and rep != idx.args[idx.args_at[target] + k]):
+                    return False
+            i = f.nx[i]
+        for k in 0..f.nsucc(b):
+            let e = f.succ_edge(b, k)
+            if e < 0 or e >= f.ne or f.eto[e] < 0 or f.efrom[e] != b:
+                return False
+            if f.eargn[e] < 0 or f.eargn[e] > f.np or f.eargs[e] < 0 or f.eargs[e] > f.np - f.eargn[e]:
+                return False
+            for j in 0..f.eargn[e]:
+                if runtime_value(f, f.pool[f.eargs[e] + j]) <= 0:
+                    return False
+    return verify(f).n == 0
+
+# Read only a closed selection, using the same private snapshot as plan.
+# head == 0 denotes a compact vector of zero-based directory ordinals.
+# Otherwise head and links are ordinals + 1, with zero ending the list.
+def rd_runtime_unit<T>(t: &buf<T>, src: &Lower, idx: &RuntimeIndex, head: int, next: &buf<int>, lw: &mut Lower) -> int:
+    if not idx.deferred or idx.size < 42 or idx.size > len(t) or rd_word(t, 4) != idx.checksum:
+        return cfl_bad_index()
+    if not cfl_matches_target(idx.flags) or idx.abi != cfl_abi() or idx.extensions != rv_ext:
+        return cfl_bad_target()
+    if lw.lib.nf != 0 or lw.names.cnt != 0 or head < 0:
+        return cfl_bad_index()
+    let cursor = head
+    let links = new_runtime_links()
+    let empty = new_buf(int, 0)
+    let name = new_txt()
+    lw.opt = src.opt
+    while cursor > 0 or (head == 0 and lw.lib.nf < len(next)):
+        let n = lw.lib.nf
+        let q = cursor - 1
+        if head == 0:
+            q = next[n]
+        else:
+            if q >= len(next):
+                return cfl_bad_index()
+            cursor = next[q]
+            if cursor < 0:
+                return cfl_bad_index()
+        if q < 0 or q >= len(idx.ids) or n >= len(idx.ids) or idx.scalar[q] != 1:
+            return cfl_bad_index()
+        let r = Rd(at=idx.offsets[q], end=idx.offsets[q + 1], bad=0)
+        let err = rd_funs(&mut r, t, lw, src.names.cnt, src.rs.n, 1, False, &mut empty)
+        if err != 0:
+            return err
+        if r.at != r.end or not runtime_matches(&lw.lib, n, &src.names, idx, q, &mut links):
+            return cfl_bad_index()
+        lw.lib.restore(n, &mut lw.f)
+        if not runtime_body_valid(&lw.f, idx):
+            return cfl_bad_range()
+        # Remap only the selected symbols. No module-sized table per unit.
+        name.clear()
+        src.names.put(&mut name, idx.ids[q])
+        lw.lib.f_id[n] = lw.names.intern(&name)
+        if lw.lib.find(lw.lib.f_id[n]) != n:
+            return cfl_bad_index()
+        let start = lw.lib.f_i0[n]
+        for i in start..start + lw.lib.f_ni[n]:
+            if lw.lib.op[i] == int(Op.Call) or lw.lib.op[i] == int(Op.CCall):
+                if lw.lib.nx[i] < 0:
+                    # Dead forwarding slots have no target in this unit.
+                    lw.lib.aux[i] = -1
+                    continue
+                name.clear()
+                src.names.put(&mut name, lw.lib.aux[i])
+                lw.lib.aux[i] = lw.names.intern(&name)
+    # Each unique body defines exactly one name. Any missing dependency
+    # would have added an extra name while remapping its call sites.
+    if lw.lib.nf == 0 or lw.names.cnt != lw.lib.nf:
+        return cfl_bad_index()
+    return 0

@@ -120,3 +120,39 @@ fn bound_calls_never_follow_a_replacement() -> Result<()> {
     ctx.owner_drain()?;
     ctx.close()
 }
+
+#[test]
+fn scoped_generation_batch_and_panic_cleanup() -> Result<()> {
+    let ctx = Context::owner_new()?;
+    let old = unsafe { ctx.load(image())? };
+    fails(ctx.with_i64::<1, _>(Some(old), "two", |_| ()), -2);
+    fails(ctx.with_f64::<1, _>(None, "transform", |_| ()), -2);
+    let new = ctx.with_i64::<2, _>(Some(old), "two", |entry| -> Result<_> {
+        assert_eq!(unsafe { entry.call(&[40, 2])? }, 42);
+        let new = unsafe { ctx.owner_replace(old, image())? };
+        fails(ctx.close(), -6);
+        fails(ctx.owner_drain(), -6);
+        let mut out = [0; 3];
+        unsafe { entry.batch_into(&[[1, 2], [20, -3], [0, 8]], &mut out)? };
+        assert_eq!(out, [3, 17, 8]);
+        fails(unsafe { entry.batch_into(&[[1, 2]], &mut out) }, -1);
+        assert_eq!(out, [3, 17, 8]);
+        entry.revoke()?;
+        Ok(new)
+    })??;
+    ctx.owner_drain()?;
+    fails(ctx.with_i64::<2, _>(Some(old), "two", |_| ()), -2);
+    ctx.with_f64::<2, _>(Some(new), "fp2", |entry| -> Result<()> {
+        assert_eq!(unsafe { entry.call(&[1.5, 0.25])? }, 1.25);
+        let mut out = [0.0; 2];
+        unsafe { entry.batch_into(&[[1.5, 0.25], [0.0, 0.5]], &mut out)? };
+        assert_eq!(out, [1.25, -0.5]);
+        Ok(())
+    })??;
+    let unwind = std::panic::catch_unwind(|| {
+        ctx.with_i64::<0, _>(None, "zero", |_| panic!("unwind after cleanup"))
+    });
+    assert!(unwind.is_err());
+    ctx.unload(new)?;
+    ctx.close()
+}

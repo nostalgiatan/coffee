@@ -1,0 +1,155 @@
+# Index-only decoding must defer cold column arrays, never the full
+# checksum. A trusted host may call a function only after unit validation.
+from cflib_emit import *
+
+def packed_input(t: &Txt) -> buf<u8>:
+    let bytes = new_buf(u8, t.n)
+    for i in 0..t.n:
+        bytes[i] = u8(t.b[i])
+    return bytes
+
+def fallback(src: str) -> bool:
+    let t = build_runtime_lib(bytes_of_str(&src), len(src), 0, "")
+    let lw = reader_lower()
+    let idx = new_runtime_index()
+    return rd_runtime_plan(&t.b, t.n, &mut lw, &mut idx, 1) == 0 and not idx.deferred and lw.lib.nf > 0
+
+def cold_record(t: &Txt, idx: &RuntimeIndex, q: int) -> bool:
+    let bad = clone *t
+    let r = Rd(at=idx.offsets[q], end=idx.offsets[q + 1], bad=0)
+    for k in 0..6:
+        r.var(t)
+    let name = r.var(t)
+    for k in 0..name:
+        r.var(t)
+    if r.bad != 0 or r.at >= r.end or bad.b[r.at] != 2 * int(Op.Param):
+        return False
+    bad.b[r.at] = 2 * int(Op.Const)
+    let src = reader_lower()
+    let plan = new_runtime_index()
+    if rd_runtime_plan(&bad.b, bad.n, &mut src, &mut plan, 1) != cfl_bad_sum():
+        return False
+    # A fresh checksum cannot authorize a mismatch with the signature.
+    cfl_finish(&mut bad)
+    if rd_runtime_plan(&bad.b, bad.n, &mut src, &mut plan, 1) != 0 or not plan.deferred:
+        return False
+    let one = new_buf(int, 1)
+    let ok = reader_lower()
+    if rd_runtime_unit(&bad.b, &src, &plan, 0, &one, &mut ok) != 0 or ok.lib.nf != 1:
+        return False
+    one[0] = q
+    let broken = reader_lower()
+    if rd_runtime_unit(&bad.b, &src, &plan, 0, &one, &mut broken) != cfl_bad_index():
+        return False
+    let full = reader_lower()
+    return read_cflib(&bad, &mut full) == cfl_bad_index()
+
+# Replace one in-range local ordinal by another entry of the same type.
+# A syntactically valid directory cannot override the decoded call graph.
+def false_dependency(t: &Txt, first: int, other: int) -> bool:
+    let bad = clone *t
+    let r = Rd(at=cfl_word(t, t.n - 4), end=t.n - 4, bad=0)
+    r.var(t)
+    for n in 0..first + 1:
+        r.at += 4
+        r.var(t)
+        r.var(t)
+        let argc = r.var(t)
+        for k in 0..argc:
+            r.var(t)
+        let edges = r.var(t) >> 2
+        if n == first:
+            if r.bad != 0 or edges != 2 or bad.b[r.at] != 0:
+                return False
+            bad.b[r.at] = 2 * other
+        for k in 0..edges:
+            r.var(t)
+    cfl_finish(&mut bad)
+    let idx = new_runtime_index()
+    let src = reader_lower()
+    if rd_runtime_plan(&bad.b, bad.n, &mut src, &mut idx, 1) != 0 or not idx.deferred:
+        return False
+    let selected = new_buf(int, 3)
+    selected[0] = first
+    selected[1] = other
+    selected[2] = 0
+    let unit = reader_lower()
+    if rd_runtime_unit(&bad.b, &src, &idx, 0, &selected, &mut unit) != cfl_bad_index():
+        return False
+    return rd_runtime_finish(&bad.b, &mut src, &mut idx) == cfl_bad_index()
+
+def selection(level: int) -> int:
+    let code = "c def leaf(x: int) -> int: return x + 1\nc def first(x: int) -> int: return leaf(x) + leaf(x + 1)\nc def other(x: int) -> int: return leaf(x) + 9\nc def real(x: float, y: float) -> float: return x + y\n"
+    let t = build_runtime_lib(bytes_of_str(&code), len(code), level, "")
+    let bytes = packed_input(&t)
+    let src = reader_lower()
+    let idx = new_runtime_index()
+    if rd_runtime_plan(&bytes, t.n, &mut src, &mut idx, 4) != 0 or not idx.deferred or src.lib.nf != 0 or len(idx.ids) != 4:
+        return 1
+    let leaf = idx.lookup(src.names.find(&txt_word("leaf")))
+    let first = idx.lookup(src.names.find(&txt_word("first")))
+    let real = idx.lookup(src.names.find(&txt_word("real")))
+    if leaf != 0 or first < 0 or real < 0 or idx.returns[real] != int(Rp.F64) or idx.args_at[real + 1] - idx.args_at[real] != 2:
+        return 2
+    for k in idx.args_at[real]..idx.args_at[real + 1]:
+        if idx.args[k] != int(Rp.F64):
+            return 3
+    let selected = new_buf(int, 1)
+    selected[0] = first
+    if level == 0:
+        if idx.eligible[first] != 1 or idx.deps_at[first + 1] - idx.deps_at[first] != 2:
+            return 4
+        for k in idx.deps_at[first]..idx.deps_at[first + 1]:
+            if idx.deps[k] != leaf:
+                return 5
+        let partial = reader_lower()
+        if rd_runtime_unit(&bytes, &src, &idx, 0, &selected, &mut partial) != cfl_bad_index():
+            return 6
+        if not false_dependency(&t, first, idx.lookup(src.names.find(&txt_word("other")))):
+            return 17
+        selected = buf_resize(selected, 2)
+        selected[1] = leaf
+    elif idx.eligible[first] != 0 or idx.deps_at[first + 1] != idx.deps_at[first]:
+        return 7
+    let unit = reader_lower()
+    if rd_runtime_unit(&bytes, &src, &idx, 0, &selected, &mut unit) != 0 or unit.lib.nf != len(selected) or unit.opt != level:
+        return 8
+    if unit.names.find(&txt_word("other")) >= 0 or unit.lib.find(unit.names.find(&txt_word("first"))) != 0:
+        return 9
+    unit.generate_code(False)
+    if unit.ver_err != 0 or unit.mc_err != 0:
+        return 10
+    let links = new_buf(int, len(idx.ids))
+    let floating = reader_lower()
+    if rd_runtime_unit(&bytes, &src, &idx, real + 1, &links, &mut floating) != 0 or floating.lib.nf != 1:
+        return 11
+    links[real] = real + 1
+    let duplicate = reader_lower()
+    if rd_runtime_unit(&bytes, &src, &idx, real + 1, &links, &mut duplicate) != cfl_bad_index():
+        return 12
+    if not cold_record(&t, &idx, real):
+        return 13
+    if rd_runtime_finish(&bytes, &mut src, &mut idx) != 0 or idx.deferred or src.lib.nf != 4:
+        return 14
+    if rd_runtime_finish(&bytes, &mut src, &mut idx) == 0:
+        return 15
+    let full = reader_lower()
+    if rd_runtime_plan(&bytes, t.n, &mut full, &mut idx, 5) != 0 or idx.deferred or full.lib.nf != src.lib.nf:
+        return 16
+    return 0
+
+def main() -> int:
+    set_target(&txt_word("x86_64-linux"))
+    for level in 0..4:
+        let rc = selection(level)
+        if rc != 0:
+            return level * 20 + rc
+    if not fallback("c def mixed(x: float, y: int) -> float: return x + float(y)\n"):
+        return 81
+    if not fallback("c def recursive(x: int) -> int: return recursive(x + 1)\n"):
+        return 82
+    if not fallback("let n = 0\nc def state() -> int: return n\n"):
+        return 83
+    if not fallback("def main() -> int: return 42\n"):
+        return 84
+    return 0
