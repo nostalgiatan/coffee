@@ -45,6 +45,7 @@ and Simplified Chinese. Some backend notes and historical reports are in Chinese
 
 ## Reference
 
+- [v0.13.0-dev1 prerelease notes](releases/v0.13.0-dev1.md)
 - [SDK downloads and upgrade notes for v0.12.2](releases/v0.12.2.md)
 - [CFL2 profiles, target names and validation](reference/ir-object.md)
 - [Managed JIT, runtime v2 migration and first-call costs (0.13 development)](reference/managed-runtime.md)

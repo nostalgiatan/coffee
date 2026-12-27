@@ -2,12 +2,12 @@
 
 # Coffee
 
-[Download v0.12.2](https://github.com/nostalgiatan/coffee/releases/tag/v0.12.2) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.13.0-dev1](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev1) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee is a statically typed language with indentation for blocks and compile-time ownership checks. The compiler and JIT are written in Coffee and share a native code generator. On Linux, the seed in this repository builds the toolchain without a C compiler, Rust or LLVM.
 
 > [!WARNING]
-> Coffee is unstable. Any update can change interfaces or module formats. Pin a version you have tested and upgrade when you need to. The download is [v0.12.2](docs/releases/v0.12.2.md). This branch contains 0.13 development code. When moving to runtime v2, [rebuild older runtime plugins from source](docs/reference/managed-runtime.md).
+> Coffee is unstable. Any update can change interfaces or module formats. Pin a version you have tested and upgrade when you need to. This is the [v0.13.0-dev1 prerelease](docs/releases/v0.13.0-dev1.md). When moving to runtime v2, [rebuild older runtime plugins from source](docs/reference/managed-runtime.md).
 
 For a standalone program, start with [the first example](#第一个程序). To call Coffee from an existing application, try either approach below with the same function.
 
@@ -143,7 +143,7 @@ Try adding `show(job)` after `run(job)`. The compiler flags the transfer with **
 
 ### Run a prebuilt release
 
-Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.12.2), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
+Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev1), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
 
 **Linux** · x86-64, AArch64 or RV64
 
@@ -166,9 +166,9 @@ queued draft
 running index
 ```
 
-### Start a project with the 0.12.2 SDK
+### Start a project with the 0.13.0-dev1 SDK
 
-For Linux 0.12.2, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory.
+For Linux 0.13.0-dev1, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory.
 
 ```bash
 tea doctor

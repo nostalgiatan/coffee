@@ -17,16 +17,16 @@
 
 ## 下载与验证
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。下面使用 [v0.12.2 SDK](docs/releases/v0.12.2.zh-CN.md) 的文件名。在 Linux x86-64 上，先核对摘要，再解压。
+从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。下面使用 [v0.13.0-dev1 SDK](docs/releases/v0.13.0-dev1.zh-CN.md) 的文件名。在 Linux x86-64 上，先核对摘要，再解压。
 
 ```bash
-sha256sum -c coffee-v0.12.2-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.12.2-linux-x86_64.tar.gz
-cd coffee-v0.12.2-linux-x86_64
+sha256sum -c coffee-v0.13.0-dev1-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.13.0-dev1-linux-x86_64.tar.gz
+cd coffee-v0.13.0-dev1-linux-x86_64
 export PATH="$PWD/bin:$PATH"
 ```
 
-在 Windows 上用 `Get-FileHash .\coffee-v0.12.2-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
+在 Windows 上用 `Get-FileHash .\coffee-v0.13.0-dev1-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
 
 ## 第一个程序
 

@@ -31,6 +31,7 @@ Coffee 用缩进划分代码块，在运行前检查类型。你可以在 Coffee
 
 ## 参考
 
+- [v0.13.0-dev1 预发布说明](releases/v0.13.0-dev1.zh-CN.md)
 - [v0.12.2 的 SDK 下载与升级说明](releases/v0.12.2.zh-CN.md)
 - [CFL2 文件类型、目标命名和校验](reference/ir-object.md)
 - [托管 JIT、runtime v2 迁移和首次调用开销（0.13 开发分支）](reference/managed-runtime.md)

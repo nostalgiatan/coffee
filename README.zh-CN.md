@@ -2,12 +2,12 @@
 
 # Coffee
 
-[下载 v0.12.2](https://github.com/nostalgiatan/coffee/releases/tag/v0.12.2) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[下载 v0.13.0-dev1](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev1) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee 是一门静态类型语言，用缩进划分代码块，在编译时检查所有权。编译器和 JIT 都用 Coffee 编写，共用原生代码生成后端。在 Linux 上，从仓库里的种子构建工具链，无需安装 C 编译器、Rust 或 LLVM。
 
 > [!WARNING]
-> Coffee 尚未稳定。每次更新都可能改动接口和模块格式。项目可以固定在已验证的版本，按需迁移。下载包是 [v0.12.2](docs/releases/v0.12.2.zh-CN.md)，本分支是 0.13 开发版。迁移到 runtime v2 时，请[从源码重建旧版 runtime 插件](docs/reference/managed-runtime.md)。
+> Coffee 尚未稳定。每次更新都可能改动接口和模块格式。项目可以固定在已验证的版本，按需迁移。这是 [v0.13.0-dev1 预发布版](docs/releases/v0.13.0-dev1.zh-CN.md)。迁移到 runtime v2 时，请[从源码重建旧版 runtime 插件](docs/reference/managed-runtime.md)。
 
 想先写个独立程序，可以从[第一个程序](#第一个程序)开始。要在已有应用中调用 Coffee，下面用同一个函数演示两种做法。
 
@@ -141,7 +141,7 @@ def main() -> int:
 
 ### 使用预编译发行包
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.12.2)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
+从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev1)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
 
 **Linux** · x86-64、AArch64 或 RV64
 
@@ -164,9 +164,9 @@ queued draft
 running index
 ```
 
-### 用 0.12.2 SDK 新建项目
+### 用 0.13.0-dev1 SDK 新建项目
 
-使用 Linux 0.12.2 压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`，即可在任意目录执行 `coffee2 job.cf -o job`，或在空目录里初始化项目。
+使用 Linux 0.13.0-dev1 压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`，即可在任意目录执行 `coffee2 job.cf -o job`，或在空目录里初始化项目。
 
 ```bash
 tea doctor
