@@ -71,7 +71,8 @@ def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, p
     let k = c.ex.row[symbol]
     if m.state != ModuleState.Live or k < 0 or k >= m.ne:
         return -1
-    if m.exp_addr[k] != c.ex.addr[symbol] or m.exp_arity[k] != argc or m.exp_ret[k] != ret:
+    let info = int(m.exp_info[k])
+    if m.exp_addr[k] != c.ex.addr[symbol] or info == 0 or (info & 63) != entry_tag(argc, ret):
         return -1
     let names = &c.ex.names
     if not m.export_bytes(k, &names.b, names.off[symbol], names.off[symbol + 1]):
@@ -79,7 +80,7 @@ def find_entry_slot(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, p
     pin.generation = m.handle
     pin.hint = k
     pin.addr = m.exp_addr[k]
-    pin.mode = m.exp_mode[k]
+    pin.mode = info >> 6
     return id
 
 def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:

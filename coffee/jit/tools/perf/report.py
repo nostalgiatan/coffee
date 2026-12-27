@@ -29,6 +29,7 @@ def summary(root, out, baseline, candidate):
                "runtime-macos-15": "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
     measurements, resources, sparse, scopes = [], [], [], []
     traversals = []
+    histories = []
     matrix = {10: [1, 5, 10], 100: [1, 10, 100]}
     for count in (1000, 10000, 100000):
         matrix[count] = [1, 10, 100, count]
@@ -90,6 +91,15 @@ def summary(root, out, baseline, candidate):
             for row in rows(folder / pairs):
                 measurements.append(dict(**meta, suite="paired", **row))
             for label, report in zip(("previous", "candidate"), sides):
+                if any("history" in data for data in sides):
+                    expected = {(step, trial) for step in (1, -1, 3) for trial in range(10)}
+                    for row in report.get("history", []):
+                        expected.remove((row["step"], row["trial"]))
+                        if row["speculative"] != 4 or not 0 <= row["hits"] <= 4 or row["next_four_ns"] <= 0:
+                            raise ValueError(f"{folder} invalid history measurement")
+                        histories.append(dict(**meta, side=label, **row))
+                    if expected:
+                        raise ValueError(f"{folder} incomplete history probe")
                 for sample in report.get("closed_owners", []):
                     resources.append(dict(**meta, side=label, **sample))
                 if "packing" in report:
@@ -174,6 +184,8 @@ def summary(root, out, baseline, candidate):
     write(out / "scopes.csv", scopes)
     if traversals:
         write(out / "packing.csv", traversals)
+    if histories:
+        write(out / "history.csv", histories)
 
 
 if __name__ == "__main__":

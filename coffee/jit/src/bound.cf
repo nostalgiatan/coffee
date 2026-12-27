@@ -50,7 +50,8 @@ def bound_root(c: &Ctx, p: int, argc: int, pin: &mut EntryPin) -> int:
     let row = peek64(p + 16)
     if m.state != ModuleState.Live or row < 0 or row >= m.ne:
         return -1
-    if m.exp_arity[row] != argc or m.exp_ret[row] != int(Rp.I64):
+    let info = int(m.exp_info[row])
+    if info == 0 or (info & 63) != entry_tag(argc, int(Rp.I64)):
         return -1
     let symbol = peek64(p + 24)
     if c.ex.epoch == 0 or peek64(p + 32) != c.ex.epoch:
@@ -63,7 +64,7 @@ def bound_root(c: &Ctx, p: int, argc: int, pin: &mut EntryPin) -> int:
     pin.generation = m.handle
     pin.hint = row
     pin.addr = m.exp_addr[row]
-    pin.mode = m.exp_mode[row]
+    pin.mode = info >> 6
     return id
 
 def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:

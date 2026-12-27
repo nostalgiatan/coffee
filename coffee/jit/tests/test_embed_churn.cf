@@ -30,13 +30,15 @@ def checked(h: int, want: int) -> bool:
 
 def index_bytes(c: &Ctx) -> int:
     let words = 0
+    let info_bytes = 0
     for i in 0..len(c.mods):
         if len(c.mods[i]) == 0:
             continue
         let m = &c.mods[i][0]
         words += len(m.arena.b) + len(m.imp_name) + len(m.imp_hint) + len(m.imp_slot) + len(m.imp_addr)
-        words += len(m.exp_name) + len(m.exp_addr) + len(m.exp_arity) + len(m.exp_ret) + len(m.exp_mode)
-    return words * sizeof(int)
+        words += len(m.exp_name) + len(m.exp_addr)
+        info_bytes += len(m.exp_info)
+    return words * sizeof(int) + info_bytes
 
 def exact_export(m: &LoadedModule) -> bool:
     let word = txt_of("abcomputeXYZ")
@@ -334,8 +336,27 @@ def rotate_names(count: int) -> int:
         return 32
     return 0
 
+def check_tags() -> bool:
+    let seen = new_buf(bool, 256)
+    for mode in 0..4:
+        for rep in 0..10:
+            for argc in 0..10:
+                let info_bytes = int(entry_info(argc, rep, mode))
+                let valid = (rep == int(Rp.I64) or rep == int(Rp.Void)) and argc <= 8
+                if rep == int(Rp.F64) and argc <= 4:
+                    valid = True
+                if valid:
+                    if info_bytes == 0 or seen[info_bytes] or info_bytes >> 6 != mode or (info_bytes & 63) != entry_tag(argc, rep):
+                        return False
+                    seen[info_bytes] = True
+                elif info_bytes != 0:
+                    return False
+    return int(entry_info(-1, int(Rp.I64), 0)) == 0 and int(entry_info(0, int(Rp.Void), 4)) == 0
+
 def main() -> int:
     boot_native()
+    if not check_tags():
+        return 33
     let data = version(1, 32)
     let rc = history(&data, 32)
     if rc != 0:

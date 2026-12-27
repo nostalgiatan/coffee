@@ -4,13 +4,67 @@ import ctypes as ct
 from queue import SimpleQueue
 import sys
 from threading import Barrier
-from time import perf_counter_ns as clock
+from time import perf_counter_ns as clock, sleep
 
 from demand import I64, PTR, checked, name
 
 WIDTH = 512
 READERS = 8
 ORDERS = ("forward", "reverse", "stride", "forward")
+
+
+def history(lib, image, size):
+    """Train on three real misses, then spend the same four-root grant."""
+    rows = []
+    err = ct.create_string_buffer(512)
+    metrics = lib.cfjit_owner_metrics
+    metrics.argtypes, metrics.restype = [I64, I64, PTR], I64
+    values = (I64 * 8)()
+    arg, out = I64(5), I64()
+
+    def call(i):
+        checked(lib.named(owner, name(i).encode(), ct.byref(arg), 1,
+                          ct.byref(out), err, len(err)), err)
+        if out.value != 36 + i:
+            raise ValueError((i, out.value))
+
+    def stats():
+        checked(metrics(owner, module, values), err)
+        return tuple(values)
+
+    for step in (1, -1, 3):
+        for trial in range(10):
+            owner = lib.create()
+            if owner <= 0:
+                raise RuntimeError("history owner")
+            try:
+                module = lib.load(owner, image, size, err, len(err))
+                if module <= 0:
+                    raise RuntimeError(err.value)
+                start = WIDTH // 2 + (trial - 5) * 13
+                for i in range(3):
+                    call(start + step * i)
+                if stats()[5:] != (3, 0, 0):
+                    raise ValueError("unbudgeted prefetch")
+                checked(lib.budget(owner, module, 4), err)
+                deadline = clock() + 15_000_000_000
+                while stats()[7] != 4:
+                    if clock() >= deadline:
+                        raise RuntimeError("prefetch timeout")
+                    sleep(.0002)
+                before = clock()
+                for i in range(3, 7):
+                    call(start + step * i)
+                elapsed = clock() - before
+                total, decoded, generated, _, _, demand, hot, spec = stats()
+                if (total != WIDTH or not 3 <= demand <= 7 or hot or spec != 4
+                        or decoded != generated or generated != demand + spec):
+                    raise ValueError("history work mismatch")
+                rows.append(dict(step=step, trial=trial, hits=7 - demand,
+                                 speculative=spec, next_four_ns=elapsed))
+            finally:
+                checked(lib.close(owner), err)
+    return rows
 
 
 def validate(row):

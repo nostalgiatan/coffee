@@ -97,6 +97,8 @@ typedef struct {
     int count, completed, cursor, head, tail, stopped;
     int hot_head, hot_tail;
     int budget, speculative, hot, pack;
+    int last_demand, stride, hint;
+    int retry, retry_end;
     int64_t cpu_ns;
     enum { DORMANT, CALLER, ACTIVE, FINISHED, JOINING, JOINED } state;
     worker_handle thread;
@@ -125,10 +127,16 @@ static unit *unit_at(generation *g, int id, int create) {
     return *block ? &(*block)[id % BLOCK_UNITS] : NULL;
 }
 
-/* A unit can enter the demand FIFO only once. Background work needs
- * only a cursor and skips all previously promoted units. */
+/* Observe only distinct foreground misses. Three equally spaced roots
+ * suggest one lookahead. Cache hits and prefetches never train the scan. */
 static void promote(generation *g, int id, unit *u) {
     if (u->state != PENDING) return;
+    if (g->pack) {
+        int delta = g->last_demand < 0 ? 0 : id - g->last_demand;
+        g->hint = delta && delta == g->stride ? id + delta : -1;
+        g->stride = delta;
+        g->last_demand = id;
+    }
     u->state = DEMANDED;
     u->next = -1;
     if (g->head < 0) g->head = id;
@@ -153,6 +161,18 @@ static int next_unit(generation *g) {
         int id = g->hot_head;
         g->hot_head = unit_at(g, id, 0)->hot_next;
         return -1 - id;
+    }
+    /* Keep the sequential cursor at the first unexamined root. A hint
+     * may jump across arbitrary gaps. A failed pack has already allocated
+     * all of its unit records and must retry each still-pending member. */
+    while (g->retry < g->retry_end) {
+        int id = g->retry++;
+        if (unit_at(g, id, 0)->state == PENDING) return id;
+    }
+    if (g->pack && g->hint >= 0 && g->hint < g->count) {
+        unit *u = unit_at(g, g->hint, 1);
+        if (u && u->state == PENDING) return g->hint;
+        g->hint = -1;
     }
     while (g->cursor < g->count) {
         int id = g->cursor;
@@ -180,10 +200,19 @@ void cfjit_sched_pack(int64_t ctx, int64_t module) {
 
 static int compile_pack(generation *g, int id, int speculative) {
     int first = id, last = id, n = 1;
+    int predicted = speculative && id == g->hint;
     if (speculative) {
-        while (n < 32 && first + n < g->count && n < g->budget - g->speculative) {
-            unit *u = unit_at(g, first + n, 1);
+        int step = predicted ? g->stride : 1;
+        /* Consume the suggestion before dropping the lock. A concurrent
+         * demand may install a new one. A non-unit stride gets one root. */
+        g->hint = -1;
+        if (step != 1 && step != -1) return 0;
+        while (n < 32 && n < g->budget - g->speculative) {
+            int next = id + step * n;
+            if (next < 0 || next >= g->count) break;
+            unit *u = unit_at(g, next, 1);
             if (!u || u->state != PENDING) break;
+            if (step < 0) first = next;
             ++n;
         }
     } else {
@@ -208,7 +237,8 @@ static int compile_pack(generation *g, int id, int speculative) {
          * never poisons a neighbour. Wake any demand waiting on the pack. */
         g->pack = 0;
         if (speculative) {
-            g->cursor = first;
+            g->retry = first;
+            g->retry_end = first + n;
         } else {
             /* Restore original FIFO order ahead of arrivals during compilation. */
             unit_at(g, last, 0)->next = g->head;
@@ -219,7 +249,7 @@ static int compile_pack(generation *g, int id, int speculative) {
         g->completed += n;
         if (speculative) {
             g->speculative += n;
-            g->cursor = first + n;
+            if (!predicted) g->cursor = first + n;
         }
     }
     for (int i = 0; i < n; ++i)
@@ -371,6 +401,7 @@ int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
             g->count = (int)count;
             g->head = -1;
             g->hot_head = -1;
+            g->last_demand = g->hint = -1;
             ok = 1;
             break;
         }

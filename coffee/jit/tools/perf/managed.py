@@ -138,6 +138,35 @@ def exercise(lib, folder):
 
     try:
         executable = fn("owner_executable_bytes", I64, I64)
+        scoped = fn("with_scope", I64, I64, PTR, I64, PTR, PTR, PTR, I64)
+        invoke = fn("scope_i64v", I64, PTR, I64, PTR)
+        # A binding resolves its row again after compaction. A live scope
+        # holds a real address, so a slab filled inside it must stay put.
+        mod = load("provider")
+        key, out = Binding(), I64()
+        for i in range(17):
+            call(f"value_{i}".encode(), 10, i + 10)
+        page = executable(h, mod) // 17
+        assert page in (4096, 16384)
+        assert not lib.bind(h, b"value_16", 1, ct.byref(key), err, len(err))
+        for i in range(17, 32):
+            call(f"value_{i}".encode(), -3, i - 3)
+        assert executable(h, mod) == 17 * page
+        assert not lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err))
+        assert out.value == 20
+        observed = []
+
+        @ct.CFUNCTYPE(None, I64, PTR)
+        def pinned(token, unused):
+            for i in range(33, 48):
+                call(f"value_{i}".encode(), 2, i + 2)
+            rc = invoke(token, ct.byref(I64(1)), 1, ct.byref(out))
+            observed.append((rc, out.value, executable(h, mod)))
+
+        assert not scoped(h, mod, b"value_32", 257, pinned, None, err, len(err))
+        assert observed == [(0, 33, 33 * page)], observed
+        assert unload(h, mod) == 0
+        assert lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err)) == -2
         column = fn("map_i64", I64, PTR, PTR, I64, PTR, I64, PTR, I64)
         mod = load("columns")
         values = [-(1 << 63), (1 << 63) - 1, -8589934599, 0, 1, -1, 8589934599] * 10

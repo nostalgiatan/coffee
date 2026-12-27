@@ -39,6 +39,26 @@ enum ModuleState:
     Retained
     Draining
 
+# The checked ABI admits three result kinds and up to eight parameters.
+# Low four bits store arity + 1, then two result bits and two access bits.
+# A zero byte is never callable, including data and unsupported signatures.
+def entry_tag(argc: int, ret: int) -> int:
+    if argc < 0 or argc > isolated_arg_limit():
+        return 0
+    if ret == int(Rp.I64):
+        return argc + 1
+    if ret == int(Rp.Void):
+        return argc + 17
+    if ret == int(Rp.F64) and argc <= f64_arg_limit():
+        return argc + 33
+    return 0
+
+def entry_info(argc: int, ret: int, mode: int) -> u8:
+    let tag = entry_tag(argc, ret)
+    if tag == 0 or mode < 0 or mode > 3:
+        return u8(0)
+    return u8(tag | (mode << 6))
+
 # The registry and each module table reuse storage, never external handles.
 # A zero-length slot owns no record. Dropping a populated slot releases all
 # its buffers, including the names of imports and exports.
@@ -62,9 +82,7 @@ class LoadedModule:
     ne: int
     exp_name: buf<int>
     exp_addr: buf<int>
-    exp_arity: buf<int>
-    exp_ret: buf<int>
-    exp_mode: buf<int>
+    exp_info: buf<u8>
     affine: buf<int>  # optional per-row proof, multiplier and bias
     functions: int
     generated: int
@@ -136,8 +154,8 @@ class LoadedModule:
 
     def export_mode(self, k: int, addr: int, name: &Txt, lo: int, hi: int) -> int:
         if self.state == ModuleState.Live and k >= 0 and k < self.ne:
-            if self.exp_addr[k] == addr and self.exp_arity[k] >= 0 and self.export_named(k, name, lo, hi):
-                return self.exp_mode[k]
+            if self.exp_addr[k] == addr and int(self.exp_info[k]) != 0 and self.export_named(k, name, lo, hi):
+                return int(self.exp_info[k]) >> 6
         return int(AccessMode.Exclusive)
 
     def import_end(self, k: int) -> int:
@@ -161,9 +179,7 @@ class LoadedModule:
         if self.ne < len(self.exp_name):
             self.exp_name = buf_resize(self.exp_name, self.ne)
             self.exp_addr = buf_resize(self.exp_addr, self.ne)
-            self.exp_arity = buf_resize(self.exp_arity, self.ne)
-            self.exp_ret = buf_resize(self.exp_ret, self.ne)
-            self.exp_mode = buf_resize(self.exp_mode, self.ne)
+            self.exp_info = buf_resize(self.exp_info, self.ne)
 
     # Only live generations participate in find_entry. Imports occupy
     # the prefix of the arena and must survive for validation and rebind
@@ -620,11 +636,19 @@ def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>,
     if status != 0:
         why.put("not a usable .cflib")
         return -1
-    prune_unreached(lw)
+    # An index-only load has no function bodies yet. A stateless directory
+    # with no symbols or relocations needs only the normal empty image
+    # reservation. Avoid constructing a page of read-only aggregate zeros.
+    if len(work.plans) > 0 and len(work.plans[0].directory) > 0 and lw.lib.nf == 0:
+        if lw.gl_n == 0 and lw.sbytes.n == 0 and lw.mc.a.c.n == 0 and lw.mc.a.nrl == 0 and lw.mc.o.ns == 0 and lw.mc.o.data.n == 0 and lw.mc.o.ro.n == 256:
+            lw.mc.o.ro.clear()
+    if lw.lib.nf > 0:
+        prune_unreached(lw)
     if owner > 0 and len(work.plans) == 0 and lazy_partition(lw, work, owner) < 0:
         why.put("invalid IR in deferred function")
         return -2
-    lw.generate_code(False)
+    if lw.lib.nf > 0:
+        lw.generate_code(False)
     if lw.ver_err > 0 or lw.mc_err > 0:
         why.put("the code could not be made")
         return -2
@@ -686,7 +710,7 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
             generated += 1
     let m = LoadedModule(functions=lw.lib.nf, generated=generated, handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=size, executable=im.rx_end, arena=arena,
         imp_name=new_buf(int, offsets), imp_epoch=c.ex.epoch, imp_hint=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
-        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym), affine=new_buf(int, 0), work=LazyWork(plans=new_buf(LazyPlan, 0), handle=0))
+        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_info=new_buf(u8, im.nsym), affine=new_buf(int, 0), work=LazyWork(plans=new_buf(LazyPlan, 0), handle=0))
     for k in 0..im.nimp:
         # Copy each import into its final arena once. The spelling must
         # survive both the temporary image and export table compaction.
@@ -717,14 +741,12 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
             continue
         m.exp_name[m.ne] = m.keep(&w)
         m.exp_addr[m.ne] = a
-        m.exp_arity[m.ne] = -1
         if ld_target_offset(im.sym_at[k], im.text_n):
             let fn = lw.lib.find(lw.names.find(&w))
             if fn >= 0:
-                m.exp_arity[m.ne] = checked_arity(&lw.lib, fn)
-                m.exp_ret[m.ne] = lw.lib.f_ret[fn]
-                m.exp_mode[m.ne] = flags[fn]
-                if m.exp_arity[m.ne] == 1:
+                let argc = checked_arity(&lw.lib, fn)
+                m.exp_info[m.ne] = entry_info(argc, lw.lib.f_ret[fn], flags[fn])
+                if argc == 1:
                     let row = m.ne
                     m.record_scope(row, &lw.lib, fn)
         m.ne += 1

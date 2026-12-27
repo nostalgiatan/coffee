@@ -25,9 +25,7 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ep
     let live = new_buf(int, count)
     m.exp_name = new_buf(int, count)
     m.exp_addr = new_buf(int, count)
-    m.exp_arity = new_buf(int, count)
-    m.exp_ret = new_buf(int, count)
-    m.exp_mode = new_buf(int, count)
+    m.exp_info = new_buf(u8, count)
     m.arena = Txt(b=new_buf(int, bytes + count), n=bytes + count)
     m.ne = count
     let pos = 0
@@ -51,13 +49,10 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ep
         generations[fn] = m.handle
         rows[fn] = fn
         live[fn] = fn
-        plan.row[fn] = fn + 1
         if plan.eligible > 0 and plan.heat[fn] > 0:
             plan.unit[fn] = fn + 1
         m.exp_addr[fn] = -1 - fn
-        m.exp_arity[fn] = idx.args_at[fn + 1] - idx.args_at[fn]
-        m.exp_ret[fn] = idx.returns[fn]
-        m.exp_mode[fn] = int(AccessMode.Pure)
+        m.exp_info[fn] = entry_info(idx.args_at[fn + 1] - idx.args_at[fn], idx.returns[fn], int(AccessMode.Pure))
     return Exports(epoch=epoch, names=table, addr=addr, generation=generations,
         row=rows, live=live, n=count, previous=previous)
 
@@ -123,8 +118,8 @@ def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork,
     directory[0] = idx
     work.plans = new_buf(LazyPlan, 1)
     work.plans[0] = LazyPlan(source=new_buf(Lower, 1), snapshot_bytes=bytes, directory=directory,
-        decoded=0, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, group=marks, head=new_buf(int, 0), next=new_buf(int, 0),
-        row=new_buf(int, count), base=new_buf(int, slots), size=new_buf(int, slots),
+        decoded=0, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, pool_units=new_buf(int, 0), group=marks, head=new_buf(int, 0), next=new_buf(int, 0),
+        row=new_buf(int, 0), base=new_buf(int, slots), size=new_buf(int, slots),
         left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 

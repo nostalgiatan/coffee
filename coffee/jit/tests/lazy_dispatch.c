@@ -239,6 +239,69 @@ static void pack_demand(void) {
     CHECK(!cfjit_sched_cancel(42, 106));
 }
 
+static void learned_prefetch(void) {
+    /* Learn across the sparse block boundary in both directions.
+     * A duplicate wait adds no history. No budget means no prediction
+     * may materialize, and a later cap increase resumes at the first hole. */
+    block_at = -100;
+    for (int step = -1; step <= 1; step += 2) {
+        count = 0;
+        int module = 110 + step;
+        int start = step > 0 ? 251 : 260;
+        CHECK(cfjit_sched_start(42, module, 300));
+        cfjit_sched_pack(42, module);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(!cfjit_sched_wait(42, module, start + i * step));
+            CHECK(!cfjit_sched_wait(42, module, start + i * step));
+        }
+        CHECK(count == 3);
+        check_stats(module, 3, 0, 0);
+        CHECK(!cfjit_sched_budget(42, module, 4));
+        await_state(module, -3);
+        CHECK(count == 4 && order[3] == 3 * MAX_UNITS + 254);
+        for (int i = 254; i < 258; ++i) CHECK(!cfjit_sched_wait(42, module, i));
+        check_stats(module, 3, 0, 4);
+        CHECK(!cfjit_sched_budget(42, module, 6));
+        await_state(module, -3);
+        CHECK(count == 5 && order[4] == MAX_UNITS);
+        CHECK(!cfjit_sched_cancel(42, module));
+    }
+
+    /* A larger stride predicts one root. Missing neighbors stay cold.
+     * A changed stride invalidates the suggestion before spending budget. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 112, 40));
+    cfjit_sched_pack(42, 112);
+    for (int i = 9; i <= 15; i += 3) CHECK(!cfjit_sched_wait(42, 112, i));
+    CHECK(!cfjit_sched_budget(42, 112, 3));
+    await_state(112, -3);
+    CHECK(count == 5 && order[3] == 18 && order[4] == MAX_UNITS);
+    CHECK(!cfjit_sched_wait(42, 112, 19) && order[5] == 19);
+    CHECK(!cfjit_sched_wait(42, 112, 23));
+    CHECK(!cfjit_sched_wait(42, 112, 31));
+    CHECK(!cfjit_sched_budget(42, 112, 4));
+    await_state(112, -3);
+    CHECK(count == 9 && order[8] == 2);
+    check_stats(112, 6, 0, 4);
+    CHECK(!cfjit_sched_cancel(42, 112));
+
+    /* A failed predicted pack is retried individually, including the
+     * failing body. The next grant still covers holes before the pack. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 104, 12));
+    cfjit_sched_pack(42, 104);
+    for (int i = 10; i >= 8; --i) CHECK(!cfjit_sched_wait(42, 104, i));
+    CHECK(!cfjit_sched_budget(42, 104, 3));
+    await_state(104, -3);
+    CHECK(cfjit_sched_wait(42, 104, 5) == -4);
+    CHECK(!cfjit_sched_budget(42, 104, 4));
+    await_state(104, -3);
+    int expected[] = {10, 9, 8, 2 * MAX_UNITS + 5, 5, 6, 7, 0};
+    CHECK(count == 8 && !memcmp(order, expected, sizeof expected));
+    check_stats(104, 3, 0, 4);
+    CHECK(!cfjit_sched_cancel(42, 104));
+}
+
 static void scale_and_budget(void) {
     count = 0;
     block_at = 0;
@@ -539,6 +602,7 @@ int main(void) {
     bounds();
     pack_budget();
     pack_demand();
+    learned_prefetch();
     scale_and_budget();
     demand();
     hot_units();

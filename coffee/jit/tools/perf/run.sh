@@ -116,6 +116,7 @@ for side in "${order[@]}"; do
     python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
 done
 sha256sum */*.cflib > "$out/modules.sha256"
+taskset -c "$cpu" python3 -B "$perf/churn.py" "$out/churn.csv" "$round"
 cc -std=c11 -O2 -Wall -Wextra -Werror "$jit/tools/bench-lifecycle.c" -pthread -ldl -o lifecycle
 cc -std=c11 -O2 -Wall -Wextra -Werror -DTRACE_HEAP "$jit/tools/bench-lifecycle.c" -pthread -ldl -o heap
 for side in "${sides[@]}"; do

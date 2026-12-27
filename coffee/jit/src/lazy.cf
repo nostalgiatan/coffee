@@ -2,6 +2,7 @@ from ldcore import ld_target_offset
 from lazy_index import *
 from lazy_cache import *
 from specialize import *
+from libc import memcpy of c
 
 # An immutable CFL2 generation can have several executable mappings. The
 # first contains the state, imports and all code with escaping addresses.
@@ -18,6 +19,7 @@ class LazyPlan:
     executable: int
     pool_next: int  # first unused RW page of this generation
     pool_end: int
+    pool_units: buf<int>  # candidate roots of one reservation, in allocation order
     group: buf<int>  # mixed membership until install, or indexed closure scratch
     head: buf<int>   # mixed units only
     next: buf<int>   # mixed units only
@@ -87,6 +89,7 @@ class LazyPlan:
     # Pins keep native mappings alive. Neither retained generations nor
     # fully compiled plans need the compiler or its scheduling indexes.
     def discard_ir(mut self) -> void:
+        self.pool_units = new_buf(int, 0)
         self.source = new_buf(Lower, 0)
         self.directory = new_buf(RuntimeIndex, 0)
         self.snapshot_bytes = new_buf(u8, 0)
@@ -217,7 +220,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, pool_units=new_buf(int, 0), source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 # Existing symbols, including host registrations, need the normal
@@ -227,9 +230,7 @@ def extend_lazy_exports(s: int, id: int, lw: &Lower, plans: &mut buf<LazyPlan>, 
     let nf = len(plans[0].row)
     ctxs[s][0].mods[id][0].exp_name = buf_resize(ctxs[s][0].mods[id][0].exp_name, cap)
     ctxs[s][0].mods[id][0].exp_addr = buf_resize(ctxs[s][0].mods[id][0].exp_addr, cap)
-    ctxs[s][0].mods[id][0].exp_arity = buf_resize(ctxs[s][0].mods[id][0].exp_arity, cap)
-    ctxs[s][0].mods[id][0].exp_ret = buf_resize(ctxs[s][0].mods[id][0].exp_ret, cap)
-    ctxs[s][0].mods[id][0].exp_mode = buf_resize(ctxs[s][0].mods[id][0].exp_mode, cap)
+    ctxs[s][0].mods[id][0].exp_info = buf_resize(ctxs[s][0].mods[id][0].exp_info, cap)
     let word = new_txt()
     for fn in 0..nf:
         let g = fn + 1
@@ -257,9 +258,7 @@ def extend_lazy_exports(s: int, id: int, lw: &Lower, plans: &mut buf<LazyPlan>, 
             let pos = ctxs[s][0].mods[id][0].keep(&word)
             ctxs[s][0].mods[id][0].exp_name[row] = pos
             ctxs[s][0].mods[id][0].exp_addr[row] = 0 - g
-            ctxs[s][0].mods[id][0].exp_arity[row] = argc
-            ctxs[s][0].mods[id][0].exp_ret[row] = rep
-            ctxs[s][0].mods[id][0].exp_mode[row] = int(AccessMode.Pure)
+            ctxs[s][0].mods[id][0].exp_info[row] = entry_info(argc, rep, int(AccessMode.Pure))
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
 
@@ -267,6 +266,8 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
     let plans = &mut work.plans
     let indexed = len(plans[0].directory) > 0
     let nf = len(plans[0].row)
+    if indexed:
+        nf = plans[0].count
     ctxs[s][0].mods[id][0].functions = nf
     let cap = ctxs[s][0].mods[id][0].ne + nf
     if plans[0].eligible > 0:
@@ -276,6 +277,8 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
         let previous = ctxs[s][0].ex.previous
         ctxs[s][0].ex = ctxs[s][0].mods[id][0].index_exports(&lw.names, &mut plans[0], epoch, previous)
     else:
+        if indexed:
+            plans[0].row = new_buf(int, nf)
         extend_lazy_exports(s, id, &lw, plans, cap)
     if indexed:
         # The deferred reader only dereferences name IDs (off + b).
@@ -350,6 +353,68 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
         fn = p.next[fn] - 1
     return 0
 
+# Fold a full reservation of independent, position-independent leaves into
+# a fresh page. Calls and bindings resolve through registry rows. Never move
+# an address held by a reader, an importer or a pending publication.
+# The caller holds the registry lock throughout this optional operation.
+def compact_pool(s: int, id: int, segment: int, im: &Image, movable: bool) -> void:
+    let c = &ctxs[s][0]
+    let m = &c.mods[id][0]
+    let p = &m.work.plans[0]
+    let page = im.rx_end
+    let stride = page // 16
+    let bytes = p.size[segment]
+    if bytes > 0:
+        if len(p.pool_units) == 0:
+            ctxs[s][0].mods[id][0].work.plans[0].pool_units = new_buf(int, 16)
+        ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = segment
+    let head = p.pool_units[0]
+    if head < 0:
+        return
+    let old = p.base[head]
+    let offset = p.base[segment] - old
+    # A failed seal can leave a hole. Only a complete consecutive
+    # reservation with every original entry accounted for may be freed.
+    if not movable or im.text_n > stride or offset < 0 or offset >= 16 * page or offset % page != 0:
+        ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = -1
+        return
+    ctxs[s][0].mods[id][0].work.plans[0].pool_units[offset // page] = segment
+    if p.pool_next != p.pool_end or offset == 0:
+        return
+    if not c.managed or c.nm != 1 or c.busy() or c.pending != 0 or len(c.frozen) != 0 or m.pins != 0 or m.linked_readers != 0:
+        return
+    let extent = p.size[head]
+    if extent != offset + page or p.pool_end != old + extent:
+        return
+    let count = extent // page
+    for i in 0..count:
+        let k = p.pool_units[i]
+        let addr = old + page * i
+        if k < 0 or k >= m.ne or k >= c.ex.names.cnt or p.base[k] != addr or (i > 0 and p.size[k] != 0):
+            return
+        if len(p.row) > 0 and p.row[k] != k + 1:
+            return
+        if c.ex.generation[k] != m.handle or c.ex.row[k] != k or c.ex.addr[k] != addr or m.exp_addr[k] != addr:
+            return
+    let fresh = image_allocate(0, page)
+    if fresh == 0:
+        return
+    for i in 0..count:
+        memcpy((fresh + i * stride) as object, (old + i * page) as object, stride)
+    if not image_seal(fresh, page, page, 0):
+        image_release(fresh, page)
+        return
+    for i in 0..count:
+        let k = p.pool_units[i]
+        let addr = fresh + i * stride
+        ctxs[s][0].ex.addr[k] = addr
+        ctxs[s][0].mods[id][0].exp_addr[k] = addr
+        ctxs[s][0].mods[id][0].work.plans[0].base[k] = addr
+    ctxs[s][0].mods[id][0].work.plans[0].size[head] = page
+    ctxs[s][0].mods[id][0].work.plans[0].mapped -= extent - page
+    ctxs[s][0].mods[id][0].work.plans[0].executable -= extent - page
+    image_release(old, extent)
+
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
 def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, address: int, capacity: int, cached: bool, lw: &mut Lower) -> int:
@@ -388,7 +453,10 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     if not indexed:
         fn = p.head[root] - 1
     while fn >= 0:
-        let row = p.row[fn] - 1
+        # A fresh indexed module has an immutable identity row mapping.
+        let row = fn
+        if len(p.row) > 0:
+            row = p.row[fn] - 1
         if row >= 0:
             name.clear()
             append_name(&mut name, &m.arena, m.exp_name[row])
@@ -424,7 +492,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
             return -3
         size = p.size[segment]
     for k in 0..count:
-        if m.exp_arity[rows[k]] == 1:
+        if (int(m.exp_info[rows[k]]) & 63) == entry_tag(1, int(Rp.I64)):
             name.clear()
             append_name(&mut name, &m.arena, m.exp_name[rows[k]])
             let fid = lw.lib.find(lw.names.find(&name))
@@ -439,6 +507,9 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     ctxs[s][0].mods[id][0].work.plans[0].executable += im.rx_end
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
+    if address == 0:
+        let movable = count == 1 and im.nsym == 1 and offsets[0] == 0 and lw.mc.a.nrl == 0
+        compact_pool(s, id, segment, im, movable)
     if hot:
         # Readers already holding a pin can still be executing tier one.
         # Keep both mappings until retirement, at most two per unit.

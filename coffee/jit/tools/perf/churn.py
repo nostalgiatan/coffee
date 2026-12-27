@@ -1,0 +1,59 @@
+"""Repeat short cycles in fresh Linux processes, outside the primary probe."""
+import argparse
+import csv
+import hashlib
+from pathlib import Path
+import resource
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+from demand import compile_image, image_path, open_library, short_cycles
+
+
+def sample(side, path, count):
+    data = path.read_bytes()
+    lib = open_library(Path(side).resolve() / "libcfjit.so")
+    before = resource.getrusage(resource.RUSAGE_SELF)
+    start = time.process_time_ns()
+    rows = short_cycles(lib, data, count)["samples_ns"]
+    cpu = time.process_time_ns() - start
+    after = resource.getrusage(resource.RUSAGE_SELF)
+    times = [statistics.median(r[k] for r in rows) for k in ("load", "first", "close", "cycle")]
+    print(*times, cpu, after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt)
+
+
+def compare(out, round_id):
+    with tempfile.TemporaryDirectory() as tmp, out.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow("width,pair,side,sha256,load_ns,first_ns,close_ns,cycle_ns,cpu_ns,minflt,majflt".split(","))
+        for count in (128, 512):
+            work = Path(tmp).resolve()
+            compile_image(Path("candidate/coffee2").resolve(), work, count)
+            path = image_path(work, count)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            for pair in range(6):
+                order = ["previous", "candidate"]
+                if (pair + round_id) % 2 == 0:
+                    order.reverse()
+                for side in order:
+                    result = subprocess.check_output(
+                        [sys.executable, "-B", __file__, "--sample", side, str(path), str(count)],
+                        text=True, timeout=60).split()
+                    if len(result) != 7:
+                        raise ValueError(result)
+                    writer.writerow([count, pair, side, digest, *result])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sample", choices=["previous", "candidate"])
+    parser.add_argument("path", type=Path)
+    parser.add_argument("number", type=int)
+    args = parser.parse_args()
+    if args.sample:
+        sample(args.sample, args.path, args.number)
+    else:
+        compare(args.path, args.number)
