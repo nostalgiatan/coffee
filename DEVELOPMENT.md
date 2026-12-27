@@ -101,6 +101,7 @@ coffee/jit/tools/bench-embed.sh "$W" 100
 coffee/driver/tools/measure-bootstrap.sh
 ```
 
+For the 0.13 development build, see [managed JIT lifecycle and migration](docs/reference/managed-runtime.md).
 For reproducible Linux, Windows and macOS A/B runs, follow the
 [runtime comparison guide](coffee/jit/tools/perf/README.md).
 Two independent jobs per performance target compare the same kernels,

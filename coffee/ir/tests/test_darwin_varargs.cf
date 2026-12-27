@@ -71,12 +71,16 @@ def create_args(a: &Asm) -> bool:
             mode = a64_get(a, i * 4 + 4) == (0xf90003e0 | (w & 31))  # str xN, [sp]
     return path and flags and mode
 
-# A Mac runtime library can be lowered on Intel and replayed on ARM.
+# A cross compiler must emit the target CPU before replaying a Mac runtime library.
 def replay() -> int:
     set_target(&txt_word("x86_64-macos"))
     let src = "from libc import open of c\nc def create() -> int: return open(\"p\", 513, i32(438))\n"
-    let lib = build_runtime_lib(bytes_of_str(&src), len(src), 1, "")
+    let intel = build_runtime_lib(bytes_of_str(&src), len(src), 1, "")
     set_target(&txt_word("aarch64-macos"))
+    let wrong = new_lower()
+    if read_cflib(&intel, &mut wrong) != cfl_bad_target():
+        return expect_abi("reject Intel runtime on ARM", False)
+    let lib = build_runtime_lib(bytes_of_str(&src), len(src), 1, "")
     let lw = new_lower()
     if read_cflib(&lib, &mut lw) != 0 or lw.lib.nf != 1:
         return expect_abi("read Mac runtime library", False)

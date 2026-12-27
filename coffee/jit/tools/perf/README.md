@@ -26,8 +26,8 @@ libraries and builds each revision's Rust host and driver offline. The
 candidate is HEAD. The default baseline is the parent of the latest
 runtime or compiler source change. Argument three overrides this baseline.
 Argument four adds another comparison with its own ten pairs, starting
-in the opposite order. The workflow pins that comparison to `d3b37c5`.
-For example, use `run.sh /tmp/coffee-run 1 "" d3b37c5` with Bash.
+in the opposite order. The public jobs use `299248f` as argument three.
+Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 299248f` to replay.
 Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision
@@ -36,7 +36,10 @@ comparison, use the scripts from the measured commit `c26af0b`.
 Run on Linux x86-64 with glibc 2.33 or newer, procfs, pidfd support, Git,
 Clang, GNU build tools, taskset, GNU time, Python 3.10+ and current stable Rust.
 The workflow uses Ubuntu 24.04. Each runner builds independently. Within
-a runner the measured processes inherit affinity to one allowed CPU.
+a runner the ten-pair probes inherit affinity to one allowed CPU.
+The independent demand, lifecycle and contention probes run before
+pinning so the worker can execute concurrently. See the
+[managed runtime guide](../../../../docs/reference/managed-runtime.md).
 Ten process pairs alternate order, starting in opposite directions on the
 two runners. Keep the two comparisons separate when hardware differs.
 
@@ -52,7 +55,7 @@ two runners. Keep the two comparisons separate when hardware differs.
 * Compiler time includes launching the process, verifying and emitting a
   small module (80 samples) or a 256-function pricing workload with
   branches (40 samples, verified object emission). The dynamic C, host
-  and Rust probes share candidate-built modules. The dynamic C probe
+  and Rust probes use each revision's own compiler and runtime format. The dynamic C probe
   reads bytes before timing. Its
   startup total includes opening the library through the first checked
   call. Teardown includes context close and unloading the library.

@@ -50,6 +50,14 @@ tracks instance isolation and future work. Use the [C API](include/cfjit.h)
 or the official [Rust](bindings/rust/README.md) and [Python](bindings/python/README.md)
 bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
 
+## Managed JIT startup
+
+A threaded `cfjit_owner_new` context can load independent groups of pure
+integer functions on demand. The first call selects the first group.
+A joinable worker compiles the rest. See the [managed runtime guide](../../docs/reference/managed-runtime.md)
+for eager cases, background failures, checked bindings, hot upgrades and
+how to track readiness. The portable profile retains its own ABI rules.
+
 ## One Coffee owner per context
 
 [`JitModule`](src/jit_module.cf) wraps the Linux static host for trusted
