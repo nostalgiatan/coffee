@@ -16,6 +16,7 @@ CHECK_ABI(cfjit_owner_progress, int64_t (*)(cfjit_ctx, int64_t, int64_t *));
 CHECK_ABI(cfjit_owner_budget, int64_t (*)(cfjit_ctx, int64_t, int64_t));
 CHECK_ABI(cfjit_owner_metrics, int64_t (*)(cfjit_ctx, int64_t, int64_t *));
 CHECK_ABI(cfjit_owner_cache_hits, int64_t (*)(cfjit_ctx, int64_t));
+CHECK_ABI(cfjit_owner_executable_bytes, int64_t (*)(cfjit_ctx, int64_t));
 CHECK_ABI(cfjit_with_scope, int64_t (*)(cfjit_ctx, int64_t, const char *, int64_t,
                                         cfjit_scope_fn, void *, char *, int64_t));
 CHECK_ABI(cfjit_scope_revoke, int64_t (*)(cfjit_scope));

@@ -38,13 +38,16 @@ for side in previous candidate; do
     clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
+    options=("$side" "$side/libcfjit.dylib" "$out/$side-sparse.csv")
     if [[ $side == candidate ]]; then
+        clang "${flags[@]}" "${stack[@]}" "$perf/scope.c" "${support[@]}" -o "$side/scope"
+        "$side/scope" "$side/contention.cflib" > "$out/$side-scope.csv"
         python3 -B "$perf/../hybrid/check.py" "$side" "$side/libcfjit.dylib"
         python3 -B "$perf/managed.py" "$side" "$side/libcfjit.dylib"
+    else
+        options+=(--baseline)
     fi
-    options=()
-    if [[ $side != candidate ]]; then options+=(--baseline); fi
-    python3 -B "$perf/sparse.py" "$side" "$side/libcfjit.dylib" "$out/$side-sparse.csv" "${options[@]}"
+    python3 -B "$perf/sparse.py" "${options[@]}"
     python3 -B "$perf/demand.py" "$side" "$side/libcfjit.dylib" "$out/$side-demand.json"
     shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"
 done

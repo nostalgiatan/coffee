@@ -60,15 +60,20 @@ def specialized_module(data: object, n: int, name: object, argc: int, value: int
         return new_txt()
     return write_runtime_lib(&lw, 3)
 
+def can_specialize(s: int, name: object) -> bool:
+    let guard = lock_registry()
+    if ctxs[s][0].managed and ctxs[s][0].ex.find(&c_txt(name)) == 0:
+        return True
+    ctxs[s][0].exclusive = False
+    return False
+
 c def cfjit_load_constant_i64(h: int, data: object, n: int, name: object, argc: int, value: int, err: object, errn: int) -> int:
     if not threaded_embed() or int(name) == 0 or peek8(name) == 0 or argc < 1 or argc > 8 or n < 12 or n >= 9223372036854775807 // sizeof(int):
         return isolated_failure(JitCall.Invalid, err, errn, "invalid constant specialization request")
     let s = reserve_edit(h, ModuleEdit.Load, 0, data, n, err, errn)
     if s < 0:
         return s
-    if not ctxs[s][0].managed or ctxs[s][0].ex.find(&c_txt(name)) != 0:
-        let guard = lock_registry()
-        ctxs[s][0].exclusive = False
+    if not can_specialize(s, name):
         return isolated_failure(JitCall.Entry, err, errn, "expected an unbound name on a managed owner")
     codegen_lock()
     let encoded = specialized_module(data, n, name, argc, value)

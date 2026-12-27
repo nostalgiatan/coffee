@@ -25,7 +25,7 @@ to inspect the program and worker entry points. With a cross-built executable,
 [Tea](../../docs/reference/tea.md#tea-jit) can infer the producer target from
 `--jit PATH` when using `--runner`.
 
-Runtime v1 libraries require a matching OS, CPU, ABI and ISA profile. For example, build an ARM64 module
+Runtime v2 libraries require a matching OS, CPU, ABI and ISA profile. For example, build an ARM64 module
 with `coffee2 prog.cf --target=aarch64-linux --emit-lib=runtime -o prog.cflib` and run
 `cfjit prog.cflib` on ARM64. Rebuild the runtime library if the loader
 reports a target mismatch or an unsupported version.
@@ -52,9 +52,10 @@ bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
 
 ## Managed JIT startup
 
-A threaded `cfjit_owner_new` context can load independent groups of pure
-integer functions on demand. The first call selects the first group.
-A joinable worker compiles the rest. See the [managed runtime guide](../../docs/reference/managed-runtime.md)
+A threaded `cfjit_owner_new` context can load indexed scalar modules on
+demand. A call selects the entry and its direct and transitive callees.
+Unrelated entries stay cold unless the host grants a speculative budget
+with `cfjit_owner_budget`. Hot upgrades have a separate trigger. See the [managed runtime guide](../../docs/reference/managed-runtime.md)
 for eager cases, background failures, checked bindings, hot upgrades and
 how to track readiness. The portable profile retains its own ABI rules.
 

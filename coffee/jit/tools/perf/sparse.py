@@ -51,7 +51,8 @@ def exercise(lib, data, width, calls):
                             "background_cpu_ns", "demands", "hot", "speculative"), state))
             if list(state[:3]) != [width, calls, calls] or list(state[5:]) != [calls, 0, 0]:
                 raise RuntimeError(f"unexpected work for independent exports: {row}")
-            if state[3] <= 0 or state[4] > 0:
+            row["executable_bytes"] = lib.executable(owner, module)
+            if not 0 < row["executable_bytes"] <= state[3] or state[4] > 0:
                 raise RuntimeError(f"unexpected memory or speculation: {row}")
     finally:
         stop = time.perf_counter_ns()
@@ -82,6 +83,9 @@ def main():
         lib.metrics = lib.cfjit_owner_metrics
         lib.metrics.argtypes = [I64, I64, PTR]
         lib.metrics.restype = I64
+        lib.executable = lib.cfjit_owner_executable_bytes
+        lib.executable.argtypes = [I64, I64]
+        lib.executable.restype = I64
     elif not args.baseline:
         raise RuntimeError("candidate did not export the work counters")
     with args.output.open("w", newline="", encoding="utf-8") as stream:

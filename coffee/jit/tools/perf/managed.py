@@ -20,6 +20,10 @@ def prepare(compiler, dest, target):
             f"c def value_{i}(x: int) -> int: return x + {i}\n" for i in range(512))
         sources = {
             "provider": provider,
+            "diamond": """def shared(x: int) -> int: return x + 5
+c def left(x: int) -> int: return shared(x) * 2
+c def right(x: int) -> int: return shared(x) * 3
+""" + provider,
             "special": """c def price(x: int, scale: int) -> int:
     if scale == 0:
         return x - 8
@@ -64,6 +68,8 @@ c def apply(n: int) -> int:
             src.write_text(body, encoding="ascii")
             flags = [f"--target={target}"] if target else []
             opt = "-O" + name[-1] if name.startswith("tier") else "-O1"
+            if name == "diamond":
+                opt = "-O0"
             subprocess.run([compiler, src, "-j", "1", opt, "--verify", *flags,
                             "--emit-lib=runtime", "-o", dest / f"owner-{name}.cflib"],
                            cwd=tmp, check=True, timeout=120)
@@ -119,6 +125,18 @@ def exercise(lib, folder):
         return I64(x).value
 
     try:
+        executable = fn("owner_executable_bytes", I64, I64)
+        mod = load("diamond")
+        rx = executable(h, mod)
+        work = (I64 * 8)()
+        assert rx >= 0 and executable(h, -1) == -1
+        call(b"left", 4, 18)
+        assert metrics(h, mod, work) == 0 and list(work[:3]) == [515, 2, 2], list(work)
+        assert rx < executable(h, mod) <= work[3] and work[5] == 1
+        call(b"right", 4, 27)
+        call(b"left", 5, 20)
+        assert metrics(h, mod, work) == 0 and work[5] == 2
+        assert unload(h, mod) == 0 and executable(h, mod) == -1
         specialize = fn("load_constant_i64", I64, PTR, I64, PTR, I64, I64, PTR, I64)
         data = image("special")
         raw = ct.create_string_buffer(data)

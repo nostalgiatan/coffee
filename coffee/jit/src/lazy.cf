@@ -15,6 +15,7 @@ class LazyPlan:
     cache_hits: int
     produced: int
     mapped: int
+    executable: int
     group: buf<int>
     head: buf<int>
     next: buf<int>
@@ -171,7 +172,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
@@ -335,6 +336,7 @@ def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, bas
     else:
         ctxs[s][0].mods[id][0].work.plans[0].produced += im.nsym
     ctxs[s][0].mods[id][0].work.plans[0].mapped += size
+    ctxs[s][0].mods[id][0].work.plans[0].executable += im.rx_end
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     if hot:

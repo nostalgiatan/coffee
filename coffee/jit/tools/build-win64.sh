@@ -21,9 +21,14 @@ inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
     -I "$R/ir/src" -I "$R/own/src" -I "$R/types/src" -I "$R/sema/src" \
     -I "$R/parser/src" -I "$R/lexer/src" --target=x86_64-windows -j 1 --verify --emit-obj)
 "$C" "$work/library.cf" "${inc[@]}" -o "$work/core.obj"
-x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared \
+x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared -static \
     "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/unload.c" "$D/windows/cfjit.def" \
     -Wl,--no-insert-timestamp,--out-implib,"$work/libcfjit.dll.a" -o "$work/cfjit.dll"
+# The scope token uses thread-local storage. MinGW can lower TLS to
+# libgcc helpers, which must not require a separate compiler installation.
+x86_64-w64-mingw32-objdump -p "$work/cfjit.dll" | awk '
+    /DLL Name:/ {print; if (tolower($3) ~ /^lib(gcc|winpthread|stdc)/) bad=1}
+    END {exit bad}'
 "$C" "$D/windows/main.cf" "${inc[@]}" -o "$work/main.obj"
 x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
     "$work/main.obj" "$P/host.c" "$D/windows/process.c" \

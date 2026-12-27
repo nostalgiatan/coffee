@@ -6,6 +6,21 @@ and measure load, first call and close for both portable and runtime CFL2
 images built from `cold.cf` at `-O1`. The profile metrics use the prefixes
 `profile_portable_` and `profile_runtime_`. Compare pairs within one host.
 
+## Entry counts and scoped FFI
+
+Each native job writes `{previous,candidate}-sparse.csv` for 18 fresh-owner
+cases from 10 to 100,000 exports. Each cell times one traversal, starting at
+the last export, with no speculative budget. The candidate checks decoded
+bodies, generated functions, demand completions, CPU time and live RX bytes
+(including padding) separately from total mapped bytes. An unavailable
+background CPU clock reports -1. The baseline lacks these counters.
+The demand benchmark separately grants enough budget to finish all units.
+
+`candidate-scope.csv` rotates named, bound, scoped and batched calls at
+0, 1, 4 and 8 integer arguments. Each percentile summarizes 100 timed
+blocks of 4096 calls, normalized to nanoseconds per call. All outputs are
+checked outside the timer. Compare these paths within the candidate.
+
 ## Linux
 
 The [workflow](../../../../.github/workflows/runtime-performance.yml) uses
@@ -26,8 +41,8 @@ libraries and builds each revision's Rust host and driver offline. The
 candidate is HEAD. The default baseline is the parent of the latest
 runtime or compiler source change. Argument three overrides this baseline.
 Argument four adds another comparison with its own ten pairs, starting
-in the opposite order. The public jobs use `299248f` as argument three.
-Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 299248f` to replay.
+in the opposite order. The public jobs use `0c67905` as argument three.
+Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 0c67905` to replay.
 Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision

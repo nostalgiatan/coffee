@@ -80,6 +80,9 @@ foreach ($side in 'previous','candidate') {
             Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" $first $second "$out/cfjit.exe" $plugin
         }
         if ($side -eq 'candidate') {
+            Invoke-CheckedProgram $compiler "$PSScriptRoot/../contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o contention.cflib
+            Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe
+            Invoke-CheckedProgram .\scope.exe contention.cflib | Set-Content "$reports/$side-scope.csv" -Encoding ascii
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../hybrid/check.py" $compiler "$out/cfjit.dll"
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../managed.py" $compiler "$out/cfjit.dll"
         }

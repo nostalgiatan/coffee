@@ -88,6 +88,8 @@ int64_t cfjit_owner_metrics(cfjit_ctx ctx, int64_t generation, int64_t *out);
 /* Cache hits for this live managed generation. Zero means no hits.
  * Returns -1 for an invalid managed context or generation. */
 int64_t cfjit_owner_cache_hits(cfjit_ctx ctx, int64_t generation);
+/* Live RX pages including padding and retained tiers, or -1 on invalid generation. */
+int64_t cfjit_owner_executable_bytes(cfjit_ctx ctx, int64_t generation);
 
 /* Unmaps live and retired modules and drops their metadata. Stop all direct
  * uses of module addresses first. Returns 0 on success, -1 for an invalid

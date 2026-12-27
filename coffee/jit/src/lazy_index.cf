@@ -36,7 +36,7 @@ def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork,
     directory[0] = idx
     work.plans = new_buf(LazyPlan, 1)
     work.plans[0] = LazyPlan(source=new_buf(Lower, 1), snapshot_bytes=bytes, directory=directory,
-        decoded=0, cache_hits=0, produced=0, mapped=0, group=groups, head=heads, next=new_buf(int, count),
+        decoded=0, cache_hits=0, produced=0, mapped=0, executable=0, group=groups, head=heads, next=new_buf(int, count),
         row=new_buf(int, count), base=new_buf(int, slots), size=new_buf(int, slots),
         left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
@@ -77,6 +77,19 @@ c def cfjit_owner_metrics(h: int, generation: int, out: object) -> int:
     poke64(int(out) + 24, mapped)
     return 0
 
+
+c def cfjit_owner_executable_bytes(h: int, generation: int) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0 or not ctxs[s][0].managed:
+        return -1
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0 or ctxs[s][0].mods[id][0].state != ModuleState.Live:
+        return -1
+    let m = &ctxs[s][0].mods[id][0]
+    if len(m.work.plans) == 0:
+        return m.executable
+    return m.executable + m.work.plans[0].executable
 
 c def cfjit_owner_cache_hits(h: int, generation: int) -> int:
     let guard = lock_registry()

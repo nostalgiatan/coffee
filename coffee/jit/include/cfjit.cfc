@@ -11,6 +11,7 @@ c def cfjit_owner_budget(h: int, generation: int, units: int) -> int:
 # Eight int slots for managed generation metrics, in cfjit.h order.
 c def cfjit_owner_metrics(h: int, generation: int, out: object) -> int:
 c def cfjit_owner_cache_hits(h: int, generation: int) -> int:
+c def cfjit_owner_executable_bytes(h: int, generation: int) -> int:
 c def cfjit_close(h: int) -> int:
 c def cfjit_free(h: int) -> void:
 c def cfjit_register(h: int, name: str, fn_addr: object) -> int:
