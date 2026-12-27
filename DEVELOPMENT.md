@@ -101,11 +101,12 @@ coffee/jit/tools/bench-embed.sh "$W" 100
 coffee/driver/tools/measure-bootstrap.sh
 ```
 
-For reproducible Linux A/B runs, follow the
+For reproducible Linux, Windows and macOS A/B runs, follow the
 [runtime comparison guide](coffee/jit/tools/perf/README.md).
-Two independent jobs build from source and record latency distributions,
-CPU, peak RSS and live heap using Coffee's own modules and bindings.
-See the [Linux results and percentile data](docs/reference/runtime-linux.md).
+Two independent jobs per performance target compare the same kernels,
+first FFI calls, module profiles and resource use. See the
+[cross-platform results and percentile data](docs/reference/runtime-series.md)
+and the [earlier Linux baseline](docs/reference/runtime-linux.md).
 
 The [Windows tests](coffee/platform/windows/tests/native.ps1) also exercise
 both embedding examples, offline packaging, directory junctions, a locked
