@@ -92,8 +92,9 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
   network access remain unrestricted.
 - **Embedding.** `cfjit.dll` resolves only external symbols registered by the
   host. Use the [C API](../../coffee/jit/include/cfjit.h) or the generated
-  `cfjit.cfc` in the SDK. A faulty module can terminate the host. The DLL
-  exports no Linux process snapshot, worker or sandbox API.
+  `cfjit.cfc` in the SDK. An in-process fault can terminate the host. On x86-64,
+  query `cfjit_caps()` for worker, snapshot, asynchronous job and sandbox
+  support. Use `cfjit_run` with a matching worker for an isolated call.
 - **Validation.** The [validation record](../architecture/validation.md)
   covers earlier Wine runs from source to execution, both hosts, Chinese
   paths and a comparison of self-compiled COFF objects. The v0.10.0
@@ -373,4 +374,4 @@ More than 65,534 relocations in one function require
 - **Debug information.** COFF output lacks `.cf_lines` and DWARF.
 - **Runtime.** The standalone worker can contain plugin exits and crashes.
   Windows lacks exception traps and a Coffee runtime for `--static`.
-- **Sandbox.** Only the Linux loader supports `--sandbox`.
+- On Windows x86-64, `--sandbox` rejects imports and applies Job Object limits. Linux also verifies machine code. The Windows worker retains file and network permissions.

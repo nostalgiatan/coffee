@@ -44,7 +44,7 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 - **网络**　[cfserver](../../apps/cfserver/README.zh-CN.md) 通过 `std.net` 调用 Winsock 2，在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CFL2 运行器的宿主函数范围保持原样。
 - **独立执行**　`cfjit.exe hello.cflib` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CFL2 标志](ir-object.md)。
 - **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
-- **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。仅支持可信代码，模块出错可终止宿主。不导出 Linux 进程快照、worker 或沙盒接口。
+- **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。进程内只应运行可信代码，模块出错可能终止宿主。x86-64 宿主可用 `cfjit_caps()` 查询工作进程、快照调用、异步任务和沙盒支持。用 `cfjit_run` 配合同版工作进程程序即可隔离调用。
 - **验收范围**　[实测记录](../architecture/validation.md)覆盖 Wine 下从源码到运行、两种宿主、中文路径和编译器自编译的 COFF 对照。[v0.10.0 发布流程](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)在 Windows 原生运行器解压 SDK 并通过了 `smoke.cmd`。
 
 ### 非阻塞 TCP 与本地 HTTP 服务
@@ -191,4 +191,4 @@ MSVC 的 JIT DLL 构建对核心对象启用此选项，默认节名不变。
 - **展开信息**(`.pdata`、`.xdata`):没有它,异常(结构化异常、调试器的栈回溯)不能穿过生成的函数;普通运行不需要。xmm 保存区的展开码(`UWOP_SAVE_XMM128`)与帧指针一起用时的偏移基准需要在真的 Windows 上核对,所以没有凭记忆写。
 - 行表(`.cf_lines`)、DWARF。
 - **运行时**　Windows 版 Tea 和 LSP 已可使用。独立 worker 可隔离插件退出和崩溃，但没有权限沙盒。尚无 Windows 异常陷阱处理或可供 `--static` 使用的 Coffee 运行时。
-- 沙盒模式(`--sandbox`)只有 Linux 的加载器。
+- Windows x86-64 的 `--sandbox` 会拒绝带导入的模块，并使用 Job Object 限制进程。文件与网络权限仍需单独管理。Linux 沙盒还会验证机器码。

@@ -47,14 +47,21 @@ priority numbers below apply only to compiler work.
 
 ### Stabilize the development SDK
 
-For the [0.12.1 candidate](../releases/v0.12.1.md), test the [unpacked SDK](../../coffee/driver/tools/check-installed.sh)
-outside the checkout. Keep version reporting, project setup, diagnostics,
+Repeat the [0.12.1 SDK checks](../releases/v0.12.1.md) on each new build.
+Test the [unpacked SDK](../../coffee/driver/tools/check-installed.sh) outside the checkout. Keep version reporting, project setup, diagnostics,
 formatting, build publication and editor commands consistent. Match the
 [portable library checks](../../coffee/tea/tests/check-host-cflib.sh)
 on each supported host. Track native Windows and Mac runs separately
 from cross compilation. Use the [same formatting checks](../../coffee/tea/tests/check-host-fmt.sh)
 for project roots, directory filtering, links and filenames on all three hosts.
 Verify `tea doctor` with the layout of each platform's SDK.
+
+### Embedded JIT
+
+Check the [runtime v2 migration](../reference/managed-runtime.md) with
+matching compiler and host builds. Compare the first result and a full
+traversal separately. Compiling each entry on demand can increase the
+time and memory needed to visit every export.
 
 ### Warm builds and independent modules
 

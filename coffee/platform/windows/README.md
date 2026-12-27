@@ -221,7 +221,11 @@ timeout with codes 14, 15 and 124 respectively. The parent manages only the
 direct child. There is no timeout by default.
 
 **Run only trusted modules.** The child retains your account's file and
-network permissions. Windows has no sandbox.
+network permissions. With `--worker --sandbox`, Windows x86-64 rejects
+modules with imports and uses a Job Object to limit the worker to one
+process. A positive `--mem=N` caps process memory in MiB. File and
+network access still require separate OS controls. Linux also verifies
+generated machine code.
 
 The runner resolves only `malloc calloc realloc free memcpy memmove memset
 memcmp strlen printf puts fflush` and `read write` (the underscored variants)
@@ -234,13 +238,15 @@ minimal runtime and does not support `syscall`.
 
 ## Embed Coffee in an application
 
-`cfjit.dll` runs in process. A module that exits or crashes can terminate the
-host. Use the command line for a separate worker. The DLL has no process
-snapshot, asynchronous job or sandbox API.
+A plugin that exits or crashes during an in-process call can terminate the
+host. Check `cfjit_caps()` before choosing a mode. The x86-64 `cfjit.dll`
+also supports snapshot calls and asynchronous jobs. Use `cfjit_run` with
+a matching worker executable for a fresh process with a timeout. Select
+`CFJIT_SANDBOX` to apply the Windows restrictions described above.
 
 | Example | Command | What to expect |
 |---|---|---|
-| C host with dynamic loading | `.\host.exe cfjit.dll first.cflib second.cflib` | Uses `LoadLibrary` and `GetProcAddress` to call 12 exports. Checks independent instances, callbacks, concurrency, batches, replacement and unloading. Prints `ok` on success. |
+| C host with dynamic loading | `.\host.exe cfjit.dll first.cflib second.cflib` | Uses `LoadLibrary` and `GetProcAddress` to resolve the DLL functions at runtime. Checks independent instances, callbacks, concurrency, batches, replacement and unloading. Prints `ok` on success. |
 | Coffee host linked to the DLL | `.\coffee_host.exe` | Loads `plugin.cflib`, calls `price(3, 250)` and closes the instance. Prints `Coffee host: 750 cents` on success. |
 
 Include `cfjit.h` in C or C++ and use `cfjit.cfc` in Coffee. Coffee can link

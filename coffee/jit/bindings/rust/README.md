@@ -31,9 +31,11 @@ fn example(exe: &Path, sample: &[u8]) -> Result<()> {
 
 - `Mode::Worker` runs native code with host permissions and passes a zero
   heap setting. Use trusted plugins here.
-- `Mode::Sandbox { heap_mb }` requests verified code without host callbacks
-  or standard streams. Set 0 for the default or 1 to 4096 MiB for the
-  sandbox heap ceiling, capped at the image limit. Process memory can exceed this limit.
+- `Mode::Sandbox { heap_mb }` rejects imports. Linux verifies machine code
+  and disables standard streams. Set 0 for the default or 1 to 4096 MiB.
+  On Linux the limit applies to the sandbox heap, capped at the image limit.
+  Process memory can exceed this amount. On Windows x86-64 the Job Object
+  applies a positive limit to process memory.
 - Timeouts are in milliseconds, from 0 (unlimited) to 2147483647. Keep
   `SIGCHLD` waitable and let the library reap each child. Consider external
   OS isolation and resource limits for hostile inputs.

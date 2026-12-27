@@ -117,17 +117,19 @@ Windows 版支持增量同步，在服务器进程内依次分析文档。服务
 Get-Content price.txt
 ```
 
-结果为 `i64 750`。输出路径必须不存在，重复执行请换文件名。入口需为非 `main` 的命名函数，可传 0 到 8 个有符号 64 位十进制整数，返回类型为 `i64` 或 `void`。插件主动退出、崩溃、超时分别返回 14、15、124。父进程只管理直接子进程，默认无超时。**仅运行可信模块**，子进程仍有当前账号的文件和网络权限。Windows 版没有沙盒。
+结果为 `i64 750`。输出路径必须不存在，重复执行请换文件名。入口需为非 `main` 的命名函数，可传 0 到 8 个有符号 64 位十进制整数，返回类型为 `i64` 或 `void`。插件主动退出、崩溃、超时分别返回 14、15、124。父进程只管理直接子进程，默认无超时。**仅运行可信模块**，子进程仍有当前账号的文件和网络权限。
+
+在 Windows x86-64 上，`--worker --sandbox` 会拒绝带导入的模块，并用 Job Object 将工作进程数限制为一个。正数 `--mem=N` 按 MiB 限制进程内存。文件和网络访问仍需由操作系统另行限制。Linux 沙盒还会验证生成的机器码。
 
 运行器只解析系统 MSVCRT 的 `malloc calloc realloc free memcpy memmove memset memcmp strlen printf puts fflush` 和 `read write`（对应下划线版本）。需要额外函数时使用 DLL，由宿主注册。Linux 和 Windows 的 CFL2 不能互换。从 Linux 生成 Windows CFL2 时加 `--target=x86_64-windows`。Windows 不注入 Linux 最小运行时，不支持 `syscall`。
 
 ## 嵌入应用
 
-`cfjit.dll` 只提供进程内调用。模块崩溃或主动退出可能终止宿主。独立 worker 通过命令行启动。DLL 没有进程快照、异步任务或沙盒接口。
+在进程内调用插件时，插件退出或崩溃可能终止宿主。选择执行方式前，请用 `cfjit_caps()` 查询支持的功能。x86-64 版 `cfjit.dll` 还支持快照调用和异步任务。要在新进程中运行并设置超时，可向 `cfjit_run` 传入同版本的工作进程程序。选择 `CFJIT_SANDBOX` 即可启用上面的 Windows 限制。
 
 | 示例 | 入口 | 验证内容 |
 |---|---|---|
-| C 动态加载 | `.\host.exe cfjit.dll first.cflib second.cflib` | 通过 `LoadLibrary` 和 `GetProcAddress` 调用 12 个导出。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |
+| C 动态加载 | `.\host.exe cfjit.dll first.cflib second.cflib` | 通过 `LoadLibrary` 和 `GetProcAddress` 在运行时解析 DLL 导出函数。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |
 | Coffee 宿主链接 DLL | `.\coffee_host.exe` | 加载 `plugin.cflib`，调用 `price(3, 250)` 后关闭实例。成功打印 `Coffee host: 750 cents`。 |
 
 C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可以直接链接 DLL，MinGW 宿主也可用导入库 `libcfjit.dll.a`，运行时将 `cfjit.dll` 放在程序旁。先创建实例，按需注册回调，再加载模块并按名调用。替换后保留旧模块，调用者确认不再使用旧代码后再卸载。关闭实例会释放所有剩余模块。入口签名、线程限制、错误码与句柄生命周期见头文件。示例源码为 `host.c` 和 `coffee_host.cf`。
