@@ -21,7 +21,11 @@ def write(path, data):
 def summary(root, out, baseline, candidate):
     targets = {"runtime": "linux-x86_64", "windows-runtime": "windows-x86_64",
                "runtime-macos-15": "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
-    measurements, resources = [], []
+    measurements, resources, sparse, scopes = [], [], [], []
+    matrix = {10: [1, 5, 10], 100: [1, 10, 100]}
+    for count in (1000, 10000, 100000):
+        matrix[count] = [1, 10, 100, count]
+    cases = [(n, c) for n, seq in matrix.items() for c in seq]
     for prefix, target in targets.items():
         for number in (1, 2):
             folder = root / f"{prefix}-{number}"
@@ -29,6 +33,25 @@ def summary(root, out, baseline, candidate):
             for side, rev in [("previous", baseline), ("candidate", candidate)]:
                 if (folder / f"{side}.rev").read_text(encoding="utf-8-sig").strip() != rev:
                     raise ValueError(f"{folder} {side} revision mismatch")
+                cells = rows(folder / f"{side}-sparse.csv")
+                if [(int(d["functions"]), int(d["calls"])) for d in cells] != cases:
+                    raise ValueError(f"{folder} {side} incomplete sparse matrix")
+                for d in cells:
+                    if side == "candidate":
+                        if (any(d[k] != d["calls"] for k in ("decoded", "generated", "demands"))
+                                or d["total"] != d["functions"] or int(d["speculative"]) or int(d["hot"])
+                                or not 0 < int(d["executable_bytes"]) <= int(d["mapped_bytes"])
+                                or int(d["background_cpu_ns"]) not in (-1, 0)):
+                            raise ValueError(f"{folder} invalid work counters: {d}")
+                    sparse.append(dict(**meta, side=side, **d))
+            sample = rows(folder / "candidate-scope.csv")
+            expected = {(str(n), p) for n in (0, 1, 4, 8) for p in ("named", "bound", "scope", "batch")}
+            if len(sample) != len(expected) or {(d["arity"], d["path"]) for d in sample} != expected:
+                raise ValueError(f"{folder} incomplete scope matrix")
+            for d in sample:
+                if d["samples"] != "100" or d["calls_per_sample"] != "4096":
+                    raise ValueError(f"{folder} incomplete scope samples")
+                scopes.append(dict(platform=target, round=number, candidate=candidate, **d))
             pairs = "summary.csv" if prefix == "windows-runtime" else "previous-candidate.csv"
             for row in rows(folder / pairs):
                 measurements.append(dict(**meta, suite="paired", **row))
@@ -78,6 +101,8 @@ def summary(root, out, baseline, candidate):
     out.mkdir(parents=True, exist_ok=True)
     write(out / "timings-ns.csv", measurements)
     write(out / "resources.csv", resources)
+    write(out / "sparse.csv", sparse)
+    write(out / "scopes.csv", scopes)
 
 
 if __name__ == "__main__":

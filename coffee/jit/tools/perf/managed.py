@@ -20,6 +20,7 @@ def prepare(compiler, dest, target):
             f"c def value_{i}(x: int) -> int: return x + {i}\n" for i in range(512))
         sources = {
             "provider": provider,
+            "neighbor": provider.replace("value_", "other_"),
             "diamond": """def shared(x: int) -> int: return x + 5
 c def left(x: int) -> int: return shared(x) * 2
 c def right(x: int) -> int: return shared(x) * 3
@@ -216,6 +217,16 @@ def exercise(lib, folder):
         call(b"recurse", 5, 120)
         call(b"bump", 3, 8)
         assert unload(h, mod) == 0
+        # Interleave mappings. Releasing one generation may never span a
+        # hole occupied by another, even when both grow in address order.
+        mod, neighbor = load("provider"), load("neighbor")
+        for i in range(24):
+            call(f"value_{i}".encode(), 3, i + 3)
+            call(f"other_{i}".encode(), 4, i + 4)
+        assert unload(h, mod) == 0
+        for i in range(24):
+            call(f"other_{i}".encode(), -5, i - 5)
+        assert unload(h, neighbor) == 0
         # Exceed the scheduler's simultaneous group limit. Hidden duplicate
         # exports cannot capture another generation's row on teardown.
         handles = [load("provider") for _ in range(18)]

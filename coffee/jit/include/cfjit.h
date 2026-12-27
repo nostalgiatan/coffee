@@ -112,10 +112,10 @@ int64_t cfjit_register_parallel(cfjit_ctx, const char *name, void *fn);
 /* Loads the module in data[0..n). Its handle (> 0), or a negative code with the reason in err[0..errn):
  * -1 bad context or invalid .cflib, -2 code generation failed, -3 memory or handles exhausted, -4 unresolved import
  * (the reason names it), -6 busy context.
- * Managed contexts verify the complete module and may defer native code
- * generation for independent integer groups. The first checked call or
- * bind waits for its group and can report a code generation or mapping
- * error. Use cfjit_owner_progress for background completion and failures.
+ * Managed contexts check the entire checksum and directory. Eligible
+ * runtime v2 bodies are decoded and verified on demand before generation.
+ * A checked call, bind or import can report body, codegen or mapping errors.
+ * Use cfjit_owner_progress for background completion and failures.
  * Ordinary contexts finish native code generation before returning. */
 int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t errn);
 

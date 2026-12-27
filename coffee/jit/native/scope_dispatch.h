@@ -7,6 +7,8 @@
 #include <string.h>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 #include "f64_dispatch.h"
 
@@ -63,6 +65,19 @@ static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t c
             x = _mm_add_epi64(_mm_mul_epu32(x, mul), _mm_slli_epi64(high, 32));
         }
         _mm_storeu_si128((__m128i *)(dst + i), _mm_add_epi64(x, add));
+    }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    uint64x2_t add = vdupq_n_u64(bias);
+    for (; i + 1 < count; i += 2) {
+        uint64x2_t x = vreinterpretq_u64_s64(vld1q_s64(src + i));
+        if (factor != 1) {
+            uint32x2_t lo = vmovn_u64(x);
+            uint32x2_t hi = vshrn_n_u64(x, 32);
+            uint64x2_t cross = vmull_n_u32(hi, (uint32_t)factor);
+            cross = vmlal_n_u32(cross, lo, (uint32_t)(factor >> 32));
+            x = vaddq_u64(vmull_n_u32(lo, (uint32_t)factor), vshlq_n_u64(cross, 32));
+        }
+        vst1q_s64(dst + i, vreinterpretq_s64_u64(vaddq_u64(x, add)));
     }
 #endif
     for (; i < count; i++) {

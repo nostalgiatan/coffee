@@ -85,9 +85,32 @@ class LoadedModule:
 
     def release_images(self) -> void:
         if len(self.work.plans) > 0:
-            for k in 0..len(self.work.plans[0].base):
-                if self.work.plans[0].base[k] != 0:
-                    image_release(self.work.plans[0].base[k], self.work.plans[0].size[k])
+            # Only exact neighbours of this retired generation may be
+            # unmapped together. The allocator can grow in either direction.
+            # Win64 VirtualFree requires the original allocation base.
+            let plan = &self.work.plans[0]
+            let start = 0
+            let bytes = 0
+            for k in 0..len(plan.base):
+                let base = plan.base[k]
+                if base == 0:
+                    continue
+                let size = plan.size[k]
+                when target.os == "windows":
+                    image_release(base, size)
+                else:
+                    if bytes > 0 and start + bytes == base:
+                        bytes += size
+                    elif bytes > 0 and base + size == start:
+                        start = base
+                        bytes += size
+                    else:
+                        if bytes > 0:
+                            image_release(start, bytes)
+                        start = base
+                        bytes = size
+            if bytes > 0:
+                image_release(start, bytes)
         image_release(self.base, self.size)
 
     def refresh_slots(self) -> void:

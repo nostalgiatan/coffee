@@ -43,6 +43,23 @@ static void batch(cfjit_scope token, void *data) {
     CHECK(!cfjit_scope_batch_i64(token, inputs, n, CALLS, outputs));
 }
 
+static void check_wide(cfjit_scope token, void *user) {
+    (void)user;
+    int64_t src[] = {INT64_MIN, INT64_MAX, 0, 1, -1, -8589934599LL, 8589934599LL};
+    int64_t dst[8];
+    for (int n = 1; n <= 7; n++) {
+        dst[n] = 73;
+        CHECK(!cfjit_scope_batch_i64(token, src, 1, n, dst));
+        CHECK(dst[n] == 73);
+        for (int i = 0; i < n; i++) {
+            int64_t scalar;
+            CHECK(!cfjit_scope_i64v(token, src + i, 1, &scalar));
+            CHECK(dst[i] == scalar);
+            CHECK((uint64_t)scalar == 17 - (uint64_t)src[i] * UINT64_C(8589934599));
+        }
+    }
+}
+
 static int compare(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
@@ -111,6 +128,8 @@ int main(int argc, char **argv) {
     measure(ctx, module, "sum_one", 1);
     measure(ctx, module, "sum_four", 4);
     measure(ctx, module, "sum_eight", 8);
+    CHECK(!cfjit_with_scope(ctx, module, "wide_affine", cfjit_scope_i64(1),
+                            check_wide, NULL, NULL, 0));
     CHECK(!cfjit_close(ctx));
     return fflush(stdout) || ferror(stdout);
 }
