@@ -44,7 +44,7 @@ Linux 上的 `cfjit` 可以独立运行程序，无需前端、外部链接器�
 | 4 | 从偏移 8 到文件末尾的 FNV-1a 校验和，包含紧随其后的函数数目 |
 | 8 | 便携函数总数。正数表示便携库，零表示运行时模块 |
 
-两种库共用稀疏列编码的函数记录。便携库通过索引选取导出函数和它依赖的函数。Linux CLI、worker 和嵌入库读取 `/proc/self/exe` 中的进程架构，QEMU 下使用客体架构。无法读取时回退到构建目标，显式目标必须匹配。所有[运行时 v1 模块](../reference/ir-object.md)都在标志位 4–5 记录 CPU。生成机器码前检查操作系统、CPU、ABI 和指令集配置。读取器按列总数分配空间，核对各段边界、函数目录与解码后的记录和签名。通用头的零只表示使用运行时格式。
+两种库共用稀疏列编码的函数记录。便携库通过索引选取导出函数和它依赖的函数。Linux CLI、worker 和嵌入库读取 `/proc/self/exe` 中的进程架构，QEMU 下使用客体架构。无法读取时回退到构建目标，显式目标必须匹配。所有[运行时 v2 模块](../reference/ir-object.md)都在标志位 4–5 记录 CPU。生成机器码前检查操作系统、CPU、ABI 和指令集配置。读取器核对全文件校验和、段边界和函数目录。托管实例可按入口和有向依赖解码符合条件的标量模块。每个选中的函数都要核对记录、签名和依赖并验证 IR，细节见[托管运行时](../reference/managed-runtime.md)。通用头的零只表示使用运行时格式。
 
 `coffee/ir/src/cflib_emit.cf` 中的 `build_runtime_lib` 合并用户代码和所需运行时，裁去用不到的 `min_rt` 辅助函数。`coffee/ir/src/cflib.cf` 中的 `write_runtime_lib` 写出运行时模块，`read_cflib` 读取两种库。往返及目标系统检查见 `coffee/ir/tests/test_cflib.cf` 和 `coffee/ir/tests/test_cflib_windows.cf`。
 

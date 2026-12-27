@@ -54,7 +54,7 @@ Linux 的 `cfjit_owner_replace` 在独占调用执行期间保留原有的传递
 
 在 Linux 上用 [Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 时，编译前会读取来宾 JIT 的文件头。可用 `qemu-aarch64 ./cfjit.aarch64 --print-target` 确认架构。操作系统、CPU、ABI 或指令集配置不匹配时，需为该目标重新生成运行时库。
 
-用 `--emit-lib=runtime` 生成绑定目标的 JIT 库，可包含字符串、全局量和聚合类型。写入时裁掉未引用的隐式辅助函数。即使纯计算函数也可能由 `when target.arch` 选定实现，因此运行时 v1 严格校验 CPU。格式记录构建特性、各段偏移和各列行数，读取器逐一核对函数索引及签名。可移植库默认生成 `scale.cflib`，运行时库默认生成 `scale.runtime.<cpu>-<os>.cflib`。脚本依赖旧路径时可用 `-o`。双函数样例在 x86-64 Linux 的 `-O0` 下分别为 155 和 755 字节。无版本号的旧运行时库须从源码重建。
+用 `--emit-lib=runtime` 生成绑定目标的 JIT 库，可包含字符串、全局量和聚合类型。写入时裁掉未引用的隐式辅助函数。即使纯计算函数也可能由 `when target.arch` 选定实现，因此运行时 v2 严格校验 CPU。格式记录构建特性、各段偏移和各列行数，读取器逐一核对函数索引及签名。可移植库默认生成 `scale.cflib`，运行时库默认生成 `scale.runtime.<cpu>-<os>.cflib`。脚本依赖旧路径时可用 `-o`。函数目录中包含签名、直接依赖和记录边界。受支持的托管实例先校验完整校验和及目录，再按入口解码函数体并验证 IR。部署前用 `--check-lib` 完整解码。无版本号和 v1 的运行时库都须从源码重建。
 
 发往 Windows 前可以在 Linux 上执行以下检查。
 

@@ -105,8 +105,11 @@ For the 0.13 development build, see [managed JIT lifecycle and migration](docs/r
 For reproducible Linux, Windows and macOS A/B runs, follow the
 [runtime comparison guide](coffee/jit/tools/perf/README.md).
 Two independent jobs per performance target compare the same kernels,
-first FFI calls, module profiles and resource use. See the
-[cross-platform results and percentile data](docs/reference/runtime-series.md)
+first FFI calls, module profiles and resource use. The [runtime v2
+measurements](docs/reference/managed-runtime.md#public-baseline-for-013-development)
+also cover sparse and exhaustive use through 100,000 functions,
+version-pinned calls, explicit warmup and RX page usage. See the
+[earlier cross-platform results](docs/reference/runtime-series.md)
 and the [earlier Linux baseline](docs/reference/runtime-linux.md).
 
 The [Windows tests](coffee/platform/windows/tests/native.ps1) also exercise
