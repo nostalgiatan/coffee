@@ -89,8 +89,8 @@ options for each workflow.
   just-in-time execution, [`tea jit`](../reference/tea.md#tea-jit) uses
   `coffee2 --emit-lib=runtime` to build a `.cflib` for the target OS and
   passes it to `cfjit`. Use `--emit-lib` to package self-contained integer
-  functions in a [portable library](../architecture/cflib.md). Both compiler
-  modes write `foo.cflib` for `foo.cf` by default. The CFL2 header identifies
+  functions in a [portable library](../architecture/cflib.md). The default names are
+  `foo.cflib` and `foo.runtime.<cpu>-<os>.cflib`. The CFL2 header identifies
   the library type.
 - **Runtime checks.** The compiler emits no checks for arithmetic overflow
   or division by zero. Out-of-bounds indexing still traps.

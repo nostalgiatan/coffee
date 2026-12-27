@@ -15,7 +15,8 @@ column counts. The reader allocates the arrays
 before decoding the first function. Only reachable implicit helpers are
 included. For the same [two functions](examples/cflib/scale.cf), the
 runtime library takes 726 bytes at `-O0` and the portable one takes 155.
-Both commands default to `scale.cflib`. Choose separate `-o` paths to keep both.
+The default names are `scale.cflib` and `scale.runtime.<cpu>-<os>.cflib`.
+Use `-o` to preserve a specific path. See the [target check](../reference/ir-object.md#check-a-library-before-transfer).
 
 For a Linux guest, [Tea](../reference/tea.md#tea-jit) reads the JIT
 executable before emitting a runtime library. Check the guest with

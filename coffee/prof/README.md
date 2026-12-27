@@ -69,7 +69,7 @@ To profile a runtime library directly, run these commands in a private project
 directory with tracing enabled.
 
 ```bash
-coffee2 app.cf -j 1 -g --emit-lib=runtime
+coffee2 app.cf -j 1 -g --emit-lib=runtime -o app.cflib
 cfjit app.cflib --lines --no-run
 cfprof --lines app.cflib.lines --jit-map run.map -- cfjit app.cflib --cache --jit-map=run.map
 ```

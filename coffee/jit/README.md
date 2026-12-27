@@ -10,7 +10,7 @@ On Linux, `cfjit prog.cflib` generates machine code in memory, loads the
 image and calls `main`. From `coffee/`, with `prog.cf` in that directory, run
 
 ```bash
-coffee2 -j 1 prog.cf --emit-lib=runtime
+coffee2 -j 1 prog.cf --emit-lib=runtime -o prog.cflib
 coffee2 -j 1 jit/src/main.cf -I jit/src -I ld/src -I driver/src -I ir/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src --static --no-cc -o cfjit
 ./cfjit --print-target
 ./cfjit prog.cflib
@@ -26,12 +26,12 @@ to inspect the program and worker entry points. With a cross-built executable,
 `--jit PATH` when using `--runner`.
 
 Runtime libraries with Linux syscalls also need matching CPU semantics. For example, build an ARM64 module
-with `coffee2 prog.cf --target=aarch64-linux --emit-lib=runtime` and run
+with `coffee2 prog.cf --target=aarch64-linux --emit-lib=runtime -o prog.cflib` and run
 `cfjit prog.cflib` on ARM64. Rebuild the runtime library if the loader
 reports an incompatible OS or syscall architecture.
 
-Both library modes replace the final `.cf` with `.cflib` by default.
-Use `-o` to keep both outputs for the same source. The JIT accepts only
+Portable output defaults to `prog.cflib`. Runtime output defaults to
+`prog.runtime.<cpu>-<os>.cflib`. Use `-o` to preserve existing paths. The JIT accepts only
 [CFL2](../../docs/reference/ir-object.md). A positive function count in
 the common header selects a portable library. Zero selects a runtime
 module. Rebuild older libraries from source.
@@ -117,7 +117,9 @@ sandbox restrictions. For multithreaded Linux embedders use the POSIX API below.
 The [Windows SDK](../platform/windows/README.md) includes `cfjit.exe` and
 `cfjit.dll`. Build the [sample](tests/win64/plugin.cf) with
 `coffee2.exe -j 1 plugin.cf --emit-lib=runtime` or cross-compile on Linux
-with `--target=x86_64-windows --emit-lib=runtime`. The loader rejects a mismatched OS.
+with `--target=x86_64-windows --emit-lib=runtime`. Check the output before transfer with
+`coffee2 --check-lib plugin.runtime.x86_64-windows.cflib --target=x86_64-windows`.
+The loader still checks the target independently.
 The [C host](tests/win64/host.c) loads the DLL dynamically. The
 [Coffee host](tests/win64/coffee_host.cf) links the DLL with the built-in PE linker.
 The DLL exports the full unified [31-function C API](windows/cfjit.def), matching Linux.
@@ -698,7 +700,7 @@ with at most 1 ms per sleep. Calls without deadlines still block in
 - `coffee2 prog.cf --lines file -g` does the same for AOT code, with `file:line` instead of flat lines;
   `coffee/driver/tools/cfline.sh exe file addr` looks an address up.
 - `coffee2 prog.cf -g` also makes DWARF (lines, call frame information, and with `--static`/`--dynamic` parameters, locals and types), see `docs/reference/cli.md`.
-- JIT code under gdb: `coffee2 -j 1 prog.cf -g --emit-lib=runtime` writes `prog.cflib.map` (the line map, the variables and the types) beside the module. `cfjit prog.cflib --gdb` generates the code (not from the cache), maps it at the fixed address `0x40000000`, writes `prog.cflib.dbg` (an ELF file with the DWARF of the generated code) and `prog.cflib.gdb` (`add-symbol-file prog.cflib.dbg 1073741824`). Then:
+- JIT code under gdb: `coffee2 -j 1 prog.cf -g --emit-lib=runtime -o prog.cflib` writes `prog.cflib.map` (the line map, the variables and the types) beside the module. `cfjit prog.cflib --gdb` generates the code (not from the cache), maps it at the fixed address `0x40000000`, writes `prog.cflib.dbg` (an ELF file with the DWARF of the generated code) and `prog.cflib.gdb` (`add-symbol-file prog.cflib.dbg 1073741824`). Then:
 
       gdb -x prog.cflib.gdb -ex run --args cfjit prog.cflib --gdb
       (gdb) break sum

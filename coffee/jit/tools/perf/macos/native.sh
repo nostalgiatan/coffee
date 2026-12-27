@@ -20,7 +20,7 @@ target=$cpu-macos
 cd "$objects/$cpu"
 flags=(-arch "$arch" -O3 -std=c11 -Wall -Wextra -Werror -I "$jit/include" -I "$jit/portable")
 stack=(-Wl,-stack_size,0x2000000)
-clang "${flags[@]}" "$perf/first.c" "${stack[@]}" -o first
+clang "${flags[@]}" "$here/first.c" "${stack[@]}" -o first
 clang "${flags[@]}" -dynamiclib "$perf/cold.c" -o cold-clang.dylib
 clang "${flags[@]}" -c "$perf/kernels/reference.c" -o reference.o
 for side in previous candidate; do
@@ -33,7 +33,7 @@ for side in previous candidate; do
     support=("$here/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c" "$obj" -pthread)
     clang "${flags[@]}" -dynamiclib "$side/cold.o" -o "$side/cold.dylib"
     clang "${flags[@]}" -dynamiclib "${support[@]}" -o "$side/libcfjit.dylib"
-    clang "${flags[@]}" "${stack[@]}" "$perf/kernels/host.c" "$side/work.o" reference.o \
+    clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
     shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"

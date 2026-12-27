@@ -44,6 +44,9 @@ def sample(directory):
                 raise ValueError(line)
             metrics.setdefault(name, []).append(value)
     keys = {"owner_new_ns", "load_ns", "close_ns", "dynamic_cycle", "dynamic_teardown"}
+    for profile in ("portable", "runtime"):
+        for op in ("load", "first", "close"):
+            keys.add(f"profile_{profile}_{op}")
     for engine in ENGINES:
         for op in ("mix", "filter", "branch", "filter_sorted", "branch_sorted",
                    "cold_open", "cold_resolve", "first_ffi", "open_to_result",

@@ -22,7 +22,7 @@ cp "$J/tests/win64/"{host.c,host.cfc,first.cf,second.cf,plugin.cf,coffee_host.cf
     cd "$work"
     build=( "$C" --target=x86_64-windows -j 1 --verify )
     for name in first second plugin hello; do
-        "${build[@]}" "$name.cf" --emit-lib=runtime
+        "${build[@]}" "$name.cf" --emit-lib=runtime -o "$name.cflib"
         test -s "$name.cflib"
     done
     "${build[@]}" coffee_host.cf --no-cc -o coffee_host.exe

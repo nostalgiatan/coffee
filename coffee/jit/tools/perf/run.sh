@@ -22,8 +22,17 @@ build() {
     mkdir -p "$src"
     git rev-parse --verify "$2^{commit}" > "$out/$rev.rev"
     git archive "$(cat "$out/$rev.rev")" coffee library | tar -x -C "$src"
+    # Stage the changed compiler seeds in the disposable checkout. Both
+    # runners export their builds for independent byte comparison.
+    if [[ $rev == candidate ]]; then
+        bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst/refresh" --refresh
+        mkdir "$out/seeds"
+        cp "$src"/coffee/driver/seed/coffee2-{x86_64,aarch64}.gz "$out/seeds/"
+    fi
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
     if [[ $rev == candidate ]]; then
+        cmp "$dst/refresh/coffee2" "$dst/coffee2"
+        cmp "$dst/refresh/seed-aarch64" "$dst/seed-aarch64"
         cmp "$dst/seed" "$dst/coffee2"
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
@@ -44,6 +53,7 @@ if [[ -n ${4:-} ]]; then
     sides+=(series)
 fi
 export PATH="$work/candidate:$PATH"
+(cd coffee/driver && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_cli_outputs.cf tests/test_parse_reuse.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_image*.cf tests/test_cflib*.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_opt_{dom,graph_orders,header_edges,schedule_diff,loops,jam}.cf tests/test_modopt_reentry.cf)
 (cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_module_bytes.cf)
@@ -57,6 +67,11 @@ test -s scoring.cf
 for side in "${sides[@]}"; do
     "$side/coffee2" "$perf/cold.cf" -j 1 -O1 --verify --shared -o "$side/cold.so"
     bash "$perf/kernels/build.sh" "$work/$side"
+    sha256sum "$side"/profile-*.cflib >> "$out/$side.sha256"
+    wc -c "$side"/profile-*.cflib > "$out/$side-profile.txt"
+    for image in "$side"/profile-*.cflib; do
+        coffee2 --check-lib "$image" --target=x86_64-linux >> "$out/$side-profile.txt"
+    done
     "$side/coffee2" scoring.cf -j 1 -O3 --verify --emit-lib=runtime -o "$side/scoring.cflib"
     sha256sum "$side/scoring.cflib" >> "$out/$side.sha256"
     sha256sum "$side/cold.so" "$side/kernels" "$side/work.o" "$side/work.cflib" >> "$out/$side.sha256"

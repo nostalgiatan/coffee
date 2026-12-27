@@ -4,7 +4,7 @@
 
 ## 分层
 
-`coffee2 -j 1 prog.cf --emit-lib=runtime` 生成 `prog.cflib`。`-O0` 写出未优化的 IR，`-O1` 在写出前完成模块优化。运行时模块的标志字节记录优化状态，生成器会裁掉未使用的 `min_rt` 辅助函数。`--emit-lib` 另用于自包含的[便携库](../architecture/cflib.md)。两种库共用 [CFL2 头和函数记录](jit-design.md#cfl2-模块)。
+`coffee2 -j 1 prog.cf --emit-lib=runtime -o prog.cflib` 生成 `prog.cflib`。`-O0` 写出未优化的 IR，`-O1` 在写出前完成模块优化。运行时模块的标志字节记录优化状态，生成器会裁掉未使用的 `min_rt` 辅助函数。`--emit-lib` 另用于自包含的[便携库](../architecture/cflib.md)。两种库共用 [CFL2 头和函数记录](jit-design.md#cfl2-模块)。
 
 ## 热替换
 

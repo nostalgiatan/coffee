@@ -8,10 +8,10 @@ Linux 上的 `cfjit` 可以独立运行程序，无需前端、外部链接器�
 
 | 生成命令 | 用途 |
 |---|---|
-| `coffee2 -j 1 prog.cf --emit-lib=runtime` | 生成 `prog.cflib`，供 `cfjit prog.cflib` 调用 `main`。也可生成不带 `main` 的插件。运行时必须与目标操作系统匹配 |
+| `coffee2 -j 1 prog.cf --emit-lib=runtime -o prog.cflib` | 生成 `prog.cflib`，供 `cfjit prog.cflib` 调用 `main`。也可生成不带 `main` 的插件。运行时必须与目标操作系统匹配 |
 | `coffee2 -j 1 scale.cf --emit-lib` | 生成[便携库](../architecture/cflib.md) `scale.cflib`。支持自包含的整数和布尔运算及受限整数借用，至少导出一个 `c def`，由使用方选择机器码目标 |
 
-两种命令默认都将源文件名末尾的 `.cf` 换成 `.cflib`。要保留同一份源码的两种产物，用 `-o` 指定不同路径。
+可移植库默认生成 `prog.cflib`，运行时库默认生成 `prog.runtime.<cpu>-<os>.cflib`。用 `-o` 可以指定原有文件名。
 
 ## 为什么是独立模块
 

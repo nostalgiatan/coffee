@@ -43,6 +43,7 @@ coffee2 -c header.h [-o output.cfc]
 | `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 内置链接器支持[部分 libSystem 调用](../../coffee/ld/tests/mach-imports.md)。`--emit-obj` 直接读取库声明，保留未解析符号。Linux 的 `--incremental` 缓存原生对象。 |
 | `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。Windows x64 和 ARM64 可从单个对象生成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)，默认输出 `<输入>.dll`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
+| `--check-lib FILE [--target=NAME]` | 校验并解码 CFL2，报告库类型和目标兼容性。不会链接或执行。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--diagnostics=json` | 每条解析、作用域、类型或所有权错误输出一行 JSON。不能和 `--time`、`--stats`、`--lint-perf`、`--emit-ir` 同用。 |
@@ -108,7 +109,7 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
 
 ```bash
 qemu-aarch64 ./cfjit.aarch64 --print-target
-coffee2 app.cf --target=aarch64-linux --emit-lib=runtime
+coffee2 app.cf --target=aarch64-linux --emit-lib=runtime -o app.cflib
 qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 ```
 
@@ -135,7 +136,8 @@ qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 | 无 | Windows 目标用 `a.exe`，其他目标用 `a.out` |
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
-| `--emit-lib` 或 `--emit-lib=runtime` | `input.cf` 生成 `input.cflib` |
+| `--emit-lib` | `input.cflib` |
+| `--emit-lib=runtime` | `input.runtime.<cpu>-<os>.cflib` |
 
 ## 模块与 C 库
 

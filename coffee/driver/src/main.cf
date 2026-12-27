@@ -39,6 +39,15 @@ from libc import fflush, system, exit of c
 def windows_driver() -> bool:
     return driver_system() == os_windows()
 
+def library_cpu(arch: int) -> str:
+    if arch == arch_x86_64():
+        return "x86_64"
+    if arch == arch_aarch64():
+        return "aarch64"
+    if arch == arch_riscv64():
+        return "riscv64"
+    return "unknown"
+
 class Cli:
     scalar: int
     wasm: bool
@@ -65,6 +74,7 @@ class Cli:
     auto_static: bool
     runtime_lib: bool
     emit_lib: bool
+    check_lib: bool
     shared: bool
     # where `--lines` puts the line table
     lines_path: Txt
@@ -115,6 +125,9 @@ class Cli:
                 if end >= 3 and slice(&self.input, end - 3, end).is(".cf"):
                     end -= 3
                 out.put_all(&slice(&self.input, 0, end))
+                if self.runtime_lib:
+                    # Identify the build target. Only a syscall pins the CPU at load time.
+                    out.put(&f".runtime.{library_cpu(target_arch)}-{platform_directory(target_os)}")
                 out.put(".cflib")
             elif self.shared:
                 out.put_all(&self.input)
@@ -147,7 +160,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -312,6 +325,8 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 cli.set_emit_only()
             elif w.is("--emit-lib"):
                 cli.emit_lib = True
+            elif w.is("--check-lib"):
+                cli.check_lib = True
             elif w.is("--shared"):
                 cli.shared = True
                 set_elf_hide()
@@ -377,6 +392,9 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     if want_out or want_inc or want_jobs or want_cache or want_lines or want_edit:
         say("error: missing option argument\n")
         cli.set_bad()
+    if cli.check_lib and ((have_target and n != 4) or (not have_target and n != 3) or cli.input.n == 0 or cli.scalar != 0 or cli.wasm or target_os == os_none()):
+        say("error: --check-lib requires one file and an optional hosted --target=NAME\n")
+        cli.set_bad()
     return cli
 
 # The directory part of a path ("." when there is none).
@@ -409,6 +427,7 @@ def print_usage() -> void:
 
 def usage(status: int) -> int:
     print_usage()
+    say("       coffee2 --check-lib FILE [--target=NAME]\n")
     say("       coffee2 -h | --help | --version\n")
     fflush(0)
     return status
@@ -504,6 +523,56 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
             return write_output(&cli.out_path(), &so)
     return write_output(&cli.out_path(), obj)
 
+# Use the standalone loader. Do not resolve imports, generate code or execute
+# initializers. A portable static application may also bind finalizers.
+def check_library(cli: &Cli) -> int:
+    let src = cli.read_input()
+    if src.n < 0:
+        say(f"error: cannot read '{cli.input_str()}'\n")
+        return 1
+    let lw = reader_lower()
+    let err = read_cflib(&src, &mut lw)
+    if err == cfl_bad_magic():
+        say("error: missing or truncated CFL2 header\n")
+        return 1
+    let portable = cfl_word(&src, 8) != 0
+    # The portable index maps checksum errors to a bad section. Only
+    # recheck on failure, before interpreting any untrusted target tags.
+    if err == cfl_bad_sum() or (portable and err != 0 and cfl_sum(&src) != cfl_word(&src, 4)):
+        say("error: CFL2 checksum mismatch\n")
+        return 1
+    let target_name = f"{library_cpu(target_arch)}-{platform_directory(target_os)}"
+    if portable:
+        if err != 0:
+            say("error: CFL2 portable standalone decode failed (finalizers require an application link)\n")
+            return 1
+        say(f"CFL2 portable target={target_name}: decode OK\n")
+    else:
+        if err == cfl_bad_syscall():
+            say("error: CFL2 runtime contains a forbidden syscall\n")
+            return 1
+        if err != 0 and err != cfl_bad_target():
+            say(f"error: CFL2 runtime decode failed (code {err})\n")
+            return 1
+        let flags = src.b[12]
+        let os_id = (flags & cfl_os_mask()) >> 1
+        let cpu = "any"
+        if flags >> 4 != 0:
+            cpu = library_cpu((flags >> 4) - 1)
+        if os_id >= os_none() or (err != 0 and cfl_matches_target(flags)):
+            say("error: invalid CFL2 runtime target tag\n")
+            return 1
+        let info = f"CFL2 runtime os={platform_directory(os_id)} cpu={cpu} target={target_name}"
+        if err != 0:
+            say(f"error: {info}: target mismatch\n")
+            return 1
+        say(f"{info}: decode OK\n")
+    say(f"functions={lw.lib.nf} globals={lw.gl_n} literal_bytes={lw.sbytes.n}")
+    if not portable:
+        say(f" opt={lw.opt}")
+    say(" (decode only, no link)\n")
+    return 0
+
 def compile_request(allow_reuse: bool, short: bool) -> int:
     # Only a standalone flag is informational. Keep NULs between words so
     # option values and extra arguments cannot turn a build into a success.
@@ -547,6 +616,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: --session requires a Linux static source build with --incremental DIR --function-units -j 1\n")
             return 2
         cli.jobs = 1
+    if cli.check_lib:
+        return check_library(&cli)
     if cli.edit_at > 0 and cli.frozen_at == 0:
         say("error: --edit-module requires --frozen-imports and --modules\n")
         return 2
@@ -727,17 +798,17 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if cli.gen_cfc and not cli.emit_only and not cli.flat_only and not cli.runtime_lib and not cli.have_c and cli.scalar == 0 and cli.cache.n == 0:
             let api = cfl_index(&src).declarations()
             if api.n == 0:
-                say("error: invalid .cflib index\n")
+                say("error: invalid .cflib index (requires portable --emit-lib, inspect with --check-lib)\n")
                 return 1
             if cli.output.n > 0:
                 return write_output(&cli.output, &api)
             return write_output(&with_ext(&cli.input, ".cfc"), &api)
         if not cli.emit_only or cli.emit_lib or cli.gen_cfc or cli.have_c or cli.scalar != 0 or cli.cache.n > 0 or cli.debug or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or target_sandbox:
-            say("error: use --emit-obj, --shared or --gen-cfc with a .cflib input\n")
+            say("error: use --emit-obj, --shared or --gen-cfc with a portable .cflib, or inspect with --check-lib\n")
             return 1
         let lw = reader_lower()
         if load_portable(&src, &mut lw, &new_txt()) != 0:
-            say("error: invalid or unsupported .cflib\n")
+            say("error: invalid or unsupported .cflib (requires portable --emit-lib, inspect with --check-lib)\n")
             return 1
         lw.generate()
         if t_on:

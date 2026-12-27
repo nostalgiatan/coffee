@@ -160,6 +160,9 @@ def sample(side, log, source, pair):
         check(len(data[label + "_exec_to_result"]) == 12, "missing first-call samples")
         for task in ("mix", "filter", "branch", "filter_sorted", "branch_sorted"):
             check(len(data[f"{label}_{task}"]) == 16, "missing kernel samples")
+    for profile in ("portable", "runtime"):
+        for op in ("load", "first", "close"):
+            check(len(data[f"profile_{profile}_{op}"]) == 16, "missing CFL2 samples")
     for name, n in [("hot_ns_per_call", 32), ("rust_map_64k", 32), ("worker", 16),
                     ("jit_single_branch", 16), ("jit_single_branch_sorted", 16),
                     ("sandbox", 16), ("callback_cycle", 32), ("tcp_ping", 128),

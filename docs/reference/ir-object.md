@@ -1,14 +1,15 @@
 # Coffee binary libraries (CFL2)
 
 The compiler, linker and JIT share one [function codec](../../coffee/ir/src/cflib.cf).
-Choose the profile when publishing. Use different output paths to keep both
-variants of a source file. Either command replaces the final `.cf` with
-`.cflib` by default.
+Choose the profile when building. `--emit-lib` writes `app.cflib` for
+`app.cf`. Runtime builds use `app.runtime.<cpu>-<os>.cflib`. To retain
+the old path, specify `-o app.cflib`. Explicit paths can still overwrite
+other profiles. Tools that supply `-o`, including Tea, keep their paths.
 
 | Profile | Producer | Consumers |
 |---|---|---|
 | Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, macOS and Windows, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
-| Runtime | `coffee2 app.cf --emit-lib=runtime` | `cfjit app.cflib`, workers and embedding APIs for the matching OS and any recorded syscall CPU |
+| Runtime | `coffee2 app.cf --emit-lib=runtime -o app.cflib` | `cfjit app.cflib`, workers and embedding APIs for the matching OS and any recorded syscall CPU |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside
 the library. See [JIT entry points and isolation](../../coffee/jit/README.md)
@@ -16,6 +17,31 @@ and the [source-free client walkthrough](../architecture/cflib.md).
 Rebuild libraries and regenerate native caches with the matching tools.
 The old `--emit-cir` option, `CIR1` modules and `CFL1` libraries are retired.
 Renaming a file cannot upgrade it.
+
+## Check a library before transfer
+
+Run the check on the build machine, using the destination target.
+
+```sh
+coffee2 plugin.cf --emit-lib=runtime --target=x86_64-windows --verify
+coffee2 --check-lib plugin.runtime.x86_64-windows.cflib --target=x86_64-windows
+```
+
+Exit 0 means the standalone reader decoded the contents for that target.
+Exit 1 covers read errors, invalid data and incompatibility. Invalid options
+return 2. The operation reports the profile, target, decoded function and
+global counts and literal storage. Runtime output also reports the encoded
+OS, required syscall CPU and optimization bit. All positive optimization
+levels currently select the same optimized runtime format.
+
+The filename records the build target. The loader trusts only the checked
+contents. `cpu=any` means there are no retained Linux syscalls requiring a
+specific CPU. Architecture-specific source choices and external C ABIs
+still matter. Build each target from source, use distinct `-o` paths for
+different feature sets or ABI variants, and test imports and calls in the
+actual host. The check neither resolves external symbols nor executes the
+module. Portable inputs requiring application finalizers need an application
+link. Use the lowercase `.cflib` suffix when passing a library to `-I`.
 
 ## Common header
 

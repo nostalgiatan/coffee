@@ -32,8 +32,8 @@ static int64_t now(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-static void load(const char *dir, const char *module) {
-    char path[4096], err[512] = {0};
+static void *read_module(const char *dir, const char *module, int64_t *length) {
+    char path[4096];
     int n = snprintf(path, sizeof path, "%s/%s", dir, module);
     if (n < 0 || (size_t)n >= sizeof path) fail("module path");
     FILE *f = fopen(path, "rb");
@@ -43,6 +43,14 @@ static void load(const char *dir, const char *module) {
     void *data = malloc((size_t)bytes);
     if (!data || fread(data, 1, (size_t)bytes, f) != (size_t)bytes || fclose(f))
         fail("read module");
+    *length = bytes;
+    return data;
+}
+
+static void load(const char *dir, const char *module) {
+    char err[512] = {0};
+    int64_t bytes;
+    void *data = read_module(dir, module, &bytes);
     ctx = cfjit_owner_new();
     if (ctx <= 0) fail("new context");
     if (cfjit_load(ctx, data, bytes, err, sizeof err) <= 0) fail(err);
@@ -54,6 +62,39 @@ static int64_t checked(const char *name, const int64_t *args, int64_t n) {
     char err[512];
     if (cfjit_call_i64v(ctx, name, args, n, &out, err, sizeof err)) fail(err);
     return out;
+}
+
+/* Compare both CFL2 representations of the exact same exported function.
+ * Input I/O, creating the owner and printing are outside all intervals. */
+static void profiles(const char *dir) {
+    const char *names[] = {"portable", "runtime"};
+    int64_t bytes[2];
+    void *data[] = {read_module(dir, "profile-portable.cflib", &bytes[0]),
+                    read_module(dir, "profile-runtime.cflib", &bytes[1])};
+    for (int s = 0; s < SAMPLES + 2; ++s) {
+        const int64_t args[] = {17 + s, 37};
+        for (int j = 0; j < 2; ++j) {
+            int k = (s + j) % 2;
+            char err[512] = {0};
+            ctx = cfjit_owner_new();
+            if (ctx <= 0) fail("profile owner");
+            int64_t start = now();
+            if (cfjit_load(ctx, data[k], bytes[k], err, sizeof err) <= 0) fail(err);
+            int64_t ready = now();
+            int64_t value = checked("line_total", args, 2);
+            int64_t called = now();
+            if (cfjit_close(ctx)) fail("profile close");
+            int64_t end = now();
+            if (value != args[0] * args[1] + 17) fail("profile result");
+            if (s >= 2) {
+                printf("profile_%s_load %.0f\n", names[k], (double)(ready - start));
+                printf("profile_%s_first %.0f\n", names[k], (double)(called - ready));
+                printf("profile_%s_close %.0f\n", names[k], (double)(end - called));
+            }
+        }
+    }
+    free(data[0]);
+    free(data[1]);
 }
 
 static uint32_t next(uint32_t *state) {
@@ -155,5 +196,6 @@ int main(int argc, char **argv) {
     }
     if (cfjit_close(ctx)) fail("close context");
     if (argc == 3) standalone(argv[1], args);
+    profiles(argv[1]);
     return fflush(stdout) || ferror(stdout);
 }

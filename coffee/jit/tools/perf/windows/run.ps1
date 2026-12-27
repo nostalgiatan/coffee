@@ -42,8 +42,15 @@ foreach ($side in 'previous','candidate') {
     try {
         Invoke-CheckedProgram $compiler "$kernels/work.cf" -O3 --verify -j 1 --emit-obj -o work.obj
         Invoke-CheckedProgram $compiler "$kernels/work.cf" -O3 --verify -j 1 --emit-lib=runtime -o work.cflib
+        Invoke-CheckedProgram $compiler "$kernels/../cold.cf" -O1 --verify -j 1 --emit-lib -o profile-portable.cflib
+        Invoke-CheckedProgram $compiler "$kernels/../cold.cf" -O1 --verify -j 1 --emit-lib=runtime -o profile-runtime.cflib
         # Keep Clang and Coffee AOT in separate translation units. The
         # reload probe also needs independent DLLs exporting the mix entry.
+        if ($side -eq 'candidate') {
+            foreach ($image in 'work.cflib','profile-portable.cflib','profile-runtime.cflib') {
+                Invoke-CheckedProgram $compiler --check-lib $image --target=x86_64-windows
+            }
+        }
         Invoke-CheckedProgram $clang -std=c11 -O3 -Wall -Wextra -Werror -c "$kernels/reference.c" -o reference.obj
         Invoke-CheckedProgram link.exe /nologo /dll /noentry /out:reference.dll /export:clang_mix reference.obj
         Invoke-CheckedProgram link.exe /nologo /dll /noentry /out:aot.dll /export:coffee_mix work.obj
@@ -54,9 +61,10 @@ foreach ($side in 'previous','candidate') {
         foreach ($fixture in 'first','second','worker_plugin') {
             Invoke-CheckedProgram $compiler "$tests/$fixture.cf" -I $tests -j 1 --verify --emit-lib=runtime -o "$fixture.cflib"
         }
-        Invoke-CheckedProgram $clang -std=c11 -O2 -D_CRT_SECURE_NO_WARNINGS -I . "$tests/host.c" shell32.lib -o host.exe
+        # shell32.lib lives on the Windows SDK linker search path.
+        Invoke-CheckedProgram $clang -std=c11 -O2 -D_CRT_SECURE_NO_WARNINGS -I . "$tests/host.c" -Xlinker shell32.lib -o host.exe
         Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" "$out/first.cflib" "$out/second.cflib" "$out/cfjit.exe" "$out/worker_plugin.cflib"
-        Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe' |
+        Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe' |
             ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
             Set-Content "$reports/$side.sha256"
     } finally {

@@ -6,18 +6,26 @@ from cstr import *
 from files import *
 from flat import *
 from libc import system of c
+when target.os == "windows" and target.arch == "x86_64":
+    from driver_clock import clock_gettime
 
-def rejected(options: &str, code: int, reason: &str) -> int:
-    let status = system(f"coffee2 entry.cf -j 1 {options} > cli.log 2>&1")
+def expect_cli(options: &str, code: int, reason: &str) -> int:
+    let status = system(f"coffee2 {options} > cli.log 2>&1")
+    let expected = code * 256
+    when target.os == "windows":
+        expected = code
     let log = read_file(&txt_of("cli.log"))
-    if status == code * 256 and log.n > 0 and (len(reason) == 0 or find_in(&log, 0, log.n, reason) >= 0):
+    if status == expected and log.n > 0 and (len(reason) == 0 or find_in(&log, 0, log.n, reason) >= 0):
         return 0
     say(f"MISS {options}, status {status}\n{txt_str(&log)}")
     return 1
 
-def default_library(options: &str, debug: bool) -> int:
-    let path = txt_of("entry.cflib")
-    let map = txt_of("entry.cflib.map")
+def rejected(options: &str, code: int, reason: &str) -> int:
+    return expect_cli(&f"entry.cf -j 1 {options}", code, reason)
+
+def library_output(options: &str, filename: &str, debug: bool) -> int:
+    let path = txt_of(filename)
+    let map = txt_of(&f"{filename}.map")
     remove_file(&path)
     remove_file(&map)
     let status = system(f"coffee2 entry.cf -j 1 {options} > cli.log 2>&1")
@@ -25,8 +33,37 @@ def default_library(options: &str, debug: bool) -> int:
     if status == 0 and lib.n > 4 and slice(&lib, 0, 4).is("CFL2") and (not debug or read_file(&map).n > 0):
         return 0
     let log = read_file(&txt_of("cli.log"))
-    say(f"MISS {options}, status {status}, expected CFL2 in entry.cflib and a map with -g\n{txt_str(&log)}")
+    say(f"MISS {options}, status {status}, expected CFL2 in {filename} and a map with -g\n{txt_str(&log)}")
     return 1
+
+def library_modes() -> int:
+    let m = library_output("--emit-lib", "entry.cflib", False)
+    let portable = read_file(&txt_of("entry.cflib"))
+    m += library_output("--emit-lib=runtime --target=x86_64-windows -g", "entry.runtime.x86_64-windows.cflib", True)
+    m += library_output("--emit-lib=runtime --target=aarch64-linux", "entry.runtime.aarch64-linux.cflib", False)
+    m += library_output("--emit-lib=runtime --target=x86_64-windows -o custom.bin", "custom.bin", False)
+    m += expect_cli("--check-lib entry.cflib --target=x86_64-windows", 0, "CFL2 portable target=x86_64-windows: decode OK")
+    m += expect_cli("--check-lib entry.runtime.x86_64-windows.cflib --target=aarch64-windows", 0, "os=windows cpu=any target=aarch64-windows: decode OK")
+    m += expect_cli("--target=x86_64-linux --check-lib entry.runtime.aarch64-linux.cflib", 0, "os=linux cpu=any target=x86_64-linux: decode OK")
+    m += expect_cli("--check-lib custom.bin --target=x86_64-windows", 0, "functions=1 globals=0 literal_bytes=0 opt=1 (decode only, no link)")
+    m += expect_cli("--check-lib custom.bin --target=x86_64-linux-ms", 1, "os=windows cpu=any target=x86_64-linux: target mismatch")
+    m += expect_cli("--check-lib entry.cflib --target=wasm32-none", 2, "--check-lib requires")
+    m += expect_cli("--check-lib entry.cflib -o entry.cflib", 2, "--check-lib requires")
+    if not file_matches(&txt_of("entry.cflib"), &portable):
+        say("MISS portable output overwritten\n")
+        return 1
+    let bad = read_file(&txt_of("custom.bin"))
+    if bad.n < 29:
+        return 1
+    bad.b[12] = bad.b[12] ^ 2
+    if not write_complete(&txt_of("bad.cflib"), &bad):
+        return 1
+    m += expect_cli("--check-lib bad.cflib --target=x86_64-windows", 1, "checksum mismatch")
+    if not write_complete(&txt_of("entry.cf"), &txt_of("def main() -> int: return syscall(39)\n")):
+        return 1
+    m += library_output("--emit-lib=runtime --target=x86_64-linux", "entry.runtime.x86_64-linux.cflib", False)
+    m += expect_cli("--check-lib entry.runtime.x86_64-linux.cflib --target=aarch64-linux", 1, "os=linux cpu=x86_64 target=aarch64-linux: target mismatch")
+    return m
 
 def main() -> int:
     let entry = txt_of("entry.cf")
@@ -40,8 +77,7 @@ def main() -> int:
     m += rejected("--emit-lib=runtime -o missing/out.cflib", 1, "cannot write")
     if not write_complete(&entry, &txt_of("c def twice(x: int) -> int: return x + x\n")):
         return 1
-    m += default_library("--emit-lib", False)
-    m += default_library("--emit-lib=runtime -g", True)
+    m += library_modes()
     let output = txt_of("before.cf")
     let sentinel = txt_of("untouched")
     if not write_complete(&output, &sentinel) or not write_complete(&entry, &txt_of("def main( -> int:\n    return 0\n")):

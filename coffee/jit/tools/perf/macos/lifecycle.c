@@ -1,4 +1,5 @@
 /* Trusted macOS module, ordinary executable. No sandbox. */
+#include "probe_clock.h"
 #include "worker.h"
 #include <dirent.h>
 #include <errno.h>
@@ -15,7 +16,7 @@
 
 static int64_t now(void) {
     struct timespec t;
-    CHECK(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    CHECK(probe_clock(CLOCK_MONOTONIC, &t) == 0);
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 

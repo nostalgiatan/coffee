@@ -1,12 +1,12 @@
 """Native macOS latency samples in ns and independent process resource snapshots."""
 import csv
+import ctypes
 import json
 import math
 from pathlib import Path
 from statistics import median
 import subprocess
 import sys
-import time
 
 
 def check(condition, message):
@@ -18,7 +18,24 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=60)
 
 
-def sample(side, target, pair):
+def make_clock():
+    # Match macos/first.c across exec, independent of Python's clock choice.
+    class Timebase(ctypes.Structure):
+        _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+    system = ctypes.CDLL(None)
+    ticks = system.mach_absolute_time
+    ticks.argtypes = []
+    ticks.restype = ctypes.c_uint64
+    info = system.mach_timebase_info
+    info.argtypes = [ctypes.POINTER(Timebase)]
+    info.restype = ctypes.c_int
+    scale = Timebase()
+    check(info(ctypes.byref(scale)) == 0 and scale.numer and scale.denom, "mach_timebase_info")
+    return lambda: ticks() * scale.numer // scale.denom
+
+
+def sample(side, target, pair, now):
     ns = {}
     resources = {}
 
@@ -35,8 +52,7 @@ def sample(side, target, pair):
             k = (i + pair + j) % 3
             name = engines[k]
             lib, *module = images[k]
-            # Use exactly the clock used by first.c, including across exec.
-            launch = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            launch = now()
             output = run("./first", lib, str(pair * 12 + i + 1), *module)
             entered, start, opened, resolved, ready, returned = map(int, output.split())
             check(launch <= entered <= start <= opened <= resolved <= ready <= returned, output)
@@ -71,6 +87,9 @@ def sample(side, target, pair):
             expected[f"{engine}_{op}"] = 12
         for op in ("mix", "filter", "branch", "filter_sorted", "branch_sorted"):
             expected[f"{engine}_{op}"] = 16
+    for profile in ("portable", "runtime"):
+        for op in ("load", "first", "close"):
+            expected[f"profile_{profile}_{op}"] = 16
     for op in ("setup", "load", "first", "hot", "close"):
         expected["callback_" + op] = 128
     check({k: len(v) for k, v in ns.items()} == expected, "missing metrics")
@@ -83,12 +102,13 @@ def stats(values):
 
 
 def compare(out, target, reverse):
+    now = make_clock()
     sides = ("previous", "candidate")
     runs = []
     for i in range(10):
         for side in sides[::-1] if (i + reverse) % 2 else sides:
             print("pair", i + 1, side, flush=True)
-            runs.append(sample(Path(side), target, i))
+            runs.append(sample(Path(side), target, i, now))
     (out / "previous-candidate.json").write_text(json.dumps(runs) + "\n")
     with (out / "previous-candidate.csv").open("w", newline="") as f:
         writer = csv.writer(f)

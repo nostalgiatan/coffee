@@ -109,7 +109,7 @@ CI 在 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 中编译 [cro
 
 ```bash
 qemu-aarch64 ./cfjit.aarch64 --print-target
-coffee2 x.cf --emit-lib=runtime --target=aarch64-linux
+coffee2 x.cf --emit-lib=runtime --target=aarch64-linux -o x.cflib
 qemu-aarch64 ./cfjit.aarch64 x.cflib
 
 tea jit x.cf --runner qemu-aarch64 --jit ./cfjit.aarch64

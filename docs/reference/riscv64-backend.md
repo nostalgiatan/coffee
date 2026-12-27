@@ -84,7 +84,7 @@ IR 一层的三个优化(`opt_strength.cf`、`opt_thread.cf`),位集由 `set_str
 
 ## JIT 加载(不带沙盒)
 
-`qemu-riscv64 ./cfjit.riscv64 prog.cflib` 自动识别来宾架构。`--print-target` 应输出 `riscv64-linux`。保留 Linux 系统调用时，用 `coffee2 prog.cf --emit-lib=runtime --target=riscv64-linux` 生成运行时库，也可以用 `tea jit prog.cf --runner qemu-riscv64 --jit ./cfjit.riscv64` 一步完成。加载器把映像放在任意地址:符号地址用 `auipc`+`addi`(`rv_pcrel`,重定位种类 23、24,距离由 `make_image` 填),调用是 `auipc`+`jalr` 一对(种类 19);外部函数的桩是 `auipc t6; ld t6, 槽; jalr x0, 0(t6); ebreak`(16 字节),槽由加载器填;代码变成可执行后用 `riscv_flush_icache`(系统调用 259)刷指令缓存。`--with=` 模块照常工作。测试:`jit/tests/test_jit_rv.cf`;191 个 `exits` 用例用 `a64cases.py --sandbox=<cfjit> --plain` 跑:188 个退出码正确,其余 3 个是与 libc 同名函数的用例(前端就不收)。
+`qemu-riscv64 ./cfjit.riscv64 prog.cflib` 自动识别来宾架构。`--print-target` 应输出 `riscv64-linux`。保留 Linux 系统调用时，用 `coffee2 prog.cf --emit-lib=runtime --target=riscv64-linux -o prog.cflib` 生成运行时库，也可以用 `tea jit prog.cf --runner qemu-riscv64 --jit ./cfjit.riscv64` 一步完成。加载器把映像放在任意地址:符号地址用 `auipc`+`addi`(`rv_pcrel`,重定位种类 23、24,距离由 `make_image` 填),调用是 `auipc`+`jalr` 一对(种类 19);外部函数的桩是 `auipc t6; ld t6, 槽; jalr x0, 0(t6); ebreak`(16 字节),槽由加载器填;代码变成可执行后用 `riscv_flush_icache`(系统调用 259)刷指令缓存。`--with=` 模块照常工作。测试:`jit/tests/test_jit_rv.cf`;191 个 `exits` 用例用 `a64cases.py --sandbox=<cfjit> --plain` 跑:188 个退出码正确,其余 3 个是与 libc 同名函数的用例(前端就不收)。
 
 ## 目标差异
 

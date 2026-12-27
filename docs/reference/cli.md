@@ -59,6 +59,7 @@ require a Linux host.
 | `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Mac direct links allow [selected libSystem calls](../../coffee/ld/tests/mach-imports.md). With `--emit-obj`, the library supplies declarations and calls remain unresolved. Linux `--incremental` caches generated objects. |
 | `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. On x64 and ARM64 Windows, emit a [single-object DLL](../../coffee/ld/tests/pe-shared.md) with named function exports, defaulting to `<input>.dll`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
+| `--check-lib FILE [--target=NAME]` | Validate and decode CFL2 for a target without linking or executing code. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
 | `-c`, `--gen-cfc` | [Convert a C header to Coffee declarations](#import-a-c-header) and stop. |
@@ -326,7 +327,7 @@ current directory, the first command below prints `aarch64-linux`.
 
 ```bash
 qemu-aarch64 ./cfjit.aarch64 --print-target
-coffee2 app.cf --target=aarch64-linux --emit-lib=runtime
+coffee2 app.cf --target=aarch64-linux --emit-lib=runtime -o app.cflib
 qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 ```
 
@@ -390,7 +391,8 @@ for restrictions on dynamic linking, external libraries and extra outputs.
 | Executable | `a.exe` for Windows targets, `a.out` otherwise |
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
-| `--emit-lib` or `--emit-lib=runtime` | `input.cf` becomes `input.cflib` |
+| `--emit-lib` | `input.cflib` |
+| `--emit-lib=runtime` | `input.runtime.<cpu>-<os>.cflib` |
 | `-c`, `--gen-cfc` | `header.h` becomes `header.cfc` |
 
 Object and flat output append a suffix to the full input path. For example, `--emit-obj` turns `input.cf` into `input.cf.o`.
