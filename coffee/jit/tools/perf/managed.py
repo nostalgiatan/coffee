@@ -24,6 +24,7 @@ def prepare(compiler, dest, target):
                  128: "node_64(x) + node_127(x) + node_64(x + 1)"}
         sources = {
             "provider": provider,
+            "prefixed": "let marker = 42\n" + provider.replace("value_", "item_"),
             "boundaries": "".join(
                 f"c def node_{i}(x: int) -> int: return {edges.get(i, 'x')}\n"
                 for i in range(129)),
@@ -167,6 +168,15 @@ def exercise(lib, folder):
         assert observed == [(0, 33, 33 * page)], observed
         assert unload(h, mod) == 0
         assert lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err)) == -2
+        # Reuse the owner with different names. Primary globals and
+        # tombstones can make root, module row and symbol ID all differ.
+        mod = load("prefixed")
+        for i in reversed(range(32)):
+            call(f"item_{i}".encode(), 11, i + 11)
+        assert executable(h, mod) == 17 * page
+        for i in range(32):
+            call(f"item_{i}".encode(), -5, i - 5)
+        assert unload(h, mod) == 0
         column = fn("map_i64", I64, PTR, PTR, I64, PTR, I64, PTR, I64)
         mod = load("columns")
         values = [-(1 << 63), (1 << 63) - 1, -8589934599, 0, 1, -1, 8589934599] * 10

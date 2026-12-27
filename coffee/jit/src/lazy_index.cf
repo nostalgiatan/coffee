@@ -2,16 +2,31 @@
 # on fallback, on a cold call, or during a hot recompile.
 from libc import memcpy of c
 
+# The primary image can export globals before any deferred functions.
+# Keep their IDs only if the entire registry is this module's dense prefix.
+# Collisions, tombstones, other providers and imports use normal interning.
+def fresh_prefix(old: &Exports, m: &LoadedModule, names: &Names, idx: &RuntimeIndex) -> bool:
+    if old.names.cnt != m.ne or old.n != m.ne or len(m.imp_slot) != 0 or m.arena.n != old.names.n + m.ne:
+        return False
+    for i in 0..m.ne:
+        if old.live[i] != i or old.generation[i] != m.handle or old.row[i] != i or old.addr[i] != m.exp_addr[i]:
+            return False
+        let at = m.exp_name[i]
+        if idx.lookup(names.find_span(&m.arena, at, name_end(&m.arena, at))) >= 0:
+            return False
+    return True
+
 # Build a fresh registry from the checked directory. rd_descriptors rejects
 # repeated IDs and runtime_can_defer verifies that each spelling resolves to
 # its own ID. Reuse the reader's computed hashes, never hashes from the file.
 # Fill the two owners together. Registry compaction and module retirement
 # are independent, so neither table may borrow the reader's spelling buffer.
-def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, epoch: int, previous: int) -> Exports:
+def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, old: &Exports) -> Exports:
     let idx = &plan.directory[0]
-    let count = len(idx.ids)
-    let bytes = 0
-    for fn in 0..count:
+    let prefix = m.ne
+    let count = prefix + len(idx.ids)
+    let bytes = old.names.n
+    for fn in 0..len(idx.ids):
         let id = idx.ids[fn]
         bytes += names.off[id + 1] - names.off[id]
     let buckets = 64
@@ -23,38 +38,58 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ep
     let generations = new_buf(int, count)
     let rows = new_buf(int, count)
     let live = new_buf(int, count)
-    m.exp_name = new_buf(int, count)
-    m.exp_addr = new_buf(int, count)
-    m.exp_info = new_buf(u8, count)
-    m.arena = Txt(b=new_buf(int, bytes + count), n=bytes + count)
+    if prefix == 0:
+        m.exp_name = new_buf(int, count)
+        m.exp_addr = new_buf(int, count)
+        m.exp_info = new_buf(u8, count)
+        m.arena = Txt(b=new_buf(int, bytes + count), n=bytes + count)
+    else:
+        m.exp_name = buf_resize(m.exp_name, count)
+        m.exp_addr = buf_resize(m.exp_addr, count)
+        m.exp_info = buf_resize(m.exp_info, count)
+        m.arena.b = buf_resize(m.arena.b, bytes + count)
+        m.arena.n = bytes + count
+        for j in 0..old.names.n:
+            table.b[j] = old.names.b[j]
+        for i in 0..prefix:
+            let h = old.names.hs[i]
+            table.hs[i] = h
+            table.nn[i] = table.nh[h % buckets]
+            table.nh[h % buckets] = i + 1
+            table.off[i + 1] = old.names.off[i + 1]
+            addr[i] = old.addr[i]
+            generations[i] = m.handle
+            rows[i] = i
+            live[i] = i
     m.ne = count
-    let pos = 0
-    for fn in 0..count:
+    let pos = old.names.n
+    for fn in 0..len(idx.ids):
+        let row = prefix + fn
         let id = idx.ids[fn]
         let hash = names.hs[id]
         let bucket = hash % buckets
-        table.hs[fn] = hash
-        table.nn[fn] = table.nh[bucket]
-        table.nh[bucket] = fn + 1
+        table.hs[row] = hash
+        table.nn[row] = table.nh[bucket]
+        table.nh[bucket] = row + 1
         # The arena has one extra NUL for every preceding export.
-        m.exp_name[fn] = pos + fn
+        m.exp_name[row] = pos + row
         for k in names.off[id]..names.off[id + 1]:
             let c = names.b[k]
             table.b[pos] = c
-            m.arena.b[pos + fn] = c
+            m.arena.b[pos + row] = c
             pos += 1
-        m.arena.b[pos + fn] = 0
-        table.off[fn + 1] = pos
-        addr[fn] = -1 - fn
-        generations[fn] = m.handle
-        rows[fn] = fn
-        live[fn] = fn
+        m.arena.b[pos + row] = 0
+        table.off[row + 1] = pos
+        addr[row] = -1 - fn
+        generations[row] = m.handle
+        rows[row] = row
+        live[row] = row
         if plan.eligible > 0 and plan.heat[fn] > 0:
-            plan.unit[fn] = fn + 1
-        m.exp_addr[fn] = -1 - fn
-        m.exp_info[fn] = entry_info(idx.args_at[fn + 1] - idx.args_at[fn], idx.returns[fn], int(AccessMode.Pure))
-    return Exports(epoch=epoch, names=table, addr=addr, generation=generations,
-        row=rows, live=live, n=count, previous=previous)
+            plan.unit[row] = fn + 1
+        m.exp_addr[row] = -1 - fn
+        m.exp_info[row] = entry_info(idx.args_at[fn + 1] - idx.args_at[fn], idx.returns[fn], int(AccessMode.Pure))
+    return Exports(epoch=old.epoch, names=table, addr=addr, generation=generations,
+        row=rows, live=live, n=count, previous=old.previous)
 
 # Same header and checksum as rd_runtime_plan for an exact-size u8 snapshot.
 # XOR and multiplication cannot carry high bits into the low 32 bits.

@@ -19,7 +19,7 @@ class LazyPlan:
     executable: int
     pool_next: int  # first unused RW page of this generation
     pool_end: int
-    pool_units: buf<int>  # candidate roots of one reservation, in allocation order
+    pool_units: buf<int>  # 16 candidate roots followed by 16 registry IDs
     group: buf<int>  # mixed membership until install, or indexed closure scratch
     head: buf<int>   # mixed units only
     next: buf<int>   # mixed units only
@@ -33,6 +33,13 @@ class LazyPlan:
     eligible: int
     promoted: int
     failures: int
+
+    # A fresh directory follows the primary image's exports. Mixed and
+    # shadowed modules use an explicit row map with zero for a lost name.
+    def export_row(self, fn: int, total: int) -> int:
+        if len(self.row) > 0:
+            return self.row[fn] - 1
+        return total - self.count + fn
 
     # One writer per generation. Every slot is written and sealed once.
     # The first slot owns the allocation. Interior slots retain a nonzero
@@ -272,10 +279,9 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
     let cap = ctxs[s][0].mods[id][0].ne + nf
     if plans[0].eligible > 0:
         plans[0].unit = new_buf(int, cap)
-    if indexed and ctxs[s][0].ex.names.cnt == 0 and cap == nf and ctxs[s][0].mods[id][0].arena.n == 0:
-        let epoch = ctxs[s][0].ex.epoch
-        let previous = ctxs[s][0].ex.previous
-        ctxs[s][0].ex = ctxs[s][0].mods[id][0].index_exports(&lw.names, &mut plans[0], epoch, previous)
+    if indexed and fresh_prefix(&ctxs[s][0].ex, &ctxs[s][0].mods[id][0], &lw.names, &plans[0].directory[0]):
+        let registry = ctxs[s][0].mods[id][0].index_exports(&lw.names, &mut plans[0], &ctxs[s][0].ex)
+        ctxs[s][0].ex = registry
     else:
         if indexed:
             plans[0].row = new_buf(int, nf)
@@ -357,7 +363,7 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
 # a fresh page. Calls and bindings resolve through registry rows. Never move
 # an address held by a reader, an importer or a pending publication.
 # The caller holds the registry lock throughout this optional operation.
-def compact_pool(s: int, id: int, segment: int, im: &Image, movable: bool) -> void:
+def compact_pool(s: int, id: int, segment: int, im: &Image, symbol: int) -> void:
     let c = &ctxs[s][0]
     let m = &c.mods[id][0]
     let p = &m.work.plans[0]
@@ -366,7 +372,7 @@ def compact_pool(s: int, id: int, segment: int, im: &Image, movable: bool) -> vo
     let bytes = p.size[segment]
     if bytes > 0:
         if len(p.pool_units) == 0:
-            ctxs[s][0].mods[id][0].work.plans[0].pool_units = new_buf(int, 16)
+            ctxs[s][0].mods[id][0].work.plans[0].pool_units = new_buf(int, 32)
         ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = segment
     let head = p.pool_units[0]
     if head < 0:
@@ -375,10 +381,11 @@ def compact_pool(s: int, id: int, segment: int, im: &Image, movable: bool) -> vo
     let offset = p.base[segment] - old
     # A failed seal can leave a hole. Only a complete consecutive
     # reservation with every original entry accounted for may be freed.
-    if not movable or im.text_n > stride or offset < 0 or offset >= 16 * page or offset % page != 0:
+    if symbol < 0 or im.text_n > stride or offset < 0 or offset >= 16 * page or offset % page != 0:
         ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = -1
         return
     ctxs[s][0].mods[id][0].work.plans[0].pool_units[offset // page] = segment
+    ctxs[s][0].mods[id][0].work.plans[0].pool_units[16 + offset // page] = symbol
     if p.pool_next != p.pool_end or offset == 0:
         return
     if not c.managed or c.nm != 1 or c.busy() or c.pending != 0 or len(c.frozen) != 0 or m.pins != 0 or m.linked_readers != 0:
@@ -390,11 +397,13 @@ def compact_pool(s: int, id: int, segment: int, im: &Image, movable: bool) -> vo
     for i in 0..count:
         let k = p.pool_units[i]
         let addr = old + page * i
-        if k < 0 or k >= m.ne or k >= c.ex.names.cnt or p.base[k] != addr or (i > 0 and p.size[k] != 0):
+        if k < 0 or k >= p.count or p.base[k] != addr or (i > 0 and p.size[k] != 0):
             return
-        if len(p.row) > 0 and p.row[k] != k + 1:
+        let row = p.export_row(k, m.ne)
+        let sym = p.pool_units[16 + i]
+        if row < 0 or row >= m.ne or sym < 0 or sym >= c.ex.names.cnt:
             return
-        if c.ex.generation[k] != m.handle or c.ex.row[k] != k or c.ex.addr[k] != addr or m.exp_addr[k] != addr:
+        if c.ex.generation[sym] != m.handle or c.ex.row[sym] != row or c.ex.addr[sym] != addr or m.exp_addr[row] != addr:
             return
     let fresh = image_allocate(0, page)
     if fresh == 0:
@@ -407,8 +416,10 @@ def compact_pool(s: int, id: int, segment: int, im: &Image, movable: bool) -> vo
     for i in 0..count:
         let k = p.pool_units[i]
         let addr = fresh + i * stride
-        ctxs[s][0].ex.addr[k] = addr
-        ctxs[s][0].mods[id][0].exp_addr[k] = addr
+        let sym = p.pool_units[16 + i]
+        let row = p.export_row(k, m.ne)
+        ctxs[s][0].ex.addr[sym] = addr
+        ctxs[s][0].mods[id][0].exp_addr[row] = addr
         ctxs[s][0].mods[id][0].work.plans[0].base[k] = addr
     ctxs[s][0].mods[id][0].work.plans[0].size[head] = page
     ctxs[s][0].mods[id][0].work.plans[0].mapped -= extent - page
@@ -453,10 +464,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     if not indexed:
         fn = p.head[root] - 1
     while fn >= 0:
-        # A fresh indexed module has an immutable identity row mapping.
-        let row = fn
-        if len(p.row) > 0:
-            row = p.row[fn] - 1
+        let row = p.export_row(fn, m.ne)
         if row >= 0:
             name.clear()
             append_name(&mut name, &m.arena, m.exp_name[row])
@@ -508,8 +516,10 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     if address == 0:
-        let movable = count == 1 and im.nsym == 1 and offsets[0] == 0 and lw.mc.a.nrl == 0
-        compact_pool(s, id, segment, im, movable)
+        let symbol = -1
+        if count == 1 and im.nsym == 1 and offsets[0] == 0 and lw.mc.a.nrl == 0:
+            symbol = syms[0]
+        compact_pool(s, id, segment, im, symbol)
     if hot:
         # Readers already holding a pin can still be executing tier one.
         # Keep both mappings until retirement, at most two per unit.
