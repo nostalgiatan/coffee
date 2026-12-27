@@ -217,6 +217,26 @@ def exercise(lib, folder):
         call(b"recurse", 5, 120)
         call(b"bump", 3, 8)
         assert unload(h, mod) == 0
+        # Reserve no more than the requested number even across a demand
+        # hole. Publication may share pages but must preserve every row.
+        mod = load("provider")
+        call(b"value_15", -4, 11)
+        page = executable(h, mod)
+        assert lib.budget(h, mod, 63) == 0
+        deadline = time.monotonic() + 15
+        while True:
+            assert metrics(h, mod, work) == 0
+            if work[7] == 63:
+                break
+            assert time.monotonic() < deadline, list(work)
+            time.sleep(.001)
+        assert list(work[:3]) == [512, 64, 64] and work[5] == 1, list(work)
+        assert page > 0 and executable(h, mod) <= 4 * page
+        for i in range(64):
+            call(f"value_{i}".encode(), 7, 7 + i)
+        call(b"value_64", 4, 68)
+        assert metrics(h, mod, work) == 0 and list(work[5:]) == [2, 0, 63]
+        assert unload(h, mod) == 0
         # Interleave mappings. Releasing one generation may never span a
         # hole occupied by another, even when both grow in address order.
         mod, neighbor = load("provider"), load("neighbor")

@@ -61,7 +61,7 @@ int64_t cfjit_materialize(int64_t ctx, int64_t module, int64_t id) {
         while (parked) sleep_locked();
     }
     release();
-    return id == 5 || id == -4 ? -4 : 0;
+    return id == 5 || id == -4 || (module == 104 && id >= MAX_UNITS) ? -4 : 0;
 }
 
 typedef struct {
@@ -131,6 +131,44 @@ static void check_stats(int module, int requests, int hot, int speculative) {
     int64_t values[4] = {-2, -2, -2, -2};
     CHECK(!cfjit_sched_stats(42, module, values));
     CHECK(values[0] >= -1 && values[1] == requests && values[2] == hot && values[3] == speculative);
+}
+
+static void pack_budget(void) {
+    count = 0;
+    block_at = 31 * MAX_UNITS;
+    CHECK(cfjit_sched_start(42, 103, 70));
+    cfjit_sched_pack(42, 103);
+    CHECK(!cfjit_sched_wait(42, 103, 69));
+    CHECK(!cfjit_sched_budget(42, 103, 40));
+    await_state(103, -1);
+    CHECK(!cfjit_sched_budget(42, 103, 0));
+    request r;
+    submit(&r, 103, 50);
+    await_state(103, 50);
+    resume_compiler();
+    finish(&r, 0);
+    await_state(103, -3);
+    check_stats(103, 2, 0, 32);
+    CHECK(count == 3 && order[0] == 69 && order[1] == block_at && order[2] == 50);
+    CHECK(!cfjit_sched_budget(42, 103, 40));
+    await_state(103, -3);
+    check_stats(103, 2, 0, 40);
+    CHECK(count == 4 && order[3] == 7 * MAX_UNITS + 32);
+    CHECK(!cfjit_sched_wait(42, 103, 39) && count == 4);
+    CHECK(!cfjit_sched_cancel(42, 103));
+
+    /* A failed multi-entry compilation is retried with isolated results. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 104, 10));
+    cfjit_sched_pack(42, 104);
+    CHECK(!cfjit_sched_wait(42, 104, 9));
+    CHECK(!cfjit_sched_budget(42, 104, 7));
+    await_state(104, -3);
+    CHECK(count == 9 && order[1] == 6 * MAX_UNITS);
+    CHECK(cfjit_sched_wait(42, 104, 5) == -4);
+    CHECK(!cfjit_sched_wait(42, 104, 6));
+    check_stats(104, 1, 0, 7);
+    CHECK(!cfjit_sched_cancel(42, 104));
 }
 
 static void scale_and_budget(void) {
@@ -430,6 +468,7 @@ static void deferred_launch(void) {
 
 int main(void) {
     bounds();
+    pack_budget();
     scale_and_budget();
     demand();
     hot_units();

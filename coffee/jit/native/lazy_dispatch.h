@@ -96,7 +96,7 @@ typedef struct {
     int block_count;
     int count, completed, cursor, head, tail, stopped;
     int hot_head, hot_tail;
-    int budget, speculative, hot;
+    int budget, speculative, hot, pack;
     int64_t cpu_ns;
     enum { DORMANT, CALLER, ACTIVE, FINISHED, JOINING, JOINED } state;
     worker_handle thread;
@@ -169,10 +169,49 @@ static int next_unit(generation *g) {
     abort(); /* Only called with work available and no active compiler. */
 }
 
+/* Only independent, uncached roots opt in before publication. Group
+ * adjacent speculative work within the current lifetime budget. Foreground
+ * and hot requests always keep their own images and diagnostics. */
+void cfjit_sched_pack(int64_t ctx, int64_t module) {
+    acquire();
+    generation *g = lookup(ctx, module);
+    if (module > 0 && g && g->state == DORMANT && !g->completed) g->pack = 1;
+    release();
+}
+
+static int compile_pack(generation *g, int first) {
+    int n = 1;
+    while (n < 32 && first + n < g->count && n < g->budget - g->speculative) {
+        unit *u = unit_at(g, first + n, 1);
+        if (!u || u->state != PENDING) break;
+        ++n;
+    }
+    if (n == 1) return 0;
+    for (int i = 0; i < n; ++i) unit_at(g, first + i, 0)->state = COMPILING;
+    release();
+    int64_t rc = cfjit_materialize(g->ctx, g->module, first + (n - 1) * MAX_UNITS);
+    acquire();
+    if (rc) {
+        /* No partial publication. Retry individually so that a bad body
+         * never poisons a neighbour. Wake any demand waiting on the pack. */
+        g->pack = 0;
+        g->cursor = first;
+    } else {
+        g->completed += n;
+        g->speculative += n;
+        g->cursor = first + n;
+    }
+    for (int i = 0; i < n; ++i)
+        unit_at(g, first + i, 0)->state = rc ? PENDING : COMPLETE;
+    notify();
+    return 1;
+}
+
 static void compile_one(generation *g, int id) {
     if (id == MAX_UNITS) return;
     unit *u = unit_at(g, id < 0 ? -1 - id : id, 0);
     int speculative = u->state == PENDING;
+    if (speculative && g->pack && compile_pack(g, id)) return;
     if (id >= 0) u->state = COMPILING;
     else if (u->result) return;
     release();

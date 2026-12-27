@@ -1,4 +1,5 @@
 c def cfjit_sched_start(h: int, mod_h: int, count: int) -> int:
+c def cfjit_sched_pack(h: int, mod_h: int) -> void:
 c def cfjit_sched_budget(h: int, mod_h: int, units: int) -> int:
 c def cfjit_sched_stats(h: int, mod_h: int, out: object) -> int:
 c def cfjit_sched_wait(h: int, mod_h: int, index: int) -> int:
