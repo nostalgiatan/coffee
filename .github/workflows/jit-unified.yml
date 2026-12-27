@@ -3,10 +3,20 @@ name: Unified JIT Matrix
 on:
   push:
     paths:
+      - "README*.md"
+      - "coffee/driver/tools/readme-embed.py"
+      - "assets/benchmarks/managed-jit.svg"
+      - "assets/benchmarks/render.py"
+      - "docs/reference/managed-timings.csv"
       - "coffee/jit/**"
       - ".github/workflows/jit-unified.yml"
   pull_request:
     paths:
+      - "README*.md"
+      - "coffee/driver/tools/readme-embed.py"
+      - "assets/benchmarks/managed-jit.svg"
+      - "assets/benchmarks/render.py"
+      - "docs/reference/managed-timings.csv"
       - "coffee/jit/**"
       - ".github/workflows/jit-unified.yml"
   workflow_dispatch:
@@ -36,17 +46,13 @@ jobs:
       - name: Check the embedded Python example in both READMEs
         run: |
           out="$RUNNER_TEMP/linux-jit"
-          for doc in README.md README.zh-CN.md; do
-            awk '/^```python$/ {p=1; next} p && /^```$/ {exit} p' "$doc" > "$out/$doc.py"
-            awk '/^```cf$/ {p=1; next} p && /^```$/ {exit} p' "$doc" | cmp - coffee/jit/tests/win64/plugin.cf
-          done
-          cmp "$out/README.md.py" "$out/README.zh-CN.md.py"
           "$RUNNER_TEMP/bin/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o "$out/price.cflib"
           "$RUNNER_TEMP/bin/coffee2" --check-lib "$out/price.cflib" --entry=price --signature='(i64,i64)->i64'
-          export PYTHONPATH="$PWD/coffee/jit/bindings/python" CFJIT_LIB_DIR="$out"
-          cd "$out"
-          python3 -B README.md.py > result
-          printf '750\n600\n' | cmp - result
+          python3 -B coffee/driver/tools/readme-embed.py "$out"
+      - name: Verify the README chart against published timings
+        run: |
+          python3 -B assets/benchmarks/render.py
+          git diff --exit-code -- assets/benchmarks/managed-jit.svg
       - name: Exercise lazy scheduling and shutdown
         run: |
           gcc -std=c11 -Wall -Wextra -Werror -O2 -pthread coffee/jit/tests/lazy_dispatch.c -o "$RUNNER_TEMP/schedule"
@@ -122,6 +128,8 @@ jobs:
               --target=x86_64-windows -j 1 --verify --emit-lib=runtime \
               -o "$O/$f.cflib"
           done
+          "$C" coffee/jit/tests/win64/plugin.cf -j 1 --target=x86_64-windows --verify -O1 --emit-lib=runtime -o "$O/price.cflib"
+          "$C" --check-lib "$O/price.cflib" --target=x86_64-windows --entry=price --signature='(i64,i64)->i64'
           cp "$O/worker_plugin.cflib" "$O/测试插件.cflib"
           x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
             -I coffee/jit/include coffee/jit/tests/win64/host.c -lshell32 \
@@ -146,19 +154,7 @@ jobs:
           name: win64-jit
           path: win64-jit
       - name: Check the embedded Python example in both READMEs
-        run: |
-          out="$RUNNER_TEMP/linux-jit"
-          for doc in README.md README.zh-CN.md; do
-            awk '/^```python$/ {p=1; next} p && /^```$/ {exit} p' "$doc" > "$out/$doc.py"
-            awk '/^```cf$/ {p=1; next} p && /^```$/ {exit} p' "$doc" | cmp - coffee/jit/tests/win64/plugin.cf
-          done
-          cmp "$out/README.md.py" "$out/README.zh-CN.md.py"
-          "$RUNNER_TEMP/bin/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o "$out/price.cflib"
-          "$RUNNER_TEMP/bin/coffee2" --check-lib "$out/price.cflib" --entry=price --signature='(i64,i64)->i64'
-          export PYTHONPATH="$PWD/coffee/jit/bindings/python" CFJIT_LIB_DIR="$out"
-          cd "$out"
-          python3 -B README.md.py > result
-          printf '750\n600\n' | cmp - result
+        run: python -B coffee/driver/tools/readme-embed.py win64-jit
       - name: Exercise lazy scheduling and shutdown
         shell: pwsh
         run: |
