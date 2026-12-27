@@ -191,15 +191,10 @@ def install_lazy(s: int, id: int, take lw: Lower, work: &mut LazyWork) -> void:
     plans[0].source[0] = lw
     ctxs[s][0].mods[id][0].lazy = plans
 
-# Only one callback runs per generation. Move its source out for the
-# duration of the copy. Close can then drop the module immediately while
-# the compiler owns the detached buffers. Never retain registry pointers.
-class UnitInput:
-    source: buf<Lower>
-    links: buf<int>
-    first: int
-
-def detach_unit(h: int, generation: int, index: int, hot: bool, input: &mut UnitInput) -> bool:
+# Copy only the selected component while the generation is protected.
+# Resizing a buffer of Lower would deep-copy the entire module. The
+# optimizer and code generator run on the private copy after unlock.
+def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower) -> bool:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -218,41 +213,14 @@ def detach_unit(h: int, generation: int, index: int, hot: bool, input: &mut Unit
             return False
     elif p.base[index] != 0:
         return False
-    input.first = p.head[index] - 1
-    let length = len(p.next)
-    input.links = buf_resize(ctxs[s][0].mods[id][0].lazy[0].next, length)
-    input.source = buf_resize(ctxs[s][0].mods[id][0].lazy[0].source, 1)
-    return True
-
-def restore_unit(h: int, generation: int, input: &mut UnitInput) -> bool:
-    let guard = lock_registry()
-    let s = ctx_slot(h)
-    if s < 0:
-        return False
-    let id = ctxs[s][0].index_of(generation)
-    if id < 0 or ctxs[s][0].mods[id][0].state != ModuleState.Live:
-        return False
-    let length = len(input.links)
-    ctxs[s][0].mods[id][0].lazy[0].next = buf_resize(input.links, length)
-    ctxs[s][0].mods[id][0].lazy[0].source = buf_resize(input.source, 1)
-    return True
-
-def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower) -> bool:
-    let input = UnitInput(first=0, source=new_buf(Lower, 0), links=new_buf(int, 0))
-    if not detach_unit(h, generation, index, hot, &mut input):
-        return False
-    copy_input(&input, lw)
-    return restore_unit(h, generation, &mut input)
-
-def copy_input(input: &UnitInput, lw: &mut Lower) -> void:
-    let src = &input.source[0]
+    let src = &p.source[0]
     # Only function IDs and direct calls in these pure components refer
     # to symbols. Intern their spellings locally so a unit is independent
     # of the number of cold exports in the rest of the module.
     let name = new_txt()
     lw.rs = clone src.rs
     lw.opt = src.opt
-    let fn = input.first
+    let fn = p.head[index] - 1
     while fn >= 0:
         src.lib.restore(fn, &mut lw.f)
         name.clear()
@@ -264,7 +232,8 @@ def copy_input(input: &UnitInput, lw: &mut Lower) -> void:
                 src.names.put(&mut name, lw.f.aux[i])
                 lw.f.aux[i] = lw.names.intern(&name)
         lw.keep_current()
-        fn = input.links[fn] - 1
+        fn = p.next[fn] - 1
+    return True
 
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
