@@ -1,8 +1,8 @@
 # Managed JIT and runtime v2 (0.13 development)
 
-See the [dev2 follow-up](dev2-followup.md) for startup, code memory and
-teardown costs on four native targets. The [first four rounds](dev2-runtime.md)
-record the earlier page layout.
+See [JIT workspace and FFI measurements](dev2-workspace.md) for first
+calls, checked dispatch and code memory on four native targets. The
+[previous run](dev2-followup.md) identified a first-call regression.
 
 ## Build and migration
 
@@ -74,8 +74,11 @@ build has no compiler worker.
 
    Three foreground misses with the same signed step give the scheduler
    a prediction for the next cold root in that generation. A step of +1
-   or −1 can guide a contiguous group. A larger step predicts just one
-   root. The ordinary scan still covers gaps. Repeated calls to ready
+   or −1 can guide a contiguous group. With a larger absolute step the
+   worker follows up to eight predictions, one root per compilation.
+   It rechecks foreground demand, hot work and the remaining budget
+   before each one. A new demand can change the prediction. The ordinary
+   scan still covers gaps. Repeated calls to ready
    roots and background work do not train the predictor. The prediction
    spends only the existing speculative budget. With the default zero
    budget, it never starts a compilation.
@@ -117,16 +120,18 @@ generation when the unit cache is off. Each slot starts writable and
 becomes executable once. The runtime never reopens a published page for
 writing. Queued roots compiled together can share a page directly.
 
-When a reservation fills, the managed runtime can copy independent
-single-entry leaves into one fresh page. Each leaf must fit in 1/16 of a
-page, start at offset zero and have no relocations. Under the registry
+When a reservation fills or the last group is ready, the managed runtime
+can copy independent images into one fresh page. Each image must fit in
+1/16 of a page and have no relocations. A group can contain up to 32
+entries. The move preserves each entry's offset in its image. Under the registry
 lock it checks the entire reservation, every generation, symbol ID,
 module row and address. Multiple modules, active pins, readers or pending
 edits can prevent the move. After sealing the new page the runtime updates
 the rows and releases the old allocation. If a check, allocation or seal
 fails, the original code stays live. A binding resolves the current row
 at each use. A live scope keeps its address until the callback returns.
-Partly filled and ineligible reservations stay live until retirement.
+If a pin blocks compaction of a full reservation, the next allocation
+can retry once. Reservations that cannot move stay live until retirement.
 At shutdown Linux and macOS combine exactly adjacent owned mappings.
 Windows releases each allocation at its original address.
 

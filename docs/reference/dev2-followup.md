@@ -1,5 +1,9 @@
 # Runtime follow-up against v0.13.0-dev1
 
+This report records the first implementation of serial compaction.
+The [workspace and FFI follow-up](dev2-workspace.md) revisits the
+512-export first call, sparse prediction and concurrent traversal.
+
 Both Linux runners loaded 128 and 512 exports faster. The Windows
 runtime close probe also improved on both runners. Serial traversal
 of 512 independent functions now takes 47 executable pages on all four
