@@ -30,7 +30,8 @@ $cflags = @('/nologo', '/std:c11', '/O2', '/MD', '/D_CRT_SECURE_NO_WARNINGS')
 $saved = $env:CFJIT_LIB_DIR_X86_64_PC_WINDOWS_MSVC
 Push-Location $out
 try {
-    & $cc "$stage/library.cf" @inc @flags -o core.obj
+    # Keep related functions on nearby pages when LINK sorts COFF suffixes.
+    & $cc "$stage/library.cf" @inc @flags --coff-order=source -o core.obj
     if ($LASTEXITCODE) { throw 'DLL object compilation failed' }
     $native = foreach ($unit in 'unload', 'gates', 'worker_client', 'jobs_win', 'snapshot') {
         "$jit/windows/$unit.c"

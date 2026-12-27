@@ -8,13 +8,15 @@ on:
       - 'coffee/driver/src/**'
       - 'coffee/jit/src/**'
       - 'coffee/jit/windows/**'
+      - 'coffee/jit/tools/build-win64.ps1'
+      - 'coffee/jit/tools/perf/cold.*'
       - 'coffee/jit/tools/perf/windows/**'
       - 'coffee/jit/tools/perf/kernels/**'
       - '.github/workflows/perf-windows.yml'
 permissions:
   contents: read
 env:
-  BASE: d3b37c5501c68ddb07c502f0ebb1a0ff4cd49d1e
+  BASE: a563f92492a206ef46f78a2d9bc1f8652091691d
 jobs:
   bootstrap:
     runs-on: ubuntu-24.04
@@ -37,6 +39,9 @@ jobs:
             src="$RUNNER_TEMP/$side"
             mkdir "$src"
             git archive "$rev" coffee library | tar -x -C "$src"
+            if [[ $side == candidate ]]; then
+              bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/refresh" --refresh
+            fi
             bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/bootstrap"
             cmp "$src/bootstrap/seed" "$src/bootstrap/coffee2"
             cmp "$src/bootstrap/committed-aarch64" "$src/bootstrap/seed-aarch64"

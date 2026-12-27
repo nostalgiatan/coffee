@@ -19,6 +19,16 @@ def rd16(t: &Txt, at: int) -> int:
 def rd32(t: &Txt, at: int) -> int:
     return rd16(t, at) + rd16(t, at + 2) * 65536
 
+def coff_name_at(t: &Txt, at: int, name: &str) -> int:
+    if at < 0 or at + len(name) >= t.n:
+        return 0
+    for i in 0..len(name):
+        if t.b[at + i] != ch(name, i):
+            return 0
+    if t.b[at + len(name)] != 0:
+        return 0
+    return 1
+
 def ge(a: int, b: int) -> int:
     if a >= b:
         return 1
@@ -85,6 +95,21 @@ def main() -> int:
     let local = function_code("def helper() -> int:\n    return 7\n")
     m += expect(24, yes(entry.same(&exported)), 1)
     m += expect(25, yes(entry.n > local.n), 1)
+    set_coff_source_order(True)
+    let nm = new_txt()
+    coff_text_prefix(&mut nm, 15)
+    m += expect(26, yes(nm.is(".text$000f$")), 1)
+    nm.clear()
+    coff_text_prefix(&mut nm, 16)
+    m += expect(27, yes(nm.is(".text$0010$")), 1)
+    let ordered = build_obj("c def zed() -> int: return 7\nc def abc() -> int: return 8\n", 1, "")
+    if ordered.n < 100:
+        return 1
+    let names = rd32(&ordered, 8) + 18 * rd32(&ordered, 12) + 4
+    m += expect(28, coff_name_at(&ordered, names, ".text$0000$zed"), 1)
+    m += expect(29, coff_name_at(&ordered, names + 15, ".text$0001$abc"), 1)
+    set_coff_source_order(False)
+    m += expect(30, yes(entry.same(&function_code("def main() -> int:\n    return 7\n"))), 1)
     st("x86_64-linux")
     m = m + expect(23, yes(tg_win64()), 0)
     return m

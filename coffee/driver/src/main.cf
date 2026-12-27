@@ -197,6 +197,9 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     let want_jobs = False
     let want_edit = False
     let have_target = False
+    let source_order = False
+    when not build.feature("coffee.single"):
+        set_coff_source_order(False)
     for i in 0..words.n:
         if words.b[i] == 10:
             let w = slice(&words, s, i)
@@ -298,6 +301,8 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 set_ir_dump()
             elif w.is("--align"):
                 set_fn_align()
+            elif w.is("--coff-order=source"):
+                source_order = True
             elif has_prefix(&w, "--features="):
                 if not fl.cfg.add_features(&slice(&w, 11, w.n)):
                     say("error: expected --features=name[,name...]\n")
@@ -392,6 +397,12 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     if want_out or want_inc or want_jobs or want_cache or want_lines or want_edit:
         say("error: missing option argument\n")
         cli.set_bad()
+    if source_order:
+        if target_os != os_windows() or not cli.emit_only or cli.cache.n > 0 or cli.modular or cli.link_only or cli.flat_only or cli.emit_lib or cli.runtime_lib or cli.shared or cli.check_lib or cli.gen_cfc or cli.scalar != 0 or cli.wasm:
+            say("error: --coff-order=source requires a non-incremental Windows --emit-obj build\n")
+            cli.set_bad()
+        when not build.feature("coffee.single"):
+            set_coff_source_order(True)
     if cli.check_lib and ((have_target and n != 4) or (not have_target and n != 3) or cli.input.n == 0 or cli.scalar != 0 or cli.wasm or target_os == os_none()):
         say("error: --check-lib requires one file and an optional hosted --target=NAME\n")
         cli.set_bad()

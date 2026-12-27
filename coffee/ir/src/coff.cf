@@ -11,6 +11,21 @@ from asm import *
 from elf import *
 from asm_a64 import *
 
+# COFF linkers sort input sections by the suffix following '$'. An optional
+# fixed-width ordinal keeps neighbouring functions together in one object.
+# The section count limit below guarantees a four-digit ordinal fits.
+let coff_source_order = False
+
+def set_coff_source_order(enabled: bool) -> void:
+    coff_source_order = enabled
+
+def coff_text_prefix(nm: &mut Txt, index: int) -> void:
+    nm.put(".text$")
+    if coff_source_order:
+        for i in 0..4:
+            nm.put_hex((index >> (12 - i * 4)) & 15)
+        nm.put_byte('$')
+
 # The COFF section flags of alignment `n` (a power of two up to 8192): the field is the exponent plus one, in bits 20 to 23.
 def coff_align(n: int) -> int:
     let e = 1
@@ -227,7 +242,7 @@ def coff_object(o: &Obj, a: &Asm, arm64: bool) -> Txt:
         rpos[j] = rel_off + fn_ra[j]
     for j in 0..nf:
         nm.clear()
-        nm.put(".text$")
+        coff_text_prefix(&mut nm, j)
         let at = o.s_name[fn_sym[j]]
         while o.names.b[at] != 0:
             nm.put_byte(o.names.b[at])
