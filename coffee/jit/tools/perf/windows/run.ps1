@@ -20,7 +20,9 @@ function Invoke-CheckedProgram([string]$Executable) {
     & $Executable @args
     if ($LASTEXITCODE) { throw "$Executable $args failed with $LASTEXITCODE" }
 }
-$clang = (Get-Command clang.exe -CommandType Application).Source
+# Developer PowerShell may expose both the standalone and MSVC-bundled LLVM.
+$clang = (Get-Command clang.exe -CommandType Application | Select-Object -First 1).Source
+$clang | Set-Content "$reports/compiler-path.txt"
 Invoke-CheckedProgram $clang --version | Set-Content "$reports/clang.txt"
 Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | ConvertTo-Json | Set-Content "$reports/cpu.json"
 foreach ($side in 'previous','candidate') {
