@@ -7,7 +7,26 @@ extern "C" fn scale(x: i64) -> i64 {
     x * 3
 }
 
-fn wide_module() -> Result<()> {
+// Linux/glibc mallinfo2. Run diagnostics in a separate process so the
+// allocator walk never contributes to a benchmark interval.
+#[repr(C)]
+struct Heap {
+    arena: usize,
+    ordblks: usize,
+    smblks: usize,
+    hblks: usize,
+    hblkhd: usize,
+    usmblks: usize,
+    fsmblks: usize,
+    uordblks: usize,
+    fordblks: usize,
+    keepcost: usize,
+}
+unsafe extern "C" {
+    fn mallinfo2() -> Heap;
+}
+
+fn wide_module(trace: bool) -> Result<()> {
     let image = fs::read("wide.cflib").unwrap();
     let mut corrupt = image.clone();
     *corrupt.last_mut().unwrap() ^= 1;
@@ -16,6 +35,9 @@ fn wide_module() -> Result<()> {
     assert_eq!(unsafe { ctx.load(&corrupt) }.unwrap_err().code, -1);
     unsafe { ctx.load(&image)? };
     ctx.close()?;
+    if trace {
+        println!("round,arena_pre,arena_post,used_pre,used_post,top_pre,top_post,close_ns");
+    }
     for round in 0..14 {
         let ctx = Context::owner_new()?;
         let start = Instant::now();
@@ -25,9 +47,24 @@ fn wide_module() -> Result<()> {
             let name = format!("export_with_a_common_prefix_for_lookup_{i}");
             assert_eq!(unsafe { ctx.call_i64(&name, &[round])? }, round + i);
         }
+        let before = trace.then(|| unsafe { mallinfo2() });
         let start = Instant::now();
         ctx.close()?;
         let closed = start.elapsed();
+        if let Some(a) = before {
+            let b = unsafe { mallinfo2() };
+            println!(
+                "{round},{},{},{},{},{},{},{}",
+                a.arena,
+                b.arena,
+                a.uordblks,
+                b.uordblks,
+                a.keepcost,
+                b.keepcost,
+                closed.as_nanos()
+            );
+            continue;
+        }
         if round >= 2 {
             println!("wide_load {}", loaded.as_nanos());
             println!("wide_close {}", closed.as_nanos());
@@ -38,11 +75,14 @@ fn wide_module() -> Result<()> {
 
 fn main() -> Result<()> {
     let bin = env::args_os().nth(1).expect("cfjit path");
+    if bin == "--trace-wide" {
+        return wide_module(true);
+    }
     let sample = fs::read("sample.cflib").unwrap();
     let imports = fs::read("first.cflib").unwrap();
     let fds = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = fds();
-    wide_module()?;
+    wide_module(false)?;
     let payload = fs::read("payload.cflib").unwrap();
     for i in 0..14 {
         let ctx = Context::owner_new()?;
