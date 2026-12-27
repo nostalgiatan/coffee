@@ -21,8 +21,8 @@ Use `-o` to preserve a specific path. See the [target check](../reference/ir-obj
 
 For a Linux guest, [Tea](../reference/tea.md#tea-jit) reads the JIT
 executable before emitting a runtime library. Check the guest with
-`qemu-aarch64 ./cfjit.aarch64 --print-target`. Rebuild unversioned
-runtime modules and any modules with a different target from source.
+`qemu-aarch64 ./cfjit.aarch64 --print-target`. Rebuild unversioned and v1 runtime modules from source, even for the same
+target. Also rebuild any runtime module whose target differs from the host.
 
 ## Ownership at the portable boundary
 

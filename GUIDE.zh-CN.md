@@ -266,7 +266,7 @@ coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-lib=runtime -o sample.cf
 cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cflib two i64 answer.txt 40 2
 ```
 
-超时只回收直接子进程。沙盒堆限额不限制整个进程的内存。处理不可信输入还需操作系统权限与资源隔离。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。进程内直接调用和批处理仍可能因插件故障终止宿主。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
+超时只回收直接子进程。沙盒堆限额不限制整个进程的内存。处理不可信输入还需操作系统权限与资源隔离。普通上下文中的 `cfjit_unsafe_sym` 返回未经签名检查的地址，使用期间必须保持模块已加载。托管上下文返回空指针。进程内直接调用和批处理仍可能因插件故障终止宿主。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
 嵌入库支持最多 16 个共存实例，同名模块分别绑定。请保存库返回的句柄，跨实例模块号和已释放的句柄会被拒绝。替换后，宿主确认旧代码没有直接调用时再卸载。关闭实例会清理所有剩余模块。详见[实例生命周期与压力测试](coffee/jit/ISOLATION.md)。
 
@@ -290,7 +290,7 @@ coffee2 answer.cf --target=aarch64-none --emit-obj --verify -o answer.o
 ## 当前限制
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
-- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、机器码验证和静态运行时仍限 Linux。Windows 沙盒使用 Job Object。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
+- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。直接从源码增量编译、机器码验证和静态运行时仍限 Linux。Windows 和 macOS 可用 `--link-modules DIR --incremental CACHE` 复用模块的机器码。Windows 沙盒使用 Job Object。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
 - [可移植目标](docs/reference/portable-targets.zh-CN.md)包括带整数宿主接口、字符串和缓冲区的 WebAssembly 模块。macOS 与 Windows ARM64 可从源码构建编译器、Tea、LSP 和可信嵌入式 JIT。macOS 可用 `--no-cc` 直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入需要系统 SDK。FreeBSD 和裸机目标需要外部链接器和启动环境。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。
 

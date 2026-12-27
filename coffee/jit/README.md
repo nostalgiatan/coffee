@@ -201,7 +201,7 @@ The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and
 
 Specify each option at most once, before the module path. Only `--sandbox` enables restricted execution and accepts `--mem=N` (1 to 4096 MiB). To set a deadline, use `--timeout-ms=N` with decimal digits only, from 1 to 2147483647 milliseconds. Without a deadline, the worker blocks until the child exits. Prefix module names beginning with `--` with `./`.
 
-The monotonic timer starts immediately before fork and covers child loading, verification, code generation, linking and execution. Input file reads and result publication are outside the timer. The worker checks the exact child PID at intervals of up to 1 ms plus scheduling delay. A completion already observed by `wait4` wins. On expiry the worker sends SIGKILL to that child, waits for it and discards the reply. Scheduling and reaping (especially uninterruptible I/O) can delay exit.
+The monotonic timer starts immediately before fork and covers child loading, verification, code generation, linking and execution. Input file reads and result publication are outside the timer. On Linux, the worker waits on a PID descriptor where supported. The fallback polls the child PID, sleeping up to 1 ms between checks plus scheduling delay. A completion already observed by `wait4` wins. On expiry the worker sends SIGKILL to that child, waits for it and discards the reply. Scheduling and reaping (especially uninterruptible I/O) can delay exit.
 
 For example, with the [test plugin](tests/isolated/plugin.cf) built with `--emit-lib=runtime -o plugin.cflib`, these commands create separate results.
 
@@ -263,7 +263,7 @@ this persistent cache.
 
 The [CLI](src/main.cf) streams `/proc/self/exe` once per cache lookup. If it cannot read the executable, it generates normally without reading or writing the cache. `--lines` and `--gdb` also bypass the cache because their output needs fresh line marks. Runtime arguments, imports, stream permissions and quotas are applied at run time. The sandbox checks machine code before every execution, including cache hits.
 
-By default `cfjit` checks the IR of every function it generates and refuses a module that fails. `--no-verify` skips that check. Switching it on or off replaces the entry at the same path on successful generation. `--no-run` stops after the image is ready. With `--time`, a hit prints the final timing without the `read_cflib` or `generate` phases. `coffee2 -j 1 prog.cf -O0 --emit-lib=runtime` makes the unoptimized module.
+By default `cfjit` checks the IR of every function it generates and refuses a module that fails. `--no-verify` skips that check. Switching it on or off replaces the entry at the same path on successful generation. `--no-run` stops after the image is ready. With `--time`, a hit prints the final timing without the `read_cflib` or `generate` phases. `coffee2 -j 1 prog.cf -O0 --emit-lib=runtime -o prog.cflib` makes the unoptimized module.
 
 Run `tea test -j 1 tests/test_cim.cf` from `coffee/jit` with `coffee2` on PATH. The [test](tests/test_cim.cf) builds the CLI locally. Set `CFJIT` to the absolute path of an existing build to test that binary instead. Only a private copy is modified.
 
@@ -307,6 +307,12 @@ From the repository root, build the library and link the [Coffee test host](test
 coffee/jit/tools/build-lib.sh "$(command -v coffee2)" target/jit-lib
 coffee2 -j 1 coffee/jit/tests/isolated/format_host.cf -I target/jit-lib --static --no-cc -o target/jit-host
 ```
+
+To export application functions without packaging a JIT, use
+[`coffee2 --shared`](../../docs/reference/cli.md). The built-in Linux linker
+accepts one Coffee PIC object with a [limited set of runtime imports](../ld/src/shared_elf.cf).
+The complete threaded JIT also needs the POSIX adapter, worker launcher
+and shared-library finalizer. The two builds have different dependencies.
 
 Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.c). Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible executable). The compiler includes the target's system call stub with `--pic`. Hidden symbols in a raw PIC object still have global binding and can clash with the host's own helpers, including the f-string formatter. The script runs `objcopy --localize-hidden` before linking or archiving, leaving only the public `cfjit_*` definitions global. Compiler bootstrap does not require this packaging step.
 
@@ -597,6 +603,16 @@ The runtime accepts only trusted, pure `int -> int` entries. It rejects host cal
 Only the coordinator uses the static Coffee allocator. The freestanding [Linux entry](native/thread.S) runs each additional range on a private guarded stack. POSIX libraries use pthreads. See the [Coffee host](tests/isolated/map.cf), [partial-start test](tests/embed_map.c) and [benchmark](tools/bench_map.cf).
 
 ### Process jobs
+
+On Windows x64, [submission](windows/jobs_win.c) starts a thread. The thread
+checks for cancellation before starting the isolated call. It takes the
+snapshot during that call, so submission does not freeze the module state.
+A wait timeout sets the cancellation flag and joins the thread before
+returning -7. Cancel also waits. An already running call can block either
+operation indefinitely. For a time limit, use `cfjit_run` with a matching
+worker executable and a positive timeout. This runs a fresh module.
+
+The following fork and reaping rules apply to Linux.
 
 Use a single-threaded Linux parent for `cfjit_submit_i64v` or `cfjit_submit_void`. Each successful submit returns a distinct handle to a forked snapshot. Up to 16 jobs per context can remain outstanding, including finished children awaiting collection. Outstanding jobs allow `cfjit_replace` and `cfjit_unload` but block `cfjit_swap` and `cfjit_close`. The child sees the bindings and private data from submission time. Keep child processes waitable.
 

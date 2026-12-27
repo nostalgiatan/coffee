@@ -1,8 +1,8 @@
 # `cfjit-host` Cross-Process Broker
 
-`cfjit-host` lets clients in Python, JS/TS, Rust, Go and other languages share one managed Coffee JIT context. The standalone Rust binary (`src/bin/cfjit-host.rs`) creates the context with `cfjit::Context::owner_new()` and listens on a Unix domain socket or a loopback TCP address. Use port `0` to let the OS choose an available port. The binary needs no external dependencies.
+`cfjit-host` lets clients in Python, JS/TS, Rust, Go and other languages share one managed Coffee JIT context. The standalone Rust binary (`rust/src/bin/cfjit-host.rs`) creates the context with `cfjit::Context::owner_new()` and listens on a Unix domain socket, a loopback TCP address or a Windows named pipe. Use port `0` to let the OS choose an available port. The Rust crate uses the standard library and links the native Coffee JIT.
 
-On startup, `cfjit-host` prints a readiness line to stdout (`listening unix:<path>` or `listening tcp:<addr>`).
+On startup, `cfjit-host` prints a readiness line to stdout (`listening unix:<path>`, `listening tcp:<addr>` or `listening pipe:<name>`).
 
 ## Wire protocol
 
@@ -22,6 +22,18 @@ Each message starts with a 4-byte little-endian `u32` length, followed by a UTF-
 - `{"op":"run_void", ...}` -> `{"ok":true,"done":true}`
 - `{"op":"shutdown"}` -> `{"ok":true,"shutting_down":true}` (gracefully exits and removes Unix socket)
 
+## Callbacks from Coffee to the client
+
+Register a name before loading a module that imports it. A request such as
+`{"op":"register_cb","name":"adjust","arity":1}` returns a slot on success.
+The broker has eight slots. Each accepts zero to eight signed 64-bit arguments.
+
+During `call_i64` the client may receive a `callback` frame containing
+`name` and `args`. Reply with `{"op":"callback_ret","value":42}` for a result
+of 42, then keep reading for the original call's reply. Only `call_i64`
+installs this bridge. A proxy called without the bridge returns zero, so
+do not use `call_void` for an entry that needs a client callback.
+
 ## Limits & safety
 
 - Maximum frame size: `64 MiB`
@@ -31,12 +43,14 @@ Each message starts with a 4-byte little-endian `u32` length, followed by a UTF-
 
 ## Start the broker
 
+Use the Linux archive or the Windows x64 DLL import library. The macOS portable object lacks `cfjit_run`, which the broker needs.
+
 ```sh
-# Linux / macOS
+# Linux
 CFJIT_LIB_DIR=/path/to/lib cargo run --manifest-path coffee/jit/bindings/rust/Cargo.toml \
   --bin cfjit-host -- --socket /tmp/cfjit.sock
 
-# Cross-platform TCP loopback (Windows, macOS, Linux; port 0 picks a free port)
+# TCP loopback on Linux or Windows x64. Port 0 picks a free port.
 CFJIT_LIB_DIR=/path/to/lib cargo run --manifest-path coffee/jit/bindings/rust/Cargo.toml \
   --bin cfjit-host -- --tcp 127.0.0.1:0
 ```

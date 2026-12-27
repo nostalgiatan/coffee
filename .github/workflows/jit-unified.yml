@@ -48,6 +48,9 @@ jobs:
           out="$RUNNER_TEMP/linux-jit"
           "$RUNNER_TEMP/bin/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o "$out/price.cflib"
           "$RUNNER_TEMP/bin/coffee2" --check-lib "$out/price.cflib" --entry=price --signature='(i64,i64)->i64'
+          PATH="" "$RUNNER_TEMP/bin/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o "$out/libprice.so"
+          "$RUNNER_TEMP/bin/cfjit" --worker --timeout-ms=5000 "$out/price.cflib" price i64 "$out/total" 3 250
+          printf 'i64 750\n' | cmp - "$out/total"
           python3 -B coffee/driver/tools/readme-embed.py "$out"
       - name: Verify the README chart against published timings
         run: |
@@ -130,6 +133,7 @@ jobs:
           done
           "$C" coffee/jit/tests/win64/plugin.cf -j 1 --target=x86_64-windows --verify -O1 --emit-lib=runtime -o "$O/price.cflib"
           "$C" --check-lib "$O/price.cflib" --target=x86_64-windows --entry=price --signature='(i64,i64)->i64'
+          PATH="" "$C" coffee/jit/tests/win64/plugin.cf -j 1 --target=x86_64-windows --verify --shared -o "$O/price.dll"
           cp "$O/worker_plugin.cflib" "$O/测试插件.cflib"
           x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
             -I coffee/jit/include coffee/jit/tests/win64/host.c -lshell32 \

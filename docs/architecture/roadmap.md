@@ -87,8 +87,8 @@ Track no-change latency separately from edits.
 
 ### Integrated work
 
-[Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-175 libraries and a manifest on Linux. The normal seed path now
+[Modular bootstrap](modular-bootstrap.md) rebuilt the Linux compiler from
+175 libraries and a manifest in the [December 2026 test](validation.md). The seed path
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.

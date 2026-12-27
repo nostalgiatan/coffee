@@ -9,14 +9,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def example(language):
+def example(language, index=0):
     blocks = []
     for name in ("README.md", "README.zh-CN.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        match = re.search(r"^```" + language + r"\n(.+?)^```$", text, re.M | re.S)
-        if not match:
+        matches = re.findall(r"^```" + language + r"\n(.+?)^```$", text, re.M | re.S)
+        if len(matches) <= index:
             raise ValueError(f"{name} has no {language} example")
-        blocks.append(match[1])
+        blocks.append(matches[index])
     if blocks[0] != blocks[1]:
         raise ValueError(f"README {language} examples disagree")
     return blocks[0]
@@ -32,12 +32,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "price.cflib").write_bytes((build / "price.cflib").read_bytes())
-        (work / "host.py").write_text(example("python"), encoding="utf-8")
-        result = subprocess.check_output([sys.executable, "-B", "host.py"], cwd=work,
-                                         env=env, text=True, timeout=30)
-        if result != "750\n600\n":
-            raise ValueError(f"Unexpected order totals: {result!r}")
-        print("README order totals verified")
+        native = "price.dll" if os.name == "nt" else "libprice.so"
+        (work / native).write_bytes((build / native).read_bytes())
+        for index, name in enumerate(("native.py", "host.py")):
+            (work / name).write_text(example("python", index), encoding="utf-8")
+            result = subprocess.check_output([sys.executable, "-B", name], cwd=work,
+                                             env=env, text=True, timeout=30)
+            if result != "750\n600\n":
+                raise ValueError(f"Unexpected order totals from {name}: {result!r}")
+        print("README order totals verified for JIT and shared library")
 
 
 if __name__ == "__main__":

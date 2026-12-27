@@ -74,9 +74,12 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 
 - **Compiler.** `coffee2.exe` uses Windows argument and file adapters and
   defaults to a Win64 EXE. Select `--emit-obj`, `--emit-flat` or `--emit-lib=runtime`
-  for other outputs. Incremental and multiprocess compilation are unavailable.
+  for other outputs. The SDK examples below use explicit output names
+  (`-o hello.cflib` and `-o plugin.cflib`). Runtime output otherwise includes
+  the target in its name. Windows can reuse modules with `--link-modules DIR --incremental CACHE`.
+  Source-level incremental builds and multiprocess compilation are unavailable.
 - **Projects and editors.** [Tea](tea.md) supports `init`, `deps`, `fmt`,
-  `lock`, `update`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
+  `lock`, `update`, `recover`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
   [cflsp](../../coffee/lsp/README.md) accepts local dependency paths from
   Tea or explicit `-I` directories. `tea.exe lsp --locked` checks dependencies
   before starting diagnostics, go to definition and completion.

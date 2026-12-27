@@ -6,6 +6,8 @@ Copy `cfjit.py` onto your Python path. Before importing it, point
 `cfjit` executable. The binding uses only the Python standard library.
 Bootstrapping Coffee does not require Python.
 
+The binding resolves `cfjit_run` when Python imports the module. Use the full Linux library or Windows x64 DLL. The macOS and Windows ARM64 portable objects use a separate C API.
+
 ## Fresh processes
 
 Choose the mode explicitly. Use `mode="sandbox"` for restricted execution and set

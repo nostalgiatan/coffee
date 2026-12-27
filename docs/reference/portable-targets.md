@@ -157,6 +157,11 @@ Use [portable child calls](../../coffee/jit/README.md#portable-child-calls)
 to handle a crash or timeout in a trusted plugin. Only the direct child is
 supervised. These previews lack a sandbox and a packaged SDK.
 
+The Windows ARM64 preview reuses the [Windows capability mask](../../coffee/jit/windows/embed_gate.cf).
+Its `cfjit_caps()` result of 127 overstates what the [portable build](../../coffee/jit/portable/build.sh)
+links. Use `cfjit_portable_run` for child calls. Do not infer support for the
+full DLL's worker, sandbox, snapshot or asynchronous job APIs from this mask.
+
 ## Exercise the startup boundary
 
 FreeBSD and freestanding targets require an external final link. CI links

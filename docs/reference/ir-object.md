@@ -9,7 +9,7 @@ An explicit output path can overwrite a different profile. Tools that supply
 
 | Profile | Producer | Consumers |
 |---|---|---|
-| Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, macOS and Windows, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
+| Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, macOS and Windows, `-c`, `--emit-obj`, `--shared` on Linux (x86-64, AArch64, RV64) and Windows (x64, ARM64), JIT |
 | Runtime v2 | `coffee2 app.cf --emit-lib=runtime -o app.cflib` | `cfjit app.cflib`, workers and embedding APIs for the matching OS, CPU, ABI and ISA profile |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside

@@ -61,4 +61,6 @@ ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持�
 
 按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信多线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。托管上下文支持并发调用与延迟回收，独立子进程接口仍需单线程宿主。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。[子进程接口](../../coffee/jit/README.md#portable-child-calls)可处理可信插件的崩溃和超时，只管理直接子进程。暂无沙盒和发行包。
 
+Windows ARM64 预览版复用 [Windows 的能力位](../../coffee/jit/windows/embed_gate.cf)，`cfjit_caps()` 会报告 127。这个数值高估了[可移植构建](../../coffee/jit/portable/build.sh)实际提供的接口。请按链接的符号使用 `cfjit_portable_run`。不能据此启用完整 DLL 的工作进程、沙盒、快照或异步任务接口。
+
 Linux 上可用 `coffee/driver/tools/bare-x86_64.sh "$(command -v coffee2)" target/bare` 运行裸机启动测试。需要 GNU binutils、QEMU 系统模拟器和 PC 固件。测试核对 COM1 输出 `CF42` 和退出码 85。尚未验证开发板及其他架构启动。

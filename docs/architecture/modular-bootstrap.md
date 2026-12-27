@@ -136,9 +136,9 @@ and the split compiler rebuilt the whole-program fixed point.
 ## Planning an independent build
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
-can print a deterministic schedule with `--build-plan`. The current compiler has 173 source units, 157 import components and 29
-batches. A regular module build emits 175 libraries including the two
-runtimes. Splitting the entry adds seven units. The earlier split build
+can print a deterministic schedule with `--build-plan`. The [December 2026 build](validation.md) had 173 source units, 157 import components and 29
+batches. A regular build produced 175 libraries including the two
+runtimes. Splitting the entry added seven units. Regenerate the plan for the current checkout. The earlier split build
 above had 139 object components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
 

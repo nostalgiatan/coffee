@@ -244,6 +244,10 @@ also supports snapshot calls and asynchronous jobs. Use `cfjit_run` with
 a matching worker executable for a fresh process with a timeout. Select
 `CFJIT_SANDBOX` to apply the Windows restrictions described above.
 
+An asynchronous job can keep running after its wait times out. Both wait
+and cancel join the job thread and may block indefinitely. For a time limit,
+use a fresh worker with `cfjit_run` instead.
+
 | Example | Command | What to expect |
 |---|---|---|
 | C host with dynamic loading | `.\host.exe cfjit.dll first.cflib second.cflib` | Uses `LoadLibrary` and `GetProcAddress` to resolve the DLL functions at runtime. Checks independent instances, callbacks, concurrency, batches, replacement and unloading. Prints `ok` on success. |

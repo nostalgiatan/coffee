@@ -127,6 +127,8 @@ Get-Content price.txt
 
 在进程内调用插件时，插件退出或崩溃可能终止宿主。选择执行方式前，请用 `cfjit_caps()` 查询支持的功能。x86-64 版 `cfjit.dll` 还支持快照调用和异步任务。要在新进程中运行并设置超时，可向 `cfjit_run` 传入同版本的工作进程程序。选择 `CFJIT_SANDBOX` 即可启用上面的 Windows 限制。
 
+异步任务的等待超时后，已经运行的调用可能继续执行。等待和取消都要等任务线程退出，可能一直阻塞。需要限制执行时间时，请用 `cfjit_run` 启动新进程并设置正数超时。
+
 | 示例 | 入口 | 验证内容 |
 |---|---|---|
 | C 动态加载 | `.\host.exe cfjit.dll first.cflib second.cflib` | 通过 `LoadLibrary` 和 `GetProcAddress` 在运行时解析 DLL 导出函数。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |

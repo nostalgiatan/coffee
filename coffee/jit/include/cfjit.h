@@ -248,7 +248,10 @@ int64_t cfjit_call_void_isolated(cfjit_ctx, const char *name, const int64_t *arg
 int64_t cfjit_run_void_isolated(cfjit_ctx, const void *data, int64_t n, const char *name,
                                 const int64_t *args, int64_t argc, char *err, int64_t errn);
 
-/* Asynchronous calls on loaded entries. Each submit forks a snapshot under
+/* Asynchronous calls on loaded entries. On Windows x64, submit starts a
+ * thread. Name and signature checks and the snapshot occur when that thread
+ * makes the isolated call. Errors may therefore surface at wait.
+ * On Linux each submit forks a snapshot under
  * the same fork and SIGCHLD requirements as *_isolated. It returns immediately
  * with a positive job handle, -1 for invalid input, -2 for a name or signature
  * mismatch, or -6 for a busy context, full job table or system failure.
@@ -261,7 +264,10 @@ int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args, 
                           char *err, int64_t errn);
 
 /* Wait and reap. The timeout starts at wait, with 0 for unlimited or
- * 1..2147483647 milliseconds. Timeout kills and reaps the child and returns -7.
+ * 1..2147483647 milliseconds. On Linux timeout kills and reaps the child
+ * and returns -7. On Windows x64 timeout sets a cancellation flag, then
+ * waits for the job thread before returning -7. A running isolated call
+ * can block indefinitely. For timed execution use cfjit_run on a fresh module.
  * Otherwise child results use the *_isolated statuses. Pass NULL for a void job
  * and a writable int64_t pointer for an i64 job. Failure leaves out unchanged.
  * Invalid wait arguments return -1 without consuming the job. A failure
@@ -269,9 +275,11 @@ int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args, 
  * cancel return -1 for invalid, stale, already reaped or other-context jobs. */
 int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
                    char *err, int64_t errn);
-/* Terminate and reap the job. Returns 0 on success. */
+/* Linux terminates and reaps the job. Windows x64 requests cancellation
+ * and waits for the thread, possibly indefinitely. Returns 0 on success. */
 int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job);
-/* Single-threaded Linux parent only. Cancel and reap all jobs in this
+/* Windows x64 requests cancellation and joins each job thread as above.
+ * In a single-threaded Linux parent, cancel and reap all jobs in this
  * context, discarding results. Returns 0 even if already empty, -1 for an
  * invalid context, -6 if busy (no change) or cancellation failed (some
  * jobs may have been reaped). Does not close the context or unload code. */

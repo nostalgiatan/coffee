@@ -39,7 +39,13 @@ has symbols and relocations for a linker to resolve. On ELF, Coffee's
 visible. A compatible object can go into an executable, an indexed archive
 or a shared library. It cannot be opened as a finished shared library.
 
-On Linux x86-64 the current embedded object is 2,388,424 bytes.
+The `embedded` object uses the single-coordinator gate. Its `cfjit_caps()`
+currently reports 100, including snapshot and job flags. This build omits
+the isolated and async job entry points. Use `cfjit_portable_run` for its
+portable child interface. The `cfjit.o` built by [build-lib.sh](../../coffee/jit/tools/build-lib.sh)
+has a different set of exports.
+
+An earlier Linux x86-64 embedded object measured 2,388,424 bytes.
 In an earlier measurement with a 2,021,856-byte object, the linked
 [test host](../../coffee/jit/portable/host.c) was 336,752 bytes when
 `--gc-sections` dropped unused sections. This includes the host and

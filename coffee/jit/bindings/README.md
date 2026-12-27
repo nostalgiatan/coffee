@@ -4,6 +4,12 @@ On Linux, the [C header](../include/cfjit.h), [Rust crate](rust/README.md)
 and [Python module](python/README.md) all use the same POSIX library.
 You can bootstrap the compiler without building any bindings.
 
+The full Linux library and Windows x64 DLL provide `cfjit_run`. The
+[portable objects](../../../docs/reference/portable-targets.md) for macOS
+and Windows ARM64 expose `cfjit_portable_run` with a different signature.
+They cannot replace the full library in the Python or JS/TS bindings or
+the Rust broker.
+
 ## Prepare a local application
 
 Start at the repository root with `coffee2` and `cfjit` built from the same
@@ -44,8 +50,8 @@ the old handle yourself. For automatic reclamation, start with
 `owner_new` and use `owner_replace`. The library frees the old mapping
 when its last checked call returns, or immediately if idle. No module
 address may escape a managed call, even as an integer. Plugins
-executing in the host can terminate it. The Rust and Python APIs omit raw
-addresses, callbacks and fork-based calls. See [execution modes and limits](../README.md#choose-an-execution-mode).
+executing in the host can terminate it. Rust and Python can [register host callbacks](#bidirectional-host-callbacks-tiered-by-runtime).
+Neither wrapper exposes raw module addresses or fork-based calls. See [execution modes and limits](../README.md#choose-an-execution-mode).
 
 ## Run the integration tests
 
@@ -89,7 +95,7 @@ Unix sockets on Linux.
 | Binding | `register` | `register_parallel` | Lifetime / safety |
 | --- | --- | --- | --- |
 | C / C++ | Native | Native | Caller keeps function pointer alive |
-| Rust | `unsafe fn register` | `unsafe fn register_parallel` | `extern "C" fn`, no panic across FFI |
+| Rust | `unsafe fn register` | `unsafe fn register_parallel` | Pass a `*mut c_void` pointing to an `extern "C" fn` with the exact signature. Keep it live until close. Never unwind across FFI. |
 | Python | `ctx.register(name, fn, arity=1)` | Intentionally omitted (GIL) | `ctypes.CFUNCTYPE` retained until `close()` succeeds |
 | JS / TS | `ctx.register(name, fn, arity = 1)` | Intentionally omitted (single-threaded) | Bun `JSCallback` / Deno `UnsafeCallback` / Node `koffi` retained until `close()` succeeds |
 
