@@ -51,9 +51,14 @@ bash "$jit/tools/test-bindings.sh"
 cd "$work"
 clang -std=c11 -O3 -fPIC -shared "$perf/cold.c" -o cold-clang.so
 clang -std=c11 -O2 -Wall -Wextra -Werror "$perf/first.c" -ldl -o first
+# Extract the same definition without any other exports.
+awk '/^c def / {emit=($3 ~ /^coffee_branch\(/)} emit' "$perf/kernels/work.cf" > scoring.cf
+test -s scoring.cf
 for side in "${sides[@]}"; do
     "$side/coffee2" "$perf/cold.cf" -j 1 -O1 --verify --shared -o "$side/cold.so"
     bash "$perf/kernels/build.sh" "$work/$side"
+    "$side/coffee2" scoring.cf -j 1 -O3 --verify --emit-lib=runtime -o "$side/scoring.cflib"
+    sha256sum "$side/scoring.cflib" >> "$out/$side.sha256"
     sha256sum "$side/cold.so" "$side/kernels" "$side/work.o" "$side/work.cflib" >> "$out/$side.sha256"
     objdump -d "$side/work.o" "$side/reference.o" > "$out/$side-kernels.asm"
 done

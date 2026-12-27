@@ -106,6 +106,9 @@ Each batch spans 65,536 rows. Input generation, correctness checks and
 loading are outside kernel timers. Short AOT calls use the direct C ABI.
 The `_sorted` variants visit all 16-bit keys in ascending order with fresh
 values. Compare them to the random-key probes for sensitivity to ordering.
+On Linux `jit_single_branch` and `jit_single_branch_sorted` measure the
+same scoring definition in a separate module, after the combined workloads.
+Compare each version to its own baseline as the call order also differs.
 JIT checks the symbol, signature and context on every invocation. The
 gap on a tiny call includes that cost. Inspect the two kernel disassemblies
 and the percentiles before attributing a timing change to code generation.

@@ -152,7 +152,7 @@ def sample(side, log, source, pair):
         record(name, float(ns))
     host(side / "cfjit-host", record)
     cold_starts(side, record, pair)
-    kernels = capture([side / "kernels", side.resolve()], str(log) + "-kernels.time")
+    kernels = capture([side / "kernels", side.resolve(), "--standalone"], str(log) + "-kernels.time")
     for line in kernels.splitlines():
         name, ns = line.split()
         record(name, float(ns))
@@ -161,6 +161,7 @@ def sample(side, log, source, pair):
         for task in ("mix", "filter", "branch", "filter_sorted", "branch_sorted"):
             check(len(data[f"{label}_{task}"]) == 16, "missing kernel samples")
     for name, n in [("hot_ns_per_call", 32), ("rust_map_64k", 32), ("worker", 16),
+                    ("jit_single_branch", 16), ("jit_single_branch_sorted", 16),
                     ("sandbox", 16), ("callback_cycle", 32), ("tcp_ping", 128),
                     ("wide_load", 12), ("wide_close", 12), ("wide_load_close", 12),
                     ("rust_callback_hot", 32), ("host_to_result", 1),

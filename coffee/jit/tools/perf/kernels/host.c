@@ -32,9 +32,9 @@ static int64_t now(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-static void load(const char *dir) {
+static void load(const char *dir, const char *module) {
     char path[4096], err[512] = {0};
-    int n = snprintf(path, sizeof path, "%s/work.cflib", dir);
+    int n = snprintf(path, sizeof path, "%s/%s", dir, module);
     if (n < 0 || (size_t)n >= sizeof path) fail("module path");
     FILE *f = fopen(path, "rb");
     if (!f || fseek(f, 0, SEEK_END)) fail("open module");
@@ -98,9 +98,31 @@ static void sample(int engine, const int64_t *args, int64_t sum, int64_t score, 
     }
 }
 
+/* Re-run just the scoring function in a fresh owner without neighboring
+ * functions. Keep the input stream identical to the multi-export module. */
+static void standalone(const char *dir, const int64_t *args) {
+    load(dir, "scoring.cflib");
+    uint32_t state = 42;
+    for (int sorted = 0; sorted <= 1; ++sorted) {
+        for (int s = 0; s < SAMPLES + 2; ++s) {
+            for (int i = 0; i < ROWS; ++i) {
+                keys[i] = sorted ? (uint32_t)i : next(&state);
+                values[i] = next(&state);
+            }
+            int64_t score = clang_branch(args[0], args[1], args[2]);
+            int64_t start = now();
+            int64_t result = checked("coffee_branch", args, 3);
+            int64_t ns = now() - start;
+            if (result != score) fail("single export result");
+            if (s >= 2) printf("jit_single_branch%s %.0f\n", sorted ? "_sorted" : "", (double)ns);
+        }
+    }
+    if (cfjit_close(ctx)) fail("close single export");
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2) fail("expected build directory");
-    load(argv[1]);
+    if (argc != 2 && (argc != 3 || strcmp(argv[2], "--standalone"))) fail("expected DIR [--standalone]");
+    load(argv[1], "work.cflib");
     int64_t edges[] = {INT64_MIN, -1, 8191, 8192, 32767, 32768, INT64_MAX};
     int64_t weights[] = {1, 2, 4, 8, 16, 32, 64};
     const int64_t bounds[] = {(intptr_t)edges, (intptr_t)weights, 7};
@@ -132,5 +154,6 @@ int main(int argc, char **argv) {
             sample((s + i) % ENGINES, args, sum, score, s >= 2, 1);
     }
     if (cfjit_close(ctx)) fail("close context");
+    if (argc == 3) standalone(argv[1], args);
     return fflush(stdout) || ferror(stdout);
 }
