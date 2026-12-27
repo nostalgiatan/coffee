@@ -67,13 +67,19 @@ two runners. Keep the two comparisons separate when hardware differs.
   call and callback timers average 4,096 calls. The serial map includes output
   allocation and writing 65,536 integers. Verification of every element
   and vector destruction follow the timed section.
+  The Rust run exercises 128 exports before sampling the small module.
+  A separate process writes `*-thread.csv` with 32 blocks of 4,096
+  checked calls before and after starting and joining an empty thread
+  and another 32 with no further thread creation. Both sides use the
+  same owner throughout each process. This isolates thread history from
+  the cost of loading or compiling the large library.
 * The wide module has 128 exported functions sharing a long name prefix.
   Each run checks rejection of a corrupted image and successful reuse of
   that owner. All exports are called and verified between load and close
   timers. Each side has 120 timed observations after warm-up. A second
   module contains 64 KiB of literal data and checks three offsets. Separate
   glibc probes record arena, live allocation and top-chunk sizes before
-  and after close. These traces are diagnostic and run outside the timers.
+  and after close across 32 warmups and 512 more iterations. These traces are diagnostic and run outside the timers.
 * Worker and sandbox timings include process startup, transfer, execution,
   waiting and reaping. The driver checks the child list after every call
   and verifies descriptor counts at exit. Host timings use the shipped

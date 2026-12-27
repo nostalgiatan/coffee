@@ -104,6 +104,7 @@ sha256sum */*.cflib > "$out/modules.sha256"
 cc -std=c11 -O2 -Wall -Wextra -Werror "$jit/tools/bench-lifecycle.c" -pthread -ldl -o lifecycle
 cc -std=c11 -O2 -Wall -Wextra -Werror -DTRACE_HEAP "$jit/tools/bench-lifecycle.c" -pthread -ldl -o heap
 for side in "${sides[@]}"; do
+    taskset -c "$cpu" "$side/perf" --trace-thread > "$out/$side-thread.csv"
     taskset -c "$cpu" "$side/perf" --trace-wide > "$out/$side-wide-heap.csv"
     taskset -c "$cpu" ./heap -r 32 -n 16384 "$side/libcfjit.so" "$side/sample.cflib" two 42 20 22 \
         > "$out/$side-trace.csv" 2> "$out/$side-heap.csv"

@@ -43,7 +43,8 @@ fn wide_module(trace: bool) -> Result<()> {
     if trace {
         println!("round,arena_pre,arena_post,used_pre,used_post,top_pre,top_post,close_ns");
     }
-    for round in 0..14 {
+    let rounds = if trace { 544 } else { 14 };
+    for round in 0..rounds {
         let ctx = Context::owner_new()?;
         let start = Instant::now();
         unsafe { ctx.load(&image)? };
@@ -79,8 +80,36 @@ fn wide_module(trace: bool) -> Result<()> {
     Ok(())
 }
 
+// Keep this in a separate process. A worker can change the cost of
+// synchronization in the host even after the thread has been joined.
+fn trace_thread() -> Result<()> {
+    let sample = fixture("sample.cflib");
+    let ctx = Context::owner_new()?;
+    unsafe { ctx.load(&sample)? };
+    println!("phase,round,ns_per_call");
+    for phase in ["fresh", "joined", "repeat"] {
+        if phase == "joined" {
+            std::thread::spawn(|| {}).join().unwrap();
+        }
+        for i in 0..34 {
+            let start = Instant::now();
+            for x in 0..4096 {
+                assert_eq!(unsafe { ctx.call_i64("two", &[x, i])? }, x + i);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / 4096.0;
+            if i >= 2 {
+                println!("{phase},{i},{ns}");
+            }
+        }
+    }
+    ctx.close()
+}
+
 fn main() -> Result<()> {
     let bin = env::args_os().nth(1).expect("cfjit path");
+    if bin == "--trace-thread" {
+        return trace_thread();
+    }
     if bin == "--trace-wide" {
         return wide_module(true);
     }
