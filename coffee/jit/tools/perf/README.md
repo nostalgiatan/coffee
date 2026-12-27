@@ -29,6 +29,22 @@ ctypes dispatch and the callback case includes a Python trampoline.
 The report merger emits these as `cycle-1` through `cycle-512` and
 `cycle-callback-7` in `timings-ns.csv`.
 
+The `packing` section and merged `packing.csv` cover eight cold traversals
+of 512 independent exports on one owner. Each load starts a fresh generation.
+One thread and eight threads take turns requesting entries in forward,
+reverse, strided and forward order. The threaded case uses a FIFO of names,
+so the runtime may see adjacent requests together. No prefetch budget is set.
+Every result is checked again with a different input after the traversal.
+The probe checks exact demand counts, page-aligned RX capacity, mapped
+bytes and stale handles after unloading. Timing includes Python scheduling
+and ctypes calls. Keep individual trials separate. A given schedule may
+leave every entry on its own page.
+
+Round 1 runs sparse and demand probes on dev1 first. Round 2 starts with
+the candidate. See `demand-order.txt` in each artifact. When comparing to
+dev1, the report merger checks that matching inputs on a given host have
+identical SHA-256 digests and byte counts.
+
 `candidate-scope.csv` compares named, bound, scoped and batched calls within
 the candidate. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096

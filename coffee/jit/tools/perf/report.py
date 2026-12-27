@@ -6,7 +6,10 @@ from pathlib import Path
 import statistics
 
 from demand import CYCLE_SIZES
+import packing
 from sparse import MATRIX
+
+DEV1 = "62bea9b0232b7f66817975ff95d998b8f27cfd1d"
 
 
 def rows(path):
@@ -25,6 +28,7 @@ def summary(root, out, baseline, candidate):
     targets = {"runtime": "linux-x86_64", "windows-runtime": "windows-x86_64",
                "runtime-macos-15": "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
     measurements, resources, sparse, scopes = [], [], [], []
+    traversals = []
     matrix = {10: [1, 5, 10], 100: [1, 10, 100]}
     for count in (1000, 10000, 100000):
         matrix[count] = [1, 10, 100, count]
@@ -39,6 +43,26 @@ def summary(root, out, baseline, candidate):
                      for side in ("previous", "candidate")]
             cycles = any("cycles" in d for d in sides)
             cases = current if cycles else legacy
+            if baseline == DEV1 and any("packing" in d for d in sides):
+                expected = ["previous", "candidate"] if number == 1 else ["candidate", "previous"]
+                if (folder / "demand-order.txt").read_text().splitlines()[:2] != expected:
+                    raise ValueError(f"{folder} unexpected demand order")
+                if not all("packing" in d for d in sides):
+                    raise ValueError(f"{folder} missing traversal results")
+            images = {}
+
+            def compare_image(key, record):
+                if baseline == DEV1:
+                    ident = (record["sha256"], int(record["image_bytes"]))
+                    if images.setdefault(key, ident) != ident:
+                        raise ValueError(f"{folder} mismatched image for {key}")
+
+            for d in sides:
+                for group in ("sizes", "cycles"):
+                    for size, item in d.get(group, {}).items():
+                        compare_image(size, item)
+            if baseline == DEV1 and sides[0]["sizes"].keys() != sides[1]["sizes"].keys():
+                raise ValueError(f"{folder} mismatched demand sizes")
             for side, rev in [("previous", baseline), ("candidate", candidate)]:
                 if (folder / f"{side}.rev").read_text(encoding="utf-8-sig").strip() != rev:
                     raise ValueError(f"{folder} {side} revision mismatch")
@@ -46,6 +70,7 @@ def summary(root, out, baseline, candidate):
                 if [(int(d["functions"]), int(d["calls"])) for d in cells] != cases:
                     raise ValueError(f"{folder} {side} incomplete sparse matrix")
                 for d in cells:
+                    compare_image(d["functions"], d)
                     if side == "candidate" or "decoded" in d:
                         if (any(d[k] != d["calls"] for k in ("decoded", "generated", "demands"))
                                 or d["total"] != d["functions"] or int(d["speculative"]) or int(d["hot"])
@@ -67,6 +92,17 @@ def summary(root, out, baseline, candidate):
             for label, report in zip(("previous", "candidate"), sides):
                 for sample in report.get("closed_owners", []):
                     resources.append(dict(**meta, side=label, **sample))
+                if "packing" in report:
+                    expected = {(i, order, n) for i, order in enumerate(packing.ORDERS)
+                                for n in (1, packing.READERS)}
+                    for row in report["packing"]:
+                        packing.validate(row)
+                        if row["demands"] != packing.WIDTH:
+                            raise ValueError(f"{folder} incomplete cold traversal")
+                        expected.remove((row["trial"], row["order"], row["readers"]))
+                        traversals.append(dict(**meta, side=label, **row))
+                    if expected:
+                        raise ValueError(f"{folder} missing cold traversals: {expected}")
 
             def record(suite, metric, a, b, n):
                 row = dict(**meta, suite=suite, metric=metric, n=n)
@@ -127,6 +163,8 @@ def summary(root, out, baseline, candidate):
     write(out / "resources.csv", resources)
     write(out / "sparse.csv", sparse)
     write(out / "scopes.csv", scopes)
+    if traversals:
+        write(out / "packing.csv", traversals)
 
 
 if __name__ == "__main__":

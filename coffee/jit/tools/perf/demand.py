@@ -307,6 +307,9 @@ def main():
         if count == 512:
             from lifetime import lifecycle
             report["closed_owners"] = lifecycle(lib, image, len(data), count, name, checked)
+            if hasattr(lib, "cfjit_owner_metrics"):
+                from packing import traverse
+                report["packing"] = traverse(lib, image, len(data))
     args.output.write_text(json.dumps(report) + "\n", encoding="utf-8")
 
 

@@ -169,9 +169,8 @@ static int next_unit(generation *g) {
     abort(); /* Only called with work available and no active compiler. */
 }
 
-/* Only independent, uncached roots opt in before publication. Group
- * adjacent speculative work within the current lifetime budget. Foreground
- * and hot requests always keep their own images and diagnostics. */
+/* Only independent, uncached roots without hot recompilation opt in.
+ * Demand packs and budgeted prefetches never mix. */
 void cfjit_sched_pack(int64_t ctx, int64_t module) {
     acquire();
     generation *g = lookup(ctx, module);
@@ -179,12 +178,25 @@ void cfjit_sched_pack(int64_t ctx, int64_t module) {
     release();
 }
 
-static int compile_pack(generation *g, int first) {
-    int n = 1;
-    while (n < 32 && first + n < g->count && n < g->budget - g->speculative) {
-        unit *u = unit_at(g, first + n, 1);
-        if (!u || u->state != PENDING) break;
-        ++n;
+static int compile_pack(generation *g, int id, int speculative) {
+    int first = id, last = id, n = 1;
+    if (speculative) {
+        while (n < 32 && first + n < g->count && n < g->budget - g->speculative) {
+            unit *u = unit_at(g, first + n, 1);
+            if (!u || u->state != PENDING) break;
+            ++n;
+        }
+    } else {
+        /* next_unit already removed id. Consume only the contiguous FIFO
+         * prefix, expanding at either end. Never wait or cross a gap.
+         * Leave the original links intact until publication succeeds. */
+        while (n < 32 && g->head >= 0) {
+            if (g->head == first - 1) --first;
+            else if (g->head != first + n) break;
+            last = g->head;
+            g->head = unit_at(g, last, 0)->next;
+            ++n;
+        }
     }
     if (n == 1) return 0;
     for (int i = 0; i < n; ++i) unit_at(g, first + i, 0)->state = COMPILING;
@@ -195,14 +207,23 @@ static int compile_pack(generation *g, int first) {
         /* No partial publication. Retry individually so that a bad body
          * never poisons a neighbour. Wake any demand waiting on the pack. */
         g->pack = 0;
-        g->cursor = first;
+        if (speculative) {
+            g->cursor = first;
+        } else {
+            /* Restore original FIFO order ahead of arrivals during compilation. */
+            unit_at(g, last, 0)->next = g->head;
+            if (g->head < 0) g->tail = last;
+            g->head = id;
+        }
     } else {
         g->completed += n;
-        g->speculative += n;
-        g->cursor = first + n;
+        if (speculative) {
+            g->speculative += n;
+            g->cursor = first + n;
+        }
     }
     for (int i = 0; i < n; ++i)
-        unit_at(g, first + i, 0)->state = rc ? PENDING : COMPLETE;
+        unit_at(g, first + i, 0)->state = rc ? (speculative ? PENDING : DEMANDED) : COMPLETE;
     notify();
     return 1;
 }
@@ -211,7 +232,8 @@ static void compile_one(generation *g, int id) {
     if (id == MAX_UNITS) return;
     unit *u = unit_at(g, id < 0 ? -1 - id : id, 0);
     int speculative = u->state == PENDING;
-    if (speculative && g->pack && compile_pack(g, id)) return;
+    if (g->pack && id >= 0 && (speculative || g->head >= 0) &&
+        compile_pack(g, id, speculative)) return;
     if (id >= 0) u->state = COMPILING;
     else if (u->result) return;
     release();

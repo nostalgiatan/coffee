@@ -1,0 +1,62 @@
+# A compiled scalar module needs no page for the unused undef block.
+# Referenced aggregates and later literal/global layout must stay intact.
+from embed import *
+from drive import *
+
+def check_layout() -> int:
+    let lw = reader_lower()
+    trim_eager_ro(&mut lw)
+    if lw.mc.o.ro.n != 256:
+        return 1
+    lw.mc.a.c.put_byte(1)
+    lw.gl_n = 1
+    trim_eager_ro(&mut lw)
+    if lw.mc.o.ro.n != 256:
+        return 2
+    lw.gl_n = 0
+    lw.sbytes.put_byte(42)
+    trim_eager_ro(&mut lw)
+    if lw.mc.o.ro.n != 256:
+        return 3
+    lw.sbytes.clear()
+    # Don't stop at the first non-rodata relocation.
+    lw.mc.a.reloc(2, 0, 0)
+    lw.mc.a.reloc(1, 0, 0)
+    trim_eager_ro(&mut lw)
+    if lw.mc.o.ro.n != 256:
+        return 4
+    lw.mc.a.nrl = 1
+    trim_eager_ro(&mut lw)
+    if lw.mc.o.ro.n != 0:
+        return 5
+    return 0
+
+def main() -> int:
+    let rc = check_layout()
+    if rc != 0:
+        return rc
+    boot_native()
+    let t = new_tys()
+    let g = new_globals()
+    let src = "c def plus(x: int) -> int:\n    return x + 2\n"
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    if lw.bad != 0:
+        return 6
+    let lib = write_runtime_lib(&lw, 0)
+    let data = new_buf(u8, lib.n)
+    for i in 0..lib.n:
+        data[i] = u8(lib.b[i])
+    let h = new_context(True)
+    let id = cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
+    if id <= 0:
+        return 7
+    let s = ctx_slot(h)
+    let slot = ctxs[s][0].index_of(id)
+    let m = &ctxs[s][0].mods[slot][0]
+    if m.size != page_round(m.executable + 1):
+        return 8
+    let arg = 40
+    let out = 0
+    if cfjit_call_i64v(h, "plus" as object, &arg, 1, &mut out, 0 as object, 0) != 0 or out != 42:
+        return 9
+    return cfjit_close(h)

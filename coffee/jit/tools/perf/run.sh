@@ -105,6 +105,11 @@ for side in "${sides[@]}"; do
         cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o scope
         ./scope "$side/contention.cflib" > "$out/$side-scope.csv"
     fi
+done
+order=("${sides[@]}")
+if [[ $round == 2 ]]; then order[0]=candidate; order[1]=previous; fi
+printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
+for side in "${order[@]}"; do
     options=()
     if [[ $side != candidate ]]; then options+=(--baseline); fi
     python3 -B "$perf/sparse.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-sparse.csv" "${options[@]}"

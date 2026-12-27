@@ -171,6 +171,74 @@ static void pack_budget(void) {
     CHECK(!cfjit_sched_cancel(42, 104));
 }
 
+static void pack_demand(void) {
+    /* Hold the background compiler so that both directions are queued.
+     * A gap ends a pack even when its other side is already demanded. */
+    count = 0;
+    block_at = 0;
+    CHECK(cfjit_sched_start(42, 105, 300));
+    cfjit_sched_pack(42, 105);
+    CHECK(!cfjit_sched_budget(42, 105, 1));
+    CHECK(!cfjit_sched_wait(42, 105, 299));
+    await_state(105, -1);
+    request queued[5];
+    int ids[] = {255, 256, 22, 21, 20};
+    for (int i = 0; i < 5; ++i) {
+        submit(&queued[i], 105, ids[i]);
+        await_state(105, ids[i]);
+    }
+    resume_compiler();
+    for (int i = 0; i < 5; ++i) finish(&queued[i], 0);
+    await_state(105, -3);
+    check_stats(105, 6, 0, 1);
+    int expected[] = {299, 0, MAX_UNITS + 255, 2 * MAX_UNITS + 20};
+    CHECK(count == 4 && !memcmp(order, expected, sizeof expected));
+    CHECK(!cfjit_sched_wait(42, 105, 23) && count == 5 && order[4] == 23);
+    CHECK(!cfjit_sched_cancel(42, 105));
+
+    /* A failed caller pack must restore the original queue ahead of
+     * arrivals, keep per-root errors and leave the zero budget untouched. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 104, 10));
+    cfjit_sched_pack(42, 104);
+    request initial;
+    submit(&initial, 104, 0);
+    await_state(104, -1);
+    for (int i = 0; i < 3; ++i) {
+        submit(&queued[i], 104, 6 - i);
+        await_state(104, 6 - i);
+    }
+    acquire();
+    block_at = 2 * MAX_UNITS + 4;
+    release();
+    resume_compiler();
+    await_state(104, -1);
+    submit(&queued[3], 104, 9);
+    await_state(104, 9);
+    submit(&queued[4], 104, 5);
+    resume_compiler();
+    finish(&initial, 0);
+    for (int i = 0; i < 5; ++i) finish(&queued[i], i == 1 || i == 4 ? -4 : 0);
+    int retry[] = {0, 2 * MAX_UNITS + 4, 6, 5, 4, 9};
+    CHECK(count == 6 && !memcmp(order, retry, sizeof retry));
+    check_stats(104, 5, 0, 0);
+    CHECK(!cfjit_sched_cancel(42, 104));
+
+    /* Seed a long FIFO without allocating 33 compiler thread stacks. */
+    count = 0;
+    block_at = -1;
+    CHECK(cfjit_sched_start(42, 106, 33));
+    cfjit_sched_pack(42, 106);
+    acquire();
+    generation *g = lookup(42, 106);
+    for (int i = 0; i < 32; ++i) promote(g, i, unit_at(g, i, 1));
+    release();
+    CHECK(!cfjit_sched_wait(42, 106, 32));
+    CHECK(count == 2 && order[0] == 31 * MAX_UNITS && order[1] == 32);
+    check_stats(106, 33, 0, 0);
+    CHECK(!cfjit_sched_cancel(42, 106));
+}
+
 static void scale_and_budget(void) {
     count = 0;
     block_at = 0;
@@ -224,6 +292,7 @@ static void scale_and_budget(void) {
     /* Cover every page boundary including the final short block. */
     count = 0;
     CHECK(cfjit_sched_start(42, 101, 100003));
+    cfjit_sched_pack(42, 101);
     for (int i = 0; i < 100003; ++i) CHECK(!cfjit_sched_wait(42, 101, i));
     CHECK(count == 100003);
     check_stats(101, 100003, 0, 0);
@@ -469,6 +538,7 @@ static void deferred_launch(void) {
 int main(void) {
     bounds();
     pack_budget();
+    pack_demand();
     scale_and_budget();
     demand();
     hot_units();
