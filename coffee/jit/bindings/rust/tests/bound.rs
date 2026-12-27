@@ -16,7 +16,7 @@ fn image() -> &'static [u8] {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bound.cflib");
         let status = Command::new("coffee2")
             .args([
-                "../../tests/bound_fixture.cf",
+                "../../tests/fixtures/bound_fixture.cf",
                 "-j",
                 "1",
                 "--verify",

@@ -349,4 +349,4 @@ tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 
 使用包装脚本时可显式传入 `--target name`，跳过推断。若目标未指定且文件不可读或无法识别，Tea 会在编译前以状态码 2 退出。JIT 运行时会核对传入目标与自身架构。用 `tea jit --help` 查看选项。
 
-`cfjit --cache` 在模块旁缓存 `.cim`，按 [CIM3](../../coffee/jit/README.md) 校验工具、模块内容、验证设置、目标和运行模式。返回程序退出码，前端失败时返回 1。
+`cfjit --cache` 在模块旁缓存 `.cim`，按 [CIM4](../../coffee/jit/README.md) 校验工具、模块内容、验证设置、目标和运行模式。返回程序退出码，前端失败时返回 1。

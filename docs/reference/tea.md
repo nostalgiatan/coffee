@@ -807,7 +807,7 @@ fails with exit code 2 before compilation. The JIT checks that a target
 passed to it matches its running architecture. See `tea jit --help`.
 
 `cfjit --cache` stores a `.cim` image beside the module. The
-[CIM3 key](../../coffee/jit/README.md) covers the tool, module contents,
+[CIM4 key](../../coffee/jit/README.md) covers the tool, module contents,
 verification setting, target and execution mode. Tea returns the program's
 exit status or 1 on a front-end failure.
 

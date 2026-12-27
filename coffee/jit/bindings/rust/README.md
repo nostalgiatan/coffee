@@ -147,7 +147,7 @@ cargo test --locked --offline -j 1 --manifest-path coffee/jit/bindings/rust/Carg
 ```
 
 Select a suite with `--test contexts`, `--test bound`, `--test process` or `--test resources`.
-The binding suite compiles `tests/bound_fixture.cf` with `coffee2` on PATH,
+The binding suite compiles `tests/fixtures/bound_fixture.cf` with `coffee2` on PATH,
 or accepts a trusted target-specific runtime image in `CFJIT_BOUND`.
 Append `--test contexts owner_` to run only the managed replacement tests.
 They use `coffee2` on PATH and `std::io::pipe` to exercise a pinned call.

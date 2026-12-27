@@ -1,4 +1,4 @@
-/* Compile tests/bound_fixture.cf as a runtime library for the target.
+/* Compile tests/fixtures/bound_fixture.cf as a runtime library for the target.
  * Link this host against libcfjit or cfjit.lib and pass the image path. */
 #include "cfjit.h"
 #include <stdio.h>

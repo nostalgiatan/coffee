@@ -8,7 +8,7 @@ Linux 上的 `cfjit` 可以独立运行程序，无需前端、外部链接器�
 
 | 生成命令 | 用途 |
 |---|---|
-| `coffee2 -j 1 prog.cf --emit-lib=runtime -o prog.cflib` | 生成 `prog.cflib`，供 `cfjit prog.cflib` 调用 `main`。也可生成不带 `main` 的插件。运行时必须与目标操作系统匹配 |
+| `coffee2 -j 1 prog.cf --emit-lib=runtime -o prog.cflib` | 生成 `prog.cflib`，供 `cfjit prog.cflib` 调用 `main`。也可生成不带 `main` 的插件。运行时必须匹配目标操作系统、CPU、ABI 和指令集配置 |
 | `coffee2 -j 1 scale.cf --emit-lib` | 生成[便携库](../architecture/cflib.md) `scale.cflib`。支持自包含的整数和布尔运算及受限整数借用，至少导出一个 `c def`，由使用方选择机器码目标 |
 
 可移植库默认生成 `prog.cflib`，运行时库默认生成 `prog.runtime.<cpu>-<os>.cflib`。用 `-o` 可以指定原有文件名。
@@ -44,7 +44,7 @@ Linux 上的 `cfjit` 可以独立运行程序，无需前端、外部链接器�
 | 4 | 从偏移 8 到文件末尾的 FNV-1a 校验和，包含紧随其后的函数数目 |
 | 8 | 便携函数总数。正数表示便携库，零表示运行时模块 |
 
-两种库共用稀疏列编码的函数记录。便携库通过索引选取导出函数和它依赖的函数。Linux CLI、worker 和嵌入库读取 `/proc/self/exe` 中的进程架构，QEMU 下使用客体架构。无法读取时回退到构建目标，显式目标必须匹配。保留系统调用的 Linux 模块通过标志位 4–5 标明 CPU，检查失败时在生成机器码前拒绝加载。运行时模块在通用头后存一个标志字节和四个相对于文件起点的 u32LE 偏移。`NAME`、`REPS`、`STRS`、`GLOB` 分别保存名字、类型表示、字符串和全局变量。随后是函数记录，读取器按记录前的总数预先分配各列空间。头部的零不表示模块内没有函数。
+两种库共用稀疏列编码的函数记录。便携库通过索引选取导出函数和它依赖的函数。Linux CLI、worker 和嵌入库读取 `/proc/self/exe` 中的进程架构，QEMU 下使用客体架构。无法读取时回退到构建目标，显式目标必须匹配。所有[运行时 v1 模块](../reference/ir-object.md)都在标志位 4–5 记录 CPU。生成机器码前检查操作系统、CPU、ABI 和指令集配置。读取器按列总数分配空间，核对各段边界、函数目录与解码后的记录和签名。通用头的零只表示使用运行时格式。
 
 `coffee/ir/src/cflib_emit.cf` 中的 `build_runtime_lib` 合并用户代码和所需运行时，裁去用不到的 `min_rt` 辅助函数。`coffee/ir/src/cflib.cf` 中的 `write_runtime_lib` 写出运行时模块，`read_cflib` 读取两种库。往返及目标系统检查见 `coffee/ir/tests/test_cflib.cf` 和 `coffee/ir/tests/test_cflib_windows.cf`。
 
@@ -66,7 +66,7 @@ Linux 上的 `cfjit` 可以独立运行程序，无需前端、外部链接器�
 2. **按名字解析外部函数。** 模块里不是自己定义的函数,调用经过一个桩(`jmp [rip+槽]`),槽在加载时填上地址。地址来自 `Exports`:一张名字到地址的表,宿主可以往里放函数(`add`),先加载的模块导出的函数也放进去(`export_image`,`main` 除外)。解析不了的名字使加载失败,并报出名字。
 3. **多个模块依次链接。** `cfjit main.cflib --with=a.cflib --with=b.cflib` 依次加载 `a`、`b` 和主程序。`b` 可以调用 `a` 的导出。两个 `--with` 模块都无需 `main`。同名导出以先加载的为准。
 
-`.cim` 使用 `CIM3` 标记，保留符号表、导入表和各段的位置。命中要求版本、键和文件校验和均匹配。哈希用于判断内容变化和损坏，不能保证来源可信。加载器仍按本次运行提供的模块解析导入，沙盒仍在每次执行前检查机器码。
+`.cim` 使用 `CIM4` 标记，保留符号表、导入表和各段的位置。命中要求版本、键、模块原文和校验和均匹配，映像布局也必须通过检查。哈希用于判断内容变化和损坏，不能保证来源可信。加载器仍按本次运行提供的模块解析导入，沙盒仍在每次执行前检查机器码。
 
 命令行的 `--with` 加载原生模块。沙盒只能通过下文的 `--host` 调用显式登记的宿主函数。嵌入库另有模块替换和卸载接口。[Windows x86-64 预览版](../../coffee/platform/windows/README.md)复用镜像和绑定逻辑，支持可信进程内调用。`cfjit.exe --worker` 另可在子进程按名称调用可信入口，区分主动退出、崩溃和超时，不限制文件与网络权限。
 
