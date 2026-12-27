@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -28,6 +29,7 @@ typedef struct {
     char magic[8], tool[64];
     module_identity module;
     int64_t key;
+    uint64_t checksum;
 } cache_tag;
 
 typedef struct {
@@ -35,14 +37,21 @@ typedef struct {
     unsigned char bytes[];
 } packed_record;
 
-static uint64_t cache_sum(const unsigned char *p, size_t n) {
-    uint64_t hash = UINT64_C(14695981039346656037);
+static uint64_t cache_extend(uint64_t hash, const unsigned char *p, size_t n) {
     for (size_t i = 0; i < n; ++i) hash = (hash ^ p[i]) * UINT64_C(1099511628211);
     return hash;
 }
 
+static uint64_t cache_sum(const void *p, size_t n) {
+    return cache_extend(UINT64_C(14695981039346656037), p, n);
+}
+
+static uint64_t cache_checksum(const cache_tag *tag, const unsigned char *payload, size_t n) {
+    return cache_extend(cache_sum(tag, offsetof(cache_tag, checksum)), payload, n);
+}
+
 static int cache_directory(const char *path, struct stat *info) {
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return -1;
     if (fstat(fd, info) || info->st_uid != geteuid() || (info->st_mode & 0777) != 0700) {
         close(fd);
@@ -91,7 +100,7 @@ static int cache_write_all(int fd, const void *data, size_t size) {
 static int cache_publish(int dir, const char *name, const void *header, size_t nh,
                          const void *bytes, size_t n, int replace) {
     uint64_t salt;
-    if (getrandom(&salt, sizeof salt, GRND_NONBLOCK) != sizeof salt) return 0;
+    if (getrandom(&salt, sizeof salt, GRND_NONBLOCK) != (ssize_t)sizeof salt) return 0;
     char tmp[48];
     snprintf(tmp, sizeof tmp, ".cfjit-%016" PRIx64 ".tmp", salt);
     int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -108,18 +117,19 @@ static int cache_manifest(int dir, const unsigned char *bytes, size_t n, module_
     /* The path hash is only a lookup hint. An existing manifest wins
      * exclusively after an exact byte comparison with the owned CFL2. */
     char name[72];
-    snprintf(name, sizeof name, "module-%016" PRIx64 "-%zu.cflib", cache_sum(bytes, n), n);
+    uint64_t hash = cache_sum(bytes, n);
+    snprintf(name, sizeof name, "module-%016" PRIx64 "-%zu.cfm", hash, n);
     struct stat info;
     int fd = cache_input(dir, name, &info);
     if (fd < 0 && errno == ENOENT) {
-        if (getrandom(id->nonce, sizeof id->nonce, GRND_NONBLOCK) != sizeof id->nonce) return 0;
-        id->checksum = cache_sum((const unsigned char *)id->nonce, sizeof id->nonce);
+        if (getrandom(id->nonce, sizeof id->nonce, GRND_NONBLOCK) != (ssize_t)sizeof id->nonce) return 0;
+        id->checksum = cache_extend(hash, (const unsigned char *)id->nonce, sizeof id->nonce);
         if (cache_publish(dir, name, id, sizeof *id, bytes, n, 0)) return 1;
         fd = cache_input(dir, name, &info);  /* A concurrent publisher may have won. */
     }
     if (fd < 0) return 0;
     int ok = info.st_size == (off_t)(sizeof *id + n) && cache_read_all(fd, id, sizeof *id) &&
-             id->checksum == cache_sum((const unsigned char *)id->nonce, sizeof id->nonce);
+             id->checksum == cache_extend(hash, (const unsigned char *)id->nonce, sizeof id->nonce);
     unsigned char part[16384];
     while (ok && n) {
         size_t length = n < sizeof part ? n : sizeof part;
@@ -200,11 +210,12 @@ void *cfjit_cache_fetch(int64_t ctx, int64_t module, int64_t key) {
     packed_record *result = NULL;
     off_t n = info.st_size - (off_t)sizeof stored;
     if (n > 0 && n <= UNIT_CACHE_LIMIT && cache_read_all(fd, &stored, sizeof stored) &&
-        !memcmp(&stored, &expected, sizeof stored)) {
+        !memcmp(&stored, &expected, offsetof(cache_tag, checksum))) {
         result = malloc(sizeof *result + (size_t)n);
         if (result) {
             result->length = n;
-            if (!cache_read_all(fd, result->bytes, (size_t)n)) {
+            if (!cache_read_all(fd, result->bytes, (size_t)n) ||
+                stored.checksum != cache_checksum(&stored, result->bytes, (size_t)n)) {
                 free(result);
                 result = NULL;
             }
@@ -225,6 +236,7 @@ void cfjit_cache_store(int64_t ctx, int64_t module, int64_t key, const int64_t *
     unsigned char *bytes = malloc((size_t)n);
     if (bytes) {
         for (int64_t i = 0; i < n; ++i) bytes[i] = (unsigned char)words[i];
+        tag.checksum = cache_checksum(&tag, bytes, (size_t)n);
         cache_publish(dir, name, &tag, sizeof tag, bytes, (size_t)n, 1);
         free(bytes);
     }

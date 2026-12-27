@@ -64,9 +64,13 @@ class LoadedModule:
     exp_arity: buf<int>
     exp_ret: buf<int>
     exp_mode: buf<int>
+    affine: buf<int>  # optional per-row proof, multiplier and bias
     functions: int
     generated: int
     work: LazyWork
+
+    def record_scope(mut self, row: int, lib: &Lib, fn: int) -> void:
+        scope_plan(self, row, lib, fn)
 
     def contains_address(self, addr: int) -> bool:
         if addr >= self.base and addr < self.base + self.size:
@@ -626,7 +630,7 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
             generated += 1
     let m = LoadedModule(functions=lw.lib.nf, generated=generated, handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=page_round(im.total + 1), arena=arena,
         imp_name=new_buf(int, offsets), imp_epoch=c.ex.epoch, imp_hint=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
-        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym), work=LazyWork(plans=new_buf(LazyPlan, 0), handle=0))
+        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym), affine=new_buf(int, 0), work=LazyWork(plans=new_buf(LazyPlan, 0), handle=0))
     for k in 0..im.nimp:
         # Copy each import into its final arena once. The spelling must
         # survive both the temporary image and export table compaction.
@@ -665,6 +669,9 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
                 m.exp_arity[m.ne] = checked_arity(&lw.lib, fn)
                 m.exp_ret[m.ne] = lw.lib.f_ret[fn]
                 m.exp_mode[m.ne] = flags[fn]
+                if m.exp_arity[m.ne] == 1:
+                    let row = m.ne
+                    m.record_scope(row, &lw.lib, fn)
         m.ne += 1
     if reserve and c.ex.names.n < len(c.ex.names.b) // 2:
         c.ex.names.b = buf_resize(c.ex.names.b, c.ex.names.n + 64)

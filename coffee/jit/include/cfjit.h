@@ -117,6 +117,15 @@ int64_t cfjit_register_parallel(cfjit_ctx, const char *name, void *fn);
  * Ordinary contexts finish native code generation before returning. */
 int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t errn);
 
+/* Threaded managed owner. Load a closed scalar runtime entry and its
+ * dependencies, folding its last i64 argument into a fresh optimized
+ * module. The original arity is 1..8. The new entry takes argc - 1 i64
+ * values. The entry name must be free. Reject unsupported inputs (-2).
+ * Use a separate owner or unload before binding a different constant. */
+int64_t cfjit_load_constant_i64(cfjit_ctx, const void *data, int64_t n, const char *name,
+                                int64_t argc, int64_t value, char *err, int64_t errn);
+
+
 /* Unsafe raw address of module code, data or a host registration, or NULL if missing.
  * Direct use is untracked. The caller must check the ABI and keep the address valid
  * throughout use, including preventing concurrent swap, unload or context close/free.
@@ -185,16 +194,18 @@ int64_t cfjit_map_bound_i64(cfjit_ctx, const cfjit_bound_i64 *entry,
 
 /* Synchronous version-pinned calls in a threaded runtime. A generation of
  * zero selects the current definition. Otherwise the export must belong to
- * that live module. kind selects homogeneous i64 (0..8 arguments) or f64
+ * that live module. signature selects homogeneous i64 (0..8 arguments) or f64
  * (0..4). The callback must return normally on this thread. No longjmp or
  * unwinding across the ABI. The reservation lasts until callback return,
  * including across owner replacement. Nothing retains the token afterward.
  * As for every trusted call the host must validate the guest and inputs. */
-enum { CFJIT_SCOPE_I64 = 1, CFJIT_SCOPE_F64 = 2 };
+/* High byte is the scalar kind, low byte is the number of arguments. */
+static inline int64_t cfjit_scope_i64(int64_t n) { return n >= 0 && n <= 8 ? 256 + n : -1; }
+static inline int64_t cfjit_scope_f64(int64_t n) { return n >= 0 && n <= 4 ? 512 + n : -1; }
 typedef int64_t cfjit_scope;
 typedef void (*cfjit_scope_fn)(cfjit_scope token, void *user);
 int64_t cfjit_with_scope(cfjit_ctx, int64_t generation, const char *name,
-                         int64_t kind, int64_t argc, cfjit_scope_fn callback,
+                         int64_t signature, cfjit_scope_fn callback,
                          void *user, char *err, int64_t errn);
 /* Only the innermost callback on the current thread may use its token.
  * Revocation prevents subsequent calls and does not release a pin early.

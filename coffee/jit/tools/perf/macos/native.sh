@@ -39,6 +39,7 @@ for side in previous candidate; do
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
     if [[ $side == candidate ]]; then
+        python3 -B "$perf/../hybrid/check.py" "$side" "$side/libcfjit.dylib"
         python3 -B "$perf/managed.py" "$side" "$side/libcfjit.dylib"
     fi
     options=()

@@ -65,6 +65,9 @@ impl Context {
     where
         F: for<'s> FnOnce(Scope<'s, T, N>) -> R,
     {
+        if N > if kind == 1 { 8 } else { 4 } {
+            return Err(Error::new(-1, "invalid scope arity"));
+        }
         let mut state = Invocation {
             body: Some(body),
             result: None::<std::thread::Result<R>>,
@@ -75,8 +78,7 @@ impl Context {
                     self.handle(),
                     module.map_or(0, |m| m.0),
                     key,
-                    kind,
-                    N as i64,
+                    (kind << 8) | N as i64,
                     invoke::<T, N, F, R>,
                     (&mut state as *mut Invocation<F, R>).cast(),
                     err,

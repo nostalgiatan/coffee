@@ -58,7 +58,7 @@ static void outer(cfjit_scope token, void *p) {
     CHECK(!pthread_create(&thread, NULL, foreign, p));
     CHECK(!pthread_join(thread, NULL));
 #endif
-    CHECK(!cfjit_with_scope(s->ctx, s->module, "zero", CFJIT_SCOPE_I64, 0, nested, s, NULL, 0));
+    CHECK(!cfjit_with_scope(s->ctx, s->module, "zero", cfjit_scope_i64(0), nested, s, NULL, 0));
     int64_t out = 51;
     CHECK(cfjit_scope_i64v(token, NULL, 1, &out) == -2 && out == 51);
     CHECK(!cfjit_scope_i64v(token, NULL, 0, &out) && out == -9000000001LL);
@@ -89,6 +89,23 @@ static void floating(cfjit_scope token, void *p) {
     CHECK(cfjit_scope_i64v(token, input, 4, &out) == -2 && out == 99);
 }
 
+static void integer_rows(cfjit_scope token, void *p) {
+    (void)p;
+    int64_t src[37] = {INT64_MIN, INT64_MAX, 0, 1, -1};
+    int64_t dst[38] = {0};
+    for (int i = 5; i < 37; ++i) src[i] = INT64_C(8589934599) * (i - 19);
+    for (int n = 1; n <= 37; ++n) {
+        dst[n] = 99;
+        CHECK(!cfjit_scope_batch_i64(token, src, 1, n, dst));
+        CHECK(dst[n] == 99);
+        for (int i = 0; i < n; ++i) {
+            int64_t scalar;
+            CHECK(!cfjit_scope_i64v(token, src + i, 1, &scalar));
+            CHECK(dst[i] == scalar);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     FILE *f = fopen(argv[1], "rb");
@@ -103,15 +120,20 @@ int main(int argc, char **argv) {
     int64_t old = cfjit_load(s.ctx, data, n, err, sizeof err);
     CHECK(old > 0);
     s.module = old;
-    CHECK(cfjit_with_scope(s.ctx, old, "zero", CFJIT_SCOPE_I64, 0, NULL, &s, err, sizeof err) == -1);
-    CHECK(!cfjit_with_scope(s.ctx, old, "zero", CFJIT_SCOPE_I64, 0, outer, &s, err, sizeof err));
+    CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(256), outer, &s, err, sizeof err) == -1);
+    CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_f64(-256), outer, &s, err, sizeof err) == -1);
+    CHECK(!cfjit_with_scope(s.ctx, old, "wide_affine", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
+    CHECK(!cfjit_with_scope(s.ctx, old, "transform", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
+    CHECK(!cfjit_with_scope(s.ctx, old, "square", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
+    CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), NULL, &s, err, sizeof err) == -1);
+    CHECK(!cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), outer, &s, err, sizeof err));
     rejected(s.outer);
-    CHECK(!cfjit_with_scope(s.ctx, old, "bump", CFJIT_SCOPE_I64, 1, replace, &s, err, sizeof err));
+    CHECK(!cfjit_with_scope(s.ctx, old, "bump", cfjit_scope_i64(1), replace, &s, err, sizeof err));
     CHECK(!cfjit_owner_drain(s.ctx) && !err[0]);
-    CHECK(cfjit_with_scope(s.ctx, old, "zero", CFJIT_SCOPE_I64, 0, outer, &s, err, sizeof err) == -2);
+    CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), outer, &s, err, sizeof err) == -2);
     int64_t x = 2, value = -1;
     CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 2);
-    CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", CFJIT_SCOPE_F64, 4, floating, NULL, err, sizeof err));
+    CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", cfjit_scope_f64(4), floating, NULL, err, sizeof err));
     CHECK(!cfjit_close(s.ctx));
     rejected(s.outer);
     free(data);

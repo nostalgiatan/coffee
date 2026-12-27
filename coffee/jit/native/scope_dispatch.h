@@ -4,35 +4,71 @@
 #define CFJIT_SCOPE_DISPATCH_H
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include "f64_dispatch.h"
 
 struct scope_frame {
     int64_t token, kind, argc, address;
+    uint64_t multiplier, bias;
+    int affine;
     int busy;
 };
 #ifdef _WIN32
 #define SCOPE_LOCAL
-static __declspec(thread) struct scope_frame *scope_top;
 #else
 #define SCOPE_LOCAL __attribute__((visibility("hidden")))
-static _Thread_local struct scope_frame *scope_top;
+#endif
+#ifdef _MSC_VER
+static __declspec(thread) struct scope_frame scope_top;
+#else
+static _Thread_local struct scope_frame scope_top;
 #endif
 
-SCOPE_LOCAL void cfjit_scope_run(int64_t token, int64_t kind, int64_t argc, int64_t address,
-                                 void (*callback)(int64_t, void *), void *user) {
-    struct scope_frame frame = {token, kind, argc, address, 0};
-    struct scope_frame *parent = scope_top;
-    scope_top = &frame;
+SCOPE_LOCAL void cfjit_scope_run(int64_t token, int64_t signature, int64_t address,
+                                 void (*callback)(int64_t, void *), void *user,
+                                 int64_t affine, int64_t multiplier, int64_t bias) {
+    struct scope_frame frame = {token, signature >> 8, signature & 255, address,
+                                (uint64_t)multiplier, (uint64_t)bias, affine == 1, 0};
+    struct scope_frame parent = scope_top;
+    scope_top = frame;
     callback(token, user);
     scope_top = parent;
 }
 
 SCOPE_LOCAL int64_t cfjit_scope_invalidate(int64_t token) {
-    struct scope_frame *f = scope_top;
-    if (!f || token <= 0 || f->token != token) return -2;
+    struct scope_frame *f = &scope_top;
+    if (token <= 0 || f->token != token) return -2;
     if (f->busy) return -6;
     f->token = 0;
     return 0;
+}
+
+/* Only for the proven unary chain. Keep all arithmetic modulo 2^64.
+ * SSE2 has a 32x32->64 multiply. Both high halves multiplied together
+ * disappear modulo 2^64, so three products suffice per pair. */
+static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t count,
+                                     uint64_t factor, uint64_t bias) {
+    int64_t i = 0;
+#if defined(__SSE2__) || defined(_M_X64)
+    __m128i add = _mm_set1_epi64x((int64_t)bias);
+    __m128i mul = _mm_set1_epi64x((int64_t)factor);
+    for (; i + 1 < count; i += 2) {
+        __m128i x = _mm_loadu_si128((const __m128i *)(src + i));
+        if (factor != 1) {
+            __m128i high = _mm_mul_epu32(_mm_srli_epi64(x, 32), mul);
+            high = _mm_add_epi64(high, _mm_mul_epu32(x, _mm_srli_epi64(mul, 32)));
+            x = _mm_add_epi64(_mm_mul_epu32(x, mul), _mm_slli_epi64(high, 32));
+        }
+        _mm_storeu_si128((__m128i *)(dst + i), _mm_add_epi64(x, add));
+    }
+#endif
+    for (; i < count; i++) {
+        uint64_t result = (uint64_t)src[i] * factor + bias;
+        memcpy(dst + i, &result, sizeof result);
+    }
 }
 
 static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n) {
@@ -52,8 +88,8 @@ static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n)
 
 SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *args,
                                      int64_t argc, int64_t rows, void *out) {
-    struct scope_frame *f = scope_top;
-    if (!f || token <= 0 || token != f->token) return -2;
+    struct scope_frame *f = &scope_top;
+    if (token <= 0 || token != f->token) return -2;
     if (f->busy) return -6;
     if (kind != f->kind || argc != f->argc) return -2;
     if (!out || (argc && !args) || rows < 1 || rows > INT64_MAX / 8 ||
@@ -66,7 +102,9 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
     /* One exclusive reservation cannot be entered recursively through a
      * guest callback. No registry mutex is held across any guest call. */
     f->busy = 1;
-    if (kind == 1) {
+    if (kind == 1 && argc == 1 && rows > 1 && f->affine) {
+        scope_affine_rows(args, out, rows, f->multiplier, f->bias);
+    } else if (kind == 1) {
         const int64_t *a = args;
         for (int64_t i = 0; i < rows; i++)
             ((int64_t *)out)[i] = scope_integer((uintptr_t)f->address, argc ? a + i * argc : NULL, argc);

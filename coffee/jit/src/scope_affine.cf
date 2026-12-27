@@ -1,0 +1,70 @@
+# A proof is local to this export and this publication. Only recognize a
+# straight-line SSA chain on the sole i64 parameter with i64 constants.
+# Scan the complete live block, so even an unused call forces fallback.
+# Evaluate in Coffee int arithmetic, i.e. the same ring as the guest.
+def scope_plan(m: &mut LoadedModule, row: int, lib: &Lib, fn: int) -> void:
+    let off = row * 3
+    if off < len(m.affine):
+        m.affine[off] = 0
+    if fn < 0 or m.exp_mode[row] != int(AccessMode.Pure) or m.exp_arity[row] != 1 or m.exp_ret[row] != int(Rp.I64):
+        return
+    if lib.f_nb[fn] != 1 or lib.f_ret[fn] != int(Rp.I64) or isolated_arity(lib, fn) != 1:
+        return
+    let base = lib.f_i0[fn]
+    let size = lib.f_ni[fn]
+    let block = lib.f_b0[fn]
+    let value = lib.pfirst[block]
+    let i = lib.bfirst[block]
+    let mul = 1
+    let add = 0
+    # Keep the optional compile-time analysis bounded, including cached IR.
+    for step in 0..32:
+        if i < 0 or i >= size:
+            return
+        let at = base + i
+        let op = lib.op[at]
+        let a = lib.a[at]
+        if op == int(Op.Ret):
+            if a != value or lib.nx[at] != -1 or i != lib.blast[block]:
+                return
+            if off >= len(m.affine):
+                let cap = off + 3
+                if len(m.affine) * 2 > cap:
+                    cap = len(m.affine) * 2
+                m.affine = buf_resize(m.affine, cap)
+            m.affine[off] = 1
+            m.affine[off + 1] = mul
+            m.affine[off + 2] = add
+            return
+        if lib.rep[at] != int(Rp.I64):
+            return
+        if op == int(Op.Neg) and a == value:
+            mul = 0 - mul
+            add = 0 - add
+        else:
+            let k = lib.b[at]
+            if a != value:
+                if k != value:
+                    return
+                k = a
+            if k < 0 or k >= size or lib.op[base + k] != int(Op.Const) or lib.rep[base + k] != int(Rp.I64):
+                return
+            let c = lib.aux[base + k]
+            if op == int(Op.Add):
+                add += c
+            elif op == int(Op.Sub):
+                if a == value:
+                    add -= c
+                else:
+                    mul = 0 - mul
+                    add = c - add
+            elif op == int(Op.Mul):
+                mul *= c
+                add *= c
+            elif op == int(Op.Shl) and a == value and c >= 0 and c < 64:
+                mul = mul << c
+                add = add << c
+            else:
+                return
+        value = i
+        i = lib.nx[at]

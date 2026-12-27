@@ -103,6 +103,73 @@ operations return -1 for an ordinary or closed context.
 
 ## Repeated calls and batches
 
+### Version-pinned scopes
+
+Use `with_i64::<N, _>` or `with_f64::<N, _>` on a threaded runtime when a
+loop must see one version. Pass `Some(module)` to require the exact live
+generation or `None` for the current definition. The registry checks the
+signature and pins the code before the callback. A replacement can publish
+while the callback continues on its original generation. A later scope
+using a retired generation fails with -2.
+
+```rust
+use cfjit::{Context, Module, Result};
+
+/// # Safety
+/// Load the trusted bound_fixture.cf for this context and module.
+unsafe fn rows(ctx: &Context, module: Module) -> Result<[i64; 3]> {
+    ctx.with_i64::<1, _>(Some(module), "transform", |f| {
+        let mut out = [0; 3];
+        unsafe { f.batch_into(&[[1], [2], [3]], &mut out)? };
+        f.revoke()?;
+        Ok(out)
+    })?
+}
+```
+
+The token is thread-local and restricted to the innermost active closure.
+`revoke` ends access immediately. Returning from the closure releases the
+reservation, including when a Rust panic is caught and resumed. Batch
+rows are consecutive fixed-size arrays, with one output per nonempty row
+set. The runtime may fuse a verified pure unary integer expression into
+a wrapping multiply and add. Other expressions use native calls in order.
+In C, pass `cfjit_scope_i64(N)` or `cfjit_scope_f64(N)` as the fourth
+argument of `cfjit_with_scope`.
+
+### Generate a typed module
+
+From this crate directory, generate the selected public scalar methods
+and include the result in the application.
+
+```sh
+python3 -B generate.py ../../tests/fixtures/bound_fixture.cf exports.rs --entry two --entry fp2
+python3 -B test_generate.py
+```
+
+```rust
+include!("exports.rs");
+
+/// # Safety
+/// The fixture and imports must support all declared scalar input values
+/// and concurrent use, return normally and never leak a module address.
+unsafe fn example(ctx: &cfjit::Context, module: cfjit::Module) -> cfjit::Result<()> {
+    let api = unsafe { Exports::from_module(ctx, module) };
+    assert_eq!(api.two(20, 22)?, 42);
+    let mut out = [0.0; 2];
+    api.fp2_batch(&[[1.0, 0.25], [0.5, 0.75]], &mut out)?;
+    assert_eq!(out, [0.75, -0.25]);
+    Ok(())
+}
+```
+
+Without `--entry`, every top-level `c def` must have one supported
+homogeneous signature. The generator rejects borrowed values, aggregates,
+mixed arguments, omitted types and unsupported arities. It only reads
+source declarations. The runtime still verifies the actual loaded entry.
+Each generated `with_<name>` method reserves one scope for repeated calls.
+
+### Bound handles
+
 `Context::bind_i64` checks a named integer function once and returns a
 copyable `BoundI64` borrowing the context. The same trust requirements as
 `call_i64` apply to every invocation. Each invocation still checks the

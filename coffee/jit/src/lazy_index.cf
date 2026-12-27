@@ -89,3 +89,26 @@ c def cfjit_owner_cache_hits(h: int, generation: int) -> int:
     if len(ctxs[s][0].mods[id][0].work.plans) == 0:
         return 0
     return ctxs[s][0].mods[id][0].work.plans[0].cache_hits
+
+def entry_closure(idx: &RuntimeIndex, index: int, marks: &mut buf<int>) -> buf<int>:
+    let todo = new_buf(int, 1)
+    todo[0] = index
+    marks[index] = 1
+    let size = 1
+    let at = 0
+    while at < size:
+        let fn = todo[at]
+        for k in idx.deps_at[fn]..idx.deps_at[fn + 1]:
+            let child = idx.deps[k]
+            if marks[child] == 0:
+                marks[child] = 1
+                if size == len(todo):
+                    todo = buf_resize(todo, size * 2)
+                todo[size] = child
+                size += 1
+        at += 1
+    for i in 0..size:
+        marks[todo[i]] = 0
+    if len(todo) != size:
+        todo = buf_resize(todo, size)
+    return todo

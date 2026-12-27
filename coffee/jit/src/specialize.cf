@@ -1,0 +1,83 @@
+# Bind the last integer parameter once, before optimization. Re-encode
+# the selected closure as an ordinary module so worker snapshots, reload,
+# checked calls and the lifetime of retained generations agree on its ABI.
+from libc import memcpy of c
+
+def specialize_tail(lw: &mut Lower, argc: int, value: int) -> bool:
+    if lw.lib.nf < 1 or lw.lib.f_ret[0] != int(Rp.I64) or isolated_arity(&lw.lib, 0) != argc:
+        return False
+    lw.lib.restore(0, &mut lw.f)
+    let last = lw.f.plast[0]
+    if last < 0 or last >= lw.f.ni or lw.f.param_at(0, argc - 1) != last:
+        return False
+    # Entry parameters cannot be loop-carried. Reject a noncanonical
+    # entry with incoming edges rather than rewriting edge arguments.
+    for i in 0..lw.f.ne:
+        if lw.f.eto[i] == 0:
+            return False
+    let prev = lw.f.pv[last]
+    lw.f.plast[0] = prev
+    if prev < 0:
+        lw.f.pfirst[0] = -1
+    else:
+        lw.f.nx[prev] = -1
+    lw.f.npar[0] -= 1
+    # Keep the SSA number and every use. Constants live outside blocks.
+    lw.f.blk[last] = -1
+    lw.f.pv[last] = -1
+    lw.f.op[last] = int(Op.Const)
+    lw.f.ty[last] = -1
+    lw.f.aux[last] = value
+    lw.f.reset_vn()
+    if verify(&lw.f).n != 0:
+        return False
+    let id = lw.lib.f_id[0]
+    lw.lib.save(&lw.f, 0, id)
+    lw.opt = 3
+    lw.optimize_module()
+    for fn in 0..lw.lib.nf:
+        lw.lib.restore(fn, &mut lw.f)
+        if verify(&lw.f).n != 0:
+            return False
+    return isolated_arity(&lw.lib, 0) == argc - 1
+
+def specialized_module(data: object, n: int, name: object, argc: int, value: int) -> Txt:
+    let bytes = new_buf(u8, n)
+    memcpy(buf_ptr(bytes), data, n)
+    let source = reader_lower()
+    let idx = new_runtime_index()
+    if rd_runtime_plan(&bytes, n, &mut source, &mut idx, 1) != 0 or not idx.deferred:
+        return new_txt()
+    let entry = idx.lookup(find_c_name(&source.names, name))
+    if entry < 0 or idx.returns[entry] != int(Rp.I64) or idx.args_at[entry + 1] - idx.args_at[entry] != argc:
+        return new_txt()
+    let marks = new_buf(int, len(idx.ids))
+    let order = entry_closure(&idx, entry, &mut marks)
+    let lw = reader_lower()
+    if rd_runtime_unit(&bytes, &source, &idx, 0, &order, &mut lw) != 0:
+        return new_txt()
+    if not specialize_tail(&mut lw, argc, value):
+        return new_txt()
+    return write_runtime_lib(&lw, 3)
+
+c def cfjit_load_constant_i64(h: int, data: object, n: int, name: object, argc: int, value: int, err: object, errn: int) -> int:
+    if not threaded_embed() or int(name) == 0 or peek8(name) == 0 or argc < 1 or argc > 8 or n < 12 or n >= 9223372036854775807 // sizeof(int):
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid constant specialization request")
+    let s = reserve_edit(h, ModuleEdit.Load, 0, data, n, err, errn)
+    if s < 0:
+        return s
+    if not ctxs[s][0].managed or ctxs[s][0].ex.find(&c_txt(name)) != 0:
+        let guard = lock_registry()
+        ctxs[s][0].exclusive = False
+        return isolated_failure(JitCall.Entry, err, errn, "expected an unbound name on a managed owner")
+    codegen_lock()
+    let encoded = specialized_module(data, n, name, argc, value)
+    codegen_unlock()
+    if encoded.n == 0:
+        let guard = lock_registry()
+        ctxs[s][0].exclusive = False
+        return isolated_failure(JitCall.Entry, err, errn, "expected a closed scalar entry with matching integer arity")
+    let raw = new_buf(u8, encoded.n)
+    for i in 0..encoded.n:
+        raw[i] = u8(encoded.b[i])
+    return finish_edit(s, ModuleEdit.Load, 0, buf_ptr(raw), encoded.n, err, errn, False)

@@ -72,7 +72,7 @@ static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n) {
                 for (int i = 0; i < CALLS; i++)
                     CHECK(!cfjit_call_bound_i64v(ctx, &key, inputs + n * i, n, outputs + i, NULL, 0));
             } else {
-                CHECK(!cfjit_with_scope(ctx, module, name, CFJIT_SCOPE_I64, n,
+                CHECK(!cfjit_with_scope(ctx, module, name, cfjit_scope_i64(n),
                                         variant == 2 ? scalar : batch, &n, NULL, 0));
             }
             int64_t elapsed = now() - start;

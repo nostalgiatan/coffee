@@ -1,7 +1,11 @@
+from scope_affine import *
+
 # One checked reservation for a synchronous host callback. The TLS gate
 # publishes only the one-use token, and restores the enclosing frame before
 # we drop the pin. Scope arguments never escape into the module registry.
-c def cfjit_with_scope(h: int, generation: int, name: object, kind: int, argc: int, callback: object, user: object, err: object, errn: int) -> int:
+c def cfjit_with_scope(h: int, generation: int, name: object, signature: int, callback: object, user: object, err: object, errn: int) -> int:
+    let kind = signature >> 8
+    let argc = signature & 255
     if not threaded_embed():
         return isolated_failure(JitCall.Rejected, err, errn, "call scopes require a threaded runtime")
     if int(callback) == 0 or generation < 0 or int(name) == 0 or peek8(name) == 0:
@@ -16,6 +20,9 @@ c def cfjit_with_scope(h: int, generation: int, name: object, kind: int, argc: i
     let pin = entry_pin()
     let slot = -1
     let token = 0
+    let affine = 0
+    let multiplier = 0
+    let bias = 0
     while True:
         let guard = lock_registry()
         slot = ctx_slot(h)
@@ -39,11 +46,17 @@ c def cfjit_with_scope(h: int, generation: int, name: object, kind: int, argc: i
         token = fresh_handle()
         if token == 0:
             return isolated_failure(JitCall.System, err, errn, "scope handles exhausted")
+        let plan = &ctxs[slot][0].mods[root][0].affine
+        let off = pin.hint * 3
+        if kind == 1 and argc == 1 and off < len(plan) and plan[off] == 1:
+            affine = 1
+            multiplier = plan[off + 1]
+            bias = plan[off + 2]
         let status = reserve_entry(slot, root, &mut pin, False, err, errn)
         if status < 0:
             return status
         break
-    scope_run(token, kind, argc, pin.addr, callback, user)
+    scope_run(token, signature, pin.addr, callback, user, affine, multiplier, bias)
     unpin_entry(slot, &pin)
     if int(err) != 0 and errn > 0:
         poke8(int(err), 0)

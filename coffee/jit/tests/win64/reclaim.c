@@ -32,6 +32,9 @@ static void cycle(const char *path, int registrations) {
     CHECK(dll && !GetProcAddress(dll, "cfjit_release_globals"));
     CHECK(!GetProcAddress(dll, "cfjit_materialize"));
     CHECK(!GetProcAddress(dll, "cfjit_dispatch_f64"));
+    CHECK(!GetProcAddress(dll, "cfjit_scope_run"));
+    CHECK(!GetProcAddress(dll, "cfjit_scope_apply"));
+    CHECK(!GetProcAddress(dll, "cfjit_scope_invalidate"));
     int64_t (*create)(void) = (void *)GetProcAddress(dll, "cfjit_owner_new");
     int64_t (*offer)(int64_t, const char *, void *) =
         (void *)GetProcAddress(dll, "cfjit_register");

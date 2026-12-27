@@ -48,7 +48,7 @@ c def cfjit_cancel_all(h: int) -> int:
 c def cfjit_map_i64(h: int, name: str, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
 c def cfjit_map_bound_i64(h: int, entry: object, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
 # Synchronous callback token, valid only within this thread and scope.
-c def cfjit_with_scope(h: int, generation: int, name: str, kind: int, argc: int, callback: object, user: object, err: object, errn: int) -> int:
+c def cfjit_with_scope(h: int, generation: int, name: str, signature: int, callback: object, user: object, err: object, errn: int) -> int:
 c def cfjit_scope_revoke(token: int) -> int:
 c def cfjit_scope_i64v(token: int, args: object, argc: int, out: object) -> int:
 c def cfjit_scope_f64v(token: int, args: object, argc: int, out: object) -> int:
@@ -58,3 +58,4 @@ c def cfjit_scope_batch_f64(token: int, args: object, argc: int, rows: int, out:
 c def cfjit_run(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, mode: int, timeout_ms: int, heap_mb: int, err: object, errn: int) -> int:
 c def cfjit_run_i64v_worker(exe: str, data: object, n: int, name: str, args: object, argc: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
 c def cfjit_run_void_worker(exe: str, data: object, n: int, name: str, args: object, argc: int, timeout_ms: int, err: object, errn: int) -> int:
+c def cfjit_load_constant_i64(h: int, data: object, n: int, name: object, argc: int, value: int, err: object, errn: int) -> int:

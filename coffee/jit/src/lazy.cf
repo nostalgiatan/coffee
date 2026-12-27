@@ -1,6 +1,7 @@
 from ldcore import ld_target_offset
 from lazy_index import *
 from lazy_cache import *
+from specialize import *
 
 # An immutable CFL2 generation can have several executable mappings. The
 # first contains the state, imports and all code with escaping addresses.
@@ -32,29 +33,10 @@ class LazyPlan:
     # a prerequisite. Use a dense work list and clear just the touched marks.
     # The registry protects scratch and source until the private Lower is ready.
     def collect_indexed(mut self, index: int, lw: &mut Lower) -> bool:
-        let todo = new_buf(int, 1)
-        todo[0] = index
-        self.group[index] = 1
-        let size = 1
-        let at = 0
-        while at < size:
-            let fn = todo[at]
-            for k in self.directory[0].deps_at[fn]..self.directory[0].deps_at[fn + 1]:
-                let child = self.directory[0].deps[k]
-                if self.group[child] == 0:
-                    self.group[child] = 1
-                    if size == len(todo):
-                        todo = buf_resize(todo, size * 2)
-                    todo[size] = child
-                    size += 1
-            at += 1
-        for i in 0..size:
-            self.group[todo[i]] = 0
-        if len(todo) != size:
-            todo = buf_resize(todo, size)
+        let todo = entry_closure(&self.directory[0], index, &mut self.group)
         let rc = rd_runtime_unit(&self.snapshot_bytes, &self.source[0], &self.directory[0], 0, &todo, lw)
         self.decoded += lw.lib.nf
-        return rc == 0 and lw.lib.nf == size
+        return rc == 0 and lw.lib.nf == len(todo)
 
     # Pins keep native mappings alive. Neither retained generations nor
     # fully compiled plans need the compiler or its scheduling indexes.
@@ -94,9 +76,10 @@ def reserve_lazy(owner: int, count: int) -> int:
 
 def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let nf = lw.lib.nf
-    # Small modules cost less to generate as one image than to split,
-    # launch a worker and reclaim its stack. Require a useful tail.
-    if nf < 10 or lw.names.find(&txt_word("main")) >= 0:
+    # This path has already paid for full decoding and has to retain
+    # the primary image. Keep small mixed modules together. Independent
+    # indexed exports use plan_module_bytes before reaching this path.
+    if nf < 128 or lw.names.find(&txt_word("main")) >= 0:
         return 0
     let empty = new_buf(Names, 0)
     let defs = parallel_symbols(lw)
@@ -291,7 +274,7 @@ def collect_unit(h: int, generation: int, index: int, hot: bool, lw: &mut Lower)
 
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
-def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, base: int, size: int, cached: bool) -> bool:
+def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, base: int, size: int, cached: bool, lw: &mut Lower) -> bool:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -340,6 +323,11 @@ def publish_unit(h: int, generation: int, index: int, hot: bool, im: &Image, bas
             count += 1
         fn = p.next[fn] - 1
     for k in 0..count:
+        if m.exp_arity[rows[k]] == 1:
+            name.clear()
+            append_name(&mut name, &m.arena, m.exp_name[rows[k]])
+            let fid = lw.lib.find(lw.names.find(&name))
+            ctxs[s][0].mods[id][0].record_scope(rows[k], &lw.lib, fid)
         ctxs[s][0].ex.addr[syms[k]] = base + offsets[k]
         ctxs[s][0].mods[id][0].exp_addr[rows[k]] = base + offsets[k]
     if cached:
@@ -368,7 +356,7 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
     if cache:
         let existing = blank_image()
         if lazy_cache_read(h, generation, index, hot, opt, &mut existing):
-            return install_unit(h, generation, index, hot, &mut existing, &lw.mc.o, True)
+            return install_unit(h, generation, index, hot, &mut existing, &mut lw, True)
     let serialize = threaded_embed() and (hot or embed_machine != 62)
     if serialize:
         codegen_lock()
@@ -395,12 +383,13 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
         return -2
     if cache:
         lazy_cache_write(h, generation, index, hot, opt, &im)
-    return install_unit(h, generation, index, hot, &mut im, &lw.mc.o, False)
+    return install_unit(h, generation, index, hot, &mut im, &mut lw, False)
 
-def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image, obj: &Obj, cached: bool) -> int:
+def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image, lw: &mut Lower, cached: bool) -> int:
     # A closed code-only image needs no trailing writable page. This also
     # lets Linux coalesce adjacent RX mappings for large demand sets.
     let size = page_round(im.total + 1)
+    let obj = &lw.mc.o
     let base = 0
     if im.sys_at == -1 and im.total == im.rx_end and im.rx_end > 0 and (cached or (obj.data.n == 0 and obj.ro.n == 0)):
         size = im.rx_end
@@ -415,7 +404,7 @@ def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image,
         base = link_compiled_image(im, &new_exports(), 0, &mut missing, obj)
     if base == 0:
         return -3
-    if not publish_unit(h, generation, index, hot, im, base, size, cached):
+    if not publish_unit(h, generation, index, hot, im, base, size, cached, lw):
         image_release(base, size)
         return -1
     return 0

@@ -24,11 +24,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Extract seed compiler
+      - name: Bootstrap the branch compiler for runtime fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
-          chmod +x "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bin"
       - name: Build libcfjit and verify C ABI
         run: |
           coffee/jit/tools/build-lib.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/linux-jit"
@@ -38,6 +37,9 @@ jobs:
         run: |
           gcc -std=c11 -Wall -Wextra -Werror -O2 -pthread coffee/jit/tests/lazy_dispatch.c -o "$RUNNER_TEMP/schedule"
           "$RUNNER_TEMP/schedule"
+      - name: Verify opt-in unit cache across processes
+        run: |
+          python3 -B coffee/jit/tests/check_lazy_cache.py "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/linux-jit/libcfjit.so"
       - name: Verify Python binding caps
         run: |
           CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit" python3 -B - <<'EOF'
@@ -97,8 +99,7 @@ jobs:
       - name: Cross-build cfjit.dll, cfjit.exe, host.exe and UTF-8 fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/win64-jit"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
-          chmod +x "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bin"
           C="$RUNNER_TEMP/bin/coffee2"
           O="$RUNNER_TEMP/win64-jit"
           coffee/jit/tools/build-win64.sh "$C" "$O"
@@ -107,7 +108,7 @@ jobs:
               --target=x86_64-windows -j 1 --verify --emit-lib=runtime \
               -o "$O/$f.cflib"
           done
-          cp "$O/worker_plugin.cflib" "$O/²âÊÔ²å¼þ.cflib"
+          cp "$O/worker_plugin.cflib" "$O/æµ‹è¯•æ’ä»¶.cflib"
           x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
             -I coffee/jit/include coffee/jit/tests/win64/host.c -lshell32 \
             -o "$O/host.exe"
@@ -139,7 +140,7 @@ jobs:
         shell: pwsh
         run: |
           $out = (Resolve-Path win64-jit).Path
-          & "$out\host.exe" "$out\cfjit.dll" "$out\first.cflib" "$out\second.cflib" "$out\cfjit.exe" "$out\²âÊÔ²å¼þ.cflib"
+          & "$out\host.exe" "$out\cfjit.dll" "$out\first.cflib" "$out\second.cflib" "$out\cfjit.exe" "$out\æµ‹è¯•æ’ä»¶.cflib"
           if ($LASTEXITCODE -ne 0) { throw "host.exe failed with exit code $LASTEXITCODE" }
       - name: Verify Python binding caps on Windows
         shell: pwsh
@@ -156,8 +157,7 @@ jobs:
       - name: Cross-build macOS JIT objects and fixtures
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/macos-jit"
-          gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
-          chmod +x "$RUNNER_TEMP/bin/coffee2"
+          bash coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/bin"
           coffee/jit/portable/build.sh "$RUNNER_TEMP/bin/coffee2" "$RUNNER_TEMP/macos-jit" x86_64-macos aarch64-macos
       - uses: actions/upload-artifact@v7
         with:

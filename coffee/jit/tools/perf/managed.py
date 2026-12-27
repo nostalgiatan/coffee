@@ -20,6 +20,12 @@ def prepare(compiler, dest, target):
             f"c def value_{i}(x: int) -> int: return x + {i}\n" for i in range(512))
         sources = {
             "provider": provider,
+            "special": """c def price(x: int, scale: int) -> int:
+    if scale == 0:
+        return x - 8
+    return x * scale + 7
+c def shift(x: int) -> int: return x + 2
+""" + provider,
             "replacement": provider.replace("+ 127\n", "+ 128\n"),
             "dependent": "from provider import value_127 of c\n"
                          "c def use_value(x: int) -> int: return value_127(x) * 2\n",
@@ -113,6 +119,27 @@ def exercise(lib, folder):
         return I64(x).value
 
     try:
+        specialize = fn("load_constant_i64", I64, PTR, I64, PTR, I64, I64, PTR, I64)
+        data = image("special")
+        raw = ct.create_string_buffer(data)
+
+        def project(key, arity, value):
+            return specialize(h, raw, len(data), key, arity, value, err, len(err))
+
+        assert project(b"missing", 1, 4) == -2
+        assert project(b"price", 1, 4) == -2
+        assert project(b"price", 0, 4) == -1
+        for scale in (0, 1, -17, -(1 << 63), (1 << 63) - 1):
+            mod = project(b"price", 2, scale)
+            assert mod > 0, (mod, err.value)
+            assert project(b"price", 2, 5) == -2
+            for x in (-37, 0, 234):
+                call(b"price", x, I64(x * scale + 7 if scale else x - 8).value)
+            assert unload(h, mod) == 0
+        mod = project(b"shift", 1, 20)
+        fixed = I64()
+        assert mod > 0 and not lib.named(h, b"shift", None, 0, ct.byref(fixed), err, len(err))
+        assert fixed.value == 22 and unload(h, mod) == 0
         for level in range(4):
             mod = load(f"tier{level}")
             count, ready, upgraded, _ = counters(mod)
