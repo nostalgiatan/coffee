@@ -1,7 +1,8 @@
 # Managed JIT and runtime v2 (0.13 development)
 
-See the [dev2 runtime measurements](dev2-runtime.md) for startup, code
-memory and teardown costs compared with dev1 on four native targets.
+See the [dev2 follow-up](dev2-followup.md) for startup, code memory and
+teardown costs on four native targets. The [first four rounds](dev2-runtime.md)
+record the earlier page layout.
 
 ## Build and migration
 
@@ -70,6 +71,14 @@ build has no compiler worker.
    never waits to fill a group or pulls in unrequested neighbors. A separate
    prefetch group spends one budget unit per root. If a group fails, the
    scheduler publishes none of it and retries each function separately.
+
+   Three foreground misses with the same signed step give the scheduler
+   a prediction for the next cold root in that generation. A step of +1
+   or −1 can guide a contiguous group. A larger step predicts just one
+   root. The ordinary scan still covers gaps. Repeated calls to ready
+   roots and background work do not train the predictor. The prediction
+   spends only the existing speculative budget. With the default zero
+   budget, it never starts a compilation.
 4. A pure group with remaining local calls at level 1 or 2 becomes a
    candidate for level 3 after 64 checked calls into the group. Level 0
    stays unoptimized. A failed upgrade leaves the first mapping callable.
@@ -106,9 +115,18 @@ After 16 independent indexed roots are ready, small single-root images
 with only code can share a reservation of up to 16 pages within their
 generation when the unit cache is off. Each slot starts writable and
 becomes executable once. The runtime never reopens a published page for
-writing. The reservation stays live until the generation retires. This
-reduces allocation and release calls. Serial calls can still use a whole
-executable page per root. Queued roots compiled together can share one.
+writing. Queued roots compiled together can share a page directly.
+
+When a reservation fills, the managed runtime can copy independent
+single-entry leaves into one fresh page. Each leaf must fit in 1/16 of a
+page, start at offset zero and have no relocations. Under the registry
+lock it checks the entire reservation, every generation, symbol ID,
+module row and address. Multiple modules, active pins, readers or pending
+edits can prevent the move. After sealing the new page the runtime updates
+the rows and releases the old allocation. If a check, allocation or seal
+fails, the original code stays live. A binding resolves the current row
+at each use. A live scope keeps its address until the callback returns.
+Partly filled and ineligible reservations stay live until retirement.
 At shutdown Linux and macOS combine exactly adjacent owned mappings.
 Windows releases each allocation at its original address.
 
@@ -253,9 +271,9 @@ For a full traversal, each cold request pays for code generation, image
 protection and publication. A single independent function can still cost
 one entire executable page. This is expensive for exhaustive demand.
 Hosts that know the entire module is needed can warm it with a budget
-after the first response, or use AOT for stable code. A budget packs
-nearby independent roots into shared images. It does not retroactively
-pack pages allocated by earlier foreground calls.
+after the first response, or use AOT for stable code. The measurements
+below predate [serial page compaction](dev2-followup.md). A budget can
+also group nearby independent roots during compilation.
 
 | Host and round | 100k × all A → B through last call (ms) | A → B close (ms) | B RX (MiB) |
 | --- | ---: | ---: | ---: |

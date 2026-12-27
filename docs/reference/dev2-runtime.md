@@ -1,5 +1,9 @@
 # Runtime measurements for dev2 development
 
+These first four rounds predate serial page compaction. See the
+[follow-up measurements](dev2-followup.md) for the current layout,
+Linux primary symbols and history-guided prefetch.
+
 With 2,048 exports, the median time from load to the first result fell
 on both Windows hosts and all four macOS hosts. The two Linux hosts
 disagreed. After calling 100,000 independent roots, all eight jobs spent
