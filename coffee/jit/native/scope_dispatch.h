@@ -53,6 +53,42 @@ SCOPE_LOCAL int64_t cfjit_scope_invalidate(int64_t token) {
  * disappear modulo 2^64, so three products suffice per pair. */
 static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t count,
                                      uint64_t factor, uint64_t bias) {
+    /* Select the translation once per column. A separate loop avoids
+     * a multiplier test in every pair on compilers that keep the branch.
+     * The gate has already established exact aliasing or disjoint rows. */
+    if (factor == 1) {
+        int64_t j = 0;
+#if defined(__SSE2__) || defined(_M_X64)
+        const __m128i add = _mm_set1_epi64x((int64_t)bias);
+        for (; count - j >= 8; j += 8) {
+            __m128i a = _mm_loadu_si128((const __m128i *)(src + j));
+            __m128i b = _mm_loadu_si128((const __m128i *)(src + j + 2));
+            __m128i c = _mm_loadu_si128((const __m128i *)(src + j + 4));
+            __m128i d = _mm_loadu_si128((const __m128i *)(src + j + 6));
+            _mm_storeu_si128((__m128i *)(dst + j), _mm_add_epi64(a, add));
+            _mm_storeu_si128((__m128i *)(dst + j + 2), _mm_add_epi64(b, add));
+            _mm_storeu_si128((__m128i *)(dst + j + 4), _mm_add_epi64(c, add));
+            _mm_storeu_si128((__m128i *)(dst + j + 6), _mm_add_epi64(d, add));
+        }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+        const uint64x2_t add = vdupq_n_u64(bias);
+        for (; count - j >= 8; j += 8) {
+            uint64x2_t a = vreinterpretq_u64_s64(vld1q_s64(src + j));
+            uint64x2_t b = vreinterpretq_u64_s64(vld1q_s64(src + j + 2));
+            uint64x2_t c = vreinterpretq_u64_s64(vld1q_s64(src + j + 4));
+            uint64x2_t d = vreinterpretq_u64_s64(vld1q_s64(src + j + 6));
+            vst1q_s64(dst + j, vreinterpretq_s64_u64(vaddq_u64(a, add)));
+            vst1q_s64(dst + j + 2, vreinterpretq_s64_u64(vaddq_u64(b, add)));
+            vst1q_s64(dst + j + 4, vreinterpretq_s64_u64(vaddq_u64(c, add)));
+            vst1q_s64(dst + j + 6, vreinterpretq_s64_u64(vaddq_u64(d, add)));
+        }
+#endif
+        for (; j < count; ++j) {
+            uint64_t result = (uint64_t)src[j] + bias;
+            memcpy(dst + j, &result, sizeof result);
+        }
+        return;
+    }
     int64_t i = 0;
 #if defined(__SSE2__) || defined(_M_X64)
     __m128i add = _mm_set1_epi64x((int64_t)bias);
@@ -83,11 +119,9 @@ static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t c
     __m128i mul = _mm_set1_epi64x((int64_t)factor);
     for (; i + 1 < count; i += 2) {
         __m128i x = _mm_loadu_si128((const __m128i *)(src + i));
-        if (factor != 1) {
-            __m128i high = _mm_mul_epu32(_mm_srli_epi64(x, 32), mul);
-            high = _mm_add_epi64(high, _mm_mul_epu32(x, _mm_srli_epi64(mul, 32)));
-            x = _mm_add_epi64(_mm_mul_epu32(x, mul), _mm_slli_epi64(high, 32));
-        }
+        __m128i high = _mm_mul_epu32(_mm_srli_epi64(x, 32), mul);
+        high = _mm_add_epi64(high, _mm_mul_epu32(x, _mm_srli_epi64(mul, 32)));
+        x = _mm_add_epi64(_mm_mul_epu32(x, mul), _mm_slli_epi64(high, 32));
         _mm_storeu_si128((__m128i *)(dst + i), _mm_add_epi64(x, add));
     }
 #elif defined(__aarch64__) && defined(__ARM_NEON)
@@ -104,13 +138,11 @@ static inline void scope_affine_rows(const int64_t *src, int64_t *dst, int64_t c
     }
     for (; i + 1 < count; i += 2) {
         uint64x2_t x = vreinterpretq_u64_s64(vld1q_s64(src + i));
-        if (factor != 1) {
-            uint32x2_t lo = vmovn_u64(x);
-            uint32x2_t hi = vshrn_n_u64(x, 32);
-            uint64x2_t cross = vmull_n_u32(hi, (uint32_t)factor);
-            cross = vmlal_n_u32(cross, lo, (uint32_t)(factor >> 32));
-            x = vaddq_u64(vmull_n_u32(lo, (uint32_t)factor), vshlq_n_u64(cross, 32));
-        }
+        uint32x2_t lo = vmovn_u64(x);
+        uint32x2_t hi = vshrn_n_u64(x, 32);
+        uint64x2_t cross = vmull_n_u32(hi, (uint32_t)factor);
+        cross = vmlal_n_u32(cross, lo, (uint32_t)(factor >> 32));
+        x = vaddq_u64(vmull_n_u32(lo, (uint32_t)factor), vshlq_n_u64(cross, 32));
         vst1q_s64(dst + i, vreinterpretq_s64_u64(vaddq_u64(x, add)));
     }
 #endif

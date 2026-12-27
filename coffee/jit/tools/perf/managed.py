@@ -30,6 +30,7 @@ def prepare(compiler, dest, target):
                 f"c def node_{i}(x: int) -> int: return {edges.get(i, 'x')}\n"
                 for i in range(129)),
             "columns": """c def shift_mul(x: int) -> int: return x * 8 + 28
+c def translate(x: int) -> int: return x + 8589934599
 c def wide_mul(x: int) -> int: return 17 - x * 8589934599
 c def square(x: int) -> int: return x * x + 1
 """ + provider,
@@ -188,6 +189,7 @@ def exercise(lib, folder):
         mod = load("columns")
         values = [-(1 << 63), (1 << 63) - 1, -8589934599, 0, 1, -1, 8589934599] * 10
         for name, op in [(b"shift_mul", lambda x: 8*x + 28),
+                         (b"translate", lambda x: x + 8589934599),
                          (b"wide_mul", lambda x: 17 - x*8589934599),
                          (b"square", lambda x: x*x + 1)]:
             key = Binding()
