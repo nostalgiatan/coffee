@@ -10,7 +10,7 @@ when not build.feature("coffee.single"):
     from scalar import *
     from scalar_link import link_scalar_files
     from mach_link import link_macho_files
-    from mach_exe import link_mach_executable
+    from mach_exe import link_mach_executable, link_shared_mach, link_mach_program, strict_mach_link
     from wasm import wasm_program
 from cflib_emit import *
 from library_check import *
@@ -40,15 +40,6 @@ from libc import fflush, system, exit of c
 def windows_driver() -> bool:
     return driver_system() == os_windows()
 
-def library_cpu(arch: int) -> str:
-    if arch == arch_x86_64():
-        return "x86_64"
-    if arch == arch_aarch64():
-        return "aarch64"
-    if arch == arch_riscv64():
-        return "riscv64"
-    return "unknown"
-
 class Cli:
     scalar: int
     wasm: bool
@@ -76,6 +67,7 @@ class Cli:
     runtime_lib: bool
     emit_lib: bool
     check_lib: bool
+    inspect_lib: bool
     lib_entry: Txt
     lib_signature: Txt
     shared: bool
@@ -129,13 +121,15 @@ class Cli:
                     end -= 3
                 out.put_all(&slice(&self.input, 0, end))
                 if self.runtime_lib:
-                    # Identify the build target. Only a syscall pins the CPU at load time.
-                    out.put(&f".runtime.{library_cpu(target_arch)}-{platform_directory(target_os)}")
+                    # Include ABI and CPU profile where they distinguish target names.
+                    out.put(&f".runtime.{library_target()}")
                 out.put(".cflib")
             elif self.shared:
                 out.put_all(&self.input)
                 if target_os == os_windows():
                     out.put(".dll")
+                elif target_os == os_macos():
+                    out.put(".dylib")
                 else:
                     out.put(".so")
             elif self.link_only and self.emit_only:
@@ -163,7 +157,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, lib_entry=new_txt(), lib_signature=new_txt(), shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, inspect_lib=False, lib_entry=new_txt(), lib_signature=new_txt(), shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -335,7 +329,8 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 cli.set_emit_only()
             elif w.is("--emit-lib"):
                 cli.emit_lib = True
-            elif w.is("--check-lib"):
+            elif w.is("--check-lib") or w.is("--inspect-lib"):
+                cli.inspect_lib = w.is("--inspect-lib")
                 cli.check_lib = True
             elif has_prefix(&w, "--entry="):
                 if cli.lib_entry.n != 0 or w.n == 8:
@@ -427,6 +422,8 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     if (cli.lib_entry.n > 0 and not cli.check_lib) or (cli.lib_signature.n > 0 and cli.lib_entry.n == 0):
         say("error: use --check-lib FILE --entry=NAME [--signature=SIGNATURE]\n")
         cli.set_bad()
+    if have_target:
+        cli.inspect_lib = False
     return cli
 
 # The directory part of a path ("." when there is none).
@@ -449,7 +446,7 @@ def print_usage() -> void:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
+        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
         return
     when target.os == "linux":
         say("usage: coffee2 [--session] ")
@@ -459,7 +456,7 @@ def print_usage() -> void:
 
 def usage(status: int) -> int:
     print_usage()
-    say("       coffee2 --check-lib FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]\n")
+    say("       coffee2 (--check-lib|--inspect-lib) FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]\n")
     say("       coffee2 -h | --help | --version\n")
     fflush(0)
     return status
@@ -547,6 +544,14 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
                 if dll.n == 0:
                     return 1
                 return write_output(&out, &dll)
+            if target_os == os_macos():
+                let out = cli.out_path()
+                let dylib = link_shared_mach(obj, target_arch == arch_aarch64(), &out)
+                if t_on:
+                    phase("link")
+                if dylib.n == 0:
+                    return 1
+                return write_output(&out, &dylib)
             let so = link_shared_elf(obj)
             if t_on:
                 phase("link")
@@ -562,59 +567,7 @@ def check_library(cli: &Cli, cfg: &BuildConfig) -> int:
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
         return 1
-    let lw = reader_lower()
-    let idx = new_runtime_index()
-    let err = read_cflib_indexed(&src, &mut lw, &mut idx)
-    if err == cfl_bad_magic():
-        say("error: missing or truncated CFL2 header\n")
-        return 1
-    let portable = cfl_word(&src, 8) != 0
-    # The portable index maps checksum errors to a bad section. Only
-    # recheck on failure, before interpreting any untrusted target tags.
-    if err == cfl_bad_sum() or (portable and err != 0 and cfl_sum(&src) != cfl_word(&src, 4)):
-        say("error: CFL2 checksum mismatch\n")
-        return 1
-    let target_name = f"{library_cpu(target_arch)}-{platform_directory(target_os)}"
-    if portable:
-        if err != 0:
-            say("error: CFL2 portable standalone decode failed (finalizers require an application link)\n")
-            return 1
-        if cfg.features.n > 0:
-            say("error: portable CFL2 does not record build features\n")
-            return 1
-        say(f"CFL2 portable target={target_name}: decode OK\n")
-    else:
-        if err == cfl_bad_version():
-            say("error: unsupported CFL2 runtime version, rebuild with --emit-lib=runtime\n")
-            return 1
-        if err == cfl_bad_index():
-            say("error: CFL2 runtime function index or signature mismatch\n")
-            return 1
-        if err == cfl_bad_syscall():
-            say("error: CFL2 runtime contains a forbidden syscall\n")
-            return 1
-        if err != 0 and err != cfl_bad_target():
-            say(f"error: CFL2 runtime decode failed (code {err})\n")
-            return 1
-        let flags = src.b[12]
-        let os_id = (flags & cfl_os_mask()) >> 1
-        let cpu = library_cpu(((flags >> 4) & 3) - 1)
-        let info = f"CFL2 runtime os={platform_directory(os_id)} cpu={cpu} target={target_name}"
-        if err != 0:
-            say(f"error: {info}: target mismatch (ms={idx.abi}, extensions={idx.extensions}, requested ms={cfl_abi()}, extensions={rv_ext})\n")
-            return 1
-        if cfg.features.n > 0 and not same_lib_features(&cfg.features, &idx.features):
-            say(f"error: CFL2 feature mismatch (built with [{txt_str(&idx.features)}], requested [{txt_str(&cfg.features)}])\n")
-            return 1
-        say(f"{info}: decode OK\n")
-        say(f"version={cfl_runtime_version()} abi={cfg.abi()} extensions={idx.extensions} build={idx.build} features=[{txt_str(&idx.features)}]\n")
-    say(f"functions={lw.lib.nf} globals={lw.gl_n} literal_bytes={lw.sbytes.n}")
-    if not portable:
-        say(f" opt={lw.opt}")
-    say(" (decode only, no link)\n")
-    if cli.lib_entry.n > 0:
-        return check_library_entry(&cli.lib_entry, &cli.lib_signature, &src, &mut lw, &idx, portable)
-    return 0
+    return inspect_cflib(&src, cfg, cli.inspect_lib, &cli.lib_entry, &cli.lib_signature)
 
 def compile_request(allow_reuse: bool, short: bool) -> int:
     # Only a standalone flag is informational. Keep NULs between words so
@@ -725,8 +678,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             when build.feature("coffee.single"):
                 say("error: shared library linker unavailable in this profile\n")
                 return 1
-            if target_os != os_windows() and (target_os != os_linux() or tg_win64()):
-                say("error: --shared requires Windows or a Linux ELF target with the native ABI\n")
+            if target_os != os_windows() and target_os != os_macos() and (target_os != os_linux() or tg_win64()):
+                say("error: --shared requires macOS, Windows or a Linux ELF target with the native ABI\n")
                 return 1
         cli.emit_only = True
     when not build.feature("coffee.single"):
@@ -1058,16 +1011,18 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             obj = join_mach_portable(&obj, &fl, target_arch == arch_aarch64())
             if obj.n == 0:
                 return 1
-        if not cli.emit_only and target_os == os_macos() and use_builtin_dynamic:
-            let mach = link_mach_executable(&obj, target_arch == arch_aarch64())
+        if not cli.emit_only and target_os == os_macos() and (use_builtin_dynamic or native_host_link()):
+            let policy = strict_mach_link()
+            policy.allow_sdk = not use_builtin_dynamic and native_host_link()
+            let mach = link_mach_program(&obj, target_arch == arch_aarch64(), &mut policy)
+            if policy.need_sdk:
+                let status = link_native_object(&obj, &out)
+                phase("link")
+                return status
             if mach.n == 0:
                 return 1
             phase("link")
             return write_executable(&out, &mach)
-        if not cli.emit_only and native_host_link():
-            let status = link_native_object(&obj, &out)
-            phase("link")
-            return status
         if target_os == os_windows() and not cli.emit_only:
             if win_portable:
                 let image = link_pe_portable(&obj, &fl)

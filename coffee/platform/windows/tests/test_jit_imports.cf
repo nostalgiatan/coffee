@@ -1,0 +1,29 @@
+# Read one public DLL export per line (driver-cross.sh).
+from pe import *
+from files import read_file
+
+def main() -> int:
+    let list = read_file(&txt_of("exports.txt"))
+    let name = new_txt()
+    let count = 0
+    let libraries = pe_libraries(&txt_of("cfjit\n"))
+    for i in 0..list.n:
+        if list.b[i] != 10:
+            name.put_byte(list.b[i])
+            continue
+        let spelling = new_txt()
+        if pe_import(&name, libraries, &mut spelling) != 1 or not spelling.same(&name):
+            say(f"missing PE import: {txt_str(&name)}\n")
+            return 1
+        spelling.clear()
+        if pe_import(&name, 1, &mut spelling) != -1:
+            return 2
+        name.put_byte(95)
+        if pe_import(&name, libraries, &mut spelling) != -1:
+            return 3
+        name.clear()
+        count += 1
+    if count == 0 or name.n != 0:
+        return 4
+    say(f"PASS {count} named PE imports from cfjit.dll\n")
+    return 0

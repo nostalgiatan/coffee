@@ -79,6 +79,21 @@ def pe_libraries(libs: &Txt) -> int:
         lib.clear()
     return mask
 
+# Mirror jit/windows/cfjit.def by name. DLL exports are linkable even when
+# the host lacks a particular execution mode (query cfjit_caps at runtime).
+def pe_cfjit_member(name: &Txt) -> bool:
+    if pe_member("cfjit_caps cfjit_new cfjit_close cfjit_free cfjit_register cfjit_register_parallel cfjit_load cfjit_unsafe_sym cfjit_unload cfjit_replace cfjit_swap cfjit_load_constant_i64", name):
+        return True
+    if pe_member("cfjit_call_i64v cfjit_call_void cfjit_call_f64v cfjit_map_i64 cfjit_bind_i64 cfjit_call_bound_i64v cfjit_map_bound_i64", name):
+        return True
+    if pe_member("cfjit_owner_new cfjit_owner_replace cfjit_owner_drain cfjit_owner_progress cfjit_owner_budget cfjit_owner_metrics cfjit_owner_cache_hits cfjit_owner_executable_bytes", name):
+        return True
+    if pe_member("cfjit_with_scope cfjit_scope_revoke cfjit_scope_i64v cfjit_scope_f64v cfjit_scope_batch_i64 cfjit_scope_batch_f64", name):
+        return True
+    if pe_member("cfjit_call_i64_isolated cfjit_call_i64v_isolated cfjit_call_void_isolated cfjit_run_i64_isolated cfjit_run_i64v_isolated cfjit_run_void_isolated", name):
+        return True
+    return pe_member("cfjit_run cfjit_run_i64v_worker cfjit_run_void_worker cfjit_submit_i64v cfjit_submit_void cfjit_wait cfjit_cancel cfjit_cancel_all", name)
+
 def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if pe_member("malloc calloc realloc free memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat strncat strchr strrchr strstr strtol strtoul strtod strspn strcspn strpbrk strcoll strxfrm", name) or pe_member("exit _exit abort atexit puts putchar printf fprintf sprintf sscanf scanf fscanf getchar fgetc fputc fputs fgets fopen fclose fflush fread fwrite fseek ftell feof ferror perror rewind remove rename tmpfile clearerr setbuf setvbuf ungetc", name) or pe_member("abs labs atof atoi atol rand srand getenv system isalpha isalnum isdigit isspace islower isupper tolower toupper qsort bsearch sin cos tan asin acos atan atan2 sinh cosh tanh exp log log10 pow sqrt ceil floor fabs fmod fmodf", name):
         spelling.put_all(name)
@@ -99,7 +114,7 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if (libraries & 16) != 0 and pe_member("WSAStartup WSACleanup WSAGetLastError WSAPoll socket ioctlsocket bind listen accept connect getsockname recv send recvfrom sendto getsockopt setsockopt closesocket", name):
         spelling.put_all(name)
         return 4
-    if (libraries & 2) != 0 and pe_member("cfjit_new cfjit_close cfjit_free cfjit_register cfjit_register_parallel cfjit_load cfjit_unsafe_sym cfjit_call_i64v cfjit_call_void cfjit_map_i64 cfjit_unload cfjit_replace", name):
+    if (libraries & 2) != 0 and pe_cfjit_member(name):
         spelling.put_all(name)
         return 1
     return -1

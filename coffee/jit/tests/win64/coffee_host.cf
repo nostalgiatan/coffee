@@ -1,6 +1,7 @@
-# Win64 host linked against libcfjit.dll.a. The tiny demo plugin must
+# The built-in PE linker imports cfjit.dll by name. The tiny demo plugin must
 # fit in the buffer. Use _O_BINARY so the CRT never translates the .cflib bytes.
 from cfjit import cfjit_new, cfjit_load, cfjit_call_i64v, cfjit_close of c
+from cfjit import cfjit_caps, cfjit_bind_i64, cfjit_call_bound_i64v of c
 from libc import open, read, close, puts of c
 
 def quote(h: int) -> int:
@@ -25,9 +26,23 @@ def quote(h: int) -> int:
     puts(f"Coffee host: {value[0]} cents")
     if value[0] != 750:
         return 5
+    # A binding is five machine words. Keep it local to this generation.
+    let key = new_buf(int, 5)
+    if cfjit_bind_i64(h, "price", 2, buf_ptr(key), buf_ptr(err), len(err)) != 0:
+        puts(buf_ptr(err) as str)
+        return 8
+    args[0] = 4
+    if cfjit_call_bound_i64v(h, buf_ptr(key), buf_ptr(args), 2, buf_ptr(value), buf_ptr(err), len(err)) != 0:
+        puts(buf_ptr(err) as str)
+        return 9
+    if value[0] != 1000:
+        return 10
     return 0
 
 def main() -> int:
+    # This example targets the threaded Win64 SDK (CFJIT_CAP_THREADED).
+    if (cfjit_caps() & 1) == 0:
+        return 11
     let h = cfjit_new()
     if h <= 0:
         return 6

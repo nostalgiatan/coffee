@@ -16,8 +16,11 @@ decode a scalar entry and its callees together after checking the whole
 snapshot and its directory. Only reachable implicit helpers are
 included. For the same [two functions](examples/cflib/scale.cf), the
 runtime library takes 758 bytes at `-O0` on x86-64 Linux and the portable one takes 155.
-The default names are `scale.cflib` and `scale.runtime.<cpu>-<os>.cflib`.
-Use `-o` to preserve a specific path. See the [target check](../reference/ir-object.md#check-a-library-before-transfer).
+The default names are `scale.cflib` and `scale.runtime.<target>.cflib`.
+Runtime names retain ABI and ISA suffixes such as `-ms` and `-rva23`.
+Use `-o` to preserve a specific path or separate feature variants.
+Run `coffee2 --inspect-lib FILE` to read the recorded runtime target, then
+[check the destination target](../reference/ir-object.md#check-a-library-before-transfer) with `--check-lib`.
 
 For a Linux guest, [Tea](../reference/tea.md#tea-jit) reads the JIT
 executable before emitting a runtime library. Check the guest with
@@ -107,6 +110,8 @@ next to the client. The compiler can also emit a shared library directly.
 The full driver can also turn one source or portable library into a
 [Windows DLL](../../coffee/ld/tests/pe-shared.md) with `--target=x86_64-windows --shared`
 or `--target=aarch64-windows --shared`. This path exports named functions.
+On macOS, `--shared` emits a [Mach-O dynamic library](../../coffee/ld/README.md#mach-o-links)
+for x86-64 or ARM64 with a restricted set of libSystem imports.
 Tea's shared dependency deployment still targets Linux.
 
 The ELF linker handles one Linux PIC object for x86-64, AArch64 or RV64,

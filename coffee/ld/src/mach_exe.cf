@@ -3,6 +3,7 @@
 # use PC-relative references and only writable pointer slots need fixups.
 from mach_link import *
 from mach_imports import *
+from mach_exports import *
 from ldcore import ld_adrp, ld_branch26
 
 # mach_code already checked each opcode, addend, symbol and relocation pair.
@@ -181,7 +182,7 @@ def mach_exe_hash(data: &Txt, start: int, size: int) -> Txt:
 
 # Embedded signature with one SHA-256 CodeDirectory. Its fixed header is
 # 88 bytes, followed by 16 bytes for the identifier and the code slots.
-def mach_exe_sign(out: &mut Txt, text: int, slots: int) -> void:
+def mach_exe_sign(out: &mut Txt, text: int, slots: int, shared: bool) -> void:
     let limit = out.n
     let length = 104 + slots * 32
     mach_exe_be32(out, 0xfade0cc0)  # CSMAGIC_EMBEDDED_SIGNATURE
@@ -204,7 +205,10 @@ def mach_exe_sign(out: &mut Txt, text: int, slots: int) -> void:
     mach_exe_be32(out, 0)
     mach_exe_be32(out, text)
     mach_exe_be32(out, 0)
-    mach_exe_be32(out, 1)  # CS_EXECSEG_MAIN_BINARY
+    if shared:
+        mach_exe_be32(out, 0)
+    else:
+        mach_exe_be32(out, 1)  # CS_EXECSEG_MAIN_BINARY
     out.put("coffee")
     put_zeros(out, 10)
     for i in 0..slots:
@@ -215,9 +219,34 @@ def mach_exe_sign(out: &mut Txt, text: int, slots: int) -> void:
         let hash = mach_exe_hash(out, start, size)
         out.put_all(&hash)
 
+# Only a native host may retry an unsupported libSystem import with its
+# SDK. Malformed objects, missing entry points and relocation errors fail.
+class MachLinkPolicy:
+    allow_sdk: bool
+    need_sdk: bool
+
+def strict_mach_link() -> MachLinkPolicy:
+    return MachLinkPolicy(allow_sdk=False, need_sdk=False)
+
 def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
+    let policy = strict_mach_link()
+    return link_mach_program(obj, arm, &mut policy)
+
+def link_mach_program(obj: &Txt, arm: bool, policy: &mut MachLinkPolicy) -> Txt:
     let empty = new_buf(int, 0)
-    return mach_executable_at(obj, arm, &empty, &empty)
+    return mach_image_at(obj, arm, &empty, &empty, &new_txt(), policy)
+
+def link_shared_mach(obj: &Txt, arm: bool, path: &Txt) -> Txt:
+    let start = path.n
+    while start > 0 and path.b[start - 1] != 47 and path.b[start - 1] != 92:
+        start -= 1
+    if start == path.n:
+        return new_txt()
+    let install = txt_of("@rpath/")
+    mach_copy(&mut install, path, start, path.n)
+    let empty = new_buf(int, 0)
+    let policy = strict_mach_link()
+    return mach_image_at(obj, arm, &empty, &empty, &install, &mut policy)
 
 # The merged object is still canonical, with all symbols and relocation
 # records checked in input order. Only scatter complete aligned units at
@@ -229,7 +258,8 @@ def link_mach_dev_plan(objects: &buf<Txt>, arm: bool, plan: &buf<int>) -> Txt:
     let obj = mach_merge_slots(objects, arm, &widths)
     if obj.n == 0:
         return obj
-    return mach_executable_at(&obj, arm, plan, &widths)
+    let policy = strict_mach_link()
+    return mach_image_at(&obj, arm, plan, &widths, &new_txt(), &mut policy)
 
 def mach_text_unit(src: &buf<int>, at: int) -> int:
     let lo = 0
@@ -246,7 +276,8 @@ def mach_text_offset(src: &buf<int>, dst: &buf<int>, at: int) -> int:
     let i = mach_text_unit(src, at)
     return dst[i] + at - src[i]
 
-def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>) -> Txt:
+def mach_image_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>, install: &Txt, policy: &mut MachLinkPolicy) -> Txt:
+    let shared = install.n > 0
     let o = new_obj()
     o.ro.clear()
     let a = new_asm()
@@ -254,13 +285,16 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     let payload = mach_payload()
     let unused = Col(b=new_buf(int, 0), n=0)
     if not mach_decode_mode(obj, arm, &mut o, &mut a, &mut seen, True, &mut unused, &mut payload, True):
-        say("macho: invalid or unsupported object for executable\n")
+        say("macho: invalid or unsupported object for final link\n")
         return new_txt()
-    let main_id = o.sym(&txt_of("main"))
-    let entry = o.s_def[main_id - 2]
-    if entry < 0 or o.s_sec[main_id - 2] != 1:
-        say("macho: missing entry point _main in __text\n")
-        return new_txt()
+    let main_id = 0
+    let entry = 0
+    if not shared:
+        main_id = o.sym(&txt_of("main"))
+        entry = o.s_def[main_id - 2]
+        if entry < 0 or o.s_sec[main_id - 2] != 1:
+            say("macho: missing entry point _main in __text\n")
+            return new_txt()
 
     let tab = 32 + rd32(obj, 36) + 24
     let sym = rd32(obj, tab + 8)
@@ -268,7 +302,13 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     let names = rd32(obj, tab + 20)
     let imports = rd32(obj, tab + 24 + 28)  # LC_DYSYMTAB.nundefsym
     let locals = count - imports
-    let binds = mach_bind_stream(&o, imports)
+    if policy.allow_sdk:
+        for i in o.ns - imports..o.ns:
+            let name = cstr_at(&o.names, o.s_name[i])
+            if not mach_system_function(&name):
+                policy.need_sdk = True
+                return new_txt()
+    let binds = mach_bind_stream(&o, imports, shared)
     if imports > 0 and binds.n == 0:
         return new_txt()
     let page = 4096
@@ -278,6 +318,12 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     let ns = rd32(obj, 96)
     let commands = 3 * 72 + ns * 80 + 48 + 24 + 80 + 32 + 24 + 24 + 24 + 56 + 16
     let ncmds = 12
+    let id_size = align_to(24 + install.n + 1, 8)
+    if shared:
+        base = 0
+        # Replace __PAGEZERO, LC_MAIN and LC_LOAD_DYLINKER with LC_ID_DYLIB.
+        commands += id_size - 72 - 24 - 32
+        ncmds -= 2
     let ntext = ns
     let ndata = 0
     if payload.data_size > 0:
@@ -324,7 +370,18 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
 
     # __LINKEDIT holds the eager bind stream, original nlist order, two
     # indirect symbol runs (stubs, pointers), strings and the signature.
-    let nlist = linkedit + binds.n
+    let order = new_col()
+    let trie = new_txt()
+    if shared:
+        let strtab = rd32(obj, tab + 16)
+        order = mach_public(obj, sym, strtab, locals)
+        if order.n == 0:
+            say("macho: shared library requires a public definition\n")
+            return new_txt()
+        trie = mach_export_trie(obj, &order, strtab, code, data)
+        if trie.n == 0:
+            return new_txt()
+    let nlist = linkedit + binds.n + trie.n
     let indirect = nlist + 16 * count
     let strings = indirect + 8 * imports
     let sig = align_to(strings + names, 16)
@@ -337,12 +394,18 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     # The complete signed size is known. Avoid growing the wide buffer.
     let out = Txt(b=new_buf(int, end), n=0)
     mach_copy(&mut out, obj, 0, 12)  # magic, CPU and subtype
-    w32(&mut out, 2)  # MH_EXECUTE
+    let kind = 2  # MH_EXECUTE
+    let flags = 0x200085  # NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
+    if shared:
+        kind = 6  # MH_DYLIB
+        flags = 0x100085  # NOUNDEFS | DYLDLINK | TWOLEVEL | NO_REEXPORTED_DYLIBS
+    w32(&mut out, kind)
     w32(&mut out, ncmds)
     w32(&mut out, commands)
-    w32(&mut out, 0x200085)  # NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
+    w32(&mut out, flags)
     w32(&mut out, 0)
-    mach_exe_segment(&mut out, "__PAGEZERO", 0, base, 0, 0, 0, 0)
+    if not shared:
+        mach_exe_segment(&mut out, "__PAGEZERO", 0, base, 0, 0, 0, 0)
     mach_exe_segment(&mut out, "__TEXT", base, text, 0, text, 5, ntext)
     macho_section(&mut out, "__text", base + code, code_size, code, 0, 0, rd32(obj, 168))
     if imports > 0:
@@ -364,7 +427,12 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
         w32(&mut out, binds.n)
     else:
         w64(&mut out, 0)
-    put_zeros(&mut out, 24)  # no weak binds, lazy binds or exports
+    put_zeros(&mut out, 16)  # no weak or lazy binds
+    if shared:
+        w32(&mut out, linkedit + binds.n)
+        w32(&mut out, trie.n)
+    else:
+        w64(&mut out, 0)
     w32(&mut out, 2)  # LC_SYMTAB
     w32(&mut out, 24)
     w32(&mut out, nlist)
@@ -374,9 +442,9 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     w32(&mut out, 11)  # LC_DYSYMTAB
     w32(&mut out, 80)
     w32(&mut out, 0)
-    w32(&mut out, locals)
-    w32(&mut out, locals)
-    w32(&mut out, 0)
+    w32(&mut out, locals - order.n)
+    w32(&mut out, locals - order.n)
+    w32(&mut out, order.n)
     w32(&mut out, locals)
     w32(&mut out, imports)
     put_zeros(&mut out, 24)
@@ -386,11 +454,12 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     else:
         w64(&mut out, 0)
     put_zeros(&mut out, 16)
-    w32(&mut out, 14)  # LC_LOAD_DYLINKER
-    w32(&mut out, 32)
-    w32(&mut out, 12)
-    out.put("/usr/lib/dyld")
-    pad_to(&mut out, 8)
+    if not shared:
+        w32(&mut out, 14)  # LC_LOAD_DYLINKER
+        w32(&mut out, 32)
+        w32(&mut out, 12)
+        out.put("/usr/lib/dyld")
+        pad_to(&mut out, 8)
     w32(&mut out, 27)  # LC_UUID
     w32(&mut out, 24)
     let uuid = out.n
@@ -401,10 +470,21 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     w32(&mut out, 0xb0000)
     w32(&mut out, 0xb0000)
     w32(&mut out, 0)
-    w32(&mut out, 0x80000028)  # LC_MAIN
-    w32(&mut out, 24)
-    w64(&mut out, code + entry)
-    w64(&mut out, 0)
+    if not shared:
+        w32(&mut out, 0x80000028)  # LC_MAIN
+        w32(&mut out, 24)
+        w64(&mut out, code + entry)
+        w64(&mut out, 0x2000000)  # Match the SDK host link stack size.
+    else:
+        w32(&mut out, 13)  # LC_ID_DYLIB
+        w32(&mut out, id_size)
+        w32(&mut out, 24)
+        w32(&mut out, 0)
+        w32(&mut out, 0x10000)
+        w32(&mut out, 0x10000)
+        out.put_all(install)
+        out.put_byte(0)
+        pad_to(&mut out, 8)
     w32(&mut out, 12)  # LC_LOAD_DYLIB
     w32(&mut out, 56)
     w32(&mut out, 24)
@@ -448,10 +528,24 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
     if out.n != linkedit:
         return new_txt()
     out.put_all(&binds)
-    mach_copy(&mut out, obj, sym, sym + 16 * count)
+    out.put_all(&trie)
+    # Group locals, sorted public definitions, then undefined symbols.
+    # This preserves import indices in both indirect symbol table runs.
+    if shared:
+        for k in 0..locals:
+            let p = sym + 16 * k
+            if obj.b[p + 4] != 0x0f:
+                mach_copy(&mut out, obj, p, p + 16)
+        for k in 0..order.n:
+            let p = order.b[k]
+            mach_copy(&mut out, obj, p, p + 16)
+        mach_copy(&mut out, obj, sym + 16 * locals, sym + 16 * count)
+    else:
+        mach_copy(&mut out, obj, sym, sym + 16 * count)
     for k in 0..locals:
         let pos = nlist + 16 * k
-        out.b[pos + 4] = 0x0e  # N_SECT, local
+        if k < locals - order.n:
+            out.b[pos + 4] = 0x0e  # N_SECT, local
         let addr = rd64(&out, pos + 8)
         let section = out.b[pos + 5]
         if payload.data_size > 0 and section == ns:
@@ -481,7 +575,7 @@ def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>)
         out.b[uuid + i] = hash.b[i]
     out.b[uuid + 6] = (out.b[uuid + 6] & 15) | 0x50
     out.b[uuid + 8] = (out.b[uuid + 8] & 63) | 0x80
-    mach_exe_sign(&mut out, text, slots)
+    mach_exe_sign(&mut out, text, slots, shared)
     if out.n != end:
         return new_txt()
     return out

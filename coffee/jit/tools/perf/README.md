@@ -11,7 +11,7 @@ of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 Each native job writes `{previous,candidate}-sparse.csv` for 22 fresh-owner
 cases from 10 to 100,000 exports. Each cell times one traversal, starting at
 the last export, with no speculative budget. The 1,000 and 10,000 export
-cases also cover 25% and 50% of entries. Both dev1 and the candidate check decoded
+cases also cover 25% and 50% of entries. Both dev2 and the candidate check decoded
 bodies, generated functions, demand completions, CPU time and live RX bytes
 (including padding) separately from total mapped bytes. An unavailable
 background CPU clock reports -1.
@@ -52,9 +52,9 @@ for each fresh process. Each side runs six times per width, alternating
 order. Compare these with the main probe, where allocator history
 includes smaller modules. Fault counts are unavailable on Windows (NA).
 
-Round 1 runs sparse and demand probes on dev1 first. Round 2 starts with
+Round 1 runs sparse and demand probes on dev2 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to
-dev1, the report merger checks that matching inputs on a given host have
+dev2, the report merger checks that matching inputs on a given host have
 identical SHA-256 digests and byte counts.
 
 The `scales` probe measures one checked bound map over 65,536 signed
@@ -64,7 +64,7 @@ output after each call, outside the timed interval. Keep these 100 samples
 per factor separate from the Rust benchmark, which allocates its output.
 
 `previous-scope.csv` and `candidate-scope.csv` compare named, bound, scoped
-and batched calls against dev1. Each runner measures both sides in the order
+and batched calls against dev2. Each runner measures both sides in the order
 recorded in `demand-order.txt`. Local Linux baselines predating the scope API
 omit that probe. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096
@@ -99,8 +99,8 @@ libraries and builds each revision's Rust host and driver offline. The
 candidate is HEAD. The default baseline is the parent of the latest
 runtime or compiler source change. Argument three overrides this baseline.
 Argument four adds another comparison with its own ten pairs, starting
-in the opposite order. The public jobs use `62bea9b` (dev1) as argument three.
-Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 62bea9b` to replay.
+in the opposite order. The public jobs use `9b7a0b5` (dev2) as argument three.
+Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 9b7a0b5` to replay.
 Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision

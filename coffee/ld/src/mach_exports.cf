@@ -1,0 +1,104 @@
+# Mach-O dyld export trie. Read names including the leading underscore from
+# the validated input string table. Local and private symbols never enter it.
+from mach_link import *
+from dwcore import dw_uleb
+
+def mach_name_before(b: &Txt, a: int, z: int) -> bool:
+    let i = 0
+    while b.b[a + i] != 0 and b.b[a + i] == b.b[z + i]:
+        i += 1
+    return b.b[a + i] < b.b[z + i]
+
+# Return sorted nlist offsets. Put external definitions in this same order
+# in LC_SYMTAB so two-level namespace lookups can also use binary search.
+def mach_public(b: &Txt, sym: int, strings: int, count: int) -> Col:
+    let order = new_col()
+    for i in 0..count:
+        let p = sym + 16 * i
+        if b.b[p + 4] == 0x0f:
+            order.push(p)
+    let gap = order.n // 2
+    while gap > 0:
+        for i in gap..order.n:
+            let p = order.b[i]
+            let name = strings + rd32(b, p)
+            let j = i
+            while j >= gap and mach_name_before(b, name, strings + rd32(b, order.b[j - gap])):
+                order.b[j] = order.b[j - gap]
+                j -= gap
+            order.b[j] = p
+        gap = gap // 2
+    return order
+
+def mach_definition(b: &Txt, p: int, code: int, data: int) -> int:
+    if b.b[p + 5] == 1:
+        return code + rd64(b, p + 8)
+    return data + rd64(b, p + 8) - rd64(b, 136 + 80 * (b.b[p + 5] - 1))
+
+def mach_export_trie(b: &Txt, order: &Col, strings: int, code: int, data: int) -> Txt:
+    let names = new_buf(int, order.n)
+    for i in 0..order.n:
+        names[i] = strings + rd32(b, order.b[i])
+    # Each node covers a sorted interval. A compressed nonterminal other
+    # than the root has at least two children, so 2*N nodes suffice.
+    let cap = 2 * order.n
+    let lo = new_buf(int, cap)
+    let hi = new_buf(int, cap)
+    let depth = new_buf(int, cap)
+    let first = new_buf(int, cap + 1)
+    hi[0] = order.n
+    let n = 1
+    let k = 0
+    while k < n:
+        first[k] = n
+        let i = lo[k]
+        let at = depth[k]
+        if b.b[names[i] + at] == 0:
+            i += 1
+        while i < hi[k]:
+            let j = i + 1
+            while j < hi[k] and b.b[names[j] + at] == b.b[names[i] + at]:
+                j += 1
+            let end = at + 1
+            while b.b[names[i] + end] != 0 and b.b[names[i] + end] == b.b[names[j - 1] + end]:
+                end += 1
+            if n >= cap or n - first[k] >= 255:
+                return new_txt()
+            lo[n] = i
+            hi[n] = j
+            depth[n] = end
+            n += 1
+            i = j
+        k += 1
+    first[n] = n
+
+    # Child offsets use ULEB128. Start with one byte each and grow to
+    # the fixed point without recursion, even for deep prefix chains.
+    let offsets = new_buf(int, n)
+    let out = new_txt()
+    let changed = True
+    while changed:
+        changed = False
+        out.clear()
+        for node in 0..n:
+            if offsets[node] != out.n:
+                changed = True
+                offsets[node] = out.n
+            let idx = lo[node]
+            let d = depth[node]
+            let size = out.n
+            out.put_byte(0)
+            if b.b[names[idx] + d] == 0:
+                out.put_byte(0)  # EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+                dw_uleb(&mut out, mach_definition(b, order.b[idx], code, data))
+                out.b[size] = out.n - size - 1
+            out.put_byte(first[node + 1] - first[node])
+            for child in first[node]..first[node + 1]:
+                let p = names[lo[child]]
+                mach_copy(&mut out, b, p + d, p + depth[child])
+                out.put_byte(0)
+                dw_uleb(&mut out, offsets[child])
+        if out.n > 0xffffffff:
+            return new_txt()
+    pad_to(&mut out, 8)
+    return out

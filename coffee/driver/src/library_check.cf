@@ -73,3 +73,109 @@ def check_library_entry(entry: &Txt, expected: &Txt, src: &Txt, lw: &mut Lower, 
         say("error: CFL2 entry signature mismatch or aggregate requires a typed caller\n")
         return 1
     return 0
+
+def library_cpu(arch: int) -> str:
+    if arch == arch_x86_64():
+        return "x86_64"
+    if arch == arch_aarch64():
+        return "aarch64"
+    if arch == arch_riscv64():
+        return "riscv64"
+    return "unknown"
+
+# `--target` aliases with the same ABI share an artifact name. Profiles
+# with different ABIs or CPU extensions must not overwrite one another.
+def cfl_target_name(cpu: int, system_id: int, abi: int, extensions: int) -> str:
+    let base = f"{library_cpu(cpu)}-{platform_directory(system_id)}"
+    if abi == 1 and system_id == os_linux():
+        return f"{base}-ms"
+    if extensions == 3:
+        return f"{base}-rva22"
+    if extensions == 7:
+        return f"{base}-rva23"
+    return base
+
+def library_target() -> str:
+    return cfl_target_name(target_arch, target_os, cfl_abi(), rv_ext)
+
+# Only retry after the normal reader verified the checksum, version and
+# header bounds. A target mismatch occurs before any body was decoded.
+# Map the tags to a supported target and let the same full decoder verify
+# every field, including impossible combinations of architecture and ABI.
+def inspect_runtime(src: &Txt, lw: &mut Lower, idx: &mut RuntimeIndex, name: &Txt) -> int:
+    let saved_arch = target_arch
+    let saved_os = target_os
+    let saved_ms = tg_win64()
+    let saved_ext = rv_ext
+    if set_target(name) != 0:
+        return cfl_bad_target()
+    let result = rd_runtime_index(&src.b, src.n, lw, idx)
+    select_machine(saved_arch, saved_os, saved_ms, saved_ext)
+    return result
+
+def inspect_cflib(src: &Txt, cfg: &BuildConfig, infer: bool, entry: &Txt, signature: &Txt) -> int:
+    let lw = reader_lower()
+    let idx = new_runtime_index()
+    let err = read_cflib_indexed(src, &mut lw, &mut idx)
+    if err == cfl_bad_magic():
+        say("error: missing or truncated CFL2 header\n")
+        return 1
+    let portable = cfl_word(src, 8) != 0
+    # The portable index maps checksum errors to a bad section. Only
+    # recheck on failure, before interpreting any untrusted target tags.
+    if err == cfl_bad_sum() or (portable and err != 0 and cfl_sum(src) != cfl_word(src, 4)):
+        say("error: CFL2 checksum mismatch\n")
+        return 1
+    let target_name = library_target()
+    if portable:
+        if err != 0:
+            say("error: CFL2 portable standalone decode failed (finalizers require an application link)\n")
+            return 1
+        if cfg.features.n > 0:
+            say("error: portable CFL2 does not record build features\n")
+            return 1
+        say(f"CFL2 portable target={target_name}: decode OK\n")
+    else:
+        let image = new_build_config()
+        let image_name = cfl_target_name(((idx.flags >> 4) & 3) - 1, (idx.flags & cfl_os_mask()) >> 1, idx.abi, idx.extensions)
+        if infer and err == cfl_bad_target():
+            err = inspect_runtime(src, &mut lw, &mut idx, &txt_of(&image_name))
+            if err == cfl_bad_target():
+                say("error: invalid CFL2 runtime target, ABI or extensions\n")
+                return 1
+        if err == cfl_bad_version():
+            say("error: unsupported CFL2 runtime version, rebuild with --emit-lib=runtime\n")
+            return 1
+        if err == cfl_bad_index():
+            say("error: CFL2 runtime function index or signature mismatch\n")
+            return 1
+        if err == cfl_bad_syscall():
+            say("error: CFL2 runtime contains a forbidden syscall\n")
+            return 1
+        if err != 0 and err != cfl_bad_target():
+            say(f"error: CFL2 runtime decode failed (code {err})\n")
+            return 1
+        let flags = src.b[12]
+        let os_id = (flags & cfl_os_mask()) >> 1
+        let cpu = library_cpu(((flags >> 4) & 3) - 1)
+        if infer:
+            target_name = clone image_name
+        let info = f"CFL2 runtime os={platform_directory(os_id)} cpu={cpu} target={target_name}"
+        if err != 0:
+            say(f"error: {info}: target mismatch (ms={idx.abi}, extensions={idx.extensions}, requested ms={cfl_abi()}, extensions={rv_ext})\n")
+            return 1
+        if cfg.features.n > 0 and not same_lib_features(&cfg.features, &idx.features):
+            say(f"error: CFL2 feature mismatch (built with [{txt_str(&idx.features)}], requested [{txt_str(&cfg.features)}])\n")
+            return 1
+        if not image.select(&txt_of(&image_name)):
+            say("error: unknown CFL2 runtime target\n")
+            return 1
+        say(f"{info}: decode OK\n")
+        say(f"version={cfl_runtime_version()} abi={image.abi()} extensions={idx.extensions} build={idx.build} features=[{txt_str(&idx.features)}]\n")
+    say(f"functions={lw.lib.nf} globals={lw.gl_n} literal_bytes={lw.sbytes.n}")
+    if not portable:
+        say(f" opt={lw.opt}")
+    say(" (decode only, no link)\n")
+    if entry.n > 0:
+        return check_library_entry(entry, signature, src, &mut lw, &idx, portable)
+    return 0

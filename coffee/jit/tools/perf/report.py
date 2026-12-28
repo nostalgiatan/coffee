@@ -11,6 +11,7 @@ import packing
 from sparse import MATRIX
 
 DEV1 = "62bea9b0232b7f66817975ff95d998b8f27cfd1d"
+DEV2 = "9b7a0b5fb26803946fed255b824eaa62f986ad14"
 
 
 def rows(path):
@@ -64,7 +65,7 @@ def summary(root, out, baseline, candidate):
                      for side in ("previous", "candidate")]
             cycles = any("cycles" in d for d in sides)
             cases = sparse_cases if cycles else legacy
-            if baseline == DEV1 and any("packing" in d for d in sides):
+            if baseline in (DEV1, DEV2) and (baseline == DEV2 or any("packing" in d for d in sides)):
                 expected = ["previous", "candidate"] if number == 1 else ["candidate", "previous"]
                 if (folder / "demand-order.txt").read_text().splitlines()[:2] != expected:
                     raise ValueError(f"{folder} unexpected demand order")
@@ -73,7 +74,7 @@ def summary(root, out, baseline, candidate):
             images = {}
 
             def compare_image(key, record):
-                if baseline == DEV1:
+                if baseline in (DEV1, DEV2):
                     ident = (record["sha256"], int(record["image_bytes"]))
                     if images.setdefault(key, ident) != ident:
                         raise ValueError(f"{folder} mismatched image for {key}")
@@ -82,7 +83,7 @@ def summary(root, out, baseline, candidate):
                 for group in ("sizes", "cycles"):
                     for size, item in d.get(group, {}).items():
                         compare_image(size, item)
-            if baseline == DEV1 and sides[0]["sizes"].keys() != sides[1]["sizes"].keys():
+            if baseline in (DEV1, DEV2) and sides[0]["sizes"].keys() != sides[1]["sizes"].keys():
                 raise ValueError(f"{folder} mismatched demand sizes")
             for side, rev in [("previous", baseline), ("candidate", candidate)]:
                 if (folder / f"{side}.rev").read_text(encoding="utf-8-sig").strip() != rev:

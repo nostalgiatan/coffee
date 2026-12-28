@@ -3,7 +3,10 @@
 The compiler, linker and JIT use the same [function codec](../../coffee/ir/src/cflib.cf).
 The build profile determines the default filename. With `--emit-lib`, the
 compiler writes `app.cflib` for `app.cf`. Runtime builds use
-`app.runtime.<cpu>-<os>.cflib`. Specify `-o app.cflib` to keep the old path.
+`app.runtime.<target>.cflib`. The target includes ABI and ISA suffixes such
+as `x86_64-linux-ms` and `riscv64-linux-rva23`. Aliases with identical
+runtime tags, such as `x86_64-windows-gnu` and `x86_64-windows`, share a name.
+Specify `-o app.cflib` to keep the old path.
 An explicit output path can overwrite a different profile. Tools that supply
 `-o`, including Tea, keep their chosen paths.
 
@@ -23,7 +26,14 @@ Renaming a file cannot upgrade it.
 
 ## Check a library before transfer
 
-Run the check on the build machine, using the destination target.
+If the producer is unknown, run `coffee2 --inspect-lib plugin.cflib`.
+The reader checks the checksum and decodes the entire runtime library for
+its recorded target, even when it differs from the local machine. Portable
+libraries have no target tag, so the reader uses the local target.
+
+For deployment, use `--check-lib` on the build machine with the destination
+target. Without `--target`, this checks against the compiler's default target.
+With an explicit target both commands enforce the same checks.
 
 ```sh
 coffee2 plugin.cf --emit-lib=runtime --target=x86_64-windows --features=fast --verify
@@ -54,7 +64,7 @@ of the filename. Even a pure function may depend on `when target.arch`.
 To enforce application build features, pass the expected nonempty set to
 `--check-lib`. Order and repetitions do not matter. Omitting this option
 reports the stored features without enforcing a set. Portable files have no
-build feature metadata. Use separate `-o` paths for ABI and feature variants.
+build feature metadata. Use separate `-o` paths for different feature sets.
 The check neither resolves external symbols nor executes the module.
 Test calls in the destination host. Portable inputs requiring application
 finalizers need an application link. Use the lowercase `.cflib` suffix with `-I`.

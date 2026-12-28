@@ -251,11 +251,18 @@ use a fresh worker with `cfjit_run` instead.
 | Example | Command | What to expect |
 |---|---|---|
 | C host with dynamic loading | `.\host.exe cfjit.dll first.cflib second.cflib` | Uses `LoadLibrary` and `GetProcAddress` to resolve the DLL functions at runtime. Checks independent instances, callbacks, concurrency, batches, replacement and unloading. Prints `ok` on success. |
-| Coffee host linked to the DLL | `.\coffee_host.exe` | Loads `plugin.cflib`, calls `price(3, 250)` and closes the instance. Prints `Coffee host: 750 cents` on success. |
+| Coffee host linked to the DLL | `.\coffee_host.exe` | Calls `price(3, 250)` by name and prints `Coffee host: 750 cents`. Then checks that a bound call to `price(4, 250)` returns 1000 before closing the instance. |
 
 Include `cfjit.h` in C or C++ and use `cfjit.cfc` in Coffee. Coffee can link
 the DLL directly. MinGW hosts can use `libcfjit.dll.a`. Keep `cfjit.dll`
-beside the executable at run time.
+beside the executable at run time. The built-in PE linker supports all named
+exports declared in this SDK's `cfjit.cfc`. Use `cfjit_caps()` to check which
+execution modes the loaded DLL supports.
+
+For repeated integer calls, bind once with `cfjit_bind_i64` and pass the
+five-word key to `cfjit_call_bound_i64v`. The key needs no cleanup. Replace
+or unload the module and the old key becomes invalid. Bind again before
+calling the new module.
 
 Create an instance, register any callbacks, load a module and call its
 entries by name. Replacement keeps the old module alive. Unload it only after

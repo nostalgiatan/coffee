@@ -78,6 +78,18 @@ layout replay.
 
 ## Mach-O links
 
+`coffee2 price.cf --target=aarch64-macos --shared -o libprice.dylib`
+builds a library without invoking the SDK. Use `x86_64-macos` for Intel.
+The writer gives it the install name `@rpath/libprice.dylib`, exports
+public definitions through a [dyld trie](src/mach_exports.cf), and
+signs the final image. [Native tests](tests/test_mach_shared.py) load
+the library, call its exports and check that internal helpers stay private.
+
+For a native macOS executable, the compiler tries the built-in linker
+first. An import outside the supported libSystem list can select the
+SDK linker. Use `--no-cc` to reject such imports instead. Building the
+SDK tools themselves still requires Apple's command line tools.
+
 [The Mach-O reader](src/mach_link.cf) merges matching Coffee text, literal
 and direct call objects into one relocatable object for the Mac SDK.
 It preserves unresolved calls and supported zero-offset function addresses

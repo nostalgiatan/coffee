@@ -44,4 +44,8 @@ stage_host_sources "$fixture" "$root/../library/std/src/platform/windows/"{clock
 coffee2 "$p/tests/test_driver_clock.cf" -I "$p" -I "$root/ir/src" -I "$root/lexer/src" \
     -I "$work" -j 1 --verify --no-cc -o "$work/test-clock"
 "$work/test-clock"
+awk '$1 ~ /^cfjit_/ {print $1}' "$root/jit/windows/cfjit.def" > "$work/exports.txt"
+coffee2 "$p/tests/test_jit_imports.cf" -I "$root/ld/src" -I "$root/driver/src" \
+    -I "$root/ir/src" -I "$root/lexer/src" -j 1 --verify --no-cc -o "$work/test-jit-imports"
+(cd "$work" && ./test-jit-imports)
 echo 'PASS Win64 compiler linkage, host module selection and clock checks'

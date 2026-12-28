@@ -201,7 +201,7 @@ for cpu in aarch64 riscv64; do
     if grep -q NEEDED shared-needed; then exit 1; fi
     echo "PASS $cpu shared ELF library with no external imports"
 done
-reject 1 unsupported.so "$bin/coffee2" lib/scale.cflib --shared --target=aarch64-macos -o unsupported.so
+reject 1 unsupported.so "$bin/coffee2" lib/scale.cflib --shared --target=x86_64-freebsd -o unsupported.so
 
 # Compile against the binary alone. The descriptor must preserve exclusive
 # access even after the producer source is out of scope.

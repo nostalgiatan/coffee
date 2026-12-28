@@ -57,9 +57,10 @@ require a Linux host.
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
 | `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays, `take str` or acyclic classes with `int`, `bool`, `u8`, `str` and nested class fields. `foo.cf` produces `foo.cflib`. |
 | `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Mac direct links allow [selected libSystem calls](../../coffee/ld/tests/mach-imports.md). With `--emit-obj`, the library supplies declarations and calls remain unresolved. Linux `--incremental` caches generated objects. |
-| `--shared` | Use the full compiler with source or a portable `.cflib` from `--emit-lib`. Runtime modules are not valid inputs. The [Linux linker](../../coffee/ld/src/shared_elf.cf) accepts one Coffee PIC object on x86-64, AArch64 or RV64. Imports are limited to memory operations, `write`, `exit`, `strlen` and `strcmp`. Defaults to `<input>.so`. On x64 and ARM64 Windows, emit a [single-object DLL](../../coffee/ld/tests/pe-shared.md) with named function exports, defaulting to `<input>.dll`. |
+| `--shared` | Use the full compiler with source or a portable `.cflib` from `--emit-lib`. Runtime modules are not valid inputs. The [Linux linker](../../coffee/ld/src/shared_elf.cf) accepts one Coffee PIC object on x86-64, AArch64 or RV64. Imports are limited to memory operations, `write`, `exit`, `strlen` and `strcmp`. Defaults to `<input>.so`. On x64 and ARM64 Windows, emit a [single-object DLL](../../coffee/ld/tests/pe-shared.md) with named function exports, defaulting to `<input>.dll`. On Intel and Apple silicon Macs, emit [a Mach-O library](../../coffee/ld/README.md#mach-o-links) with public exports and supported libSystem imports. The default is `<input>.dylib`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
 | `--check-lib FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]` | [Check a library](ir-object.md#check-a-library-before-transfer) for a target, feature set and lowered entry signature without linking or executing code. |
+| `--inspect-lib FILE` | Decode a runtime library for the target recorded in its header. Accepts the same options as `--check-lib`. An explicit `--target` must match. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
 | `-c`, `--gen-cfc` | [Convert a C header to Coffee declarations](#import-a-c-header) and stop. |
@@ -395,7 +396,7 @@ for restrictions on dynamic linking, external libraries and extra outputs.
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
 | `--emit-lib` | `input.cflib` |
-| `--emit-lib=runtime` | `input.runtime.<cpu>-<os>.cflib` |
+| `--emit-lib=runtime` | `input.runtime.<target>.cflib`, including `-ms`, `-rva22` or `-rva23` when selected |
 | `-c`, `--gen-cfc` | `header.h` becomes `header.cfc` |
 
 Object and flat output append a suffix to the full input path. For example, `--emit-obj` turns `input.cf` into `input.cf.o`.

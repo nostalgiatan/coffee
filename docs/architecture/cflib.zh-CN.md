@@ -4,7 +4,7 @@
 
 可移植的 `.cflib` 文件包含导出签名、函数索引和 Coffee IR。发布方负责检查语义、类型和所有权。使用方在本地选择目标平台和调用约定，沿用 CFL2 的函数编码和现有机器码后端。链接出的静态程序无需编译器或 JIT 即可运行。
 
-完整编译器可用 `--target=x86_64-windows --shared` 或 `--target=aarch64-windows --shared` 将单份库直接转成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)。Tea 的共享依赖部署仍限 Linux。
+完整编译器可用 `--target=x86_64-windows --shared` 或 `--target=aarch64-windows --shared` 将单份库直接转成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)。macOS 的 x86-64 和 ARM64 目标可用 `--shared` 生成 [Mach-O 动态库](../../coffee/ld/README.md#mach-o-links)，仅支持部分 libSystem 导入。Tea 的共享依赖部署仍限 Linux。
 
 [嵌套选择](../../coffee/ir/tests/test_portable_owner_tree.cf)的每个叶子都必须是具名的 `take` 参数，所有叶子类型相同，且不能重复使用同一个参数。如果类或子对象带有释放绑定，选择只能有一层，以免改变程序可观察到的释放顺序。二进制格式保持不变。
 
@@ -54,7 +54,11 @@ Linux 的 `cfjit_owner_replace` 在独占调用执行期间保留原有的传递
 
 在 Linux 上用 [Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 时，编译前会读取来宾 JIT 的文件头。可用 `qemu-aarch64 ./cfjit.aarch64 --print-target` 确认架构。操作系统、CPU、ABI 或指令集配置不匹配时，需为该目标重新生成运行时库。
 
-用 `--emit-lib=runtime` 生成绑定目标的 JIT 库，可包含字符串、全局量和聚合类型。写入时裁掉未引用的隐式辅助函数。即使纯计算函数也可能由 `when target.arch` 选定实现，因此运行时 v2 严格校验 CPU。格式记录构建特性、各段偏移和各列行数，读取器逐一核对函数索引及签名。可移植库默认生成 `scale.cflib`，运行时库默认生成 `scale.runtime.<cpu>-<os>.cflib`。脚本依赖旧路径时可用 `-o`。函数目录中包含签名、直接依赖和记录边界。受支持的托管实例先校验完整校验和及目录，再按入口解码函数体并验证 IR。部署前用 `--check-lib` 完整解码。无版本号和 v1 的运行时库都须从源码重建。
+用 `--emit-lib=runtime` 生成绑定目标的 JIT 库，可包含字符串、全局量和聚合类型。写入时裁掉未引用的隐式辅助函数。即使纯计算函数也可能由 `when target.arch` 选定实现，因此运行时 v2 严格校验 CPU。格式记录构建特性、各段偏移和各列行数，读取器逐一核对函数索引及签名。函数目录中包含签名、直接依赖和记录边界。受支持的托管实例先校验完整校验和及目录，再按入口解码函数体并验证 IR。无版本号和 v1 的运行时库都须从源码重建。
+
+可移植库默认生成 `scale.cflib`，运行时库默认生成 `scale.runtime.<target>.cflib`。目标名保留 `-ms`、`-rva22` 和 `-rva23` 等 ABI 或指令集后缀。脚本依赖旧路径或需要区分构建特性时，用 `-o` 指定文件名。
+
+不知道运行时库的编译目标时，用 `coffee2 --inspect-lib FILE` 按文件中记录的目标完整解码。部署前用 `--check-lib` 检查它是否匹配目标机器。显式指定 `--target` 后，两条命令都会拒绝目标不符的运行时库。
 
 发往 Windows 前可以在 Linux 上执行以下检查。
 

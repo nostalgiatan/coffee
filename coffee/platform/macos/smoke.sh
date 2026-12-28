@@ -15,6 +15,7 @@ rc=0
 './first build' || rc=$?
 test "$rc" = 42
 ./coffee2 'first build.cf' --verify --no-cc -j 1 -o direct
+cmp 'first build' direct
 codesign --verify --verbose ./direct
 rc=0
 ./direct || rc=$?

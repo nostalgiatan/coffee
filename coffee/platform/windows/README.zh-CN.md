@@ -132,7 +132,11 @@ Get-Content price.txt
 | 示例 | 入口 | 验证内容 |
 |---|---|---|
 | C 动态加载 | `.\host.exe cfjit.dll first.cflib second.cflib` | 通过 `LoadLibrary` 和 `GetProcAddress` 在运行时解析 DLL 导出函数。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |
-| Coffee 宿主链接 DLL | `.\coffee_host.exe` | 加载 `plugin.cflib`，调用 `price(3, 250)` 后关闭实例。成功打印 `Coffee host: 750 cents`。 |
+| Coffee 宿主链接 DLL | `.\coffee_host.exe` | 按名调用 `price(3, 250)` 并打印 `Coffee host: 750 cents`。随后通过绑定调用 `price(4, 250)`，确认结果为 1000 后关闭实例。 |
+
+内置 PE 链接器支持本 SDK 的 `cfjit.cfc` 声明的全部 DLL 导出函数。调用 `cfjit_caps()` 可以查询当前 DLL 支持的执行模式。
+
+重复调用整数函数时，可以用 `cfjit_bind_i64` 绑定一次，再把含五个整数的绑定传给 `cfjit_call_bound_i64v`。绑定无需单独释放。替换或卸载模块后，旧绑定就会失效，调用新模块前需要重新绑定。
 
 C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可以直接链接 DLL，MinGW 宿主也可用导入库 `libcfjit.dll.a`，运行时将 `cfjit.dll` 放在程序旁。先创建实例，按需注册回调，再加载模块并按名调用。替换后保留旧模块，调用者确认不再使用旧代码后再卸载。关闭实例会释放所有剩余模块。入口签名、线程限制、错误码与句柄生命周期见头文件。示例源码为 `host.c` 和 `coffee_host.cf`。
 

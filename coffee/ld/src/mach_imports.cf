@@ -39,13 +39,17 @@ def mach_system_function(name: &Txt) -> bool:
 # mach_add reads one (possibly merged) object in nlist order. Its last n
 # symbols are distinct imports. Use this order for stubs, pointers, binds
 # and both runs in the indirect symbol table. DO_BIND advances one pointer.
-def mach_bind_stream(o: &Obj, n: int) -> Txt:
+def mach_bind_stream(o: &Obj, n: int, shared: bool) -> Txt:
     let binds = new_txt()
     if n == 0:
         return binds
     binds.put_byte(0x11)  # SET_DYLIB_ORDINAL_IMM, libSystem is dependency 1
     binds.put_byte(0x51)  # SET_TYPE_IMM, BIND_TYPE_POINTER
-    binds.put_byte(0x72)  # SET_SEGMENT_AND_OFFSET_ULEB, __DATA after __PAGEZERO and __TEXT
+    # SET_SEGMENT_AND_OFFSET_ULEB. Only executables have __PAGEZERO.
+    if shared:
+        binds.put_byte(0x71)
+    else:
+        binds.put_byte(0x72)
     binds.put_byte(0)     # __got starts at segment offset zero
     for i in o.ns - n..o.ns:
         let name = cstr_at(&o.names, o.s_name[i])

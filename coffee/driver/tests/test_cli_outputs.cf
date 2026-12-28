@@ -5,6 +5,7 @@ from txt import *
 from cstr import *
 from files import *
 from flat import *
+from cflib_index import cfl_sum
 from libc import system of c
 when target.os == "windows" and target.arch == "x86_64":
     from driver_clock import clock_gettime
@@ -65,6 +66,17 @@ def library_modes() -> int:
     m += library_output("--emit-lib=runtime --target=aarch64-linux", "entry.runtime.aarch64-linux.cflib", False)
     m += library_output("--emit-lib=runtime --target=x86_64-macos", "entry.runtime.x86_64-macos.cflib", False)
     m += library_output("--emit-lib=runtime --target=aarch64-macos", "entry.runtime.aarch64-macos.cflib", False)
+    m += library_output("--emit-lib=runtime --target=x86_64-linux-ms", "entry.runtime.x86_64-linux-ms.cflib", False)
+    m += library_output("--emit-lib=runtime --target=riscv64-linux-rva22", "entry.runtime.riscv64-linux-rva22.cflib", False)
+    m += library_output("--emit-lib=runtime --target=riscv64-linux-rva23", "entry.runtime.riscv64-linux-rva23.cflib", False)
+    m += expect_cli("--inspect-lib entry.runtime.riscv64-linux-rva23.cflib", 0, "target=riscv64-linux-rva23: decode OK")
+    m += expect_cli("--inspect-lib entry.runtime.riscv64-linux-rva22.cflib", 0, "abi=lp64d extensions=3")
+    m += expect_cli("--inspect-lib entry.runtime.x86_64-linux-ms.cflib", 0, "abi=win64")
+    m += expect_cli("--inspect-lib entry.runtime.x86_64-linux-ms.cflib --target=x86_64-linux", 1, "target mismatch")
+    m += expect_cli("--target=riscv64-linux --inspect-lib entry.runtime.riscv64-linux-rva23.cflib", 1, "target mismatch")
+    m += expect_cli("--inspect-lib entry.cflib --entry=twice", 0, "signature=(i64)->i64")
+    m += expect_cli("--inspect-lib entry.cflib --features=fast", 1, "does not record build features")
+    m += expect_cli("--inspect-lib entry.cflib --check-lib", 2, "requires one file")
     m += expect_cli("--check-lib entry.runtime.aarch64-macos.cflib --target=x86_64-windows", 1, "os=macos cpu=aarch64 target=x86_64-windows: target mismatch")
     m += expect_cli("--check-lib entry.runtime.x86_64-macos.cflib --target=aarch64-macos", 1, "os=macos cpu=x86_64 target=aarch64-macos: target mismatch")
     m += library_output("--emit-lib=runtime --target=x86_64-windows -o custom.bin", "custom.bin", False)
@@ -76,7 +88,7 @@ def library_modes() -> int:
     m += expect_cli("--check-lib custom.bin --target=x86_64-windows", 0, "functions=1 globals=0 literal_bytes=0 opt=1 (decode only, no link)")
     m += expect_cli("--check-lib custom.bin --target=x86_64-windows", 0, "version=2 abi=win64")
     m += expect_cli("--check-lib custom.bin --target=x86_64-windows --entry=twice", 0, "local_calls=0")
-    m += expect_cli("--check-lib custom.bin --target=x86_64-linux-ms", 1, "os=windows cpu=x86_64 target=x86_64-linux: target mismatch")
+    m += expect_cli("--check-lib custom.bin --target=x86_64-linux-ms", 1, "os=windows cpu=x86_64 target=x86_64-linux-ms: target mismatch")
     m += expect_cli("--check-lib custom.bin --target=x86_64-windows --entry=twice \"--signature=(i64)->i64\"", 0, "entry=twice signature=(i64)->i64")
     m += expect_cli("--check-lib custom.bin --target=x86_64-windows --entry=twice \"--signature=()->i64\"", 1, "signature mismatch")
     m += expect_cli("--check-lib custom.bin --target=x86_64-windows --entry=missing", 1, "not found")
@@ -95,10 +107,26 @@ def library_modes() -> int:
     if not write_complete(&txt_of("bad.cflib"), &bad):
         return 1
     m += expect_cli("--check-lib bad.cflib --target=x86_64-windows", 1, "checksum mismatch")
+    m += expect_cli("--inspect-lib bad.cflib", 1, "checksum mismatch")
+    # Corrupt the directory of a foreign image but preserve its checksum.
+    # Inspection must decode the body before accepting a target.
+    let broken = read_file(&txt_of("entry.runtime.aarch64-macos.cflib"))
+    if broken.n < 42:
+        return 1
+    for k in 0..4:
+        broken.b[broken.n - 4 + k] = 0
+    let sum = cfl_sum(&broken)
+    for k in 0..4:
+        broken.b[4 + k] = (sum >> (8 * k)) & 255
+    if not write_complete(&txt_of("broken.cflib"), &broken):
+        return 1
+    m += expect_cli("--inspect-lib broken.cflib", 1, "runtime decode failed")
     let branches = "when target.arch == \"aarch64\" and build.feature(\"shape\"):\n    c def choose(x: int) -> int: return x\nelse:\n    c def choose() -> int: return 0\n"
     if not write_complete(&txt_of("entry.cf"), &txt_of(&branches)):
         return 1
     m += library_output("--emit-lib=runtime --target=aarch64-macos --features=shape,fast", "entry.runtime.aarch64-macos.cflib", False)
+    m += expect_cli("--inspect-lib entry.runtime.aarch64-macos.cflib --features=fast,shape --entry=choose", 0, "signature=(i64)->i64")
+    m += expect_cli("--inspect-lib entry.runtime.aarch64-macos.cflib --features=shape", 1, "feature mismatch")
     m += expect_cli("--check-lib entry.runtime.aarch64-macos.cflib --target=aarch64-macos --features=fast,shape --entry=choose", 0, "signature=(i64)->i64")
     m += expect_cli("--check-lib entry.runtime.aarch64-macos.cflib --target=aarch64-macos --features=shape", 1, "feature mismatch")
     m += expect_cli("--check-lib entry.runtime.aarch64-macos.cflib --target=x86_64-macos", 1, "target mismatch")
