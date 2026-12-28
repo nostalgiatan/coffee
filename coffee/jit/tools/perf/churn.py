@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from demand import compile_image, image_path, open_library, short_cycles
+from demand import compile_image, image_path, open_library, short_cycles, summary
 
 
 def sample(side, path, count):
@@ -22,13 +22,16 @@ def sample(side, path, count):
     cpu = time.process_time_ns() - start
     after = resource.getrusage(resource.RUSAGE_SELF)
     times = [statistics.median(r[k] for r in rows) for k in ("load", "first", "close", "cycle")]
-    print(*times, cpu, after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt)
+    tails = [summary([r[k] for r in rows])[q] for k in ("first", "close", "cycle")
+             for q in ("p95", "p99")]
+    print(*times, cpu, after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt, *tails)
 
 
 def compare(out, round_id):
     with tempfile.TemporaryDirectory() as tmp, out.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow("width,pair,side,sha256,load_ns,first_ns,close_ns,cycle_ns,cpu_ns,minflt,majflt".split(","))
+        writer.writerow(("width,pair,side,sha256,load_ns,first_ns,close_ns,cycle_ns,cpu_ns,minflt,majflt,"
+                         "first_p95,first_p99,close_p95,close_p99,cycle_p95,cycle_p99").split(","))
         for count in (128, 512):
             work = Path(tmp).resolve()
             compile_image(Path("candidate/coffee2").resolve(), work, count)
@@ -42,7 +45,7 @@ def compare(out, round_id):
                     result = subprocess.check_output(
                         [sys.executable, "-B", __file__, "--sample", side, str(path), str(count)],
                         text=True, timeout=60).split()
-                    if len(result) != 7:
+                    if len(result) != 13:
                         raise ValueError(result)
                     writer.writerow([count, pair, side, digest, *result])
 

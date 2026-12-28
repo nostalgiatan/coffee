@@ -162,7 +162,6 @@ SCOPE_LOCAL void cfjit_map_affine(const int64_t *src, int64_t *dst, int64_t n,
 static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n) {
     typedef int64_t I;
     switch (n) {
-    case 0: return ((I (*)(void))code)();
     case 1: return ((I (*)(I))code)(a[0]);
     case 2: return ((I (*)(I,I))code)(a[0],a[1]);
     case 3: return ((I (*)(I,I,I))code)(a[0],a[1],a[2]);
@@ -190,12 +189,20 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
     /* One exclusive reservation cannot be entered recursively through a
      * guest callback. No registry mutex is held across any guest call. */
     f->busy = 1;
-    if (kind == 1 && argc == 1 && rows > 1 && f->affine) {
+    if (kind == 1 && !argc) {
+        /* The scope pins this address across all rows. A zero-argument
+         * function can still change state or call back into the host. */
+        int64_t (*invoke)(void) = (int64_t (*)(void))(uintptr_t)f->address;
+        int64_t *dst = out;
+        do {
+            *dst++ = invoke();
+        } while (--rows);
+    } else if (kind == 1 && argc == 1 && rows > 1 && f->affine) {
         scope_affine_rows(args, out, rows, f->multiplier, f->bias);
     } else if (kind == 1) {
         const int64_t *a = args;
         for (int64_t i = 0; i < rows; i++)
-            ((int64_t *)out)[i] = scope_integer((uintptr_t)f->address, argc ? a + i * argc : NULL, argc);
+            ((int64_t *)out)[i] = scope_integer((uintptr_t)f->address, a + i * argc, argc);
     } else {
         const double *a = args;
         for (int64_t i = 0; i < rows; i++)

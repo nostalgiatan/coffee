@@ -24,6 +24,7 @@ struct state {
 static void rejected(cfjit_scope token) {
     int64_t x = 51;
     CHECK(cfjit_scope_i64v(token, NULL, 0, &x) == -2 && x == 51);
+    CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, &x) == -2 && x == 51);
     CHECK(cfjit_scope_revoke(token) == -2);
 }
 
@@ -41,6 +42,17 @@ static void nested(cfjit_scope token, void *p) {
     struct state *state = p;
     int64_t out = 1;
     rejected(state->outer);
+    CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, NULL) == -1);
+    CHECK(cfjit_scope_batch_i64(token, NULL, 0, 0, &out) == -1 && out == 1);
+    CHECK(cfjit_scope_batch_i64(token, NULL, 0, INT64_MAX / 8 + 1, &out) == -1 && out == 1);
+    CHECK(cfjit_scope_batch_i64(token, NULL, 1, 1, &out) == -2 && out == 1);
+    int64_t dst[38];
+    for (int n = 1; n <= 37; ++n) {
+        dst[n] = 99;
+        CHECK(!cfjit_scope_batch_i64(token, n % 2 ? NULL : dst, 0, n, dst));
+        CHECK(dst[n] == 99);
+        for (int i = 0; i < n; ++i) CHECK(dst[i] == -9000000001LL);
+    }
     CHECK(!cfjit_scope_i64v(token, NULL, 0, &out) && out == -9000000001LL);
     CHECK(!cfjit_scope_revoke(token));
     rejected(token);
