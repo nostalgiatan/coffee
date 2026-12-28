@@ -21,17 +21,17 @@ or use `c def` to export Coffee functions to C.
 
 Choose a Linux archive for your CPU or the Windows x86-64 SDK from
 [Releases](https://github.com/nostalgiatan/coffee/releases). Download the
-matching `.sha256` file alongside it. These commands use the [v0.13.0-dev1 SDK](docs/releases/v0.13.0-dev1.md).
+matching `.sha256` file alongside it. These commands use the [v0.13.0-dev2 SDK](docs/releases/v0.13.0-dev2.md).
 On Linux x86-64, verify the checksum before extracting.
 
 ```bash
-sha256sum -c coffee-v0.13.0-dev1-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.13.0-dev1-linux-x86_64.tar.gz
-cd coffee-v0.13.0-dev1-linux-x86_64
+sha256sum -c coffee-v0.13.0-dev2-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.13.0-dev2-linux-x86_64.tar.gz
+cd coffee-v0.13.0-dev2-linux-x86_64
 export PATH="$PWD/bin:$PATH"
 ```
 
-On Windows, compare `Get-FileHash .\coffee-v0.13.0-dev1-windows-x86_64.zip`
+On Windows, compare `Get-FileHash .\coffee-v0.13.0-dev2-windows-x86_64.zip`
 with the digest, extract the entire ZIP and run `.\smoke.cmd` in the SDK
 directory. See [how to reproduce the bootstrap and timings](docs/explanation/performance.md#reproduce-the-bootstrap)
 or [report a result](https://github.com/nostalgiatan/coffee/issues/new/choose).
