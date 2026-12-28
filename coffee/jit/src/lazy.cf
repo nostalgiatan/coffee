@@ -67,6 +67,8 @@ class LazyPlan:
     row: buf<int>
     base: buf<int>
     size: buf<int>
+    first_slot: int
+    end_slot: int
     left: int
     count: int
     heat: buf<int>  # only units with remaining local calls can benefit
@@ -322,7 +324,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, blocks=new_buf(PoolBlock, 0), cursor=-1, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, blocks=new_buf(PoolBlock, 0), cursor=-1, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), first_slot=slots, end_slot=0, left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 # Existing symbols, including host registrations, need the normal
@@ -650,6 +652,12 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
         ctxs[s][0].mods[id][0].work.plans[0].produced += im.nsym
     ctxs[s][0].mods[id][0].work.plans[0].mapped += size
     ctxs[s][0].mods[id][0].work.plans[0].executable += im.rx_end
+    # Compaction only changes addresses in already published slots.
+    # Closing a sparse generation need not scan untouched table edges.
+    if segment < p.first_slot:
+        ctxs[s][0].mods[id][0].work.plans[0].first_slot = segment
+    if segment >= p.end_slot:
+        ctxs[s][0].mods[id][0].work.plans[0].end_slot = segment + 1
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     if address == 0:
@@ -672,11 +680,17 @@ def run_unit(h: int, generation: int, index: int, hot: bool) -> int:
     if not hot:
         let k = lease_workspace(generation)
         if k >= 0:
+            # A single cold entry can use the primary reader immediately.
+            # Wait for a second distinct root before retaining its scratch.
+            let retain = unit_slots[k][0].lw.lib.nf != 0 or index >> 20 != 0
             let result = unit_slots[k][0].run(h, generation, index)
-            return_workspace(k, generation, result == 0)
+            return_workspace(k, generation, result == 0 and retain)
             return result
     let local = unit_workspace()
-    return compile_unit_image(h, generation, index, hot, &mut local)
+    let result = compile_unit_image(h, generation, index, hot, &mut local)
+    if result == 0 and not hot and small_workspace(&local):
+        adopt_workspace(h, generation, local)
+    return result
 
 def compile_unit_image(h: int, generation: int, index: int, hot: bool, lw: &mut Lower) -> int:
     let allocation = collect_unit(h, generation, index, hot, lw)

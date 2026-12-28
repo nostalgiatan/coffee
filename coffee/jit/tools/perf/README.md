@@ -76,8 +76,8 @@ same value and checks that it still executes for every row.
 
 On Linux, `*-workspace-reload.txt` records live glibc heap before and
 after 512 library reloads. Each iteration loads the wide module and
-calls two different cold entries before closing all contexts. This
-extends the existing empty-registry unload check.
+calls three different cold entries and revisits the first before
+closing all contexts. This extends the empty-registry unload check.
 
 ## Linux
 

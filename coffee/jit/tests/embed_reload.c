@@ -56,6 +56,11 @@ static void cycle(const char *path) {
                     &arg, 1, &out, NULL, 0) && out == 114);
         CHECK(!call(a, "export_with_a_common_prefix_for_lookup_2",
                     &arg, 1, &out, NULL, 0) && out == -11);
+        /* Reuse the second call's workspace between the two extrema. */
+        CHECK(!call(a, "export_with_a_common_prefix_for_lookup_64",
+                    &arg, 1, &out, NULL, 0) && out == 51);
+        CHECK(!call(a, "export_with_a_common_prefix_for_lookup_127",
+                    &arg, 1, &out, NULL, 0) && out == 114);
     }
     CHECK(close_ctx(b) == 0 && close_ctx(a) == 0);
     CHECK(dlclose(lib) == 0);

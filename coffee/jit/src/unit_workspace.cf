@@ -107,6 +107,32 @@ def park_reader(generation: int, take lw: Lower) -> void:
     unit_slots[k][0] = UnitCell(lw=lw)
     unit_keys[k] = generation
 
+# A private compiler may return after close or replacement. Check the
+# generation again before transferring its storage. A concurrent lease
+# or a colliding generation keeps exclusive ownership of its slot.
+def adopt_workspace(h: int, generation: int, take lw: Lower) -> void:
+    if generation <= 0 or lw.lib.nf <= 0:
+        return
+    let guard = lock_registry()
+    let k = generation % len(unit_slots)
+    if len(unit_slots[k]) != 0:
+        return
+    let s = ctx_slot(h)
+    if s < 0:
+        return
+    let id = ctxs[s][0].index_of(generation)
+    if id < 0:
+        return
+    let m = &ctxs[s][0].mods[id][0]
+    if m.state != ModuleState.Live or len(m.work.plans) == 0:
+        return
+    let p = &m.work.plans[0]
+    if p.left <= 0 or p.count - p.left < 2 or len(p.directory) == 0 or p.directory[0].deps_at[p.count] != 0:
+        return
+    unit_slots[k] = new_buf(UnitCell, 1)
+    unit_slots[k][0] = UnitCell(lw=lw)
+    unit_keys[k] = generation
+
 def forget_workspace(generation: int) -> void:
     if generation <= 0:
         return
