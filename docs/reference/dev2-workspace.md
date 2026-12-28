@@ -1,5 +1,8 @@
 # JIT first calls, checked FFI and executable memory
 
+See the [next comparison](dev2-tails.md) for the 512-function tail,
+zero-argument FFI and out-of-order code layout.
+
 The [previous run](dev2-followup.md) found a penalty on the first call
 after loading a 512-function module. Separate the time spent loading,
 compiling the first function and closing the owner when investigating it.

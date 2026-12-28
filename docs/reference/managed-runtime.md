@@ -1,8 +1,8 @@
 # Managed JIT and runtime v2 (0.13 development)
 
-See [JIT workspace and FFI measurements](dev2-workspace.md) for first
-calls, checked dispatch and code memory on four native targets. The
-[previous run](dev2-followup.md) identified a first-call regression.
+See [JIT tail latency and workspace reuse](dev2-tails.md) for the latest
+four-platform comparisons. The [previous run](dev2-workspace.md) found
+that first-call medians and tails could move in opposite directions.
 
 ## Build and migration
 
@@ -72,10 +72,12 @@ build has no compiler worker.
    prefetch group spends one budget unit per root. If a group fails, the
    scheduler publishes none of it and retries each function separately.
 
-   Three foreground misses with the same signed step give the scheduler
-   a prediction for the next cold root in that generation. A step of +1
-   or −1 can guide a contiguous group. With a larger absolute step the
-   worker follows up to eight predictions, one root per compilation.
+   The scheduler remembers the last eight signed differences between
+   foreground misses. Two complete repetitions of a pattern with one
+   to four steps can guide prefetch. For example, calls to 10, 11, 18,
+   19 and 26 suggest 27 then 34. Only a constant step of +1 or −1
+   can guide a contiguous group. Otherwise the worker follows up to
+   eight predictions, one root per compilation.
    It rechecks foreground demand, hot work and the remaining budget
    before each one. A new demand can change the prediction. The ordinary
    scan still covers gaps. Repeated calls to ready
@@ -114,6 +116,26 @@ decodes the selected IR. Read `cfjit_owner_cache_hits` separately.
 retained tiers. Total mapped bytes also include data and unused capacity.
 Neither counter measures RSS.
 
+A dense indexed module with no imports keeps a byte pool of exported
+names. If its directory has no call edges, the reader expands only
+the names selected for compilation. A live call absent from the
+directory still fails validation. Other modules keep a separate source
+name table.
+
+Eligible independent modules can lend their initial IR reader to the
+first cold compilation. After a single-root compilation the first
+reader releases its storage. A second distinct cold root or a group
+can retain scratch for subsequent misses. The runtime has 16 fixed
+slots, indexed by generation.
+An occupied slot makes a colliding generation use a private workspace.
+The reader releases primary names, literals and object data before
+reuse. Each unit refills the live IR columns and starts with a fresh
+code generator. A failed compilation or oversized workspace drops the
+slot. Retirement invalidates an active lease immediately and lets the
+compiler release the storage when it returns. The last unit, unload
+and close all release idle storage. Shared library finalization frees
+the slot tables after all schedulers have joined.
+
 After 16 independent indexed roots are ready, small single-root images
 with only code can share a reservation of up to 16 pages within their
 generation when the unit cache is off. Each slot starts writable and
@@ -130,9 +152,12 @@ edits can prevent the move. After sealing the new page the runtime updates
 the rows and releases the old allocation. If a check, allocation or seal
 fails, the original code stays live. A binding resolves the current row
 at each use. A live scope keeps its address until the callback returns.
-If a pin blocks compaction of a full reservation, the next allocation
-can retry once. Reservations that cannot move stay live until retirement.
-At shutdown Linux and macOS combine exactly adjacent owned mappings.
+The last four reservations keep movement metadata. After a pin returns,
+the next reservation boundary can retry a blocked move. Four complete
+groups of 16 images can share one page if every image fits in 1/64 of
+that page. Losing the metadata leaves the original mapping intact.
+At shutdown the runtime scans between the lowest and highest published
+slots. Linux and macOS combine exactly adjacent owned mappings.
 Windows releases each allocation at its original address.
 
 Linux POSIX hosts can set `CFJIT_UNIT_CACHE` to an absolute, trusted
@@ -169,6 +194,11 @@ Only the innermost C callback on the current thread can use its token.
 Return normally across the ABI. The token expires when the callback returns.
 Rust enforces this scope with a higher-ranked lifetime. Scoped batches need
 disjoint input and output buffers.
+
+For a zero-argument integer entry, a pure single block with only a
+return of an integer literal lets the scope copy the value directly.
+Even a call that always returns the same number must run once per row
+if it has a side effect. Scope validity and argument checks apply to both.
 
 When Coffee proves that a straight-line unary integer function computes an
 affine transform, supported builds use SSE2 or AArch64 NEON and process the
