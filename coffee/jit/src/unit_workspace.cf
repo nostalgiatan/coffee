@@ -88,10 +88,18 @@ def park_reader(generation: int, take lw: Lower) -> void:
     if generation <= 0:
         return
     let k = generation % len(unit_slots)
-    if len(unit_slots[k]) != 0 or lw.lib.nf != 0 or lw.sbytes.n != 0 or lw.rs.n != 0 or lw.gl_n > 16:
+    if len(unit_slots[k]) != 0 or lw.lib.nf != 0 or lw.rs.n != 0 or lw.gl_n > 16:
         return
-    if lw.mc.a.c.n != 0 or lw.mc.a.nrl != 0 or lw.mc.o.ns != lw.gl_n:
+    if lw.mc.a.c.n != 0 or lw.mc.a.nrl != 0 or lw.mc.o.ns != lw.gl_n or lw.sbytes.n > 4096:
         return
+    # The primary image already owns the module data. A verified
+    # independent unit cannot refer to its globals or string slots.
+    # Clear both the source pool and the generator's offset table.
+    if lw.sbytes.n != 0:
+        lw.sbytes = Txt(b=new_buf(int, 0), n=0)
+        lw.mc.soff = new_buf(int, 16)
+        lw.mc.nstr = 0
+        lw.nstr = 0
     lw.names = new_names()
     lw.gl_n = 0
     lw.mc.o = new_obj()

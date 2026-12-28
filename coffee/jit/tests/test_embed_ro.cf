@@ -102,10 +102,18 @@ def check_unit_image() -> int:
 def check_workspace() -> int:
     let key = 101
     let other = key + len(unit_slots)
-    park_reader(key, unit_workspace())
+    let reader = unit_workspace()
+    reader.sbytes.put("literal")
+    g_add_str(&mut reader.mc, 8)
+    reader.gl_n = 1
+    g_add_global(&mut reader.mc, &txt_of("state"), 8)
+    park_reader(key, reader)
     let slot = lease_workspace(key)
     if slot < 0 or lease_workspace(key) >= 0:
         return 24
+    let fresh = &unit_slots[slot][0].lw
+    if fresh.gl_n != 0 or fresh.sbytes.n != 0 or fresh.mc.o.ns != 0 or fresh.mc.nstr != 0 or fresh.mc.o.data.n != 0:
+        return 29
     unit_slots[slot][0].lw.lib.nf = 1
     forget_workspace(key)
     park_reader(other, unit_workspace())
