@@ -392,10 +392,18 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
         lw.names.hs = new_buf(int, 0)
     else:
         plans[0].group = new_buf(int, 0)
-    # Keep a bounded immutable name view separate from compiler scratch.
-    if indexed and len(lw.names.b) + len(lw.names.off) <= 16384:
+    # A dense pool without imports or call edges already owns all
+    # deferred spellings. Other plans need the original name table.
+    let dense = indexed and len(ctxs[s][0].mods[id][0].packed_exports) > 0 and plans[0].directory[0].deps_at[nf] == 0
+    if dense or (indexed and len(lw.names.b) + len(lw.names.off) <= 16384):
         plans[0].view = new_buf(UnitInputView, 1)
-        plans[0].view[0] = UnitInputView(names=clone lw.names, reps=lw.rs.n, opt=lw.opt)
+        if dense:
+            let names = new_names()
+            names.off = new_buf(int, lw.names.cnt + 1)
+            names.cnt = lw.names.cnt
+            plans[0].view[0] = UnitInputView(names=names, reps=lw.rs.n, opt=lw.opt, dense=True, order=new_buf(int, 1))
+        else:
+            plans[0].view[0] = UnitInputView(names=clone lw.names, reps=lw.rs.n, opt=lw.opt, dense=False, order=new_buf(int, 0))
         if plans[0].directory[0].deps_at[nf] == 0:
             park_reader(work.handle, lw)
     else:
@@ -434,6 +442,9 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
     elif p.base[index] != 0:
         return -1
     if len(p.directory) > 0:
+        if len(p.view) != 0 and p.view[0].dense:
+            if not ctxs[s][0].mods[id][0].work.plans[0].view[0].select_names(m, &p.directory[0], index, span):
+                return -1
         if not ctxs[s][0].mods[id][0].work.plans[0].collect_indexed(index, span, lw):
             return -1
         # Keep sparse users on individual mappings. Queued neighbours

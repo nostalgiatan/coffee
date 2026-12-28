@@ -68,6 +68,51 @@ class UnitInputView:
     names: Names
     reps: int
     opt: int
+    dense: bool
+    order: buf<int>
+
+    # No dependencies: the directory and the checked packed export
+    # pool supply every spelling needed by this selection. Populate
+    # only its ranges in the decoder's ordinal table. A live call in
+    # the body would fail runtime_matches before remapping.
+    def select_names(mut self, m: &LoadedModule, idx: &RuntimeIndex, first: int, span: int) -> bool:
+        if span <= 0 or span > 32 or first < 0 or first + span > len(idx.ids):
+            return False
+        let prefix = m.ne - len(idx.ids)
+        if prefix < 0 or idx.deps_at[len(idx.ids)] != 0:
+            return False
+        # Two adjacent IDs share one offset. Write in name order even
+        # when the producer chose a different declaration order.
+        if span > len(self.order):
+            self.order = new_buf(int, span)
+        for i in 0..span:
+            let j = i
+            while j > 0 and idx.ids[self.order[j - 1]] > idx.ids[first + i]:
+                self.order[j] = self.order[j - 1]
+                j -= 1
+            self.order[j] = first + i
+        self.names.n = 0
+        for i in 0..span:
+            let fn = self.order[i]
+            let id = idx.ids[fn]
+            if id < 0 or id >= self.names.cnt:
+                return False
+            let row = prefix + fn
+            let lo = m.exp_name[row]
+            let hi = len(m.packed_exports) - 1
+            if row + 1 < m.ne:
+                hi = m.exp_name[row + 1] - 1
+            if lo < 0 or hi <= lo or hi >= len(m.packed_exports) or m.packed_exports[hi] != 0:
+                return False
+            let end = self.names.n + hi - lo
+            if end > len(self.names.b):
+                self.names.b = buf_resize(self.names.b, end)
+            self.names.off[id] = self.names.n
+            for k in lo..hi:
+                self.names.b[self.names.n] = int(m.packed_exports[k])
+                self.names.n += 1
+            self.names.off[id + 1] = end
+        return True
 
 # Module slots can move while a compiler runs without the registry lock.
 # These slots are stable. Collisions fall back to a private workspace.

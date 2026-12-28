@@ -152,6 +152,36 @@ def check_packed_export(m: &mut LoadedModule) -> bool:
     m.packed_exports[3] = u8(0)
     return not m.export_named(0, &label, 0, 7)
 
+def check_selection(m: &mut LoadedModule) -> bool:
+    m.ne = 3
+    m.exp_name = new_buf(int, 3)
+    m.exp_name[1] = 2
+    m.exp_name[2] = 5
+    m.packed_exports = new_buf(u8, 7)
+    m.packed_exports[0] = u8(97)
+    m.packed_exports[2] = u8(97)
+    m.packed_exports[3] = u8(255)
+    m.packed_exports[5] = u8(98)
+    let idx = new_runtime_index()
+    idx.reserve(3, 4)
+    idx.ids[0] = 2
+    idx.ids[1] = 1
+    idx.ids[2] = 3
+    let v = UnitInputView(names=new_names(), reps=0, opt=1, dense=True, order=new_buf(int, 1))
+    v.names.cnt = 4
+    if not v.select_names(m, &idx, 0, 3):
+        return False
+    let check = new_txt()
+    v.names.put(&mut check, 1)
+    v.names.put(&mut check, 2)
+    v.names.put(&mut check, 3)
+    if check.n != 4 or check.b[0] != 97 or check.b[1] != 255 or check.b[2] != 97 or check.b[3] != 98:
+        return False
+    if not v.select_names(m, &idx, 2, 1) or v.names.n != 1 or v.names.b[0] != 98:
+        return False
+    idx.deps_at[3] = 1
+    return not v.select_names(m, &idx, 0, 1)
+
 def main() -> int:
     let rc = check_layout()
     if rc != 0:
@@ -194,4 +224,6 @@ def main() -> int:
     let checked = clone ctxs[s][0].mods[slot][0]
     if not check_packed_export(&mut checked):
         return 30
+    if not check_selection(&mut checked):
+        return 31
     return cfjit_close(h)

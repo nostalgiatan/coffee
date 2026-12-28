@@ -113,3 +113,10 @@ foreach ($side in $order) {
     }
 }
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/measure.py" $Root $Round
+$compiler = Get-VerifiedArtifact 'candidate.exe'
+Push-Location $Root
+try {
+    Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../churn.py" "$reports/churn.csv" $Round --compiler $compiler
+} finally {
+    Pop-Location
+}

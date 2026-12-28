@@ -1,41 +1,53 @@
-"""Repeat short cycles in fresh Linux processes, outside the primary probe."""
+"""Repeat short cycles in fresh processes, outside the primary probe."""
 import argparse
 import csv
 import hashlib
 from pathlib import Path
-import resource
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 
+if sys.platform != "win32":
+    import resource
+
 from demand import compile_image, image_path, open_library, short_cycles, summary
 
 
 def sample(side, path, count):
     data = path.read_bytes()
-    lib = open_library(Path(side).resolve() / "libcfjit.so")
-    before = resource.getrusage(resource.RUSAGE_SELF)
+    library = {"win32": "cfjit.dll", "darwin": "libcfjit.dylib"}.get(sys.platform, "libcfjit.so")
+    lib = open_library(Path(side).resolve() / library)
+    if sys.platform != "win32":
+        before = resource.getrusage(resource.RUSAGE_SELF)
     start = time.process_time_ns()
     rows = short_cycles(lib, data, count)["samples_ns"]
     cpu = time.process_time_ns() - start
-    after = resource.getrusage(resource.RUSAGE_SELF)
+    faults = ("NA", "NA")
+    if sys.platform != "win32":
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        faults = after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt
     times = [statistics.median(r[k] for r in rows) for k in ("load", "first", "close", "cycle")]
     tails = [summary([r[k] for r in rows])[q] for k in ("first", "close", "cycle")
              for q in ("p95", "p99")]
-    print(*times, cpu, after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt, *tails)
+    print(*times, cpu, *faults, *tails)
 
 
-def compare(out, round_id):
+def compare(out, round_id, compiler):
     with tempfile.TemporaryDirectory() as tmp, out.open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(("width,pair,side,sha256,load_ns,first_ns,close_ns,cycle_ns,cpu_ns,minflt,majflt,"
                          "first_p95,first_p99,close_p95,close_p99,cycle_p95,cycle_p99").split(","))
         for count in (128, 512):
             work = Path(tmp).resolve()
-            compile_image(Path("candidate/coffee2").resolve(), work, count)
-            path = image_path(work, count)
+            if sys.platform == "darwin":
+                path = image_path(Path("candidate").resolve(), count)
+                if path.read_bytes() != image_path(Path("previous"), count).read_bytes():
+                    raise ValueError("different macOS demand inputs")
+            else:
+                compile_image(compiler.resolve(), work, count)
+                path = image_path(work, count)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             for pair in range(6):
                 order = ["previous", "candidate"]
@@ -52,6 +64,7 @@ def compare(out, round_id):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=Path("candidate/coffee2"))
     parser.add_argument("--sample", choices=["previous", "candidate"])
     parser.add_argument("path", type=Path)
     parser.add_argument("number", type=int)
@@ -59,4 +72,4 @@ if __name__ == "__main__":
     if args.sample:
         sample(args.sample, args.path, args.number)
     else:
-        compare(args.path, args.number)
+        compare(args.path, args.number, args.compiler)
