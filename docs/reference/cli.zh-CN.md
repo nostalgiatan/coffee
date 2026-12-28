@@ -45,8 +45,9 @@ coffee2 -c header.h [-o output.cfc]
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
 | `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组、`take str` 和无环嵌套类所有权转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
 | `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 内置链接器支持[部分 libSystem 调用](../../coffee/ld/tests/mach-imports.md)。`--emit-obj` 直接读取库声明，保留未解析符号。Linux 的 `--incremental` 缓存原生对象。 |
-| `--shared` | 完整编译器接受源码或 `--emit-lib` 生成的可移植 `.cflib`，不接受 runtime 模块。[Linux 链接器](../../coffee/ld/src/shared_elf.cf)处理一个 Coffee PIC 对象（x86-64、AArch64 或 RV64），只允许导入指定的内存操作、`write`、`exit`、`strlen` 和 `strcmp`。默认输出 `<输入>.so`。Windows x64 和 ARM64 可从单个对象生成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)，默认输出 `<输入>.dll`。 |
+| `--shared` | 完整编译器接受源码或 `--emit-lib` 生成的可移植 `.cflib`，不接受 runtime 模块。[Linux 链接器](../../coffee/ld/src/shared_elf.cf)处理一个 Coffee PIC 对象（x86-64、AArch64 或 RV64），只允许导入指定的内存操作、`write`、`exit`、`strlen` 和 `strcmp`。默认输出 `<输入>.so`。Windows x64 和 ARM64 可从单个对象生成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)，默认输出 `<输入>.dll`。macOS 的 x86-64 与 ARM64 目标默认输出 `<输入>.dylib`，支持[部分 libSystem 导入](../../coffee/ld/README.md#mach-o-links)。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
+| `--inspect-lib FILE` | 从运行时模块读取目标信息并完整解码。可选参数与 `--check-lib` 相同。显式传入 `--target` 时严格核对目标。 |
 | `--check-lib FILE [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]` | [检查 CFL2](ir-object.md#check-a-library-before-transfer) 的目标、构建特性集合和入口的 IR 签名。不会链接或执行。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
@@ -142,7 +143,7 @@ qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
 | `--emit-lib` | `input.cflib` |
-| `--emit-lib=runtime` | `input.runtime.<cpu>-<os>.cflib` |
+| `--emit-lib=runtime` | `input.runtime.<目标>.cflib`，保留 `-ms`、`-rva22` 或 `-rva23` 后缀 |
 
 ## 模块与 C 库
 

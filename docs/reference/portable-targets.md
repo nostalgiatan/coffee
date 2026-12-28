@@ -42,8 +42,8 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | The direct linker supports writable globals and [49 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use the SDK for other imports. |
-| `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links a whole program with selected imports or [separate Coffee objects](windows-backend.md#link-separate-coffee-objects) with the default CRT. Use a host linker for DLLs. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object, executable or dynamic library, minimum macOS 11 | The direct linker supports writable globals and [49 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use the SDK for other imports. |
+| `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links a whole program with selected imports or [separate Coffee objects](windows-backend.md#link-separate-coffee-objects) with the CRT and explicitly selected imports. Use `--shared` for [named DLL exports](../../coffee/ld/tests/pe-shared.md). |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
 
@@ -75,8 +75,10 @@ coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc 
 Coffee can combine its own Mach-O text, direct calls, literals and
 [writable globals](../../coffee/ld/tests/mach-data.md). Unresolved imports
 stay available for the final SDK link. Substitute `combined.o` for
-`host.o score.o` in the C command above. Use the SDK for function addresses. The native Mac driver
-invokes `/usr/bin/cc` by default for same-architecture executables.
+`host.o score.o` in the C command above. The native Mac driver tries the built-in linker for same-architecture
+executables. An unsupported function import can fall back to the SDK.
+Use `--no-cc` to reject it. The [dynamic library writer](../../coffee/ld/README.md#mach-o-links)
+requires supported imports and has no SDK fallback.
 
 For a direct link, supply a single `main` and resolve all calls within the
 program or the supported libSystem subset. The loader binds each imported

@@ -48,8 +48,16 @@ The [COFF reader](../../coffee/ld/src/pe_objects.cf) accepts Coffee-generated
 objects for one architecture with one `main`. Switch all inputs and the link
 to `aarch64-windows` for ARM64. Names are resolved before reachability.
 Keep signatures identical across files. Raw objects lack Coffee's library
-list, so this path uses the default CRT imports. Archives, weak symbols,
-COMDAT and third-party DLL imports are outside this subset.
+list. The CRT is available by default. After `--link-objects`, add
+`--import-lib=kernel32`, `--import-lib=shell32`, `--import-lib=ws2_32` or
+`--import-lib=cfjit` as needed. Each library may appear once. Only
+[listed symbols](../../coffee/ld/src/pe.cf) resolve. Archives, weak
+symbols, COMDAT and arbitrary DLL imports remain unsupported.
+
+The [Windows compiler bootstrap](../../coffee/platform/windows/builtin/build.ps1)
+uses this path on x64 and ARM64. It links two objects with kernel32 and
+shell32, then verifies the native compiler can reproduce its own image.
+See the [build instructions](../../coffee/platform/windows/README.md#build-just-the-compiler-without-a-c-compiler).
 
 ## Windows host preview
 

@@ -21,7 +21,9 @@ coffee2 prog.cf --target=x86_64-windows --no-cc -o prog.exe
 coffee2 --target=x86_64-windows --link-objects score.obj entry.obj host.obj --no-cc -o demo.exe
 ```
 
-[COFF 读取器](../../coffee/ld/src/pe_objects.cf)接受同一架构、由 Coffee 生成且合计有一个 `main` 的对象。ARM64 构建需把全部对象与链接目标换成 `aarch64-windows`。先解析跨文件定义，再跟踪可达代码。声明与实现须使用相同签名。原始对象不含 Coffee 的库清单，此路径使用默认 CRT 导入。暂不支持归档、弱符号、COMDAT 与第三方 DLL。
+[COFF 读取器](../../coffee/ld/src/pe_objects.cf)接受同一架构、由 Coffee 生成且合计有一个 `main` 的对象。ARM64 构建需把全部对象与链接目标换成 `aarch64-windows`。先解析跨文件定义，再跟踪可达代码。声明与实现须使用相同签名。原始对象不含 Coffee 的库清单，默认只导入 CRT。可在 `--link-objects` 后添加 `--import-lib=kernel32`、`--import-lib=shell32`、`--import-lib=ws2_32` 或 `--import-lib=cfjit`。每个库只能指定一次，链接器逐项检查[允许的符号](../../coffee/ld/src/pe.cf)。暂不支持归档、弱符号、COMDAT 和任意 DLL 导入。
+
+[Windows 编译器自举](../../coffee/platform/windows/README.zh-CN.md#不用-c-编译器构建-coffee2)在 x64 和 ARM64 上用这条路径链接两个 Coffee 对象，仅依赖系统库。
 
 ## Windows 宿主预览
 
