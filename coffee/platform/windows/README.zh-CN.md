@@ -147,3 +147,13 @@ C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可�
 ## 验证范围
 
 以往在 Linux 的 Wine 环境验证过 Windows x86-64 的编译器、Tea、语言服务器、独立运行器和嵌入库。v0.10.0 的 ZIP 已在 [Windows 原生运行器](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)通过 `smoke.cmd`，覆盖两种嵌入宿主。MSVC、SEH 和调试器回溯仍未验证。
+
+## 不用 C 编译器构建 coffee2
+
+在 dev3 源码目录用 PowerShell 7 执行下面的命令。`$compiler` 指向同一提交的 Windows 编译器，或解压并赋予执行权限的 Linux 种子。构建 Windows ARM64 时把 `x86_64` 换成 `aarch64`。
+
+```powershell
+./coffee/platform/windows/builtin/build.ps1 -Compiler $compiler -Cpu x86_64 -Output target/driver
+```
+
+构建时脚本清空 PATH，用内置 PE 链接器组装两个 Coffee 对象。文件适配层处理 UTF-16 路径、二进制读写和文件描述符继承。在对应架构的 Windows 上，改用 `-Compiler target/driver/coffee2.exe` 和另一个输出目录 `-Output target/rebuilt`，加上 `-VerifyBootstrap` 即可连续自举两次并与输入逐字节核对。这个入口只构建 coffee2，完整 SDK 仍使用部分 C 适配代码。

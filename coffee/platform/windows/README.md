@@ -285,3 +285,22 @@ language server, standalone runner and embedding library. The v0.10.0 ZIP passed
 [smoke.cmd on a native Windows runner](https://github.com/nostalgiatan/coffee/actions/runs/49186196182),
 including both embedding hosts. MSVC, structured exception handling and
 debugger stack traces remain unverified.
+
+## Build just the compiler without a C compiler
+
+From a dev3 checkout with a matching Linux or Windows compiler, run
+the following in PowerShell 7. On Linux, unpack the committed seed and
+give it execute permission first. Set `$compiler` to that file or the
+path to a matching Windows compiler. Choose `aarch64` for Windows ARM64.
+
+```powershell
+./coffee/platform/windows/builtin/build.ps1 -Compiler $compiler -Cpu x86_64 -Output target/driver
+```
+
+The script clears PATH during compilation. It emits two Coffee COFF
+objects and links them with the built-in PE linker. The file adapter
+uses UTF-16 paths, binary I/O and non-inheritable descriptors. On a
+matching Windows host, pass `-Compiler target/driver/coffee2.exe`,
+`-Output target/rebuilt` and `-VerifyBootstrap` to compare two native
+rebuilds against the original. Use a separate output directory.
+This builds only coffee2. The full SDK still uses C host adapters.

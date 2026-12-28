@@ -1,0 +1,25 @@
+# Internal host adapter for the compiler. Do not change the target ABI of
+# arbitrary Coffee programs importing the CRT.
+from std.core.files import translate_open_flags
+from std.platform.wide import wide_text
+from msvcrt import _wopen of c
+
+def host_path(path: &str) -> buf<u16>:
+    let wide = wide_text(path)
+    for i in 0..len(wide):
+        if wide[i] == 47:
+            wide[i] = u16(92)
+    return wide
+
+def tool_open(path: str, flags: int, mode: object) -> int:
+    let bits = translate_open_flags(flags, 0x100, 0x400, 0x200, 8)
+    if bits < 0:
+        return -1
+    let wide = host_path(&path)
+    if len(wide) == 0:
+        return -1
+    # _O_BINARY | _O_NOINHERIT. Only the owner's read/write bits exist.
+    return _wopen(buf_ptr(wide), bits | 0x8080, int(mode) & 384)
+
+def tool_clock_id() -> int:
+    return 1

@@ -1,0 +1,83 @@
+# Compiler host for Coffee's PE entry point on both Windows architectures.
+from std.platform.argv import platform_cmdline
+from host_io import host_path
+from driver_clock import clock_gettime
+from host import cf_host_image of c
+from kernel32 import CreateDirectoryW, GetLastError, GetFileAttributesW of c
+from msvcrt import _setmode of c
+from files import copy_txt
+
+def native_host_link() -> bool:
+    return False
+
+def link_native_object(obj: &Txt, out: &Txt) -> int:
+    return 1
+
+def driver_system() -> int:
+    return os_windows()
+
+def driver_setup() -> bool:
+    # PE startup requests binary mode but does not report failures to main.
+    for fd in 0..3:
+        if _setmode(fd, 0x8000) == -1:
+            say("error: cannot set up binary I/O on Windows\n")
+            return False
+    when target.arch == "aarch64":
+        set_target(&txt_of("aarch64-windows"))
+    else:
+        set_target(&txt_of("x86_64-windows"))
+    set_ld_arch(target_arch)
+    set_ld_win64(tg_win64())
+    return True
+
+# Keep the packed NULs, including empty arguments. The driver stores paths
+# in LF-delimited lists, so reject control bytes before caching any input.
+let driver_args = new_txt()
+
+def windows_driver_args(raw: &str) -> Txt:
+    if len(raw) == 0 or len(raw) > 3 * 32767 or raw[len(raw) - 1] != 0:
+        return new_txt()
+    let args = Txt(b=new_buf(int, len(raw)), n=len(raw))
+    for i in 0..len(raw):
+        let c = int(raw[i])
+        if (c != 0 and c < 32) or c == 127:
+            return new_txt()
+        if c == 92:
+            c = '/'
+        args.b[i] = c
+    return args
+
+def cmdline() -> Txt:
+    if driver_args.n == 0:
+        try:
+            let raw = platform_cmdline()?
+            driver_args = windows_driver_args(&raw)
+        except Error as err:
+            driver_args = new_txt()
+        if driver_args.n == 0:
+            say("error: cannot read Windows arguments (invalid Unicode or control character)\n")
+    return copy_txt(&driver_args)
+
+def driver_image() -> str:
+    let path = new_buf(u8, 98304)
+    if cf_host_image(buf_ptr(path), len(path)) != 0:
+        return ""
+    return buf_ptr(path) as str
+
+def driver_mkdir(path: str) -> bool:
+    let wide = host_path(&path)
+    if len(wide) == 0:
+        return False
+    if CreateDirectoryW(buf_ptr(wide), 0 as object) != 0:
+        return True
+    if GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    let attrs = GetFileAttributesW(buf_ptr(wide))
+    return (int(attrs) & 0xffffffff) != 0xffffffff and (attrs & 0x10) != 0
+
+def start_worker() -> int:
+    say("error: incremental workers are unsupported on Windows\n")
+    return -1
+
+def wait_worker(pid: int) -> bool:
+    return False

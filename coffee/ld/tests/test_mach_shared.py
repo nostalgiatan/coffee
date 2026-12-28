@@ -48,7 +48,7 @@ def read_trie(data):
     return symbols
 
 
-def check(path, cpu, expected):
+def check(path, cpu, expected, *, imports=True):
     b = path.read_bytes()
     magic, arch, _, kind, count, size, flags = struct.unpack_from("<7I", b)
     assert (magic, arch, kind) == (0xfeedfacf, cpu, 6)
@@ -64,11 +64,16 @@ def check(path, cpu, expected):
         else:
             cmds[tag] = b[pos:pos + length]
         pos += length
-    assert pos == 32 + size and segs == [b"__TEXT", b"__DATA", b"__LINKEDIT"]
+    assert pos == 32 + size
+    assert segs == ([b"__TEXT", b"__DATA", b"__LINKEDIT"] if imports else [b"__TEXT", b"__LINKEDIT"])
     assert cmds[13][24:].rstrip(bytes(1)) == b"@rpath/" + path.name.encode()
     assert 0x80000028 not in cmds and 14 not in cmds
-    bind, _, _, _, _, _, trie, length = struct.unpack_from("<8I", cmds[0x80000022], 16)
-    assert b[bind:bind + 4] == bytes((0x11, 0x51, 0x71, 0))
+    bind, bind_size, _, _, _, _, trie, length = struct.unpack_from("<8I", cmds[0x80000022], 16)
+    if imports:
+        assert bind_size > 4 and b[bind:bind + 4] == bytes((0x11, 0x51, 0x71, 0))
+    else:
+        assert bind == bind_size == 0
+        assert struct.unpack_from("<I", cmds[11], 28)[0] == 0
     symbols = read_trie(b[trie:trie + length])
     assert set(symbols) == expected
     sym, _, strings, _ = struct.unpack_from("<4I", cmds[2], 8)
@@ -84,6 +89,41 @@ def check(path, cpu, expected):
     hashes = b"".join(hashlib.sha256(b[i:min(i + 4096, sig)]).digest()
                       for i in range(0, sig, 4096))
     assert hashes == b[sig + 128:]
+
+
+def check_portable(compiler, work, target, arch, cpu, env):
+    # Feed the linker a portable descriptor only. No source, main, imports or data.
+    source = work / f"tiny-{target}.cf"
+    source.write_text("c def price(n: int) -> int: return n + 2\n", encoding="ascii")
+    portable = source.with_suffix(".cflib")
+    subprocess.run([compiler, source, "--emit-lib", "--verify", "-j", "1"], check=True, env=env)
+    source.unlink()
+    options = ["--shared", f"--target={target}-macos", "--verify", "-j", "1"]
+    subprocess.run([compiler, portable, *options], check=True, env=env)
+    path = Path(str(portable) + ".dylib")
+    check(path, cpu, {b"_price"}, imports=False)
+    if sys.platform == "darwin" and platform.machine() == arch:
+        subprocess.run(["codesign", "--verify", path], check=True)
+        lib = ctypes.CDLL(str(path))
+        lib.price.argtypes = [ctypes.c_int64]
+        lib.price.restype = ctypes.c_int64
+        assert lib.price(40) == 42
+
+    broken = work / "truncated.cflib"
+    broken.write_bytes(portable.read_bytes()[:-1])
+    hidden = work / "hidden.cf"
+    hidden.write_text("def hidden() -> int: return 42\n", encoding="ascii")
+    (work / "parent.cfc").write_text("c def getppid() -> int(4)+:\n", encoding="ascii")
+    unsupported = work / "unsupported.cf"
+    unsupported.write_text("from parent import getppid of c\n"
+                           "c def parent_pid() -> int: return getppid()\n", encoding="ascii")
+    for invalid, diagnostic in [(broken, "invalid"), (hidden, "requires a public definition"),
+                                (unsupported, "unsupported import _getppid")]:
+        output = work / "rejected.dylib"
+        result = subprocess.run([compiler, invalid, *options, "-o", output], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert result.returncode == 1 and diagnostic in result.stdout, result.stdout
+        assert not output.exists()
 
 
 def run(compiler, work):
@@ -117,6 +157,7 @@ def run(compiler, work):
             assert lib.price(39) == 42 and lib.price(1) == 43
             assert lib.price1() == 1 and lib.price10() == 10
             assert not hasattr(lib, "hidden_fee")
+        check_portable(compiler, work, target, arch, cpu, env)
         print(f"{target}-macos shared library passed")
 
 

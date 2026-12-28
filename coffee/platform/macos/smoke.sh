@@ -5,12 +5,6 @@ cd "$(dirname "$0")"
 export LC_ALL=C
 printf 'def main() -> int:\n    return 6 * 7\n' > "first build.cf"
 ./coffee2 'first build.cf' --verify -j 1 -o 'first build'
-for temp in 'first build.'????????'.o'; do
-    if [ -e "$temp" ]; then
-        echo "temporary object survived the SDK link: $temp" >&2
-        exit 1
-    fi
-done
 rc=0
 './first build' || rc=$?
 test "$rc" = 42
@@ -20,6 +14,30 @@ codesign --verify --verbose ./direct
 rc=0
 ./direct || rc=$?
 test "$rc" = 42
+# getppid is a system function outside Coffee's direct binding table.
+# The native default can use the SDK. A strict link must fail instead.
+printf 'c def getppid() -> int(4)+:\n' > parent.cfc
+cat > sdk.cf <<'EOF'
+from parent import getppid of c
+def main() -> int:
+    if getppid() > 0: return 42
+    return 1
+EOF
+./coffee2 sdk.cf --verify -j 1 -o 'sdk build'
+rc=0
+'./sdk build' || rc=$?
+test "$rc" = 42
+rc=0
+./coffee2 sdk.cf --verify -j 1 --no-cc -o strict > strict.log 2>&1 || rc=$?
+test "$rc" = 1
+grep -F 'macho: unsupported import _getppid' strict.log
+test ! -e strict
+for temp in 'first build.'????????'.o' 'sdk build.'????????'.o' strict.????????.o; do
+    if [ -e "$temp" ]; then
+        echo "temporary object survived the link: $temp" >&2
+        exit 1
+    fi
+done
 ./coffee2 'first build.cf' --emit-obj -o first.o
 ./coffee2 'first build.cf' -j 1 --emit-lib=runtime -o 'first build.cflib'
 test -s first.o

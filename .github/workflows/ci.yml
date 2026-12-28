@@ -244,6 +244,18 @@ jobs:
           coffee/driver/tools/bare-x86_64.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/bare"
           coffee/driver/tools/profile-checks.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/profiles"
           coffee/driver/tools/portable-checks.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/objects"
+      - name: Cross-build both Windows compilers without a C toolchain
+        shell: pwsh
+        run: |
+          foreach ($cpu in 'x86_64','aarch64') {
+            ./coffee/platform/windows/builtin/build.ps1 -Compiler "$env:RUNNER_TEMP/coffee2" -Cpu $cpu -Output "$env:RUNNER_TEMP/bootstrap/$cpu"
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-bootstrap
+          path: ${{ runner.temp }}/bootstrap/*/coffee2.exe
+          if-no-files-found: error
+          retention-days: 2
       - uses: actions/upload-artifact@v7
         with:
           name: portable-objects
@@ -372,6 +384,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          name: windows-bootstrap
+          path: bootstrap
+      - name: Rebuild the native compiler twice without cc and run it
+        shell: pwsh
+        run: |
+          ./coffee/platform/windows/builtin/build.ps1 -Compiler bootstrap/aarch64/coffee2.exe -Cpu aarch64 -Output "$env:RUNNER_TEMP/rebuilt" -VerifyBootstrap
+          ./coffee/platform/windows/tests/builtin-driver.ps1 -Compiler "$env:RUNNER_TEMP/rebuilt/coffee2.exe" -Work "$env:RUNNER_TEMP/standalone"
+      - uses: actions/download-artifact@v8
+        with:
           name: portable-objects
           path: objects
       - name: Run the native ARM64 DLL caller
@@ -454,11 +475,20 @@ jobs:
           retention-days: 3
 
   windows:
-    needs: windows-sdk
+    needs: [windows-sdk, portable]
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-bootstrap
+          path: bootstrap
+      - name: Rebuild the native compiler twice without cc and run it
+        shell: pwsh
+        run: |
+          ./coffee/platform/windows/builtin/build.ps1 -Compiler bootstrap/x86_64/coffee2.exe -Cpu x86_64 -Output "$env:RUNNER_TEMP/rebuilt" -VerifyBootstrap
+          ./coffee/platform/windows/tests/builtin-driver.ps1 -Compiler "$env:RUNNER_TEMP/rebuilt/coffee2.exe" -Work "$env:RUNNER_TEMP/standalone"
       - uses: actions/download-artifact@v8
         with:
           name: win64-ci

@@ -195,6 +195,7 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     let want_edit = False
     let have_target = False
     let check_words = 3
+    let object_libs = new_txt()
     let source_order = False
     when not build.feature("coffee.single"):
         set_coff_source_order(False)
@@ -320,6 +321,13 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 time_start(cli_start)
             elif w.is("--pic"):
                 set_elf_hide()
+            elif has_prefix(&w, "--import-lib="):
+                let name = slice(&w, 13, w.n)
+                if not cli.link_only or name.n == 0 or has_line(&object_libs, &name) or find_in(&name, 0, name.n, "\n") >= 0:
+                    say("error: use --import-lib=NAME once per library after --link-objects\n")
+                    cli.set_bad()
+                object_libs.put_all(&name)
+                object_libs.put_byte(10)
             elif w.is("--link-objects"):
                 if cli.input.n != 0 or cli.link_only:
                     say("error: put --link-objects before the object paths\n")
@@ -410,6 +418,14 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     if want_out or want_inc or want_jobs or want_cache or want_lines or want_edit:
         say("error: missing option argument\n")
         cli.set_bad()
+    if object_libs.n > 0:
+        when not build.feature("coffee.single"):
+            if target_os != os_windows() or not use_builtin_dynamic or pe_libraries(&object_libs) < 0:
+                say("error: --import-lib requires a supported Windows library and --no-cc\n")
+                cli.set_bad()
+            fl.libs.put_all(&object_libs)
+        else:
+            cli.set_bad()
     if source_order:
         if target_os != os_windows() or not cli.emit_only or cli.cache.n > 0 or cli.modular or cli.link_only or cli.flat_only or cli.emit_lib or cli.runtime_lib or cli.shared or cli.check_lib or cli.gen_cfc or cli.scalar != 0 or cli.wasm:
             say("error: --coff-order=source requires a non-incremental Windows --emit-obj build\n")
@@ -446,13 +462,13 @@ def print_usage() -> void:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
+        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n")
         return
     when target.os == "linux":
         say("usage: coffee2 [--session] ")
     else:
         say("usage: coffee2 ")
-    say("input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [--dev-link] [-g] [--align] [--verify] [--stats] [--lint-perf] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [--dev-link] [-g] [--align] [--verify] [--stats] [--lint-perf] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
 
 def usage(status: int) -> int:
     print_usage()

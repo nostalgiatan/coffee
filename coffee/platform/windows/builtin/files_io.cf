@@ -1,0 +1,67 @@
+# The second object supplies the compiler's file ABI. Its definitions
+# take precedence over CRT imports only when this object is linked.
+from host_io import host_path
+from kernel32 import GetModuleFileNameW, GetCurrentDirectoryW, WideCharToMultiByte of c
+from msvcrt import _waccess, _wremove, _read, _write of c
+from libc import malloc, free of c
+
+c def access(pathname: str, mode: int) -> int(4)+:
+    let wide = host_path(&pathname)
+    if len(wide) == 0 or mode < 0 or mode > 7:
+        return -1
+    return _waccess(buf_ptr(wide), mode & 6)
+
+c def remove(filename: str) -> int(4)+:
+    let wide = host_path(&filename)
+    if len(wide) == 0:
+        return -1
+    return _wremove(buf_ptr(wide))
+
+c def read(fd: int, buf: object, count: int) -> int(4)+:
+    if count < 0 or count > 2147483647:
+        return -1
+    return _read(fd, buf, count)
+
+c def write(fd: int, buf: object, count: int) -> int(4)+:
+    if count < 0 or count > 2147483647:
+        return -1
+    return _write(fd, buf, count)
+
+c def getcwd(buf: object, size: int) -> object:
+    let cap = GetCurrentDirectoryW(0, 0 as object)
+    if cap <= 0 or cap > 32768 or size < 0:
+        return 0 as object
+    let path = new_buf(u16, cap)
+    let n = GetCurrentDirectoryW(cap, buf_ptr(path))
+    if n <= 0 or n >= cap:
+        return 0 as object
+    for i in 0..n:
+        if path[i] == 92:
+            path[i] = u16(47)
+    let need = WideCharToMultiByte(65001, 128, buf_ptr(path), -1, 0 as object, 0, 0 as object, 0 as object)
+    if need <= 0 or ((int(buf) != 0 or size != 0) and size < need):
+        return 0 as object
+    let out = int(buf) as object
+    if int(out) == 0:
+        let bytes = size
+        if bytes == 0:
+            bytes = need
+        out = malloc(bytes)
+        if int(out) == 0:
+            return 0 as object
+    if WideCharToMultiByte(65001, 128, buf_ptr(path), -1, out, need, 0 as object, 0 as object) != need:
+        if int(buf) == 0:
+            free(out)
+        return 0 as object
+    return out
+
+c def cf_host_image(buffer: object, capacity: int) -> int(4)+:
+    if int(buffer) == 0 or capacity < 1 or capacity > 2147483647:
+        return -1
+    let path = new_buf(u16, 32768)
+    let n = GetModuleFileNameW(0 as object, buf_ptr(path), len(path))
+    if n == 0 or n >= len(path):
+        return -1
+    if WideCharToMultiByte(65001, 128, buf_ptr(path), -1, buffer, capacity, 0 as object, 0 as object) <= 0:
+        return -1
+    return 0

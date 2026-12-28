@@ -253,7 +253,7 @@ to inspect them.
 |---|---|
 | `x86_64-linux`, `aarch64-linux`, `riscv64-linux` | The `-linux` suffix is optional. Use `--emit-obj` for ELF objects and `--static` for static executables. See the cross-compilation guides for [AArch64](aarch64-backend.md) and [RV64](riscv64-backend.md). |
 | `riscv64-linux-rva22`, `riscv64-linux-rva23` | RVA22 enables Zba and Zbb. RVA23 also enables the vector extension. |
-| `x86_64-windows`, `x86_64-windows-gnu` | The [Windows target](windows-backend.md) uses the Win64 calling convention. The built-in PE linker also accepts multiple same-target Coffee COFF inputs with `--link-objects a.obj b.obj --no-cc`. On Linux, use `--dynamic` to cross-link with MinGW-w64. |
+| `x86_64-windows`, `x86_64-windows-gnu` | The [Windows target](windows-backend.md) uses the Win64 calling convention. The built-in PE linker also accepts multiple same-target Coffee COFF inputs with `--link-objects a.obj b.obj --no-cc`. For Windows x64 and ARM64 objects, add `--import-lib=kernel32` or another supported library after `--link-objects`. Each name can appear once. The linker checks each symbol against the selected libraries. On Linux, use `--dynamic` to cross-link with MinGW-w64. |
 | `x86_64-linux-ms` | Test the Win64 calling convention in an ELF object. |
 | `loongarch64-linux`, `ppc64le-linux`, `mips64el-linux` | These [experimental scalar targets](../architecture/targets.md) require the full name. They produce static ELF64 executables by default. Use `--emit-obj` for [restricted ELF64 objects](../architecture/scalar-objects.md). |
 
