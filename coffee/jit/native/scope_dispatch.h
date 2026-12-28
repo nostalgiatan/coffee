@@ -186,6 +186,18 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
         if (dst >= in ? dst - in < (uintptr_t)rows * argc * 8 :
                         in - dst < (uintptr_t)rows * 8) return -1;
     }
+    /* Only a checked pure constant reaches this path. No guest code runs,
+     * and the scope keeps the originating generation pinned throughout. */
+    if (kind == 1 && !argc && f->affine) {
+        if (rows == 1) {
+            memcpy(out, &f->bias, sizeof f->bias);
+            return 0;
+        }
+        int64_t value;
+        memcpy(&value, &f->bias, sizeof value);
+        for (int64_t i = 0; i < rows; ++i) ((int64_t *)out)[i] = value;
+        return 0;
+    }
     /* One exclusive reservation cannot be entered recursively through a
      * guest callback. No registry mutex is held across any guest call. */
     f->busy = 1;

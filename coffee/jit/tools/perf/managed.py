@@ -174,6 +174,40 @@ def exercise(lib, folder):
         assert executable(h, mod) == 19 * page
         for i in range(32, 48):
             call(f"value_{i}".encode(), 3, 3 + i)
+        # Fill two reservations in a permuted order while a different
+        # thread pins an entry in the first, already folded page. The
+        # scope spans a third allocation, so a single retry cannot work.
+        order = [49 + (i * 17) % 47 for i in range(47)]
+        entered, done = threading.Event(), threading.Event()
+        observed.clear()
+
+        @ct.CFUNCTYPE(None, I64, PTR)
+        def across_blocks(token, unused):
+            entered.set()
+            if done.wait(20):
+                rc = invoke(token, ct.byref(I64(9)), 1, ct.byref(out))
+                observed.append((rc, out.value, executable(h, mod)))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(scoped, h, mod, b"value_16", 257, across_blocks, None, err, len(err))
+            try:
+                assert entered.wait(20)
+                for i in order[:32]:
+                    call(f"value_{i}".encode(), 3, i + 3)
+                assert executable(h, mod) == 51 * page
+            finally:
+                done.set()
+                assert fut.result(timeout=20) == 0
+        assert observed == [(0, 25, 51 * page)], observed
+        for i in order[32:]:
+            call(f"value_{i}".encode(), -4, i - 4)
+        # Sixteen standalone pages, the oldest folded page (outside
+        # the metadata window), and one page for the latest 64 slots.
+        assert executable(h, mod) == 18 * page
+        assert not lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err))
+        assert out.value == 20
+        for i in reversed(range(96)):
+            call(f"value_{i}".encode(), -11, i - 11)
         assert unload(h, mod) == 0
         assert lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err)) == -2
         # Reuse the owner with different names. Primary globals and

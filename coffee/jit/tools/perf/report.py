@@ -49,7 +49,7 @@ def summary(root, out, baseline, candidate):
                "runtime-macos-15": "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
     measurements, resources, sparse, scopes = [], [], [], []
     traversals = []
-    histories = []
+    histories, periodic = [], []
     matrix = {10: [1, 5, 10], 100: [1, 10, 100]}
     for count in (1000, 10000, 100000):
         matrix[count] = [1, 10, 100, count]
@@ -106,15 +106,21 @@ def summary(root, out, baseline, candidate):
             for row in rows(folder / pairs):
                 measurements.append(dict(**meta, suite="paired", **row))
             for label, report in zip(("previous", "candidate"), sides):
-                if any("history" in data for data in sides):
-                    expected = {(step, trial) for step in (1, -1, 3) for trial in range(10)}
-                    for row in report.get("history", []):
-                        expected.remove((row["step"], row["trial"]))
+                for probe, patterns, output in (("history", (1, -1, 3), histories),
+                                                ("periodic", packing.PERIODS, periodic)):
+                    if not any(probe in data for data in sides):
+                        continue
+                    expected = {(step, trial) for step in patterns for trial in range(10)}
+                    for row in report.get(probe, []):
+                        key = row["step"], row["trial"]
+                        if key not in expected:
+                            raise ValueError(f"{folder} unexpected {probe} row {key}")
+                        expected.remove(key)
                         if row["speculative"] != 4 or not 0 <= row["hits"] <= 4 or row["next_four_ns"] <= 0:
-                            raise ValueError(f"{folder} invalid history measurement")
-                        histories.append(dict(**meta, side=label, **row))
+                            raise ValueError(f"{folder} invalid {probe} measurement")
+                        output.append(dict(**meta, side=label, **row))
                     if expected:
-                        raise ValueError(f"{folder} incomplete history probe")
+                        raise ValueError(f"{folder} incomplete {probe} probe")
                 for sample in report.get("closed_owners", []):
                     resources.append(dict(**meta, side=label, **sample))
                 if "packing" in report:
@@ -208,6 +214,10 @@ def summary(root, out, baseline, candidate):
         write(out / "packing.csv", traversals)
     if histories:
         write(out / "history.csv", histories)
+    if periodic:
+        if len(periodic) != 2 * 2 * len(targets) * 10 * len(packing.PERIODS):
+            raise ValueError("incomplete periodic comparison")
+        write(out / "periodic.csv", periodic)
 
 
 if __name__ == "__main__":

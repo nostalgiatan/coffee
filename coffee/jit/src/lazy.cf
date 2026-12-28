@@ -5,6 +5,43 @@ from lazy_cache import *
 from specialize import *
 from libc import memcpy of c
 
+# Keep a bounded window of reservations. It owns only relocation metadata.
+# Mapping ownership stays with the first root in the plan's base/size arrays.
+class PoolBlock:
+    units: buf<int>  # roots, widths, then (symbol, offset) columns
+    base: int
+    extent: int
+    slots: int
+    ready: bool
+    folded: bool
+    small: bool
+
+    def record(mut self, segment: int, addr: int, size: int, page: int, text_n: int, span: int, syms: &buf<int>, offsets: &buf<int>, last: bool) -> void:
+        if size > 0:
+            self.base = addr
+            self.extent = size
+            self.slots = 0
+            self.ready = False
+            self.folded = False
+            self.small = True
+        # An unsuccessful seal can leave a hole. Never move such a block.
+        let i = self.slots
+        if span < 1 or span > 32 or i >= 16 or addr != self.base + i * page:
+            self.ready = False
+            return
+        if len(self.units) < 32 * (span + 1):
+            self.units = buf_resize(self.units, 32 * (span + 1))
+        self.units[i] = segment
+        self.units[16 + i] = span
+        for j in 0..span:
+            let at = 32 + 32 * j + 2 * i
+            self.units[at] = syms[j]
+            self.units[at + 1] = offsets[j]
+        self.slots += 1
+        if text_n > page // 64:
+            self.small = False
+        self.ready = self.slots > 1 and (last or self.slots * page == self.extent)
+
 # An immutable CFL2 generation can have several executable mappings. The
 # first contains the state, imports and all code with escaping addresses.
 # Additional units contain only closed sets of checked integer functions.
@@ -22,7 +59,8 @@ class LazyPlan:
     executable: int
     pool_next: int  # first unused RW page of this generation
     pool_end: int
-    pool_units: buf<int>  # roots, widths, then (symbol, offset) columns per reservation
+    blocks: buf<PoolBlock>
+    cursor: int
     group: buf<int>  # mixed membership until install, or indexed closure scratch
     head: buf<int>   # mixed units only
     next: buf<int>   # mixed units only
@@ -80,6 +118,38 @@ class LazyPlan:
         self.size[segment] = bytes
         return base
 
+    # All registry addresses now refer to the sealed destination.
+    # Interior allocation heads relinquish ownership before retirement.
+    def retire_block(mut self, b: int, page: int, fresh: int, count: int) -> void:
+        self.size[self.blocks[b].units[0]] = 0
+        self.mapped -= self.blocks[b].extent
+        if self.blocks[b].folded:
+            self.executable -= page
+        else:
+            self.executable -= self.blocks[b].slots * page
+        if b == self.cursor:
+            self.pool_next = 0
+            self.pool_end = 0
+        image_release(self.blocks[b].base, self.blocks[b].extent)
+        self.blocks[b].base = fresh
+        self.blocks[b].extent = page
+        self.blocks[b].folded = True
+        self.blocks[b].ready = count == 1 and self.blocks[b].small and self.blocks[b].slots == 16
+
+    def record_block(mut self, segment: int, page: int, text_n: int, span: int, syms: &buf<int>, offsets: &buf<int>) -> bool:
+        if len(self.blocks) == 0:
+            self.blocks = new_buf(PoolBlock, 4)
+            for b in 0..4:
+                self.blocks[b] = PoolBlock(units=new_buf(int, 0), base=0, extent=0, slots=0, ready=False, folded=False, small=False)
+        let start = self.size[segment] > 0
+        if start:
+            # Overwriting metadata for a persistently pinned block leaves its
+            # mapping intact. The original head still owns it until retirement.
+            self.cursor = (self.cursor + 1) % 4
+        let last = self.left == span
+        self.blocks[self.cursor].record(segment, self.base[segment], self.size[segment], page, text_n, span, syms, offsets, last)
+        return start or last or self.pool_next == self.pool_end
+
     # Follow outgoing edges only. Another caller of the same helper is not
     # a prerequisite. Use a dense work list and clear just the touched marks.
     # The registry protects scratch and source until the private Lower is ready.
@@ -119,7 +189,7 @@ class LazyPlan:
     # Pins keep native mappings alive. Neither retained generations nor
     # fully compiled plans need the compiler or its scheduling indexes.
     def discard_ir(mut self) -> void:
-        self.pool_units = new_buf(int, 0)
+        self.blocks = new_buf(PoolBlock, 0)
         self.source = new_buf(Lower, 0)
         self.view = new_buf(UnitInputView, 0)
         self.selection = new_buf(int, 0)
@@ -252,7 +322,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, pool_units=new_buf(int, 0), source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, blocks=new_buf(PoolBlock, 0), cursor=-1, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 # Existing symbols, including host registrations, need the normal
@@ -320,11 +390,12 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
         lw.names.hs = new_buf(int, 0)
     else:
         plans[0].group = new_buf(int, 0)
-    # Copy at most 128 KiB of spans so the primary compiler scratch can
-    # return to the allocator before first use. Transfer larger owners.
+    # Keep a bounded immutable name view separate from compiler scratch.
     if indexed and len(lw.names.b) + len(lw.names.off) <= 16384:
         plans[0].view = new_buf(UnitInputView, 1)
         plans[0].view[0] = UnitInputView(names=clone lw.names, reps=lw.rs.n, opt=lw.opt)
+        if plans[0].directory[0].deps_at[nf] == 0:
+            park_reader(work.handle, lw)
     else:
         if indexed:
             plans[0].source = new_buf(Lower, 1)
@@ -392,98 +463,104 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
         fn = p.next[fn] - 1
     return 0
 
-# Each slot owns one closed, relocation-free image, possibly a group of
-# consecutive roots. Preserve relative offsets within each image. The
-# registry lock excludes new readers during validation and the move.
-def compact_pool(s: int, id: int, segment: int, page: int, span: int, syms: &buf<int>, offsets: &buf<int>) -> void:
+# Only closed relocation-free images can enter the pool. A pending block
+# uses one page per image. A previously folded block uses 1/16 page per
+# image. Up to four full blocks of short images can share one final page.
+def validate_block(s: int, id: int, block: &PoolBlock, page: int, stride: int) -> bool:
     let c = &ctxs[s][0]
     let m = &c.mods[id][0]
     let p = &m.work.plans[0]
-    # Allocate for the widest observed group, at most 32 symbols per
-    # image. Each extra (symbol, offset) column covers all 16 slots.
-    if len(p.pool_units) < 32 * (span + 1):
-        ctxs[s][0].mods[id][0].work.plans[0].pool_units = buf_resize(ctxs[s][0].mods[id][0].work.plans[0].pool_units, 32 * (span + 1))
-    if p.size[segment] > 0:
-        ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = segment
-    let head = p.pool_units[0]
-    if head < 0:
-        return
-    let old = p.base[head]
-    let offset = p.base[segment] - old
-    if span == 0 or offset < 0 or offset >= 16 * page or offset % page != 0:
-        ctxs[s][0].mods[id][0].work.plans[0].pool_units[0] = -1
-        return
-    let slot = offset // page
-    ctxs[s][0].mods[id][0].work.plans[0].pool_units[slot] = segment
-    ctxs[s][0].mods[id][0].work.plans[0].pool_units[16 + slot] = span
-    for j in 0..span:
-        let at = 32 + 32 * j + 2 * slot
-        ctxs[s][0].mods[id][0].work.plans[0].pool_units[at] = syms[j]
-        ctxs[s][0].mods[id][0].work.plans[0].pool_units[at + 1] = offsets[j]
-    # The final group may leave unused RW capacity in its reservation.
-    if slot == 0 or (p.pool_next != p.pool_end and p.left != span):
-        return
-    fold_pool(s, id, page, slot + 1)
-
-def fold_pool(s: int, id: int, page: int, slots: int) -> void:
-    if slots < 2 or slots > 16:
-        return
-    let c = &ctxs[s][0]
-    let m = &c.mods[id][0]
-    if not c.managed or c.nm != 1 or c.busy() or c.pending != 0 or len(c.frozen) != 0 or m.pins != 0 or m.linked_readers != 0:
-        return
-    let p = &m.work.plans[0]
-    let head = p.pool_units[0]
-    let old = p.base[head]
-    let stride = page // 16
-    let extent = p.size[head]
-    let used = slots * page
-    if used > extent or p.pool_end != old + extent or p.pool_next != old + used:
-        return
-    # A failed seal may leave a hole. Verify every slot and every original
-    # entry address, including interior exports of a multi-root image.
-    for i in 0..slots:
-        let k = p.pool_units[i]
-        let n = p.pool_units[16 + i]
-        if n < 1 or n > 32 or len(p.pool_units) < 32 * (n + 1):
-            return
-        if k < 0 or k > p.count - n or p.base[k] != old + page * i or (i > 0 and p.size[k] != 0):
-            return
+    let step = page
+    if block.folded:
+        step = page // 16
+    if not block.ready or block.slots < 2 or block.slots > 16 or block.slots * step > block.extent:
+        return False
+    for i in 0..block.slots:
+        let k = block.units[i]
+        let n = block.units[16 + i]
+        if n < 1 or n > 32 or len(block.units) < 32 * (n + 1):
+            return False
+        if k < 0 or k > p.count - n or p.base[k] != block.base + step * i:
+            return False
+        if (i == 0 and p.size[k] != block.extent) or (i > 0 and p.size[k] != 0):
+            return False
         for j in 0..n:
             let at = 32 + 32 * j + 2 * i
-            let sym = p.pool_units[at]
-            let off = p.pool_units[at + 1]
+            let sym = block.units[at]
+            let off = block.units[at + 1]
             let row = p.export_row(k + j, m.ne)
             if row < 0 or row >= m.ne or sym < 0 or sym >= c.ex.names.cnt or off < 0 or off >= stride:
-                return
+                return False
             let addr = p.base[k] + off
             if c.ex.generation[sym] != m.handle or c.ex.row[sym] != row or c.ex.addr[sym] != addr or m.exp_addr[row] != addr:
-                return
+                return False
+    return True
+
+def fold_pool(s: int, id: int, page: int, first: int, count: int) -> void:
+    let m = &ctxs[s][0].mods[id][0]
+    let p = &m.work.plans[0]
+    let stride = page // (16 * count)
+    for b in first..first + count:
+        if count > 1 and (not p.blocks[b].small or p.blocks[b].slots != 16):
+            return
+        if not validate_block(s, id, &p.blocks[b], page, stride):
+            return
     let fresh = image_allocate(0, page)
     if fresh == 0:
         return
-    for i in 0..slots:
-        memcpy((fresh + i * stride) as object, (old + i * page) as object, stride)
+    for b in first..first + count:
+        let block = &p.blocks[b]
+        let step = page
+        if block.folded:
+            step = page // 16
+        for i in 0..block.slots:
+            let pos = (b - first) * 16 + i
+            memcpy((fresh + pos * stride) as object, (block.base + i * step) as object, stride)
     if not image_seal(fresh, page, page, 0):
         image_release(fresh, page)
         return
-    for i in 0..slots:
-        let k = p.pool_units[i]
-        let base = fresh + i * stride
-        for j in 0..p.pool_units[16 + i]:
-            let at = 32 + 32 * j + 2 * i
-            let sym = p.pool_units[at]
-            let addr = base + p.pool_units[at + 1]
-            let row = p.export_row(k + j, m.ne)
-            ctxs[s][0].ex.addr[sym] = addr
-            ctxs[s][0].mods[id][0].exp_addr[row] = addr
-        ctxs[s][0].mods[id][0].work.plans[0].base[k] = base
-    ctxs[s][0].mods[id][0].work.plans[0].size[head] = page
-    ctxs[s][0].mods[id][0].work.plans[0].mapped -= extent - page
-    ctxs[s][0].mods[id][0].work.plans[0].executable -= used - page
-    ctxs[s][0].mods[id][0].work.plans[0].pool_next = 0
-    ctxs[s][0].mods[id][0].work.plans[0].pool_end = 0
-    image_release(old, extent)
+    # All entries have been validated, and the new page is sealed.
+    # The registry lock excludes new readers until the entire move commits.
+    for b in first..first + count:
+        let block = &p.blocks[b]
+        for i in 0..block.slots:
+            let k = block.units[i]
+            let pos = (b - first) * 16 + i
+            let base = fresh + pos * stride
+            for j in 0..block.units[16 + i]:
+                let at = 32 + 32 * j + 2 * i
+                let sym = block.units[at]
+                let addr = base + block.units[at + 1]
+                let row = p.export_row(k + j, m.ne)
+                ctxs[s][0].ex.addr[sym] = addr
+                ctxs[s][0].mods[id][0].exp_addr[row] = addr
+            ctxs[s][0].mods[id][0].work.plans[0].base[k] = base
+        ctxs[s][0].mods[id][0].work.plans[0].retire_block(b, page, fresh, count)
+    ctxs[s][0].mods[id][0].work.plans[0].size[p.blocks[first].units[0]] = page
+    ctxs[s][0].mods[id][0].work.plans[0].mapped += page
+    ctxs[s][0].mods[id][0].work.plans[0].executable += page
+
+def compact_pool(s: int, id: int, segment: int, page: int, text_n: int, span: int, syms: &buf<int>, offsets: &buf<int>) -> void:
+    let c = &ctxs[s][0]
+    let m = &c.mods[id][0]
+    let p = &m.work.plans[0]
+    if not ctxs[s][0].mods[id][0].work.plans[0].record_block(segment, page, text_n, span, syms, offsets):
+        return
+    if not c.managed or c.nm != 1 or c.busy() or c.pending != 0 or len(c.frozen) != 0 or m.pins != 0 or m.linked_readers != 0:
+        return
+    let merge = True
+    for b in 0..4:
+        let block = &p.blocks[b]
+        if not block.ready or not block.small or block.slots != 16:
+            merge = False
+    if merge:
+        fold_pool(s, id, page, 0, 4)
+        return
+    # Retry blocked reservations at later reservation boundaries. Never
+    # wait for a reader or add a compaction check to steady-state calls.
+    for b in 0..4:
+        if p.blocks[b].ready and not p.blocks[b].folded:
+            fold_pool(s, id, page, b, 1)
 
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
@@ -554,18 +631,13 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     if address == 0:
         # The plan could retire during compilation. Touch its pages only
         # under the registry guard, after validating every symbol row.
-        # A reader may have pinned the preceding full reservation while
-        # its last group was published. Retry once before reusing metadata.
-        if p.pool_next != 0 and p.pool_next == p.pool_end and p.pool_units[0] >= 0:
-            let extent = p.size[p.pool_units[0]]
-            if extent > im.rx_end and extent % im.rx_end == 0:
-                fold_pool(s, id, im.rx_end, extent // im.rx_end)
         base = ctxs[s][0].mods[id][0].work.plans[0].seal_page(im, segment, span)
         if base == 0:
             return -3
         size = p.size[segment]
     for k in 0..count:
-        if (int(m.exp_info[rows[k]]) & 63) == entry_tag(1, int(Rp.I64)):
+        let tag = int(m.exp_info[rows[k]]) & 63
+        if tag == entry_tag(1, int(Rp.I64)) or tag == entry_tag(0, int(Rp.I64)):
             name.clear()
             append_name(&mut name, &m.arena, m.exp_name[rows[k]])
             let fid = lw.lib.find(lw.names.find(&name))
@@ -584,7 +656,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
         let width = 0
         if count == span and im.nsym == span:
             width = span
-        compact_pool(s, id, segment, im.rx_end, width, &syms, &offsets)
+        compact_pool(s, id, segment, im.rx_end, im.text_n, width, &syms, &offsets)
     if hot:
         # Readers already holding a pin can still be executing tier one.
         # Keep both mappings until retirement, at most two per unit.
@@ -592,12 +664,22 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     else:
         ctxs[s][0].mods[id][0].work.plans[0].left -= span
     if p.left == 0 and p.eligible == p.promoted:
+        forget_workspace(generation)
         ctxs[s][0].mods[id][0].work.plans[0].discard_ir()
     return 0
 
-def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
-    let lw = unit_workspace()
-    let allocation = collect_unit(h, generation, index, hot, &mut lw)
+def run_unit(h: int, generation: int, index: int, hot: bool) -> int:
+    if not hot:
+        let k = lease_workspace(generation)
+        if k >= 0:
+            let result = unit_slots[k][0].run(h, generation, index)
+            return_workspace(k, generation, result == 0)
+            return result
+    let local = unit_workspace()
+    return compile_unit_image(h, generation, index, hot, &mut local)
+
+def compile_unit_image(h: int, generation: int, index: int, hot: bool, lw: &mut Lower) -> int:
+    let allocation = collect_unit(h, generation, index, hot, lw)
     if allocation < 0:
         return -1
     let opt = lw.opt
@@ -605,7 +687,7 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
     if cache:
         let existing = blank_image()
         if lazy_cache_read(h, generation, index, hot, opt, &mut existing):
-            return install_unit(h, generation, index, hot, &mut existing, &mut lw, True, False)
+            return install_unit(h, generation, index, hot, &mut existing, lw, True, False)
     let serialize = threaded_embed() and (hot or embed_machine != 62)
     if serialize:
         codegen_lock()
@@ -625,14 +707,14 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool) -> int:
             keep_ro = True
     if not keep_ro:
         lw.mc.o.ro.clear()
-    let im = unit_image(&mut lw, cache)
+    let im = unit_image(lw, cache)
     if serialize:
         codegen_unlock()
     if im.err != 0 or im.nimp != 0:
         return -2
     if cache:
         lazy_cache_write(h, generation, index, hot, opt, &im)
-    return install_unit(h, generation, index, hot, &mut im, &mut lw, False, allocation == 1 and not cache)
+    return install_unit(h, generation, index, hot, &mut im, lw, False, allocation == 1 and not cache)
 
 def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image, lw: &mut Lower, cached: bool, pool: bool) -> int:
     # A closed code-only image needs no trailing writable page. This also
@@ -664,7 +746,7 @@ c def cfjit_materialize(h: int, generation: int, key: int) -> int:
     let index = key
     if key < 0:
         index = -1 - key
-    let rc = compile_unit_image(h, generation, index, key < 0)
+    let rc = run_unit(h, generation, index, key < 0)
     if rc < 0 and key < 1048576:
         let guard = lock_registry()
         let s = ctx_slot(h)

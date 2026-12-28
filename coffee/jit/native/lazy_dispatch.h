@@ -87,6 +87,11 @@ typedef struct {
     int heated, hot_next;
 } unit;
 
+/* A signed step may cross the entire generation. Keep the last two
+ * repetitions of up to four steps. Cap noncontiguous callbacks so a
+ * large budget still visits lower, unexamined IDs. */
+enum { HISTORY_STEPS = 8, STRIDE_WINDOW = 8 };
+
 typedef struct {
     int64_t ctx, module;
     unit **blocks;
@@ -97,7 +102,8 @@ typedef struct {
     int count, completed, cursor, head, tail, stopped;
     int hot_head, hot_tail;
     int budget, speculative, hot, pack;
-    int last_demand, stride, hint, hints_left;
+    int last_demand, hint, hints_left;
+    int steps[HISTORY_STEPS], step_count, period;
     int retry, retry_end;
     int64_t cpu_ns;
     enum { DORMANT, CALLER, ACTIVE, FINISHED, JOINING, JOINED } state;
@@ -127,19 +133,15 @@ static unit *unit_at(generation *g, int id, int create) {
     return *block ? &(*block)[id % BLOCK_UNITS] : NULL;
 }
 
-/* Nonadjacent forecasts need a separate callback for every root. Bound
- * this detour so a large grant still scans the low unvisited IDs. */
-enum { STRIDE_WINDOW = 8 };
-
-/* Only distinct foreground misses train the scan. Three equally spaced
- * roots predict a run. Hits and background work never extend it. */
+/* Only distinct foreground misses train the scan. Hits and background
+ * work never extend the history or refresh the prediction window. */
 static void promote(generation *g, int id, unit *u) {
     if (u->state != PENDING) return;
     if (g->pack) {
-        int delta = g->last_demand < 0 ? 0 : id - g->last_demand;
-        g->hint = delta && delta == g->stride ? id + delta : -1;
-        if (g->hint >= 0) g->hints_left = STRIDE_WINDOW;
-        g->stride = delta;
+        if (g->last_demand >= 0) {
+            g->steps[g->step_count++ % HISTORY_STEPS] = id - g->last_demand;
+            g->period = -1; /* Match only when the worker can speculate. */
+        }
         g->last_demand = id;
     }
     u->state = DEMANDED;
@@ -147,6 +149,38 @@ static void promote(generation *g, int id, unit *u) {
     if (g->head < 0) g->head = id;
     else unit_at(g, g->tail, 0)->next = id;
     g->tail = id;
+}
+
+static int forecast_step(const generation *g) {
+    int phase = (STRIDE_WINDOW - g->hints_left) % g->period;
+    return g->steps[(g->step_count - g->period + phase) % HISTORY_STEPS];
+}
+
+/* Two complete copies of a nonuniform pattern take precedence over a
+ * constant suffix, e.g. +6,+1,+1 repeated across groups of three.
+ * step_count never exceeds the number of roots in this generation. */
+static void forecast(generation *g) {
+    int n = g->step_count;
+    g->period = 0;
+    g->hint = -1;
+    for (int p = 1; p <= HISTORY_STEPS / 2 && 2 * p <= n; ++p) {
+        int i = n - p, varied = 0;
+        for (; i < n; ++i) {
+            int step = g->steps[i % HISTORY_STEPS];
+            if (step != g->steps[(i - p) % HISTORY_STEPS]) break;
+            if (step != g->steps[(n - 1) % HISTORY_STEPS]) varied = 1;
+        }
+        if (i != n) continue;
+        if (p == 1) g->period = 1;
+        if (varied) {
+            g->period = p;
+            break;
+        }
+    }
+    if (g->period) {
+        g->hints_left = STRIDE_WINDOW;
+        g->hint = g->last_demand + forecast_step(g);
+    }
 }
 
 static int has_work(const generation *g) {
@@ -174,6 +208,7 @@ static int next_unit(generation *g) {
         int id = g->retry++;
         if (unit_at(g, id, 0)->state == PENDING) return id;
     }
+    if (g->pack && g->period < 0) forecast(g);
     if (g->pack && g->hint >= 0 && g->hint < g->count) {
         unit *u = unit_at(g, g->hint, 1);
         if (u && u->state == PENDING) return g->hint;
@@ -207,12 +242,13 @@ static int compile_pack(generation *g, int id, int speculative) {
     int first = id, last = id, n = 1;
     int predicted = speculative && id == g->hint;
     if (speculative) {
-        int step = predicted ? g->stride : 1;
+        int step = predicted ? forecast_step(g) : 1;
         /* Schedule a sparse run one root at a time. Advance under lock
          * before calling Coffee so a concurrent miss can replace the hint.
          * The worker rechecks demand, heat and budget between callbacks. */
-        if (step != 1 && step != -1) {
-            g->hint = --g->hints_left > 0 ? id + step : -1;
+        if (predicted && (g->period > 1 || (step != 1 && step != -1))) {
+            --g->hints_left;
+            g->hint = g->hints_left ? id + forecast_step(g) : -1;
             return 0;
         }
         g->hint = -1;

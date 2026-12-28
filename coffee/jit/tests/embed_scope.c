@@ -101,6 +101,14 @@ static void floating(cfjit_scope token, void *p) {
     CHECK(cfjit_scope_i64v(token, input, 4, &out) == -2 && out == 99);
 }
 
+static void effect_rows(cfjit_scope token, void *p) {
+    (void)p;
+    int64_t results[37];
+    CHECK(!cfjit_scope_i64v(token, NULL, 0, results));
+    CHECK(!cfjit_scope_batch_i64(token, NULL, 0, 36, results + 1));
+    for (int i = 0; i < 37; ++i) CHECK(results[i] == -9000000001LL);
+}
+
 static void integer_rows(cfjit_scope token, void *p) {
     (void)p;
     int64_t src[37] = {INT64_MIN, INT64_MAX, 0, 1, -1};
@@ -145,6 +153,9 @@ int main(int argc, char **argv) {
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), outer, &s, err, sizeof err) == -2);
     int64_t x = 2, value = -1;
     CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 2);
+    CHECK(!cfjit_with_scope(s.ctx, s.module, "count_and_return", cfjit_scope_i64(0), effect_rows, NULL, err, sizeof err));
+    x = 0;
+    CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 39);
     CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", cfjit_scope_f64(4), floating, NULL, err, sizeof err));
     CHECK(!cfjit_close(s.ctx));
     rejected(s.outer);

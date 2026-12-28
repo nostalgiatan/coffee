@@ -97,11 +97,39 @@ def check_unit_image() -> int:
         return 23
     return 0
 
+# The cache is bounded. A colliding generation cannot evict borrowed
+# storage, even after retirement has made the old key invisible.
+def check_workspace() -> int:
+    let key = 101
+    let other = key + len(unit_slots)
+    park_reader(key, unit_workspace())
+    let slot = lease_workspace(key)
+    if slot < 0 or lease_workspace(key) >= 0:
+        return 24
+    unit_slots[slot][0].lw.lib.nf = 1
+    forget_workspace(key)
+    park_reader(other, unit_workspace())
+    if lease_workspace(other) >= 0 or unit_slots[slot][0].lw.lib.nf != 1:
+        return 25
+    return_workspace(slot, key, True)
+    if len(unit_slots[slot]) != 0 or lease_workspace(key) >= 0:
+        return 26
+    park_reader(other, unit_workspace())
+    if lease_workspace(other) != slot:
+        return 27
+    return_workspace(slot, other, False)
+    if len(unit_slots[slot]) != 0 or lease_workspace(other) >= 0:
+        return 28
+    return 0
+
 def main() -> int:
     let rc = check_layout()
     if rc != 0:
         return rc
     boot_native()
+    let scratch = check_workspace()
+    if scratch != 0:
+        return scratch
     let unit = check_unit_image()
     if unit != 0:
         return unit

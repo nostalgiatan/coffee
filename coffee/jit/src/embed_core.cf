@@ -103,6 +103,7 @@ class LoadedModule:
 
     def release_images(self) -> void:
         if len(self.work.plans) > 0:
+            forget_workspace(self.handle)
             # Only exact neighbours of this retired generation may be
             # unmapped together. The allocator can grow in either direction.
             # Win64 VirtualFree requires the original allocation base.
@@ -189,6 +190,7 @@ class LoadedModule:
     def retire(mut self, state: ModuleState) -> void:
         self.state = state
         if len(self.work.plans) > 0:
+            forget_workspace(self.handle)
             self.work.plans[0].discard_ir()
         if self.ne > 0:
             self.arena.n = self.exp_name[0]
@@ -748,7 +750,7 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
             if fn >= 0:
                 let argc = checked_arity(&lw.lib, fn)
                 m.exp_info[m.ne] = entry_info(argc, lw.lib.f_ret[fn], flags[fn])
-                if argc == 1:
+                if argc == 1 or argc == 0:
                     let row = m.ne
                     m.record_scope(row, &lw.lib, fn)
         m.ne += 1

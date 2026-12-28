@@ -11,10 +11,11 @@ from demand import I64, PTR, checked, name
 WIDTH = 512
 READERS = 8
 ORDERS = ("forward", "reverse", "stride", "forward")
+PERIODS = {"pair": (1, 7), "mixed": (11, -4, 2), "reverse4": (-9, 2, -6, 1)}
 
 
-def history(lib, image, size):
-    """Train on three real misses, then spend the same four-root grant."""
+def history(lib, image, size, patterns=None):
+    """Train on two complete periods, then spend the same four-root grant."""
     rows = []
     err = ct.create_string_buffer(512)
     metrics = lib.cfjit_owner_metrics
@@ -32,7 +33,9 @@ def history(lib, image, size):
         checked(metrics(owner, module, values), err)
         return tuple(values)
 
-    for step in (1, -1, 3):
+    for step, deltas in (patterns or {k: (k,) for k in (1, -1, 3)}).items():
+        training = 1 + 2 * len(deltas)
+        total_calls = training + 4
         for trial in range(10):
             owner = lib.create()
             if owner <= 0:
@@ -42,9 +45,14 @@ def history(lib, image, size):
                 if module <= 0:
                     raise RuntimeError(err.value)
                 start = WIDTH // 2 + (trial - 5) * 13
-                for i in range(3):
-                    call(start + step * i)
-                if stats()[5:] != (3, 0, 0):
+                sequence = [start]
+                for i in range(total_calls - 1):
+                    sequence.append(sequence[-1] + deltas[i % len(deltas)])
+                if len(set(sequence)) != total_calls or min(sequence) < 0 or max(sequence) >= WIDTH:
+                    raise ValueError("invalid cold sequence")
+                for index in sequence[:training]:
+                    call(index)
+                if stats()[5:] != (training, 0, 0):
                     raise ValueError("unbudgeted prefetch")
                 checked(lib.budget(owner, module, 4), err)
                 deadline = clock() + 15_000_000_000
@@ -53,14 +61,14 @@ def history(lib, image, size):
                         raise RuntimeError("prefetch timeout")
                     sleep(.0002)
                 before = clock()
-                for i in range(3, 7):
-                    call(start + step * i)
+                for index in sequence[training:]:
+                    call(index)
                 elapsed = clock() - before
                 total, decoded, generated, _, _, demand, hot, spec = stats()
-                if (total != WIDTH or not 3 <= demand <= 7 or hot or spec != 4
+                if (total != WIDTH or not training <= demand <= total_calls or hot or spec != 4
                         or decoded != generated or generated != demand + spec):
                     raise ValueError("history work mismatch")
-                rows.append(dict(step=step, trial=trial, hits=7 - demand,
+                rows.append(dict(step=step, trial=trial, hits=total_calls - demand,
                                  speculative=spec, next_four_ns=elapsed))
             finally:
                 checked(lib.close(owner), err)

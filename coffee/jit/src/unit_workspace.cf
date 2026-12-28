@@ -68,3 +68,89 @@ class UnitInputView:
     names: Names
     reps: int
     opt: int
+
+# Module slots can move while a compiler runs without the registry lock.
+# These slots are stable. Collisions fall back to a private workspace.
+class UnitCell:
+    lw: Lower
+
+    def run(mut self, h: int, generation: int, index: int) -> int:
+        reset_workspace(&mut self.lw)
+        return compile_unit_image(h, generation, index, False, &mut self.lw)
+
+type UnitSlot: buf<UnitCell>
+let unit_slots: buf<UnitSlot> = new_buf(UnitSlot, 16)
+let unit_keys: buf<int> = new_buf(int, 16)
+
+# Registry locked. Positive keys are idle, negative keys leased. An
+# invalidated lease still owns its buffer until the compiler returns.
+def park_reader(generation: int, take lw: Lower) -> void:
+    if generation <= 0:
+        return
+    let k = generation % len(unit_slots)
+    if len(unit_slots[k]) != 0 or lw.lib.nf != 0 or lw.sbytes.n != 0 or lw.rs.n != 0 or lw.gl_n > 16:
+        return
+    if lw.mc.a.c.n != 0 or lw.mc.a.nrl != 0 or lw.mc.o.ns != lw.gl_n:
+        return
+    lw.names = new_names()
+    lw.gl_n = 0
+    lw.mc.o = new_obj()
+    unit_slots[k] = new_buf(UnitCell, 1)
+    unit_slots[k][0] = UnitCell(lw=lw)
+    unit_keys[k] = generation
+
+def forget_workspace(generation: int) -> void:
+    if generation <= 0:
+        return
+    let k = generation % len(unit_slots)
+    if unit_keys[k] == generation:
+        unit_slots[k] = new_buf(UnitCell, 0)
+        unit_keys[k] = 0
+    elif unit_keys[k] == 0 - generation:
+        unit_keys[k] = 0
+
+def lease_workspace(generation: int) -> int:
+    if generation <= 0:
+        return -1
+    let guard = lock_registry()
+    let k = generation % len(unit_slots)
+    if unit_keys[k] != generation:
+        return -1
+    unit_keys[k] = 0 - generation
+    return k
+
+# Only small independent cold units are reusable. rd_funs fills every
+# live column. Lib.restore resets Fun before copying instructions.
+def small_workspace(lw: &Lower) -> bool:
+    return len(lw.lib.op) <= 512 and len(lw.lib.bfirst) <= 128 and len(lw.lib.eto) <= 128 and len(lw.lib.pool) <= 512 and len(lw.lib.nm) <= 2048 and len(lw.names.b) <= 2048 and len(lw.f.op) <= 1024 and len(lw.mc.a.c.b) <= 8192
+
+def reset_workspace(lw: &mut Lower) -> void:
+    if lw.lib.nf == 0:
+        return
+    lw.lib.ni = 0
+    lw.lib.nb = 0
+    lw.lib.ne = 0
+    lw.lib.np = 0
+    lw.lib.nmn = 0
+    lw.lib.nf = 0
+    lw.lib.fx_n = 0
+    for i in 0..len(lw.lib.fx):
+        lw.lib.fx[i] = 0
+    lw.names.n = 0
+    lw.names.cnt = 0
+    for i in 0..len(lw.names.nh):
+        lw.names.nh[i] = 0
+    # Never carry target state, labels or relocations into a new unit.
+    lw.mc = new_gen()
+    lw.mc.a.acc.sbx = target_sandbox
+    lw.mc_err = 0
+    lw.ver_err = 0
+
+def return_workspace(k: int, generation: int, success: bool) -> void:
+    let keep = success and small_workspace(&unit_slots[k][0].lw)
+    let guard = lock_registry()
+    if keep and unit_keys[k] == 0 - generation:
+        unit_keys[k] = generation
+    else:
+        unit_keys[k] = 0
+        unit_slots[k] = new_buf(UnitCell, 0)

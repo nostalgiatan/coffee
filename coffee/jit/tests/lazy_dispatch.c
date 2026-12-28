@@ -389,6 +389,71 @@ static void sparse_prefetch(void) {
     CHECK(!cfjit_sched_cancel(42, 115));
 }
 
+static void periodic_prefetch(void) {
+    /* Repeated signed deltas cross blocks and wrap the history ring.
+     * An adjacent step inside a pattern must not trigger a whole pack. */
+    static const int steps[][4] = {
+        {1, 7}, {11, -4, 2}, {6, 1, 1}, {-19, 5, -1, 3}
+    };
+    static const int periods[] = {2, 3, 3, 4};
+    block_at = -100;
+    for (int k = 0; k < 4; ++k) {
+        count = 0;
+        CHECK(cfjit_sched_start(42, 117, 512));
+        cfjit_sched_pack(42, 117);
+        CHECK(!cfjit_sched_wait(42, 117, 42));
+        CHECK(!cfjit_sched_wait(42, 117, 197));
+        int id = 256, p = periods[k], demands = 3 + 2 * p;
+        CHECK(!cfjit_sched_wait(42, 117, id));
+        for (int i = 0; i < 2 * p; ++i) {
+            id += steps[k][i % p];
+            CHECK(!cfjit_sched_wait(42, 117, id));
+            CHECK(!cfjit_sched_wait(42, 117, 42));
+        }
+        check_stats(117, demands, 0, 0);
+        CHECK(!cfjit_sched_budget(42, 117, 1));
+        await_state(117, -3);
+        CHECK(!cfjit_sched_budget(42, 117, 0));
+        CHECK(!cfjit_sched_wait(42, 117, id + steps[k][0]));
+        check_stats(117, demands, 0, 1);
+        CHECK(!cfjit_sched_budget(42, 117, 4));
+        await_state(117, -3);
+        CHECK(count == demands + 4);
+        for (int i = 0; i < 4; ++i) {
+            id += steps[k][i % p];
+            CHECK(order[demands + i] == id);
+            CHECK(!cfjit_sched_wait(42, 117, id));
+        }
+        check_stats(117, demands, 0, 4);
+        CHECK(!cfjit_sched_cancel(42, 117));
+    }
+
+    /* A partial repeat is insufficient. Reusing a slot does not inherit
+     * either the old history or its partially spent window. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 118, 64));
+    cfjit_sched_pack(42, 118);
+    int partial[] = {27, 30, 39, 42};
+    for (int i = 0; i < 4; ++i) CHECK(!cfjit_sched_wait(42, 118, partial[i]));
+    CHECK(!cfjit_sched_budget(42, 118, 1));
+    await_state(118, -3);
+    CHECK(count == 5 && order[4] == 0);
+    CHECK(!cfjit_sched_cancel(42, 118));
+
+    /* The normal scan resumes after the bounded forecast. */
+    count = 0;
+    CHECK(cfjit_sched_start(42, 119, 1024));
+    cfjit_sched_pack(42, 119);
+    for (int i = 0; i < 5; ++i)
+        CHECK(!cfjit_sched_wait(42, 119, 32 + 9 * (i / 2) + (i % 2)));
+    CHECK(!cfjit_sched_budget(42, 119, STRIDE_WINDOW + 1));
+    await_state(119, -3);
+    CHECK(count == 6 + STRIDE_WINDOW && order[count - 1] == 0);
+    for (int i = 5; i < count - 1; ++i) CHECK(order[i] == 32 + 9 * (i / 2) + (i % 2));
+    check_stats(119, 5, 0, STRIDE_WINDOW + 1);
+    CHECK(!cfjit_sched_cancel(42, 119));
+}
+
 static void scale_and_budget(void) {
     count = 0;
     block_at = 0;
@@ -691,6 +756,7 @@ int main(void) {
     pack_demand();
     learned_prefetch();
     sparse_prefetch();
+    periodic_prefetch();
     scale_and_budget();
     demand();
     hot_units();

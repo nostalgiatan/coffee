@@ -359,9 +359,10 @@ def main():
             from lifetime import lifecycle
             report["closed_owners"] = lifecycle(lib, image, len(data), count, name, checked)
             if hasattr(lib, "cfjit_owner_metrics"):
-                from packing import history, traverse
+                from packing import history, traverse, PERIODS
                 report["packing"] = traverse(lib, image, len(data))
                 report["history"] = history(lib, image, len(data))
+                report["periodic"] = history(lib, image, len(data), PERIODS)
     if lib.bind:
         with tempfile.TemporaryDirectory() as temp:
             dest = source if source.is_dir() else Path(temp).resolve()
