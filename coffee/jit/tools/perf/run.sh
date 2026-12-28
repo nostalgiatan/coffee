@@ -128,6 +128,9 @@ for side in "${sides[@]}"; do
         > "$out/$side-trace.csv" 2> "$out/$side-heap.csv"
 done
 cc -std=c11 -O2 -Wall -Wextra -Werror -I "$jit/include" "$jit/tests/embed_reload.c" -ldl -o reload
+for side in "${sides[@]}"; do
+    ./reload "$side/libcfjit.so" "$side/wide.cflib" > "$out/$side-workspace-reload.txt"
+done
 taskset -c "$cpu" python3 -B "$perf/measure.py" "$out" "$round" "$jit/tests/isolated/sample.cf" "${sides[@]}"
 sha256sum */branches.o > "$out/branches.sha256"
 sha256sum --check "$out/modules.sha256"

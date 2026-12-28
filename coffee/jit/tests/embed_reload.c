@@ -1,5 +1,6 @@
 /* Linux/glibc 2.33+. Build with -ldl only, so dlclose actually unloads
- * the supplied library. Run as ./embed_reload /path/to/libcfjit.so. */
+ * the supplied library. Optionally pass tools/perf's wide.cflib to
+ * exercise both the first and the reused workspace before dlclose. */
 #define _GNU_SOURCE
 #include "cfjit.h"
 #include <dlfcn.h>
@@ -22,6 +23,9 @@ int main(void) {
     return 0;
 }
 #else
+static void *image;
+static long size;
+
 static void cycle(const char *path) {
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     CHECK(lib);
@@ -41,12 +45,32 @@ static void cycle(const char *path) {
     CHECK(first > 0 && close_ctx(first) == 0);
     cfjit_ctx a = create(), b = create();
     CHECK(a > 0 && b > 0 && a != b && close_ctx(first) == -1);
+    if (image) {
+        int64_t (*load)(cfjit_ctx, const void *, int64_t, char *, int64_t) =
+            dlsym(lib, "cfjit_load");
+        int64_t (*call)(cfjit_ctx, const char *, const int64_t *, int64_t,
+                        int64_t *, char *, int64_t) = dlsym(lib, "cfjit_call_i64v");
+        int64_t arg = -13, out;
+        CHECK(load && call && load(a, image, size, NULL, 0) > 0);
+        CHECK(!call(a, "export_with_a_common_prefix_for_lookup_127",
+                    &arg, 1, &out, NULL, 0) && out == 114);
+        CHECK(!call(a, "export_with_a_common_prefix_for_lookup_2",
+                    &arg, 1, &out, NULL, 0) && out == -11);
+    }
     CHECK(close_ctx(b) == 0 && close_ctx(a) == 0);
     CHECK(dlclose(lib) == 0);
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 3);
+    if (argc == 3) {
+        FILE *f = fopen(argv[2], "rb");
+        CHECK(f && !fseek(f, 0, SEEK_END));
+        size = ftell(f);
+        CHECK(size > 0 && !fseek(f, 0, SEEK_SET));
+        image = malloc((size_t)size);
+        CHECK(image && fread(image, 1, (size_t)size, f) == (size_t)size && !fclose(f));
+    }
     void *unused = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     CHECK(unused && dlclose(unused) == 0);
 
@@ -61,6 +85,7 @@ int main(int argc, char **argv) {
     /* Allow a little cache variation, less than one minimum glibc
      * allocation left behind per cycle on a 64-bit host. */
     CHECK(after <= before + 8192);
+    free(image);
     return 0;
 }
 #endif

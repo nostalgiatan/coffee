@@ -11,6 +11,15 @@ c def cfjit_release_globals() -> void:
     for i in 0..len(ctxs):
         if len(ctxs[i]) != 0:
             return
+    # Close joins each scheduler before returning. A retiring compiler
+    # can still have a lease after its context leaves the registry.
+    for i in 0..len(unit_slots):
+        if len(unit_slots[i]) != 0:
+            return
+    for i in 0..len(unit_slots):
+        free(buf_ptr(unit_slots[i]))
+    free(buf_ptr(unit_slots))
+    free(buf_ptr(unit_keys))
     # A successful close can leave a zero-length allocation in its slot.
     for i in 0..len(ctxs):
         free(buf_ptr(ctxs[i]))
