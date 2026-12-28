@@ -130,6 +130,28 @@ def check_workspace() -> int:
         return 28
     return 0
 
+# Exercise the byte spelling path on a copy of a live row.
+# A prefix, an embedded zero or an extra character must not match.
+def check_packed_export(m: &mut LoadedModule) -> bool:
+    if m.ne < 1:
+        return False
+    let label = txt_of("prefix")
+    label.put_byte(255)
+    m.packed_exports = new_buf(u8, label.n + 2)
+    m.exp_name[0] = 1
+    for i in 0..label.n:
+        m.packed_exports[i + 1] = u8(label.b[i])
+    let word = new_txt()
+    m.append_export(&mut word, 0)
+    if word.n != label.n or word.b[6] != 255 or not m.export_named(0, &label, 0, label.n):
+        return False
+    label.put_byte(1)
+    if m.export_named(0, &label, 0, 6) or m.export_named(0, &label, 0, 8):
+        return False
+    label.b[2] = 0
+    m.packed_exports[3] = u8(0)
+    return not m.export_named(0, &label, 0, 7)
+
 def main() -> int:
     let rc = check_layout()
     if rc != 0:
@@ -169,4 +191,7 @@ def main() -> int:
     let out = 0
     if cfjit_call_i64v(h, "plus" as object, &arg, 1, &mut out, 0 as object, 0) != 0 or out != 42:
         return 9
+    let checked = clone ctxs[s][0].mods[slot][0]
+    if not check_packed_export(&mut checked):
+        return 30
     return cfjit_close(h)

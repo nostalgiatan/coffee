@@ -72,6 +72,7 @@ class LoadedModule:
     size: int
     executable: int
     arena: Txt
+    packed_exports: buf<u8>  # dense indexed module without imports
     imp_name: buf<int>
     imp_hint: buf<int>
     imp_epoch: int
@@ -148,12 +149,29 @@ class LoadedModule:
     def export_bytes(self, k: int, name: &buf<int>, lo: int, hi: int) -> bool:
         let at = self.exp_name[k]
         let size = hi - lo
+        if len(self.packed_exports) > 0:
+            if size <= 0 or at + size >= len(self.packed_exports) or self.packed_exports[at + size] != 0:
+                return False
+            for i in 0..size:
+                let c = int(self.packed_exports[at + i])
+                if c == 0 or c != name[lo + i]:
+                    return False
+            return True
         if size <= 0 or at + size >= self.arena.n or self.arena.b[at + size] != 0:
             return False
         for i in 0..size:
             if self.arena.b[at + i] != name[lo + i] or self.arena.b[at + i] == 0:
                 return False
         return True
+
+    def append_export(self, word: &mut Txt, row: int) -> void:
+        let at = self.exp_name[row]
+        if len(self.packed_exports) == 0:
+            append_name(word, &self.arena, at)
+            return
+        while at < len(self.packed_exports) and self.packed_exports[at] != 0:
+            word.put_byte(int(self.packed_exports[at]))
+            at += 1
 
     def export_mode(self, k: int, addr: int, name: &Txt, lo: int, hi: int) -> int:
         if self.state == ModuleState.Live and k >= 0 and k < self.ne:
@@ -193,7 +211,10 @@ class LoadedModule:
             forget_workspace(self.handle)
             self.work.plans[0].discard_ir()
         if self.ne > 0:
-            self.arena.n = self.exp_name[0]
+            if len(self.packed_exports) > 0:
+                self.packed_exports = new_buf(u8, 0)
+            else:
+                self.arena.n = self.exp_name[0]
             self.ne = 0
             self.trim_index()
 
@@ -712,7 +733,7 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
     for fn in 0..lw.lib.nf:
         if lw.ext_slot[fn] != 1:
             generated += 1
-    let m = LoadedModule(functions=lw.lib.nf, generated=generated, handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=size, executable=im.rx_end, arena=arena,
+    let m = LoadedModule(functions=lw.lib.nf, generated=generated, handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=size, executable=im.rx_end, arena=arena, packed_exports=new_buf(u8, 0),
         imp_name=new_buf(int, offsets), imp_epoch=c.ex.epoch, imp_hint=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
         exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_info=new_buf(u8, im.nsym), affine=new_buf(int, 0), work=LazyWork(plans=new_buf(LazyPlan, 0), handle=0))
     for k in 0..im.nimp:

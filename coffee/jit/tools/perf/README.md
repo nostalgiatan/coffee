@@ -40,6 +40,18 @@ bytes and stale handles after unloading. Timing includes Python scheduling
 and ctypes calls. Keep individual trials separate. A given schedule may
 leave every entry on its own page.
 
+The history probes grant four roots after two complete repetitions
+of a signed step pattern. The original constant steps go into
+`history.csv`. See `periodic.csv` for (+1,+7), (+11,−4,+2) and
+(−9,+2,−6,+1). The timer starts after all four speculative units
+finish. Each row reports hits and elapsed time for the next four
+calls. Use `open_to_first` to measure actual startup.
+
+Linux `churn.csv` also records first-call, close and cycle P95 and P99
+for each fresh process. Each side runs six times per width, alternating
+order. Compare these with the main probe, where allocator history
+includes smaller modules.
+
 Round 1 runs sparse and demand probes on dev1 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to
 dev1, the report merger checks that matching inputs on a given host have
@@ -57,6 +69,15 @@ recorded in `demand-order.txt`. Local Linux baselines predating the scope API
 omit that probe. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096
 calls, in nanoseconds per call. It checks every result outside the timer.
+The zero-argument fixture returns a pure integer constant. It measures
+the constant fast path in builds that recognize it. The separate
+`embed_scope.c` test counts calls to a stateful function returning the
+same value and checks that it still executes for every row.
+
+On Linux, `*-workspace-reload.txt` records live glibc heap before and
+after 512 library reloads. Each iteration loads the wide module and
+calls two different cold entries before closing all contexts. This
+extends the existing empty-registry unload check.
 
 ## Linux
 

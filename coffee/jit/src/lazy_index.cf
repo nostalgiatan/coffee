@@ -38,17 +38,20 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
     let generations = new_buf(int, count)
     let rows = new_buf(int, count)
     let live = new_buf(int, count)
+    # fresh_prefix rules out imports. Keep the original NUL offsets for
+    # primary exports and store the deferred spellings in the same byte pool.
+    m.packed_exports = new_buf(u8, bytes + count)
+    for i in 0..m.arena.n:
+        m.packed_exports[i] = u8(m.arena.b[i])
+    m.arena = Txt(b=new_buf(int, 0), n=0)
     if prefix == 0:
         m.exp_name = new_buf(int, count)
         m.exp_addr = new_buf(int, count)
         m.exp_info = new_buf(u8, count)
-        m.arena = Txt(b=new_buf(int, bytes + count), n=bytes + count)
     else:
         m.exp_name = buf_resize(m.exp_name, count)
         m.exp_addr = buf_resize(m.exp_addr, count)
         m.exp_info = buf_resize(m.exp_info, count)
-        m.arena.b = buf_resize(m.arena.b, bytes + count)
-        m.arena.n = bytes + count
         for j in 0..old.names.n:
             table.b[j] = old.names.b[j]
         for i in 0..prefix:
@@ -76,9 +79,9 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
         for k in names.off[id]..names.off[id + 1]:
             let c = names.b[k]
             table.b[pos] = c
-            m.arena.b[pos + row] = c
+            m.packed_exports[pos + row] = u8(c)
             pos += 1
-        m.arena.b[pos + row] = 0
+        m.packed_exports[pos + row] = u8(0)
         table.off[row + 1] = pos
         addr[row] = -1 - fn
         generations[row] = m.handle
