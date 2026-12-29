@@ -1,0 +1,93 @@
+# Trace only the child started by cfprof. The static runtime already
+# implements fork/clone, execve, access, clock_gettime and _exit.
+def trace_request(request: int, pid: int, addr: int, data: int) -> int:
+    when target.arch == "x86_64":
+        return syscall(101, request, pid, addr, data)
+    else:
+        return syscall(117, request, pid, addr, data)
+
+def trace_signal(pid: int, signal: int) -> int:
+    when target.arch == "x86_64":
+        return syscall(62, pid, signal)
+    else:
+        return syscall(129, pid, signal)
+
+def trace_pause(ts: int) -> void:
+    when target.arch == "x86_64":
+        syscall(35, ts, 0)
+    else:
+        syscall(101, ts, 0)
+
+# Use raw wait4 with __WALL to distinguish EINTR from other errors even
+# when the profiler is linked to the system's libc.
+def trace_wait(pid: int, status: int) -> int:
+    when target.arch == "x86_64":
+        let number = 61
+    else:
+        let number = 260
+    let got = syscall(number, pid, status, 1073741824, 0)
+    while got == -4:
+        got = syscall(number, pid, status, 1073741824, 0)
+    return got
+
+# Linux UAPI general register layouts in 64-bit words. AArch64
+# user_pt_regs = x0..x30, sp, pc, pstate. RV64 user_regs_struct
+# starts with pc, ra, sp and has s0 in slot 8.
+def register_bytes() -> int:
+    when target.arch == "aarch64":
+        return 34 * 8
+    elif target.arch == "riscv64":
+        return 32 * 8
+    else:
+        return 27 * 8
+
+def register_pc(regs: int) -> int:
+    when target.arch == "aarch64":
+        return peek64(regs + 8 * 32)
+    elif target.arch == "riscv64":
+        return peek64(regs)
+    else:
+        return peek64(regs + 8 * 16)
+
+def register_fp(regs: int) -> int:
+    when target.arch == "aarch64":
+        return peek64(regs + 8 * 29)
+    elif target.arch == "riscv64":
+        return peek64(regs + 8 * 8)
+    else:
+        return peek64(regs + 8 * 4)
+
+def trace_registers(pid: int, regs: int, iov: int) -> bool:
+    when target.arch == "x86_64":
+        return trace_request(12, pid, 0, regs) == 0  # PTRACE_GETREGS
+    else:
+        # PTRACE_GETREGSET, NT_PRSTATUS. Reject short or foreign regsets
+        # rather than sampling stale bytes from a previous stop.
+        poke64(iov, regs)
+        poke64(iov + 8, register_bytes())
+        return trace_request(0x4204, pid, 1, iov) == 0 and peek64(iov + 8) == register_bytes()
+
+def peek_word(pid: int, at: int, scratch: int) -> int:
+    if trace_request(2, pid, at, scratch) < 0:
+        return 0
+    return peek64(scratch)
+
+# Before the frame pointer is set, the return address is on the stack
+# on x86-64 and in the link register on AArch64/RV64. Coffee emits
+# sub/stp/mov and addi/sd/sd/mv respectively for a small frame.
+def pending_caller(pid: int, regs: int, off: int, scratch: int) -> int:
+    if off < 0:
+        return 0
+    when target.arch == "x86_64":
+        if off < 4:
+            let rsp = peek64(regs + 8 * 19)
+            if off > 0:
+                rsp += 8
+            return peek_word(pid, rsp, scratch)
+    elif target.arch == "aarch64":
+        if off < 12:
+            return peek64(regs + 8 * 30)
+    elif target.arch == "riscv64":
+        if off < 16:
+            return peek64(regs + 8)
+    return 0

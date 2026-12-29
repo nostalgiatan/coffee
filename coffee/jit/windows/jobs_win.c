@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../include/cfjit.h"
+#include "worker_internal.h"
 
 enum { MAX_JOBS = 16, MAX_ARGS = 8, MAX_TIMEOUT_MS = 2147483647 };
 
@@ -22,14 +22,18 @@ typedef struct WinJob {
     int64_t status;
     char err[256];
     HANDLE thread;
-    HANDLE done;
-    LONG cancelled;
+    HANDLE cancel;
+    DWORD thread_id;
+    int claimed;
     struct WinJob *next;
 } WinJob;
 
 static SRWLOCK jobs_lock = SRWLOCK_INIT;
 static int64_t next_job_handle = 1;
 static WinJob *jobs_head = NULL;
+
+extern void cfjit_registry_lock(void);
+extern void cfjit_registry_unlock(void);
 
 static void copy_err(char *dst, int64_t cap, const char *src) {
     if (!dst || cap <= 0)
@@ -54,42 +58,56 @@ static int count_ctx_jobs_locked(cfjit_ctx ctx) {
     return count;
 }
 
-static WinJob *detach_job_locked(cfjit_ctx ctx, int64_t handle) {
-    WinJob **pp = &jobs_head;
-    while (*pp) {
-        if ((*pp)->ctx == ctx && (*pp)->handle == handle) {
-            WinJob *j = *pp;
-            *pp = j->next;
-            j->next = NULL;
+/* Keep a claimed job visible to close, swap and the live-job limit until
+ * its supervising thread has exited. Never wait while holding jobs_lock. */
+static int own_thread(const WinJob *j) {
+    return j->thread_id == GetCurrentThreadId() &&
+           WaitForSingleObject(j->thread, 0) == WAIT_TIMEOUT;
+}
+
+static WinJob *claim_job_locked(cfjit_ctx ctx, int64_t handle) {
+    for (WinJob *j = jobs_head; j; j = j->next)
+        if (j->ctx == ctx && j->handle == handle && !j->claimed && !own_thread(j)) {
+            j->claimed = 1;
             return j;
         }
-        pp = &(*pp)->next;
-    }
     return NULL;
 }
 
 static void destroy_job(WinJob *j) {
     if (j->thread)
         CloseHandle(j->thread);
-    if (j->done)
-        CloseHandle(j->done);
+    if (j->cancel)
+        CloseHandle(j->cancel);
     free(j->name);
     free(j);
 }
 
+static void finish_claim(WinJob *j, int joined) {
+    AcquireSRWLockExclusive(&jobs_lock);
+    if (joined) {
+        WinJob **pp = &jobs_head;
+        while (*pp != j)
+            pp = &(*pp)->next;
+        *pp = j->next;
+    } else {
+        j->claimed = 0;
+    }
+    ReleaseSRWLockExclusive(&jobs_lock);
+    if (joined)
+        destroy_job(j);
+}
+
 static DWORD WINAPI job_worker(void *param) {
     WinJob *j = (WinJob *)param;
-    if (InterlockedCompareExchange(&j->cancelled, 0, 0) != 0) {
+    if (WaitForSingleObject(j->cancel, 0) != WAIT_TIMEOUT) {
         j->status = -6;
         copy_err(j->err, sizeof(j->err), "job cancelled");
-    } else if (j->is_void) {
-        j->status = cfjit_call_void_isolated(j->ctx, j->name, j->args, j->argc,
-                                    j->err, (int64_t)sizeof(j->err));
     } else {
-        j->status = cfjit_call_i64v_isolated(j->ctx, j->name, j->args, j->argc,
-                                    &j->result, j->err, (int64_t)sizeof(j->err));
+        j->status = cfjit_win_snapshot_call(j->ctx, j->name, j->args, j->argc,
+            j->is_void ? NULL : &j->result, j->is_void, j->cancel,
+            j->err, (int64_t)sizeof(j->err));
     }
-    SetEvent(j->done);
     return 0;
 }
 
@@ -107,8 +125,8 @@ static int64_t submit_job(cfjit_ctx ctx, const char *name, const int64_t *args,
         return -6;
     }
     j->name = (char *)malloc(nlen);
-    j->done = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!j->name || !j->done) {
+    j->cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!j->name || !j->cancel) {
         destroy_job(j);
         copy_err(err, errn, "cannot allocate job resources");
         return -6;
@@ -120,8 +138,13 @@ static int64_t submit_job(cfjit_ctx ctx, const char *name, const int64_t *args,
     if (argc > 0)
         memcpy(j->args, args, (size_t)argc * sizeof(int64_t));
 
+    /* close_context checks pending jobs and drops the snapshot under the
+     * registry lock. Do not start a reader between those two operations.
+     * Take the same lock order, then release the registry before creation. */
+    cfjit_registry_lock();
     AcquireSRWLockExclusive(&jobs_lock);
-    if (count_ctx_jobs_locked(ctx) >= MAX_JOBS) {
+    cfjit_registry_unlock();
+    if (count_ctx_jobs_locked(ctx) >= MAX_JOBS || next_job_handle == INT64_MAX) {
         ReleaseSRWLockExclusive(&jobs_lock);
         destroy_job(j);
         copy_err(err, errn, "context job table is full");
@@ -129,7 +152,7 @@ static int64_t submit_job(cfjit_ctx ctx, const char *name, const int64_t *args,
     }
     int64_t handle = next_job_handle++;
     j->handle = handle;
-    j->thread = CreateThread(NULL, 0, job_worker, j, 0, NULL);
+    j->thread = CreateThread(NULL, 0, job_worker, j, 0, &j->thread_id);
     if (!j->thread) {
         ReleaseSRWLockExclusive(&jobs_lock);
         destroy_job(j);
@@ -156,13 +179,14 @@ int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args,
 
 int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
                    char *err, int64_t errn) {
+    ULONGLONG start = timeout_ms ? GetTickCount64() : 0;
     if (ctx <= 0 || job <= 0 || timeout_ms < 0 || timeout_ms > MAX_TIMEOUT_MS) {
         copy_err(err, errn, "invalid wait argument");
         return -1;
     }
 
     AcquireSRWLockExclusive(&jobs_lock);
-    WinJob *j = detach_job_locked(ctx, job);
+    WinJob *j = claim_job_locked(ctx, job);
     if (!j) {
         ReleaseSRWLockExclusive(&jobs_lock);
         copy_err(err, errn, "no such job");
@@ -170,24 +194,35 @@ int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
     }
     if ((!j->is_void && !out) || (j->is_void && out)) {
         /* Keep the job pending when the caller supplies the wrong result kind. */
-        j->next = jobs_head;
-        jobs_head = j;
+        j->claimed = 0;
         ReleaseSRWLockExclusive(&jobs_lock);
         copy_err(err, errn, "result pointer does not match job return type");
         return -1;
     }
     ReleaseSRWLockExclusive(&jobs_lock);
 
-    DWORD wait_ms = timeout_ms == 0 ? INFINITE : (DWORD)timeout_ms;
-    DWORD w = WaitForSingleObject(j->done, wait_ms);
+    DWORD wait_ms = INFINITE;
+    if (timeout_ms) {
+        ULONGLONG elapsed = GetTickCount64() - start;
+        wait_ms = elapsed >= (ULONGLONG)timeout_ms ? 0 : (DWORD)timeout_ms - (DWORD)elapsed;
+    }
+    DWORD w = WaitForSingleObject(j->thread, wait_ms);
     if (w == WAIT_TIMEOUT) {
-        InterlockedExchange(&j->cancelled, 1);
-        WaitForSingleObject(j->thread, INFINITE);
-        destroy_job(j);
+        int joined = SetEvent(j->cancel) &&
+                     WaitForSingleObject(j->thread, INFINITE) == WAIT_OBJECT_0;
+        finish_claim(j, joined);
+        if (!joined) {
+            copy_err(err, errn, "cannot stop job");
+            return -6;
+        }
         copy_err(err, errn, "job timed out");
         return -7;
     }
-    WaitForSingleObject(j->thread, INFINITE);
+    if (w != WAIT_OBJECT_0) {
+        finish_claim(j, 0);
+        copy_err(err, errn, "cannot wait for job");
+        return -6;
+    }
 
     int64_t rc = j->status;
     if (rc == 0) {
@@ -197,7 +232,7 @@ int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
     } else {
         copy_err(err, errn, j->err[0] ? j->err : "job failed");
     }
-    destroy_job(j);
+    finish_claim(j, 1);
     return rc;
 }
 
@@ -205,42 +240,53 @@ int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job) {
     if (ctx <= 0 || job <= 0)
         return -1;
     AcquireSRWLockExclusive(&jobs_lock);
-    WinJob *j = detach_job_locked(ctx, job);
+    WinJob *j = claim_job_locked(ctx, job);
     ReleaseSRWLockExclusive(&jobs_lock);
     if (!j)
         return -1;
-    InterlockedExchange(&j->cancelled, 1);
-    WaitForSingleObject(j->thread, INFINITE);
-    destroy_job(j);
-    return 0;
+    int joined = SetEvent(j->cancel) &&
+                 WaitForSingleObject(j->thread, INFINITE) == WAIT_OBJECT_0;
+    finish_claim(j, joined);
+    return joined ? 0 : -6;
 }
 
 int64_t cfjit_cancel_all(cfjit_ctx ctx) {
     if (ctx <= 0)
         return -1;
-    WinJob *batch = NULL;
+    WinJob *batch[MAX_JOBS];
+    int count = 0;
     AcquireSRWLockExclusive(&jobs_lock);
-    WinJob **pp = &jobs_head;
-    while (*pp) {
-        if ((*pp)->ctx == ctx) {
-            WinJob *j = *pp;
-            *pp = j->next;
-            j->next = batch;
-            batch = j;
-        } else {
-            pp = &(*pp)->next;
+    for (WinJob *j = jobs_head; j; j = j->next) {
+        if (j->ctx == ctx && !j->claimed) {
+            if (own_thread(j)) {
+                ReleaseSRWLockExclusive(&jobs_lock);
+                return -6;
+            }
+            batch[count++] = j;
         }
     }
+    for (int i = 0; i < count; ++i)
+        batch[i]->claimed = 1;
     ReleaseSRWLockExclusive(&jobs_lock);
 
-    while (batch) {
-        WinJob *j = batch;
-        batch = j->next;
-        InterlockedExchange(&j->cancelled, 1);
-        WaitForSingleObject(j->thread, INFINITE);
-        destroy_job(j);
+    /* Notify every supervisor before waiting for any outstanding callback. */
+    int rc = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!SetEvent(batch[i]->cancel)) {
+            finish_claim(batch[i], 0);
+            batch[i] = NULL;
+            rc = -6;
+        }
     }
-    return 0;
+    for (int i = 0; i < count; ++i) {
+        if (!batch[i])
+            continue;
+        int joined = WaitForSingleObject(batch[i]->thread, INFINITE) == WAIT_OBJECT_0;
+        finish_claim(batch[i], joined);
+        if (!joined)
+            rc = -6;
+    }
+    return rc;
 }
 
 int64_t cfjit_win_pending(cfjit_ctx ctx) {

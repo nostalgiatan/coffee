@@ -39,6 +39,9 @@ jobs:
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
           python3 -B coffee/driver/tests/sdk/installed.py "$RUNNER_TEMP"/coffee-v*-linux-*
           python3 -B coffee/driver/tests/sdk/editor.py "$RUNNER_TEMP"/coffee-v*-linux-*
+          kits=("$RUNNER_TEMP"/coffee-v*-linux-*)
+          test "${#kits[@]}" = 1
+          python3 -B coffee/prof/tests/check_native.py "${kits[0]}/bin/cfprof" "${kits[0]}/bin/coffee2"
       - uses: actions/upload-artifact@v7
         with:
           name: sdk-linux-${{ matrix.cpu }}
@@ -150,6 +153,11 @@ jobs:
             }
           }
           ./coffee/platform/windows/tests/native.ps1 -Kit $name -Waves 128
+      - name: Cancel running workers from the packaged DLL
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -creplace '^perf/release/', ''
+          python -B coffee/jit/tests/win64/check_cancel.py "coffee-$version-windows-x86_64"
       - name: Test Rust, C and Python against the extracted Win64 SDK
         shell: pwsh
         run: |

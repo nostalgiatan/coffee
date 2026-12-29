@@ -2,7 +2,7 @@
 
 [English](cfprof.md)
 
-[cfprof](../../coffee/prof/src/main.cf) 在 x86-64 Linux 上启动程序，定期暂停程序以采样调用栈。每次暂停时，它读取寄存器，沿 `rbp` 链回溯。采样需要 procfs 和用 `ptrace` 跟踪子进程的权限，无需安装 `perf` 或 `valgrind`。本地构建、无跟踪单测和原生采样示例见[模块说明](../../coffee/prof/README.md)。
+[cfprof](../../coffee/prof/src/main.cf) 在 Linux（x86-64、AArch64 或 RV64） 上启动程序，定期暂停程序以采样调用栈。每次暂停时，它读取寄存器，沿帧指针链（`rbp`、`x29` 或 `s0`）回溯。采样需要 procfs 和用 `ptrace` 跟踪子进程的权限，无需安装 `perf` 或 `valgrind`。本地构建、无跟踪单测和原生采样示例见[模块说明](../../coffee/prof/README.md)。
 
 ```text
 cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--syms elf] [--jit-map 文件] [--] 程序 [参数...]

@@ -41,3 +41,28 @@ jobs:
           path: ${{ runner.temp }}/results
           retention-days: 14
           if-no-files-found: error
+
+  arm64:
+    if: startsWith(github.ref, 'refs/heads/perf/release/')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+        baseline: [dev1, dev2]
+    env:
+      BASE: ${{ matrix.baseline == 'dev1' && '62bea9b0232b7f66817975ff95d998b8f27cfd1d' || '9b7a0b5fb26803946fed255b824eaa62f986ad14' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the native AArch64 bootstrap, FFI and module lifecycle
+        run: bash coffee/jit/tools/perf/arm64.sh "$RUNNER_TEMP/results" "$BASE" ${{ matrix.round }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.baseline }}-arm64-${{ matrix.round }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: error

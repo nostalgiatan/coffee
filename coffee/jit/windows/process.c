@@ -283,6 +283,9 @@ static int launch(HANDLE mapping, DWORD size, DWORD timeout, Request *r, int64_t
         goto done;
     PROCESS_INFORMATION pi;
     ULONGLONG start = GetTickCount64();
+    /* Preserve job membership. For async calls the DLL assigned this
+     * supervisor before its first instruction, so the execution child
+     * stays in the same cancellable tree without inheriting a job handle. */
     if (CreateProcessW(exe, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT,
                        NULL, NULL, &si.StartupInfo, &pi)) {
         CloseHandle(pi.hThread);

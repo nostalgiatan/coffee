@@ -1,5 +1,7 @@
 # 嵌入式 JIT 隔离执行验证
 
+Windows x64 的异步任务在等待超时或取消时会终止并回收隔离进程树，超时返回 -7，结果缓冲区保持不变。已进入宿主的回调仍须自行返回。需要独立于宿主回调的时限时，请用 `cfjit_run` 启动新的工作进程。
+
 [Windows 预览版](../platform/windows/README.md)的 `cfjit.exe --worker` 只接受可信模块。它通过[进程适配](windows/process.c)启动一次性子进程，检查退出状态，成功后才创建结果文件。超时时，父进程会终止直接子进程并等待它退出。这个模式不限制系统权限，DLL 也不导出该入口。见 [Win64 用例](tests/win64/worker_test.cf)。
 
 Linux 支持嵌入式进程隔离、快照和沙盒。[进程内调用](src/trusted.cf)与这些接口共用签名检查和调度逻辑，但模块崩溃可能终止宿主。[Linux 加载器](src/image_host.cf)负责页面权限和映射回收。

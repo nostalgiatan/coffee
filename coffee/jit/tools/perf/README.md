@@ -6,9 +6,24 @@ same kernels in C and Coffee and measure load, first call and close for
 portable and runtime CFL2 images built from `cold.cf` at `-O1`. The two sets
 of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
+## Release comparisons
+
+A push to `perf/release/v*` uses two baselines, dev1 and dev2. Each
+target runs two independent jobs per baseline. Dev1 artifact names start
+with `dev1-`. Extract each set into its own directory, stripping that prefix
+before running `report.py`. The original artifact names remain valid for
+dev2. Do not pool machines or merge the two rounds into one percentile.
+
+Linux AArch64 has a separate native [driver](arm64.sh) for compiler
+bootstrap, checked FFI, cold and repeated calls, short cycles, resource
+sampling and fresh-process pairs. Each `devN-arm64-ROUND` artifact includes
+the exact revisions and digests and [validated paired timings](arm-report.py)
+in `paired.csv`. The extended Linux x86-64 Clang and Rust host comparisons
+are specific to the x86-64 suite.
+
 ## Entry counts and scoped FFI
 
-Each native job writes `{previous,candidate}-sparse.csv` for 22 fresh-owner
+Each Linux x86-64, Windows or Mac job writes `{previous,candidate}-sparse.csv` for 22 fresh-owner
 cases from 10 to 100,000 exports. Each cell times one traversal, starting at
 the last export, with no speculative budget. The 1,000 and 10,000 export
 cases also cover 25% and 50% of entries. Both dev2 and the candidate check decoded

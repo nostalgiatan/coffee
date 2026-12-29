@@ -4,9 +4,9 @@
 
 [简体中文](cfprof.zh-CN.md)
 
-[`cfprof`](../../coffee/prof/src/main.cf) starts a program on x86-64 Linux
+[`cfprof`](../../coffee/prof/src/main.cf) starts a program on Linux (x86-64, AArch64 or RV64)
 and pauses it periodically to sample its call stack. At each stop, it
-reads the registers and follows the frame pointer chain from `rbp`.
+reads the registers and follows the frame pointer chain from `rbp`, `x29` or `s0`.
 You need procfs and permission to trace the child with `ptrace`.
 Sampling works without `perf` or Valgrind.
 

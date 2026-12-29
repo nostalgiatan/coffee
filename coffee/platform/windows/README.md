@@ -268,9 +268,7 @@ also supports snapshot calls and asynchronous jobs. Use `cfjit_run` with
 a matching worker executable for a fresh process with a timeout. Select
 `CFJIT_SANDBOX` to apply the Windows restrictions described above.
 
-An asynchronous job can keep running after its wait times out. Both wait
-and cancel join the job thread and may block indefinitely. For a time limit,
-use a fresh worker with `cfjit_run` instead.
+On Windows x64, timeout and cancellation now stop and reap the isolated worker tree. A timed-out wait returns -7 without changing the result. A callback already running inside the host must return before cleanup can finish. Use a fresh `cfjit_run` worker for a deadline independent of host callbacks.
 
 | Example | Command | What to expect |
 |---|---|---|

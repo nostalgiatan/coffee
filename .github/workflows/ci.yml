@@ -182,6 +182,13 @@ jobs:
         run: coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
       - name: Cross gates with required QEMU execution
         run: coffee/driver/tools/cross-gates.sh "$RUNNER_TEMP/w"
+      - name: Check profiler register layouts on both guest architectures
+        run: |
+          for cpu in aarch64 riscv64; do
+            "$RUNNER_TEMP/w/coffee2" coffee/prof/tests/test_registers.cf -I coffee/prof/src \
+              --target="$cpu-linux" --static --verify -j 1 -o "$RUNNER_TEMP/prof-$cpu"
+            "qemu-$cpu" "$RUNNER_TEMP/prof-$cpu"
+          done
       - name: Check optimizer interactions and mixed 32-bit CFL2 fields on three architectures
         run: bash coffee/driver/tools/check-optimizer.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/joint"
       - name: Link source-free compiler distributions under QEMU
@@ -521,6 +528,8 @@ jobs:
           ./coffee/tea/windows/tests/recover.ps1 -Kit recovery
           Expand-Archive coffee-ci-windows-x86_64.zip -DestinationPath .
           ./coffee/platform/windows/tests/native.ps1 -Kit coffee-ci-windows-x86_64 -Waves $env:HTTP_WAVES
+      - name: Stop active Win64 worker trees and verify handle recovery
+        run: python -B coffee/jit/tests/win64/check_cancel.py coffee-ci-windows-x86_64
       - name: Build and load native Coffee DLLs from source and CFL2
         shell: bash
         run: |

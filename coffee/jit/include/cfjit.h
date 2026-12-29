@@ -265,9 +265,12 @@ int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args, 
 
 /* Wait and reap. The timeout starts at wait, with 0 for unlimited or
  * 1..2147483647 milliseconds. On Linux timeout kills and reaps the child
- * and returns -7. On Windows x64 timeout sets a cancellation flag, then
- * waits for the job thread before returning -7. A running isolated call
- * can block indefinitely. For timed execution use cfjit_run on a fresh module.
+ * and returns -7. On Windows x64 timeout notifies the supervisor to stop
+ * its private worker process tree, then joins it before returning -7.
+ * This is not a hard deadline. In particular, a host callback already
+ * running on the supervisor must return before cancellation can finish.
+ * Do not wait for or cancel a job from its own callback. No host thread
+ * is forcibly terminated. A job being reaped still blocks close and swap.
  * Otherwise child results use the *_isolated statuses. Pass NULL for a void job
  * and a writable int64_t pointer for an i64 job. Failure leaves out unchanged.
  * Invalid wait arguments return -1 without consuming the job. A failure
@@ -275,8 +278,8 @@ int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args, 
  * cancel return -1 for invalid, stale, already reaped or other-context jobs. */
 int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
                    char *err, int64_t errn);
-/* Linux terminates and reaps the job. Windows x64 requests cancellation
- * and waits for the thread, possibly indefinitely. Returns 0 on success. */
+/* Linux terminates and reaps the job. Windows x64 signals the supervisor
+ * and joins it with the same callback constraints. Returns 0 on success. */
 int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job);
 /* Windows x64 requests cancellation and joins each job thread as above.
  * In a single-threaded Linux parent, cancel and reap all jobs in this

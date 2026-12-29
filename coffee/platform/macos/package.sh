@@ -82,6 +82,7 @@ ar rcs "$lib.a" "${parts[@]}"
 cc -arch "$arch" -dynamiclib -pthread -Wl,-install_name,@rpath/libcfjit.dylib "${parts[@]}" -o "$lib.dylib"
 otool -D "$lib.dylib" | grep -Fx '@rpath/libcfjit.dylib'
 cp "$jit/include/cfjit.h" "$sdk/include/"
+cp "$jit/portable/worker.h" "$sdk/include/cfjit_worker.h"
 nm -gU "$lib.dylib" | awk '{sub(/^_/, "", $NF); print $NF}' > "$work/exports"
 awk 'NR==FNR {symbols[$1]=1; next}
      $1=="c" && $2=="def" {fn=$3; sub(/[(].*/, "", fn); if (fn in symbols) print}' \

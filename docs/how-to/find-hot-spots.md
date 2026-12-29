@@ -5,7 +5,7 @@
 [简体中文](find-hot-spots.zh-CN.md)
 
 Follow the [build guide](build-the-compiler.md) to set `PATH` and put
-temporary files on the project disk. To collect samples, use x86-64 Linux and make sure you can trace a child
+temporary files on the project disk. To collect samples, use Linux on x86-64, AArch64 or RV64 and make sure you can trace a child
 process with `ptrace`. To inspect the compiler's
 output without running the program, skip to
 [Inspect the generated code](#inspect-the-generated-code).

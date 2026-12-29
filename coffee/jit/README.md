@@ -605,12 +605,13 @@ Only the coordinator uses the static Coffee allocator. The freestanding [Linux e
 ### Process jobs
 
 On Windows x64, [submission](windows/jobs_win.c) starts a thread. The thread
-checks for cancellation before starting the isolated call. It takes the
-snapshot during that call, so submission does not freeze the module state.
-A wait timeout sets the cancellation flag and joins the thread before
-returning -7. Cancel also waits. An already running call can block either
-operation indefinitely. For a time limit, use `cfjit_run` with a matching
-worker executable and a positive timeout. This runs a fresh module.
+takes its snapshot during the isolated call, so submission does not freeze
+the module state. A wait timeout signals the supervisor to terminate and
+reap the worker tree. It joins the supervisor before returning -7, leaving
+the result untouched. Cancellation also waits for cleanup. A callback
+already executing in the host must return before cleanup can finish.
+Use a fresh `cfjit_run` worker without callbacks for a deadline independent
+of host code. See the [cancellation test](tests/win64/check_cancel.py).
 
 The following fork and reaping rules apply to Linux.
 

@@ -7,16 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../include/cfjit.h"
+#include "worker_internal.h"
 
 extern int cfjit_win_find_worker_exe(char *out_utf8, int cap);
-extern int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n,
-                                           const char *name, const int64_t *args, int64_t argc,
-                                           int64_t *out, int is_void, int64_t mode,
-                                           int64_t timeout_ms, int64_t heap_mb,
-                                           const void *snap, int64_t snap_n,
-                                           const char *const *cb_names, const uintptr_t *cb_fns,
-                                           int64_t cb_count, char *err, int64_t errn);
 
 static SRWLOCK snap_lock = SRWLOCK_INIT;
 typedef struct HostFnEntry {
@@ -147,10 +140,10 @@ void cfjit_win_snapshot_drop(int64_t ctx, int64_t mod_h) {
     }
 }
 
-static int64_t call_isolated_snapshot(cfjit_ctx ctx, const char *name,
-                                      const int64_t *args, int64_t argc,
-                                      int64_t *out, int is_void,
-                                      char *err, int64_t errn) {
+int64_t cfjit_win_snapshot_call(cfjit_ctx ctx, const char *name,
+                                const int64_t *args, int64_t argc,
+                                int64_t *out, int is_void,
+                                HANDLE cancel, char *err, int64_t errn) {
     if (ctx <= 0 || !name || !*name || (!is_void && !out) ||
         argc < 0 || argc > 8 || (argc > 0 && !args)) {
         set_err(err, errn, "invalid isolated call argument");
@@ -193,6 +186,8 @@ static int64_t call_isolated_snapshot(cfjit_ctx ctx, const char *name,
         ++cb_count;
     }
     for (SnapEntry *e = snap_head; e; e = e->next) {
+        if (cancel && WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT)
+            break;
         if (e->ctx != ctx)
             continue;
         if (count == cap) {
@@ -222,12 +217,14 @@ static int64_t call_isolated_snapshot(cfjit_ctx ctx, const char *name,
     ReleaseSRWLockShared(&snap_lock);
 
     for (size_t i = 0; i < count; ++i) {
+        if (cancel && WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT)
+            break;
         int64_t rc = cfjit_win_invoke_worker_rpc(exe, copies[i].cflib, copies[i].cflib_n,
                                                  name, args, argc, out, is_void,
                                                  CFJIT_WORKER, 0, 0,
                                                  copies[i].state, copies[i].rw_size,
                                                  (const char *const *)cb_names, cb_fns, cb_count,
-                                                 last_err, sizeof(last_err));
+                                                 cancel, last_err, sizeof(last_err));
         last_rc = rc;
         if (rc != -2)
             break;
@@ -250,17 +247,17 @@ static int64_t call_isolated_snapshot(cfjit_ctx ctx, const char *name,
 
 int64_t cfjit_call_i64_isolated(cfjit_ctx ctx, const char *name, int64_t arg,
                                 int64_t *out, char *err, int64_t errn) {
-    return call_isolated_snapshot(ctx, name, &arg, 1, out, 0, err, errn);
+    return cfjit_win_snapshot_call(ctx, name, &arg, 1, out, 0, NULL, err, errn);
 }
 
 int64_t cfjit_call_i64v_isolated(cfjit_ctx ctx, const char *name,
                                  const int64_t *args, int64_t argc,
                                  int64_t *out, char *err, int64_t errn) {
-    return call_isolated_snapshot(ctx, name, args, argc, out, 0, err, errn);
+    return cfjit_win_snapshot_call(ctx, name, args, argc, out, 0, NULL, err, errn);
 }
 
 int64_t cfjit_call_void_isolated(cfjit_ctx ctx, const char *name,
                                  const int64_t *args, int64_t argc,
                                  char *err, int64_t errn) {
-    return call_isolated_snapshot(ctx, name, args, argc, NULL, 1, err, errn);
+    return cfjit_win_snapshot_call(ctx, name, args, argc, NULL, 1, NULL, err, errn);
 }

@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
-#include "../include/cfjit.h"
+#include "worker_internal.h"
 
 enum { MAX_ARGS = 8, MAX_TIMEOUT_MS = 2147483647 };
 
@@ -37,7 +37,7 @@ static int utf8_to_wide(const char *src, wchar_t *dst, int dst_cap) {
     return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, -1, dst, dst_cap);
 }
 
-static int write_all_file(const wchar_t *path, const void *data, int64_t n) {
+static int write_all_file(const wchar_t *path, const void *data, int64_t n, HANDLE cancel) {
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
                            FILE_ATTRIBUTE_TEMPORARY, NULL);
     if (f == INVALID_HANDLE_VALUE)
@@ -45,9 +45,11 @@ static int write_all_file(const wchar_t *path, const void *data, int64_t n) {
     const unsigned char *p = (const unsigned char *)data;
     int64_t rem = n;
     while (rem > 0) {
-        DWORD chunk = rem > 0x40000000 ? 0x40000000 : (DWORD)rem;
+        DWORD limit = cancel ? 1024 * 1024 : 0x40000000;
+        DWORD chunk = rem > limit ? limit : (DWORD)rem;
         DWORD wrote = 0;
-        if (!WriteFile(f, p, chunk, &wrote, NULL) || wrote == 0) {
+        if ((cancel && WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT) ||
+            !WriteFile(f, p, chunk, &wrote, NULL) || wrote == 0) {
             CloseHandle(f);
             DeleteFileW(path);
             return -1;
@@ -132,13 +134,104 @@ typedef struct {
 typedef int64_t (*RpcHostFn)(int64_t, int64_t, int64_t, int64_t,
                              int64_t, int64_t, int64_t, int64_t);
 
+/* The outer worker launches --worker-child itself. Assign the suspended
+ * outer process before it can run so both levels belong to this private,
+ * non-inheritable job. Never change the job containing the host. */
+static HANDLE worker_tree(void) {
+    HANDLE tree = CreateJobObjectW(NULL, NULL);
+    if (tree) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(tree, JobObjectExtendedLimitInformation,
+                                     &limits, sizeof(limits))) {
+            CloseHandle(tree);
+            return NULL;
+        }
+    }
+    return tree;
+}
+
+/* Job accounting can reach zero before all process handles are signalled.
+ * Pin the current descendants before terminating the job, and wait for
+ * actual exit. No process is ever killed by PID. Membership verification
+ * avoids waiting on unrelated processes after PID reuse. */
+static void stop_tree(HANDLE tree, PROCESS_INFORMATION *pi) {
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
+    JOBOBJECT_BASIC_PROCESS_ID_LIST *list = NULL;
+    DWORD count = 0;
+    if (QueryInformationJobObject(tree, JobObjectBasicAccountingInformation,
+                                  &info, sizeof(info), NULL)) {
+        /* Leave space for the inner process during startup. */
+        SIZE_T cap = (SIZE_T)info.ActiveProcesses + 1;
+        SIZE_T bytes = sizeof(*list) + cap * sizeof(ULONG_PTR);
+        if (bytes <= MAXDWORD)
+            list = malloc(bytes);
+        if (list && QueryInformationJobObject(tree, JobObjectBasicProcessIdList,
+                                               list, (DWORD)bytes, NULL)) {
+            for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
+                DWORD pid = (DWORD)list->ProcessIdList[i];
+                if (pid == pi->dwProcessId)
+                    continue;
+                HANDLE child = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                           FALSE, pid);
+                BOOL member = FALSE;
+                if (child && IsProcessInJob(child, tree, &member) && member)
+                    list->ProcessIdList[count++] = (ULONG_PTR)child;
+                else if (child)
+                    CloseHandle(child);
+            }
+        }
+    }
+    /* Closing our sole handle is also a kill-on-close fallback. */
+    TerminateJobObject(tree, 124);
+    CloseHandle(tree);
+    WaitForSingleObject(pi->hProcess, INFINITE);
+    for (DWORD i = 0; i < count; ++i) {
+        HANDLE child = (HANDLE)list->ProcessIdList[i];
+        WaitForSingleObject(child, INFINITE);
+        CloseHandle(child);
+    }
+    free(list);
+}
+
+static int service_worker(HANDLE process, HANDLE cancel, RpcBlock *rpc,
+                          HANDLE req, HANDLE rep, const uintptr_t *callbacks,
+                          int64_t count) {
+    HANDLE waits[3];
+    DWORD n = 0;
+    if (cancel)
+        waits[n++] = cancel;
+    DWORD completion = WAIT_OBJECT_0 + n;
+    waits[n++] = process;
+    if (req)
+        waits[n++] = req;
+    for (;;) {
+        /* The lowest signalled index wins, including after a host callback. */
+        DWORD wr = WaitForMultipleObjects(n, waits, FALSE, INFINITE);
+        if (wr == completion)
+            return 0;
+        if (!req || wr != completion + 1)
+            return -1;
+        int64_t id = rpc->cb_id;
+        if (id >= 0 && id < count && callbacks[id]) {
+            RpcHostFn fn = (RpcHostFn)callbacks[id];
+            rpc->result = fn(rpc->args[0], rpc->args[1], rpc->args[2], rpc->args[3],
+                             rpc->args[4], rpc->args[5], rpc->args[6], rpc->args[7]);
+        } else {
+            rpc->result = 0;
+        }
+        if ((cancel && WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT) || !SetEvent(rep))
+            return -1;
+    }
+}
+
 int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n,
                                     const char *name, const int64_t *args, int64_t argc,
                                     int64_t *out, int is_void, int64_t mode,
                                     int64_t timeout_ms, int64_t heap_mb,
                                     const void *snap, int64_t snap_n,
                                     const char *const *cb_names, const uintptr_t *cb_fns,
-                                    int64_t cb_count, char *err, int64_t errn) {
+                                    int64_t cb_count, HANDLE cancel, char *err, int64_t errn) {
     if (!exe || !*exe || !data || n <= 0 || n > INT32_MAX) {
         set_err(err, errn, "missing worker executable or module");
         return -1;
@@ -171,8 +264,8 @@ int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n
     }
 
     wchar_t wexe[32768];
-    wchar_t wname[1024];
-    if (!utf8_to_wide(exe, wexe, 32768) || !utf8_to_wide(name, wname, 1024)) {
+    wchar_t entry_name[1024];
+    if (!utf8_to_wide(exe, wexe, 32768) || !utf8_to_wide(name, entry_name, 1024)) {
         set_err(err, errn, "invalid UTF-8 in executable path or entry name");
         return -1;
     }
@@ -200,12 +293,12 @@ int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n
     swprintf(res_path, sizeof(res_path) / sizeof(res_path[0]), L"%ls\\result.txt", dir);
     swprintf(snap_path, sizeof(snap_path) / sizeof(snap_path[0]), L"%ls\\state.bin", dir);
 
-    if (write_all_file(mod_path, data, n) != 0) {
+    if (write_all_file(mod_path, data, n, cancel) != 0) {
         RemoveDirectoryW(dir);
         set_err(err, errn, "cannot write staged .cflib");
         return -6;
     }
-    if (snap && snap_n > 0 && write_all_file(snap_path, snap, snap_n) != 0) {
+    if (snap && snap_n > 0 && write_all_file(snap_path, snap, snap_n, cancel) != 0) {
         DeleteFileW(mod_path);
         RemoveDirectoryW(dir);
         set_err(err, errn, "cannot write staged snapshot");
@@ -267,7 +360,7 @@ int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n
     build_ok = build_ok && append_wstr(&cmd, &cmd_len, &cmd_cap, L" ") == 0;
     build_ok = build_ok && append_quoted(&cmd, &cmd_len, &cmd_cap, mod_path) == 0;
     build_ok = build_ok && append_wstr(&cmd, &cmd_len, &cmd_cap, L" ") == 0;
-    build_ok = build_ok && append_quoted(&cmd, &cmd_len, &cmd_cap, wname) == 0;
+    build_ok = build_ok && append_quoted(&cmd, &cmd_len, &cmd_cap, entry_name) == 0;
     build_ok = build_ok && append_wstr(&cmd, &cmd_len, &cmd_cap,
                                        is_void ? L" void " : L" i64 ") == 0;
     build_ok = build_ok && append_quoted(&cmd, &cmd_len, &cmd_cap, res_path) == 0;
@@ -278,6 +371,7 @@ int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n
     }
 
     int64_t rc = -6;
+    HANDLE tree = NULL;
     if (!build_ok) {
         set_err(err, errn, "cannot build worker command line");
         goto cleanup;
@@ -286,32 +380,47 @@ int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n
     STARTUPINFOW si = {0};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {0};
-    if (!CreateProcessW(wexe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+    DWORD flags = CREATE_NO_WINDOW;
+    if (cancel) {
+        if (WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT) {
+            set_err(err, errn, "job cancelled");
+            goto cleanup;
+        }
+        tree = worker_tree();
+        if (!tree) {
+            set_err(err, errn, "cannot create worker job");
+            goto cleanup;
+        }
+        flags |= CREATE_SUSPENDED;
+    }
+    if (!CreateProcessW(wexe, cmd, NULL, NULL, FALSE, flags,
                         NULL, NULL, &si, &pi)) {
         set_err(err, errn, "cannot start cfjit worker");
         goto cleanup;
     }
+    if (tree && (!AssignProcessToJobObject(tree, pi.hProcess) ||
+                 WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT ||
+                 ResumeThread(pi.hThread) == (DWORD)-1)) {
+        /* No user code has run and there can be no descendants yet. */
+        if (TerminateProcess(pi.hProcess, 124))
+            WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        set_err(err, errn, "cannot start supervised worker");
+        goto cleanup;
+    }
     CloseHandle(pi.hThread);
-    if (rpc && rpc_req && rpc_rep) {
-        HANDLE waits[2] = {pi.hProcess, rpc_req};
-        for (;;) {
-            DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-            if (wr == WAIT_OBJECT_0 + 1) {
-                int64_t id = rpc->cb_id;
-                if (id >= 0 && id < cb_count && cb_fns[id]) {
-                    RpcHostFn fn = (RpcHostFn)cb_fns[id];
-                    rpc->result = fn(rpc->args[0], rpc->args[1], rpc->args[2], rpc->args[3],
-                                     rpc->args[4], rpc->args[5], rpc->args[6], rpc->args[7]);
-                } else {
-                    rpc->result = 0;
-                }
-                SetEvent(rpc_rep);
-                continue;
-            }
-            break;
+    if (service_worker(pi.hProcess, cancel, rpc, rpc_req, rpc_rep, cb_fns, cb_count)) {
+        if (tree) {
+            stop_tree(tree, &pi);
+            tree = NULL;
+        } else {
+            if (TerminateProcess(pi.hProcess, 124))
+                WaitForSingleObject(pi.hProcess, INFINITE);
         }
-    } else {
-        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hProcess);
+        set_err(err, errn, "cancelled or failed worker supervision");
+        goto cleanup;
     }
     DWORD code = 16;
     BOOL got_code = GetExitCodeProcess(pi.hProcess, &code);
@@ -366,6 +475,7 @@ int64_t cfjit_win_invoke_worker_rpc(const char *exe, const void *data, int64_t n
     }
 
 cleanup:
+    if (tree) CloseHandle(tree);
     if (rpc) UnmapViewOfFile(rpc);
     if (rpc_map) CloseHandle(rpc_map);
     if (rpc_req) CloseHandle(rpc_req);
@@ -387,7 +497,7 @@ int64_t cfjit_win_invoke_worker(const char *exe, const void *data, int64_t n,
                                 char *err, int64_t errn) {
     return cfjit_win_invoke_worker_rpc(exe, data, n, name, args, argc, out, is_void,
                                        mode, timeout_ms, heap_mb, snap, snap_n,
-                                       NULL, NULL, 0, err, errn);
+                                       NULL, NULL, 0, NULL, err, errn);
 }
 
 int64_t cfjit_run(const char *exe, const void *data, int64_t n, const char *name,

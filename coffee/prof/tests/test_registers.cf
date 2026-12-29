@@ -1,0 +1,30 @@
+# Synthetic Linux register stops, including on user-mode QEMU where tracing
+# another process is unavailable. Values exceed 32 bits to catch truncation.
+from linux_trace import *
+
+def main() -> int:
+    let data = new_buf(int, 34)
+    let pc = 0x123456781000
+    let fp = 0x123456782000
+    let ret = 0x123456783000
+    let regs = int(buf_ptr(data))
+    when target.arch == "aarch64":
+        data[32] = pc
+        data[29] = fp
+        data[30] = ret
+        if register_bytes() != 272 or pending_caller(0, regs, 8, 0) != ret or pending_caller(0, regs, 12, 0) != 0:
+            return 1
+    elif target.arch == "riscv64":
+        data[0] = pc
+        data[8] = fp
+        data[1] = ret
+        if register_bytes() != 256 or pending_caller(0, regs, 12, 0) != ret or pending_caller(0, regs, 16, 0) != 0:
+            return 2
+    else:
+        data[16] = pc
+        data[4] = fp
+        if register_bytes() != 216 or pending_caller(0, regs, 4, 0) != 0:
+            return 3
+    if register_pc(regs) != pc or register_fp(regs) != fp:
+        return 4
+    return 0

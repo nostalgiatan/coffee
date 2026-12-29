@@ -1,18 +1,18 @@
-# `cfld`: links x86-64 ELF objects and archives into a static executable, without `cc`.
+# `cfld`: links Linux ELF objects and archives into a static executable, without `cc`.
 #
 #     cfld [-g] [-o out] [-L dir]... file.o|file.a|-lname ...
 #
 # Inputs are read in the order given (an archive only contributes the members that define
 # something still needed). If no input defines `_start`, one that calls `main` is added.
 from exe import *
-from shared_elf import link_shared_elf
+from shared_elf import link_shared_elf, shared_arch
 from files import write_output
 from tool_version import tool_version
 from args import *
 from libc import chmod, fflush of c
 
 def usage(status: int) -> int:
-    say("usage: cfld [-g] [-o out] [-L dir]... file.o|file.a|-lname ...\n")
+    say("usage: cfld [--target=cpu-linux] [-g] [-o out] [-L dir]... file.o|file.a|-lname ...\n")
     say("       cfld --shared [-o lib.so] file.o  (one Coffee --pic ELF object)\n")
     fflush(0)
     return status
@@ -29,7 +29,13 @@ def starts_with(w: &Txt, head: &str) -> bool:
 def find_lib(dirs: &Txt, name: &Txt) -> Txt:
     let ds = new_txt()
     ds.put_all(dirs)
-    ds.put("/usr/lib/x86_64-linux-gnu\n/usr/lib\n/lib\n")
+    if ld_arch == 1:
+        ds.put("/usr/lib/aarch64-linux-gnu\n/usr/aarch64-linux-gnu/lib\n")
+    elif ld_arch == 2:
+        ds.put("/usr/lib/riscv64-linux-gnu\n/usr/riscv64-linux-gnu/lib\n")
+    else:
+        ds.put("/usr/lib/x86_64-linux-gnu\n")
+    ds.put("/usr/lib\n/lib\n")
     let lo = 0
     for i in 0..ds.n:
         if ds.b[i] == 10:
@@ -50,6 +56,11 @@ def main() -> int:
     if a.n == 2 and (a.get(1).is("--help") or a.get(1).is("-h")):
         return usage(0)
     let out = txt_of("a.out")
+    when target.arch == "aarch64":
+        set_ld_arch(1)
+    elif target.arch == "riscv64":
+        set_ld_arch(2)
+    let explicit_arch = False
     let shared = False
     let named = False
     let dirs = new_txt()
@@ -60,6 +71,19 @@ def main() -> int:
             out = a.get(i + 1)
             named = True
             i = i + 1
+        elif starts_with(&w, "--target="):
+            if explicit_arch:
+                return usage(2)
+            explicit_arch = True
+            if w.is("--target=x86_64-linux"):
+                set_ld_arch(0)
+            elif w.is("--target=aarch64-linux"):
+                set_ld_arch(1)
+            elif w.is("--target=riscv64-linux"):
+                set_ld_arch(2)
+            else:
+                say(f"ld: unsupported target '{txt_str(&w)}'\n")
+                return 2
         elif w.is("--shared"):
             if shared:
                 return usage(2)
@@ -85,7 +109,7 @@ def main() -> int:
                 i += 1
                 if i >= a.n:
                     return usage(2)
-            elif not arg.is("--shared"):
+            elif not arg.is("--shared") and not starts_with(&arg, "--target="):
                 if starts_with(&arg, "-") or input.n != 0:
                     return usage(2)
                 input.put_all(&arg)
@@ -96,6 +120,9 @@ def main() -> int:
         if obj.n < 0:
             say(f"ld: cannot read '{txt_str(&input)}'\n")
             return 1
+        if explicit_arch and shared_arch(&obj) != ld_arch:
+            say("ld: shared object target mismatch\n")
+            return 1
         let so = link_shared_elf(&obj)
         if so.n == 0:
             return 1
@@ -105,7 +132,12 @@ def main() -> int:
     i = 1
     while i < a.n:
         let w = a.get(i)
+        if starts_with(&w, "--target="):
+            i += 1
+            continue
         if w.is("-o") or w.is("-L"):
+            if i + 1 >= a.n:
+                return usage(2)
             i = i + 1
         elif w.is("-g"):
             l.syms = True

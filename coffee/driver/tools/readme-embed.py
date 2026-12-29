@@ -32,7 +32,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "price.cflib").write_bytes((build / "price.cflib").read_bytes())
-        native = "price.dll" if os.name == "nt" else "libprice.so"
+        native = {"win32": "price.dll", "darwin": "libprice.dylib"}.get(sys.platform, "libprice.so")
         (work / native).write_bytes((build / native).read_bytes())
         for index, name in enumerate(("native.py", "host.py")):
             (work / name).write_text(example("python", index), encoding="utf-8")

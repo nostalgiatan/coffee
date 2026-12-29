@@ -1,6 +1,8 @@
 # coffee/prof
 
-[cfprof](src/main.cf) starts and samples a single program on x86-64 Linux.
+[cfprof](src/main.cf) starts and samples a single program on native
+Linux x86-64, AArch64 and RV64. Use a profiler built for the same
+architecture as the program.
 It needs procfs. For live profiling only, it also needs permission to trace
 the child with `ptrace`. See the [command reference](../../docs/reference/cfprof.md)
 for the options and the [profiling guide](../../docs/how-to/find-hot-spots.md)
@@ -46,6 +48,14 @@ with leading zeros allowed. The last valid occurrence wins. Any invalid
 occurrence ends parsing with a diagnostic and usage on stderr, status 2,
 before program lookup or launch.
 
+The [Linux tracing adapter](src/linux_trace.cf) reads x86-64 registers with
+`PTRACE_GETREGS` and AArch64 or RV64 registers with `PTRACE_GETREGSET`
+and `NT_PRSTATUS`. Coffee saves the parent frame pointer and return
+address at offsets 0 and 8 from rbp, x29 or s0. Hand-written assembly,
+foreign functions and code that omits frame pointers may end the walk.
+The RV64 walk assumes Coffee's frame layout, which differs from the
+conventional RISC-V ABI frame record below s0.
+
 | Option | Accepted value | Default |
 | --- | --- | --- |
 | `--hz` | 1–1000000000 samples per second | 997 |
@@ -65,7 +75,7 @@ prints the report and returns 124. The time check runs between samples.
 
 ## Save a JSON report
 
-On x86-64 Linux, choose a fresh output name for each run.
+Choose a fresh output name for each run.
 
 ```bash
 cfprof --json run.json --top 10 -- ./app arg
@@ -89,6 +99,24 @@ the same counts and rankings. Invalid UTF-8 bytes in labels become U+FFFD.
 Run `python3 -B coffee/prof/tests/check_json.py "$W/cfprof"` from the
 repository root on Linux to exercise child status, file permissions,
 missing maps and existing output files.
+
+For a native SDK, run the full check below. It includes the JSON tests,
+compiles a two-frame Coffee workload, samples it for one second and
+checks the timeout status and the caller chain in the folded stacks.
+
+```bash
+python3 -B coffee/prof/tests/check_native.py "$SDK/bin/cfprof" "$SDK/bin/coffee2"
+```
+
+QEMU user mode cannot trace another guest process. It can check the
+register layout using synthetic data. For example, on an x86-64 host
+with the RV64 emulator installed, run
+
+```bash
+coffee2 coffee/prof/tests/test_registers.cf -I coffee/prof/src \
+  --target=riscv64-linux --static --verify -j 1 -o "$W/prof-reg-rv"
+qemu-riscv64 "$W/prof-reg-rv"
+```
 
 ## JIT symbols
 

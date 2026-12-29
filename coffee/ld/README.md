@@ -139,7 +139,10 @@ On Linux, `cfld --shared price.o -o libprice.so` links one Coffee ELF
 object compiled with `--pic --emit-obj`. The x86-64, AArch64 and RV64
 link paths use the same checks as `coffee2 --shared`. A failed write,
 including a missing output directory, returns a nonzero status.
-The static executable and archive examples below target x86-64.
+Executable and archive links default to the native Linux architecture.
+Select a cross target with `--target=x86_64-linux`, `--target=aarch64-linux`
+or `--target=riscv64-linux`. A shared link detects the architecture from
+the object and checks any explicit target against it.
 
 Build the x86-64 command from the repository root after [bootstrap](../driver/README.md#bootstrap-on-linux).
 For the example, use a `prog.cf` whose `main` simply returns an integer.

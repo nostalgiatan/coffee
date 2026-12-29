@@ -60,6 +60,9 @@ the hardened runtime.
 
 Use `include/cfjit.h` for the shared API. Check `cfjit_caps()` before
 choosing a mode. This build provides threaded checked calls, managed
-owners and swaps. Linux process jobs, sandbox calls and worker APIs are
-unavailable. `include/cfjit.cfc` lists the available Coffee declarations.
+owners and swaps. For trusted fault isolation from a single-threaded C parent, use
+`cfjit_portable_run` from `include/cfjit_worker.h` with a waitable SIGCHLD.
+It forks a private copy, reaps the direct child on timeout and leaves
+the result untouched on error. It does not provide a sandbox. Linux
+process jobs and the executable-based `cfjit_run` API are unavailable. `include/cfjit.cfc` lists the available Coffee declarations.
 The Python and Rust bindings ship as source under `bindings`.
