@@ -10,6 +10,11 @@ for opt in 0 1; do
    d="$out/$opt"
    mkdir -p "$d"
    c=( "$cc" -j 1 --verify "-O$opt" )
+   # This test imports the generator itself. Run it on the host alongside
+   # the standalone target programs below.
+   "${c[@]}" coffee/ir/tests/test_x86_indirect_abi.cf -I coffee/ir/src -I coffee/driver/src \
+      -I coffee/lexer/src -I coffee/ld/src -I coffee/types/src -I coffee/parser/src -I coffee/sema/src -I coffee/own/src --static -o "$d/indirect-abi"
+   "$d/indirect-abi"
    for kind in signed unsigned release frame; do
       "${c[@]}" "$src/${kind}_fields.cf" --emit-lib -o "$d/${kind}_fields.cflib"
       "${c[@]}" -c "$d/${kind}_fields.cflib" -o "$d/${kind}_fields.cfc"
@@ -17,7 +22,7 @@ for opt in 0 1; do
    for a in x86_64 aarch64 riscv64; do
       runner=()
       case $a in
-         x86_64) extra=(x86_indirect_abi x86_cmp_dword_run x86_cmp_narrow_run x86_mem_cmp_run x86_and_test_run x86_branch_flags_run x86_narrow_regs_run x86_scalar_store_run);;
+         x86_64) extra=(x86_cmp_dword_run x86_cmp_narrow_run x86_mem_cmp_run x86_and_test_run x86_branch_flags_run x86_narrow_regs_run x86_scalar_store_run);;
          aarch64) runner=(qemu-aarch64); extra=(a64_narrow_run a64_bool_branch_run a64_shift_run a64_zero_store_run a64_divrem_run a64_aggregate_base_run a64_mask_run);;
          riscv64) runner=(qemu-riscv64); extra=(rv_zero rv_cmp_imm rv_signed_boundary rv_load_width rv_const_width rv_frame_addr rv_const_bin);;
       esac
