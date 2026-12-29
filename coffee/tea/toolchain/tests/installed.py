@@ -103,6 +103,9 @@ def check(archive, previous=None, manager=None):
         inventory = json.loads(run(*cmd, "inspect", "--json"))
         kit = Path(report["root"])
         files = inventory["artifacts"]
+        client = "bindings/python/cfjit_client.py"
+        if (client in files) != (kit / client).is_file():
+            raise AssertionError(inventory)
         # Older archives and CLI-only targets have no JS entry points.
         js = {p.relative_to(kit).as_posix() for p in (kit / "bindings/js").glob("*")
               if p.name.endswith((".mjs", ".d.ts", ".d.mts"))}

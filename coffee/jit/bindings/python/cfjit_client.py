@@ -4,6 +4,7 @@ import base64
 import json
 import socket
 import struct
+from typing import List
 
 
 class HostError(RuntimeError):
@@ -81,7 +82,7 @@ class CfjitClient:
         self._callbacks[name] = fn
         return int(self._request({"op": "register_cb", "name": name, "arity": int(arity)})["slot"])
 
-    def list_modules(self) -> list[int]:
+    def list_modules(self) -> List[int]:
         return [int(x) for x in self._request({"op": "list_modules"})["modules"]]
 
     def load(self, data: bytes) -> int:
@@ -108,7 +109,7 @@ class CfjitClient:
             raise ValueError("expected 0 to 8 i64 arguments")
         self._request({"op": "call_void", "name": name, "args": list(args)})
 
-    def map_i64(self, name: str, inputs, workers: int = 1) -> list[int]:
+    def map_i64(self, name: str, inputs, workers: int = 1) -> List[int]:
         vals = [int(x) for x in inputs]
         if not vals:
             raise ValueError("map inputs must be nonempty")

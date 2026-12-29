@@ -1,4 +1,4 @@
-"""Offline JS/TS delivery check. Run with the root of an extracted embedding SDK."""
+"""Offline JS/TS and broker client check for an extracted embedding SDK."""
 import os
 from pathlib import Path
 import shutil
@@ -20,7 +20,11 @@ def check_files(js):
         src = source / ("cfjit.d.ts" if name == "cfjit.d.mts" else name)
         if (js / name).is_symlink() or (js / name).read_bytes() != src.read_bytes():
             raise ValueError(f"wrong SDK JS file: {name}")
-    print("PASS JS modules, TypeScript declarations and README")
+    client = js.parent / "python/cfjit_client.py"
+    original = source.parent / "python/cfjit_client.py"
+    if not client.is_file() or client.is_symlink() or client.read_bytes() != original.read_bytes():
+        raise ValueError(f"wrong SDK Python client: {client}")
+    print("PASS JS modules, TypeScript declarations, README and Python client")
 
 
 def check_host(sdk, work):
@@ -50,8 +54,9 @@ def check_host(sdk, work):
     run(compiler, "price.cf", "--emit-lib=runtime", "--verify", "-j", "1", "-o", "price.cflib")
     run("cargo", "build", "--offline", "--locked", "--manifest-path", sdk / "bindings/rust/Cargo.toml",
         "--bin", "cfjit-host", "--target-dir", work / "target")
-    run(node, fixture / "host.mjs", js / "cfjit_client.mjs", work / "target/debug" / ("cfjit-host" + ext))
-    print("PASS JS capability selection and live SDK broker calls")
+    run(node, fixture / "host.mjs", js / "cfjit_client.mjs", work / "target/debug" / ("cfjit-host" + ext),
+        sys.executable, sdk / "bindings/python")
+    print("PASS JS capability selection and shared JS/Python broker calls")
 
 
 if __name__ == "__main__":

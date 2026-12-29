@@ -6,7 +6,23 @@ Copy `cfjit.py` onto your Python path. Before importing it, point
 `cfjit` executable. The binding uses only the Python standard library.
 Bootstrapping Coffee does not require Python.
 
-The macOS SDK supports in-process calls through `Context`. Its portable runtime has no `cfjit_run`, so fresh-process helpers raise `NotImplementedError`. Use the full Linux library or Windows x64 DLL for those helpers.
+The macOS SDK supports in-process calls through `Context`. It does not advertise worker or sandbox execution, so fresh-process helpers raise `NotImplementedError`. Use the full Linux library or Windows x64 DLL for those helpers.
+
+## Connect to a local broker
+
+SDKs built from this checkout include `cfjit_client.py` alongside `cfjit.py`.
+Add `bindings/python` to `PYTHONPATH` and use the port printed by a trusted
+local `cfjit-host --tcp 127.0.0.1:0`. The client uses only the Python standard
+library and needs no `CFJIT_LIB_DIR`. It shares the broker's loaded modules
+with other clients. Closing a connection leaves the broker running.
+
+```python
+import sys
+from cfjit_client import CfjitClient
+
+with CfjitClient(tcp=("127.0.0.1", int(sys.argv[1]))) as client:
+    print(client.ping(), client.list_modules())
+```
 
 ## Loading a trusted source unit
 
