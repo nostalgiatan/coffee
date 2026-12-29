@@ -31,7 +31,14 @@ for side in previous candidate; do
     cp "$side/SHA256SUMS" "$out/$side.sha256"
     cp "$side/compiler.sha256" "$out/$side-compiler.sha256"
     obj="$side/cfjit.$target.o"
-    bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib" "$side/posix/jit_posix.c"
+    # Only the baseline can use the legacy ABI. A missing candidate export
+    # must fail the host link even when all process symbols are absent.
+    if [[ $side == previous ]]; then
+        bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib" "$side/posix/jit_posix.c"
+    else
+        cmp "$jit/posix/jit_posix.c" "$side/posix/jit_posix.c"
+        bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib"
+    fi
     support=("$here/setup.c" "$jit/portable/io.c" "$side/posix/jit_posix.c" "$obj" -pthread)
     if [[ $side == candidate ]]; then support+=("$jit/portable/process_abi.c"); fi
     nm -g "$obj" > "$side/symbols"
