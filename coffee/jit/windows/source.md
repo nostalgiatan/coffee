@@ -11,10 +11,12 @@ then selects which bodies to decode and compile to machine code. Ordinary
 contexts created by `cfjit_new` compile everything before returning.
 
 Each threaded loader reserves its context for the edit. Different contexts
-can copy, tokenize and parse their input concurrently. Each calling thread
-has its own diagnostic buffer. Formatting parse errors, checking semantics,
-lowering and writing the runtime module still use the compiler lock outside
-the registry. The loader releases that lock before scheduling native code.
+can parse, check and lower their input concurrently in the default library.
+Each calling thread has its own diagnostic buffer. The library fixes the
+target at startup. With strength reduction disabled, the optimizer leaves
+its shared pass flags untouched. Nonzero strength modes, file-backed
+diagnostics or JSON diagnostics still require the compiler lock after
+parsing. The loader releases that lock before scheduling native code.
 Other contexts can continue executing. A failed compilation leaves the
 previous modules and their bindings intact.
 

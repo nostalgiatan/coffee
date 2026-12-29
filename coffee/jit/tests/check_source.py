@@ -112,16 +112,23 @@ def check(path):
             gate.wait()
             invoke(h, offset, offset)
             assert metrics(h, m, counts) == 0 and counts[:3] == [32, 1, 1], counts[:]
-            for k in range(8):
-                case = (offset + k) % 4
+            for k in range(12):
+                case = (offset + k) % 6
                 if case == 0:
                     bad, diagnostic = b"bad\0unit", b"embedded NUL"
                 elif case == 1:
                     bad, diagnostic = b"from other import name\n", b"source loading requires"
                 elif case == 2:
                     bad, diagnostic = b"/* never closed", b"parse error"
-                else:
+                elif case == 3:
                     bad, diagnostic = b"c def bad() -> int: return missing\n", b"scope error"
+                elif case == 4:
+                    bad = b'c def bad() -> int: return "str"\n'
+                    diagnostic = b"type finding E100"
+                else:
+                    bad = (b"c def bad() -> int:\n    let a = new_buf(int, 2)\n"
+                           b"    let b = a\n    return a[0] + b[1]\n")
+                    diagnostic = b"ownership finding E302"
                 gate.wait()
                 assert load(h, bad, len(bad), err, len(err)) == -101
                 if case < 2:

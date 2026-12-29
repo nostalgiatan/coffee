@@ -1148,7 +1148,10 @@ def optimize_level(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, ext
     for k in 0..len(order):
         let n = order[k]
         lib.restore(n, f)
-        strength_start()
+        # The embedded source compiler leaves strength reduction disabled.
+        # Do not write the pass flags while independent owners lower IR.
+        if strength_mode != 0:
+            strength_start()
         let initial = inline_cached(f, lib, lib.f_id[n], &mut bodies, level)
         optimize_entry(f, rs, True, initial)
         if dead_calls(f, lib):
@@ -1176,7 +1179,8 @@ def optimize_level(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, ext
             vector_budget = 8
         while vectorized < vector_budget and vectorize(f):
             vectorized = vectorized + 1
-        set_strength_on(True)
+        if strength_mode != 0:
+            set_strength_on(True)
         if jammed or vectorized > 0:
             optimize_rs(f, rs, True)
         elif strength_late():

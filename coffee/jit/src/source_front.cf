@@ -11,13 +11,14 @@ def source_image(input: object, n: int) -> Txt:
             return new_txt()
         source[i] = b
     let a = parse_bytes(source, n)
-    # The byte copy, lexer and parser have no shared mutable state. Keep
-    # diagnostic formatting (diag_json), lowering and emission behind the
-    # compiler gate. The sink itself is thread-local in threaded builds.
-    if threaded_embed():
+    # Threaded libraries freeze target options at boot and install a
+    # thread-local diagnostic sink. The optional strength pass and the
+    # file-backed diagnostic reader still update compiler-wide state.
+    let shared = threaded_embed() and (strength_mode != 0 or diag_source_on or diag_json)
+    if shared:
         codegen_lock()
     let image = lower_source_image(a)
-    if threaded_embed():
+    if shared:
         codegen_unlock()
     return image
 

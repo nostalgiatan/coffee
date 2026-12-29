@@ -123,7 +123,7 @@ with cfjit.Context.owner_new() as ctx:
     assert ctx.call_i64("twice", 21) == 42
 ```
 
-In threaded builds, separate contexts can parse source concurrently. Semantic checks and IR generation still share a lock. A managed context can generate machine code on demand. Build a CFLIB first for imports or multiple files. Use a supervised process for isolation or timeouts.
+In the default threaded library, independent contexts can parse, check and lower source concurrently. A managed context can generate machine code on demand. Build a CFLIB first for imports or multiple files. Use a supervised process for isolation or timeouts.
 
 ## First result and repeated calls
 
