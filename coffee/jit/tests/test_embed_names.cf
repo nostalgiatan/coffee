@@ -2,11 +2,11 @@
 from embed import *
 
 def main() -> int:
-    let names = new_names()
+    let names = new_export_names()
     if find_c_name(&names, "missing" as object) != -1:
         return 1
     for i in 0..257:
-        names.add(&f"long_common_prefix_over_thirty_two_bytes_{i}")
+        names.intern(&txt_of(&f"long_common_prefix_over_thirty_two_bytes_{i}"))
     for i in 0..257:
         let word = f"long_common_prefix_over_thirty_two_bytes_{i}"
         if find_c_name(&names, word as object) != names.find(&txt_of(&word)):
@@ -17,8 +17,8 @@ def main() -> int:
         return 4
 
     # Simulate an equal-length hash collision ahead of the real match.
-    let target = names.add("abc")
-    let other = names.add("abd")
+    let target = names.intern(&txt_of("abc"))
+    let other = names.intern(&txt_of("abd"))
     names.hs[other] = names.hs[target]
     names.nn[other] = target + 1
     names.nh[names.hs[target] % len(names.nh)] = other + 1
@@ -42,6 +42,16 @@ def main() -> int:
 
 def check_export_spans() -> int:
     let syms = new_exports()
+    let utf8 = txt_of("café_入口")
+    syms.add(&utf8, 987)
+    let id = find_c_name(&syms.names, "café_入口" as object)
+    if id < 0 or id != syms.names.find(&utf8) or syms.find(&utf8) != 987:
+        return 16
+    syms.compact()
+    if syms.find(&utf8) != 987 or syms.find(&txt_of("café_入")) != 0:
+        return 17
+    syms.drop_range(987, 988)
+    syms.compact()
     let arena = new_txt()
     arena.put("prefix")
     let start = arena.n

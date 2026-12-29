@@ -146,6 +146,26 @@ class LoadedModule:
     def export_named(self, k: int, name: &Txt, lo: int, hi: int) -> bool:
         return self.export_bytes(k, &name.b, lo, hi)
 
+    def matches_export(self, k: int, names: &ExportNames, id: int) -> bool:
+        let at = self.exp_name[k]
+        let lo = names.off[id]
+        let size = names.off[id + 1] - lo
+        if size <= 0:
+            return False
+        if len(self.packed_exports) > 0:
+            if at + size >= len(self.packed_exports) or self.packed_exports[at + size] != 0:
+                return False
+            for i in 0..size:
+                if self.packed_exports[at + i] == 0 or self.packed_exports[at + i] != names.b[lo + i]:
+                    return False
+            return True
+        if at + size >= self.arena.n or self.arena.b[at + size] != 0:
+            return False
+        for i in 0..size:
+            if self.arena.b[at + i] == 0 or self.arena.b[at + i] != int(names.b[lo + i]):
+                return False
+        return True
+
     def export_bytes(self, k: int, name: &buf<int>, lo: int, hi: int) -> bool:
         let at = self.exp_name[k]
         let size = hi - lo
@@ -804,7 +824,7 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
     # codegen buffers. Never resize an existing context on a speculative load.
     let reserve = c.ex.names.cnt == 0 and im.nsym > len(c.ex.addr) and im.names.n > len(c.ex.names.b)
     if reserve:
-        c.ex.names.b = new_buf(int, im.names.n)
+        c.ex.names.b = new_buf(u8, im.names.n)
     for k in 0..im.nsym:
         w.clear()
         append_name(&mut w, &im.names, im.sym_name[k])

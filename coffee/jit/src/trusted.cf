@@ -31,7 +31,7 @@ def entry_pin() -> EntryPin:
 
 # Match Names.find_span directly against the caller's NUL-terminated bytes.
 # The caller has validated the pointer. Keep no reference after lookup.
-def find_c_name(names: &Names, name: object) -> int:
+def find_c_name(names: &ExportNames, name: object) -> int:
     let a = int(name)
     let n = 0
     let h = 1469598103934665603
@@ -48,7 +48,7 @@ def find_c_name(names: &Names, name: object) -> int:
         let lo = names.off[id]
         if names.hs[id] == h and names.off[id + 1] - lo == n:
             let i = 0
-            while i < n and names.b[lo + i] == peek8((a + i) as object):
+            while i < n and int(names.b[lo + i]) == peek8((a + i) as object):
                 i += 1
             if i == n:
                 return id
@@ -88,7 +88,7 @@ def entry_root(c: &Ctx, module_id: int, symbol: int, argc: int, ret: int, row: &
     if m.exp_addr[k] != c.ex.addr[symbol] or info == 0 or (info & 63) != entry_tag(argc, ret):
         return -1
     let names = &c.ex.names
-    if not m.export_bytes(k, &names.b, names.off[symbol], names.off[symbol + 1]):
+    if not m.matches_export(k, names, symbol):
         return -1
     *row = k
     return id

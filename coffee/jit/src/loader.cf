@@ -6,6 +6,7 @@
 from image import *
 from ldcore import ld_target_offset
 from names import Names, new_names
+from export_names import *
 from files import *
 from image_host import *
 
@@ -52,12 +53,12 @@ def write_jit_map(im: &Image, base: int, path: &Txt) -> bool:
     return write_complete(path, &out)
 
 # What the code may call that is not in the image: the functions of the host, and what the modules
-# loaded before define. Names interns each spelling once. Only live IDs have a nonzero address.
+# loaded before define. ExportNames interns each spelling once. Only live IDs have a nonzero address.
 class Exports:
     # Names only append between compactions. A rollback restores this
     # value with the table. Zero disables hints if the counter saturates.
     epoch: int
-    names: Names
+    names: ExportNames
     addr: buf<int>
     # Optional for embedded modules. Host bindings have generation zero.
     generation: buf<int>
@@ -76,17 +77,17 @@ class Exports:
             return 0
         return self.addr[id]
 
-    # Count allocated slots, including slack. Each spelling byte occupies an int.
+    # Count allocated storage, including slack.
     def capacity_bytes(self) -> int:
-        let slots = len(self.names.b) + len(self.names.off) + len(self.names.nh)
+        let slots = len(self.names.off) + len(self.names.nh)
         slots += len(self.names.nn) + len(self.names.hs) + len(self.addr) + len(self.live)
-        return (slots + len(self.generation) + len(self.row)) * sizeof(int)
+        return len(self.names.b) + (slots + len(self.generation) + len(self.row)) * sizeof(int)
 
     # Only Exports uses these IDs. Modules keep their own names and
     # resolved addresses. A rebind can put live IDs out of order, so
     # write addresses into a separate buffer while renumbering.
     def compact(mut self) -> void:
-        let names = new_names()
+        let names = new_export_names()
         let addr = new_buf(int, self.n + 16)
         let generation = new_buf(int, 0)
         let row = new_buf(int, 0)
@@ -99,7 +100,7 @@ class Exports:
             let id = self.live[k]
             w.clear()
             self.names.put(&mut w, id)
-            let next = names.add_bytes(&w)
+            let next = names.append(&w, self.names.hs[id])
             live[k] = next
             addr[next] = self.addr[id]
             if len(generation) > 0:
@@ -143,10 +144,13 @@ class Exports:
         self.previous = self.n
         self.n = j
         # Each live ID needs off, nn, hs, addr, live and two hash buckets.
-        let live_bytes = (chars + 7 * self.n) * sizeof(int)
+        let live_bytes = chars + 7 * self.n * sizeof(int)
         if len(self.generation) > 0:
             live_bytes += 2 * self.n * sizeof(int)
-        if self.names.cnt >= budget or self.capacity_bytes() > 512 * 1024 + 4 * live_bytes:
+        # Preserve the previous 64K allowance for stale spelling bytes
+        # independently of the integer metadata after packing the bytes.
+        let stale_names = len(self.names.b) > 65536 + 4 * chars
+        if self.names.cnt >= budget or self.capacity_bytes() > 512 * 1024 + 4 * live_bytes or stale_names:
             self.compact()
 
     # The first live definition wins.
@@ -177,7 +181,7 @@ class Exports:
         return True
 
 def new_exports() -> Exports:
-    return Exports(epoch=1, names=new_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
+    return Exports(epoch=1, names=new_export_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
 
 def name_end(names: &Txt, at: int) -> int:
     let q = at

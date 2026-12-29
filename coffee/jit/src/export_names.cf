@@ -1,0 +1,81 @@
+# Registry symbols are owned byte strings. Unlike IR Names these never
+# serve as compiler input. Keep spelling storage separate from module
+# snapshots so compaction and retirement can run in either order.
+from names import Names
+
+class ExportNames:
+    b: buf<u8>
+    n: int
+    off: buf<int>
+    cnt: int
+    nh: buf<int>
+    nn: buf<int>
+    hs: buf<int>
+
+    def put(self, out: &mut Txt, id: int) -> void:
+        for i in self.off[id]..self.off[id + 1]:
+            out.put_byte(int(self.b[i]))
+
+    def find(self, w: &Txt) -> int:
+        return self.find_span(w, 0, w.n)
+
+    def find_span(self, w: &Txt, lo: int, hi: int) -> int:
+        return self.lookup(w, lo, hi, export_hash(w, lo, hi))
+
+    def lookup(self, w: &Txt, lo: int, hi: int, h: int) -> int:
+        let id = self.nh[h % len(self.nh)] - 1
+        while id >= 0:
+            let at = self.off[id]
+            if self.hs[id] == h and self.off[id + 1] - at == hi - lo:
+                let i = 0
+                while i < hi - lo and int(self.b[at + i]) == w.b[lo + i]:
+                    i += 1
+                if i == hi - lo:
+                    return id
+            id = self.nn[id] - 1
+        return -1
+
+    def intern(mut self, w: &Txt) -> int:
+        let h = export_hash(w, 0, w.n)
+        let id = self.lookup(w, 0, w.n, h)
+        if id >= 0:
+            return id
+        return self.append(w, h)
+
+    def append(mut self, w: &Txt, h: int) -> int:
+        let id = self.cnt
+        if id + 1 >= len(self.off):
+            self.off = buf_resize(self.off, (id + 2) * 2)
+        if id >= len(self.nn):
+            self.nn = buf_resize(self.nn, (id + 1) * 2)
+            self.hs = buf_resize(self.hs, (id + 1) * 2)
+        if self.n + w.n > len(self.b):
+            self.b = buf_resize(self.b, (self.n + w.n) * 2)
+        for k in 0..w.n:
+            self.b[self.n + k] = u8(w.b[k])
+        self.n += w.n
+        self.off[id + 1] = self.n
+        self.cnt += 1
+        self.hs[id] = h
+        if self.cnt * 2 > len(self.nh):
+            let cap = len(self.nh) * 2
+            self.nh = new_buf(int, cap)
+            for j in 0..id:
+                let bucket = self.hs[j] % cap
+                self.nn[j] = self.nh[bucket]
+                self.nh[bucket] = j + 1
+        let slot = h % len(self.nh)
+        self.nn[id] = self.nh[slot]
+        self.nh[slot] = id + 1
+        return id
+
+# Must agree with the checked IR hashes reused by initial_exports.
+def export_hash(w: &Txt, lo: int, hi: int) -> int:
+    let h = 1469598103934665603
+    for i in lo..hi:
+        h = (h ^ w.b[i]) * 1099511628211
+    return h & 4611686018427387903
+
+def new_export_names() -> ExportNames:
+    return ExportNames(b=new_buf(u8, 64), n=0, off=new_buf(int, 16), cnt=0,
+        nh=new_buf(int, 64), nn=new_buf(int, 16), hs=new_buf(int, 16))
