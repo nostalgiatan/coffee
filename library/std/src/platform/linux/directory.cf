@@ -1,0 +1,73 @@
+from std.mem import StrBuf
+from std.sys import sys_path_has_nul
+from libc import close of c
+
+def entry_kind(path: &str) -> int raises Error:
+    if sys_path_has_nul(path):
+        raise Error(1, "path contains NUL")
+    when target.arch == "x86_64":
+        let stat_x = 332
+    else:
+        let stat_x = 291
+    # statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_TYPE, ...).
+    let info = new_buf(int, 32)
+    let rc = syscall(stat_x, -100, int((*path) as object), 0x100, 1, int(buf_ptr(info)))
+    if rc == -2:
+        return 0
+    if rc != 0 or (info[0] & 1) == 0:
+        raise Error(1, f"cannot inspect {path}")
+    let kind = (info[3] >> 32) & 0xf000
+    if kind == 0x8000:
+        return 1
+    if kind == 0x4000:
+        return 2
+    return 3
+
+class DirectorySearch:
+    fd: int
+
+    def __drop__(self) -> void:
+        if self.fd >= 0:
+            close(self.fd)
+
+def directory_names(path: &str) -> StrBuf raises Error:
+    if sys_path_has_nul(path):
+        raise Error(1, "path contains NUL")
+    when target.arch == "x86_64":
+        let open_at = 257
+        let get_dents = 217
+    else:
+        let open_at = 56
+        let get_dents = 61
+    # O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY
+    let it = DirectorySearch(fd=syscall(open_at, -100, int((*path) as object), 0xb0000, 0))
+    if it.fd < 0:
+        raise Error(1, f"cannot open directory {path}")
+    let names = StrBuf.new()
+    let data = new_buf(u8, 8192)
+    while True:
+        let got = syscall(get_dents, it.fd, int(buf_ptr(data)), len(data))
+        if got == -4:
+            continue
+        if got < 0 or got > len(data):
+            raise Error(1, f"cannot list {path}")
+        if got == 0:
+            break
+        let pos = 0
+        while pos < got:
+            # linux_dirent64 has d_reclen at 16 and d_name at 19.
+            if pos + 20 > got:
+                raise Error(1, f"truncated entry under {path}")
+            let size = int(data[pos + 16]) + 256 * int(data[pos + 17])
+            if size < 21 or pos + size > got:
+                raise Error(1, f"invalid entry under {path}")
+            let end = pos + 19
+            while end < pos + size and data[end] != 0:
+                end += 1
+            if end == pos + size or end == pos + 19:
+                raise Error(1, f"invalid filename under {path}")
+            let leaf = ((int(buf_ptr(data)) + pos + 19) as object) as str
+            if leaf != "." and leaf != "..":
+                names.push(leaf)
+            pos += size
+    return names

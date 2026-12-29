@@ -1,0 +1,189 @@
+# RFC 1951. The bit cursor only consumes bytes it needs, so the caller can
+# reject trailing data and use an exact frame from a larger archive.
+from strings import StringBuilder
+
+class DeflateTree:
+    counts: buf<int>
+    symbols: buf<int>
+    width: int
+
+    def new() -> DeflateTree:
+        DeflateTree(counts=new_buf(int, 16), symbols=new_buf(int, 288), width=0)
+
+    def init(mut self, lengths: &buf<int>, start: int, count: int, alphabet: bool) -> void raises Error:
+        self.width = 0
+        for i in 0..16:
+            self.counts[i] = 0
+        for i in start..start + count:
+            let n = lengths[i]
+            self.counts[n] += 1
+            if self.width < n:
+                self.width = n
+        let left = 1
+        let offsets = new_buf(int, 16)
+        for n in 1..16:
+            left = left * 2 - self.counts[n]
+            if left < 0:
+                raise Error(1, "oversubscribed Huffman tree")
+            if n > 1:
+                offsets[n] = offsets[n - 1] + self.counts[n - 1]
+        if left != 0 and (alphabet or self.width > 1):
+            raise Error(1, "incomplete Huffman tree")
+        for i in 0..count:
+            let n = lengths[i + start]
+            if n != 0:
+                self.symbols[offsets[n]] = i
+                offsets[n] += 1
+
+class DeflateBits:
+    pos: int
+    end: int
+    bits: int
+    remaining: int
+
+    def read(mut self, data: &str, n: int) -> int raises Error:
+        while self.remaining < n:
+            if self.pos >= self.end:
+                raise Error(1, "truncated DEFLATE stream")
+            self.bits = self.bits | (int(data[self.pos]) << self.remaining)
+            self.pos += 1
+            self.remaining += 8
+        let value = self.bits & ((1 << n) - 1)
+        self.bits = self.bits >> n
+        self.remaining -= n
+        return value
+
+    def symbol(mut self, data: &str, tree: &DeflateTree) -> int raises Error:
+        # Codes in a given length bucket are consecutive in symbol order.
+        let code = 0
+        let base = 0
+        for width in 1..tree.width + 1:
+            if self.remaining == 0:
+                if self.pos >= self.end:
+                    raise Error(1, "truncated Huffman symbol")
+                self.bits = int(data[self.pos])
+                self.remaining = 8
+                self.pos += 1
+            code = code * 2 + (self.bits & 1)
+            self.bits = self.bits >> 1
+            self.remaining -= 1
+            let count = tree.counts[width]
+            if code < count:
+                return tree.symbols[base + code]
+            base += count
+            code -= count
+        raise Error(1, "invalid Huffman code")
+
+    def dynamic(mut self, data: &str, lengths: &mut buf<int>) -> int raises Error:
+        let nl = self.read(data, 5)? + 257
+        let nd = self.read(data, 5)? + 1
+        let nc = self.read(data, 4)? + 4
+        if nl > 286 or nd > 30:
+            raise Error(1, "invalid dynamic DEFLATE alphabet")
+        let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+        for i in 0..19:
+            lengths[i] = 0
+        for i in 0..nc:
+            lengths[order[i]] = self.read(data, 3)?
+        let alphabet = DeflateTree.new()
+        alphabet.init(lengths, 0, 19, True)?
+        let i = 0
+        while i < nl + nd:
+            let n = self.symbol(data, &alphabet)?
+            let count = 1
+            if n == 16:
+                if i == 0:
+                    raise Error(1, "missing previous DEFLATE length")
+                n = lengths[i - 1]
+                count = self.read(data, 2)? + 3
+            elif n == 17:
+                n = 0
+                count = self.read(data, 3)? + 3
+            elif n == 18:
+                n = 0
+                count = self.read(data, 7)? + 11
+            if i + count > nl + nd:
+                raise Error(1, "excess DEFLATE code lengths")
+            for j in i..i + count:
+                lengths[j] = n
+            i += count
+        if lengths[256] == 0:
+            raise Error(1, "missing DEFLATE end marker")
+        return nl * 64 + nd
+
+def inflate_frame(data: &str, start: int, end: int, limit: int) -> str raises Error:
+    if start < 0 or end > len(data) or start >= end or limit < 0 or limit > 536870912:
+        raise Error(1, "invalid DEFLATE range or limit")
+    let bits = DeflateBits(pos=start, end=end, bits=0, remaining=0)
+    let output = StringBuilder.new()
+    let lengths = new_buf(int, 320)
+    let literals = DeflateTree.new()
+    let distance = DeflateTree.new()
+    let bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35,
+                 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    let final = 0
+    while final == 0:
+        final = bits.read(data, 1)?
+        let mode = bits.read(data, 2)?
+        if mode == 3:
+            raise Error(1, "reserved DEFLATE block type")
+        if mode == 0:
+            bits.bits = 0
+            bits.remaining = 0
+            let n = bits.read(data, 16)?
+            let complement = bits.read(data, 16)?
+            if n + complement != 65535 or n > end - bits.pos or n > limit - output.size:
+                raise Error(1, "invalid or oversized stored block")
+            for i in bits.pos..bits.pos + n:
+                output.append_byte(int(data[i]))
+            bits.pos += n
+            continue
+        let nl = 288
+        let nd = 32
+        if mode == 1:
+            for i in 0..144:
+                lengths[i] = 8
+            for i in 144..256:
+                lengths[i] = 9
+            for i in 256..280:
+                lengths[i] = 7
+            for i in 280..288:
+                lengths[i] = 8
+            for i in 288..320:
+                lengths[i] = 5
+        else:
+            let sizes = bits.dynamic(data, &mut lengths)?
+            nl = sizes // 64
+            nd = sizes % 64
+        literals.init(&lengths, 0, nl, False)?
+        distance.init(&lengths, nl, nd, False)?
+        while True:
+            let code = bits.symbol(data, &literals)?
+            if code == 256:
+                break
+            if code < 256:
+                if output.size >= limit:
+                    raise Error(1, "DEFLATE output exceeds limit")
+                output.append_byte(code)
+                continue
+            if code > 285:
+                raise Error(1, "reserved DEFLATE length")
+            let count = bases[code - 257]
+            if code >= 265 and code < 285:
+                count += bits.read(data, (code - 261) // 4)?
+            let sym = bits.symbol(data, &distance)?
+            if sym >= 30:
+                raise Error(1, "reserved DEFLATE distance")
+            let offset = sym + 1
+            if sym >= 4:
+                let extra = sym // 2 - 1
+                offset = ((2 + (sym & 1)) << extra) + 1 + bits.read(data, extra)?
+            if offset > output.size or count > limit - output.size:
+                raise Error(1, "invalid or oversized DEFLATE match")
+            # Overlap is intentional. Newly appended bytes are part of history.
+            for i in 0..count:
+                let byte = int(output.bytes[output.size - offset])
+                output.append_byte(byte)
+    if bits.pos != end:
+        raise Error(1, "trailing DEFLATE data")
+    return output.build()

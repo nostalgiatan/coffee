@@ -1,0 +1,75 @@
+from curl import curl_easy_init, curl_easy_cleanup, curl_easy_setopt, curl_easy_getinfo, curl_easy_perform of c
+from libc import memcpy, realloc, free of c
+from std.strings import starts_with
+
+# The synchronous transfer borrows four words: data, length, capacity,
+# and hard limit. libcurl's write callback always supplies size == 1.
+c def coffee_https_write(data: object, size: int, count: int, state: object) -> int:
+    let used_at = (int(state) + 8) as object
+    let cap_at = (int(state) + 16) as object
+    let limit = peek64((int(state) + 24) as object)
+    let used = peek64(used_at)
+    if size != 1 or count <= 0 or count > limit - used:
+        return 0
+    let cap = peek64(cap_at)
+    if used + count > cap:
+        let next = limit
+        if cap <= limit // 2:
+            next = cap * 2
+        if next < used + count:
+            next = used + count
+        let fresh = realloc(peek64(state) as object, next)
+        if int(fresh) == 0:
+            return 0
+        poke64(state, int(fresh))
+        poke64(cap_at, next)
+    memcpy((peek64(state) + used) as object, data, count)
+    poke64(used_at, used + count)
+    return count
+
+def https_transfer(handle: object, url: &str, state: object) -> bool:
+    # CURLOPT_PROTOCOLS and CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS.
+    # Use the bitmask options supported by older system libcurl versions.
+    if curl_easy_setopt(handle, 181, 2) != 0 or curl_easy_setopt(handle, 182, 2) != 0:
+        return False
+    # SSL_VERIFYPEER, SSL_VERIFYHOST. Reject any unsupported option.
+    if curl_easy_setopt(handle, 64, 1) != 0 or curl_easy_setopt(handle, 81, 2) != 0:
+        return False
+    # FOLLOWLOCATION, MAXREDIRS, FAILONERROR.
+    if curl_easy_setopt(handle, 52, 1) != 0 or curl_easy_setopt(handle, 68, 5) != 0 or curl_easy_setopt(handle, 45, 1) != 0:
+        return False
+    # NOSIGNAL, CONNECTTIMEOUT and total TIMEOUT in seconds.
+    if curl_easy_setopt(handle, 99, 1) != 0 or curl_easy_setopt(handle, 78, 10) != 0 or curl_easy_setopt(handle, 13, 60) != 0:
+        return False
+    if curl_easy_setopt(handle, 10002, url as object) != 0 or curl_easy_setopt(handle, 10018, "Coffee" as object) != 0:
+        return False
+    # WRITEDATA and WRITEFUNCTION. Check the final HTTP status as well,
+    # since FAILONERROR alone accepts redirects without a Location.
+    if curl_easy_setopt(handle, 10001, state) != 0 or curl_easy_setopt(handle, 20011, coffee_https_write) != 0:
+        return False
+    let status = 0
+    if curl_easy_perform(handle) != 0 or curl_easy_getinfo(handle, 0x200002, &mut status) != 0:
+        return False
+    return status >= 200 and status < 300
+
+def https_get(url: &str, limit: int) -> str raises Error:
+    if limit < 0 or not starts_with(url, "https://"):
+        raise Error(1, "invalid HTTPS URL or response limit")
+    for i in 0..len(url):
+        if url[i] <= 32 or url[i] == 127:
+            raise Error(1, "invalid byte in HTTPS URL")
+    let state = new_buf(int, 4)
+    state[3] = limit
+    let handle = curl_easy_init()
+    if int(handle) == 0:
+        raise Error(2, "could not initialize HTTPS client")
+    let ok = https_transfer(handle, url, buf_ptr(state))
+    curl_easy_cleanup(handle)
+    if not ok:
+        free(state[0] as object)
+        raise Error(3, "HTTPS transfer failed or response exceeds limit")
+    let body = str_alloc(state[1])
+    if state[1] > 0:
+        memcpy(body as object, state[0] as object, state[1])
+    free(state[0] as object)
+    return body

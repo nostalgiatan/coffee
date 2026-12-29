@@ -1,0 +1,77 @@
+from std.archive import inflate_raw, unpack_archive
+from std.fs import read_file, write_file, remove_dir, remove_file, is_file
+from std.encoding import hex_decode
+from std.strings import str_slice, replace
+when target.os != "windows":
+    from libc import access of c
+
+def fail_archive(err: Error) -> int:
+    print(err.note)
+    return 100
+
+def bad_deflate(data: &str, limit: int) -> bool:
+    try:
+        let decoded = inflate_raw(data, limit)
+        return False
+    except Error as err:
+        return True
+
+def rejected(name: &str, raw: &str) -> bool raises Error:
+    write_file(name, raw)?
+    try:
+        let files = unpack_archive(name, "archive-bad", "kit")
+        return False
+    except Error as err:
+        return remove_dir("archive-bad") and remove_file(name)
+
+def round_trip(name: &str, raw: &str, executable: bool) -> bool raises Error:
+    write_file(name, raw)?
+    let files = unpack_archive(name, "archive-ok", "kit")?
+    if files.len != 1 or files.items[0] != "bin/demo":
+        return False
+    let path = "archive-ok/bin/demo"
+    if read_file(&path)? != "ok":
+        return False
+    when target.os != "windows":
+        if (access(path, 1) == 0) != executable:
+            return False
+    try:
+        let overwritten = unpack_archive(name, "archive-ok", "kit")
+        return False
+    except Error as err:
+        if not remove_file(&path) or not remove_dir("archive-ok/bin") or not remove_dir("archive-ok"):
+            return False
+    return remove_file(name)
+
+@catch(fail_archive)
+def main() -> int:
+    # Stored block, fixed Huffman with an overlapping match and a dynamic
+    # Huffman stream inside the gzip fixture exercise all three block kinds.
+    let stored = hex_decode("010200fdff6f6b")
+    let fixed = hex_decode("4b4c4a4e444500")
+    if inflate_raw(&stored, 2) != "ok" or inflate_raw(&fixed, 18) != "abcabcabcabcabcabc":
+        return 1
+    if not bad_deflate(&fixed, 17) or not bad_deflate(&(fixed + "x"), 18):
+        return 2
+    for n in 0..len(fixed):
+        if not bad_deflate(&str_slice(&fixed, 0, n), 18):
+            return 3
+    if not bad_deflate(&hex_decode("07"), 4) or not bad_deflate(&hex_decode("010200ffff6f6b"), 4):
+        return 4
+    let zip = hex_decode("504b0304140000000800656b9d5d47dddc7904000000020000000c0000006b69742f62696e2f64656d6fcbcf0600504b01021400140000000800656b9d5d47dddc7904000000020000000c00000000000000000000008001000000006b69742f62696e2f64656d6f504b050600000000010001003a0000002e0000000000")
+    let tar = hex_decode("1f8b080000000000020aedcd310e82501004d03d8a3760317e3d0f460a429444e1fe7e3a632f89e1bd6626d3cc38cccd757834b7fe3ec58f64e6f952ca9aabefac8e1fbdee6db6e514878c0d2cafb97bd6fbd8a7690c000000000000000000fed01ba06d3be000280000")
+    if not round_trip("test.zip", &zip, False) or not round_trip("test.tar.gz", &tar, True):
+        return 5
+    let symlink = hex_decode("1f8b080000000000020aedcd310e82401445d1598a3b980f71703d1a2c080112c5fdc3b4526362724e735ff7c661cd8f61cefd735ad24922a2bb95525b7df7b89b68ca355ddaf4039ff77a7fedf709000000000000000000fec706d98cce5400280000")
+    if not rejected("test.tar.gz", &symlink):
+        return 6
+    let bad_crc = replace(&zip, &hex_decode("47dddc79"), "xxxx")
+    if not rejected("test.zip", &bad_crc) or not rejected("test.tar.gz", &str_slice(&tar, 0, len(tar) - 1)):
+        return 7
+    let bad_name = replace(&zip, "kit/bin/demo", "kit/../other")
+    if not rejected("test.zip", &bad_name) or is_file("other"):
+        return 8
+    let reserved = replace(&zip, "kit/bin/demo", "kit/CON.txtx")
+    if not rejected("test.zip", &reserved):
+        return 9
+    return 0

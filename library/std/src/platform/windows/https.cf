@@ -1,0 +1,143 @@
+from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary, GetLastError of c
+from wide import wide_text
+from std.strings import starts_with
+from std.time import monotonic_ns
+from libc import memcpy of c
+
+# Resolve WinHTTP from System32 to support SDKs with a fixed PE import list.
+# Close child handles before their parents, including partially opened requests.
+class HttpsRequest:
+    dll: int
+    finish: int
+    session: int
+    connection: int
+    request: int
+
+    def __drop__(self) -> void:
+        if self.request != 0:
+            call_addr(self.finish, self.request)
+        if self.connection != 0:
+            call_addr(self.finish, self.connection)
+        if self.session != 0:
+            call_addr(self.finish, self.session)
+        if self.dll != 0:
+            FreeLibrary(self.dll)
+
+    def api(self, name: &str) -> int raises Error:
+        let address = GetProcAddress(self.dll, name)
+        if address == 0:
+            raise Error(1, f"WinHTTP missing {name}")
+        return address
+
+    def connect(mut self, url: &str) -> void raises Error:
+        let input = wide_text(url)
+        if len(input) == 0:
+            raise Error(1, "invalid HTTPS URL")
+        # Win64 URL_COMPONENTS. Request a terminated hostname and path.
+        # Leaving ExtraInfo empty includes the original query in the path.
+        let parts = new_buf(int, 13)
+        for i in 0..13:
+            parts[i] = 0
+        let host = new_buf(u16, len(input))
+        let path = new_buf(u16, len(input))
+        parts[0] = 104
+        parts[3] = int(buf_ptr(host))
+        parts[4] = len(host)
+        parts[9] = int(buf_ptr(path))
+        parts[10] = len(path)
+        let parse = self.api("WinHttpCrackUrl")?
+        # ICU_REJECT_USERPWD and INTERNET_SCHEME_HTTPS.
+        if i32(call_addr(parse, buf_ptr(input), 0, 0x4000, buf_ptr(parts))) == 0 or (parts[2] >> 32) != 2 or (parts[4] & 0xffffffff) == 0:
+            raise Error(1, "invalid HTTPS URL")
+        let agent = wide_text("coffee")
+        let start = self.api("WinHttpOpen")?
+        self.session = call_addr(start, buf_ptr(agent), 4, 0, 0, 0)
+        if self.session == 0:
+            raise Error(1, "cannot open WinHTTP session")
+        let timeout = self.api("WinHttpSetTimeouts")?
+        if i32(call_addr(timeout, self.session, 10000, 15000, 30000, 30000)) == 0:
+            raise Error(1, "cannot set HTTPS timeouts")
+        let dial = self.api("WinHttpConnect")?
+        self.connection = call_addr(dial, self.session, buf_ptr(host), (parts[4] >> 32) & 65535, 0)
+        if self.connection == 0:
+            raise Error(1, "cannot open HTTPS connection")
+        # GET with WINHTTP_FLAG_SECURE. Leave certificate validation enabled.
+        let create = self.api("WinHttpOpenRequest")?
+        self.request = call_addr(create, self.connection, 0, buf_ptr(path), 0, 0, 0, 0x800000)
+        if self.request == 0:
+            raise Error(1, "cannot open HTTPS request")
+        let option = self.api("WinHttpSetOption")?
+        let policy = new_buf(u32, 1)
+        policy[0] = u32(1)  # WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+        if i32(call_addr(option, self.request, 88, buf_ptr(policy), 4)) == 0:
+            raise Error(1, "cannot enforce HTTPS redirects")
+        policy[0] = u32(5)
+        if i32(call_addr(option, self.request, 89, buf_ptr(policy), 4)) == 0:
+            raise Error(1, "cannot limit HTTPS redirects")
+
+    def send(self) -> void raises Error:
+        let submit = self.api("WinHttpSendRequest")?
+        let receive = self.api("WinHttpReceiveResponse")?
+        if i32(call_addr(submit, self.request, 0, 0, 0, 0, 0, 0)) == 0 or i32(call_addr(receive, self.request, 0)) == 0:
+            let code = int(GetLastError())
+            raise Error(3, f"HTTPS transfer failed (WinHTTP {code})")
+        let query = self.api("WinHttpQueryHeaders")?
+        let status = new_buf(u32, 1)
+        let size = new_buf(u32, 1)
+        size[0] = u32(4)
+        if i32(call_addr(query, self.request, 0x20000013, 0, buf_ptr(status), buf_ptr(size), 0)) == 0:
+            raise Error(1, "cannot read HTTPS status")
+        if status[0] < 200 or status[0] >= 300:
+            let code = int(status[0])
+            raise Error(3, f"HTTPS returned {code}")
+
+    def body(self, limit: int, started: int) -> str raises Error:
+        let read_data = self.api("WinHttpReadData")?
+        let chunk = new_buf(u8, 65536)
+        let got = new_buf(u32, 1)
+        let capacity = len(chunk)
+        if capacity > limit:
+            capacity = limit
+        let bytes = new_buf(u8, capacity)
+        let size = 0
+        while True:
+            # Receiving a trickle of bytes resets WinHTTP's per-read timeout.
+            # Check elapsed time between synchronous calls as well.
+            if monotonic_ns()? - started > 60000000000:
+                raise Error(3, "HTTPS transfer timed out")
+            let count = len(chunk)
+            if limit - size < count:
+                count = limit - size + 1
+            if i32(call_addr(read_data, self.request, buf_ptr(chunk), count, buf_ptr(got))) == 0:
+                raise Error(3, "cannot read HTTPS response")
+            let n = int(got[0])
+            if n == 0:
+                break
+            if n > limit - size or n > count:
+                raise Error(3, f"HTTPS response exceeds {limit} bytes")
+            if size + n > len(bytes):
+                let next = limit
+                if len(bytes) <= limit - len(bytes):
+                    next = 2 * len(bytes)
+                bytes = buf_resize(bytes, next)
+            memcpy((int(buf_ptr(bytes)) + size) as object, buf_ptr(chunk), n)
+            size += n
+        let data = str_alloc(size)
+        if size > 0:
+            memcpy(data as object, buf_ptr(bytes), size)
+        return data
+
+def https_get(url: &str, limit: int) -> str raises Error:
+    if limit < 0 or not starts_with(url, "https://"):
+        raise Error(1, "expected HTTPS URL and nonnegative size limit")
+    for i in 0..len(url):
+        if url[i] <= 32 or url[i] == 127 or url[i] == '#' or url[i] == '\\':
+            raise Error(1, "invalid HTTPS URL")
+    let client = HttpsRequest(dll=LoadLibraryExA("winhttp.dll", 0, 2048), finish=0, session=0, connection=0, request=0)
+    if client.dll == 0:
+        raise Error(2, "cannot open winhttp.dll")
+    client.finish = client.api("WinHttpCloseHandle")?
+    let started = monotonic_ns()?
+    client.connect(url)?
+    client.send()?
+    return client.body(limit, started)?

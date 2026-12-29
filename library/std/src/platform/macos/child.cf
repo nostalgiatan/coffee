@@ -1,0 +1,51 @@
+from System import _NSGetEnviron, posix_spawn, __error of c
+from libc import memcpy, waitpid of c
+from std.mem import StrBuf
+from std.posix.environment import posix_env
+from std.strings import contains, str_slice
+
+# Resolve PATH explicitly. No shell fallback for a file without a shebang.
+def spawn_program(pid: object, name: &str, argv: object, envp: object) -> int:
+    let nil = 0 as object
+    if contains(name, "/"):
+        return posix_spawn(pid, name, nil, nil, argv, envp)
+    let search = posix_env("PATH", "/bin:/usr/bin")
+    let start = 0
+    for i in 0..len(search) + 1:
+        if i == len(search) or search[i] == ':':
+            let path = clone *name
+            if i > start:
+                path = str_slice(&search, start, i) + "/" + name
+            let rc = posix_spawn(pid, path, nil, nil, argv, envp)
+            if rc == 0 or rc == 35 or rc == 12:
+                return rc
+            start = i + 1
+    return 2
+
+def platform_run(words: &StrBuf) -> int raises Error:
+    let argv = new_buf(int, words.len + 1)
+    for i in 0..words.len:
+        argv[i] = int(words.items[i] as object)
+    argv[words.len] = 0
+    let envp = 0
+    memcpy(&mut envp, _NSGetEnviron(), 8)
+    let pid: i32 = 0
+    let rc = spawn_program(&mut pid, &words.items[0], buf_ptr(argv), envp as object)
+    # EAGAIN and ENOMEM are process creation errors. An unexecutable
+    # program has the same shell-compatible status as failed execve.
+    if rc == 35 or rc == 12:
+        raise Error(2, "could not spawn child process")
+    if rc != 0:
+        return 127
+    let status: i32 = 0
+    while True:
+        let result = waitpid(int(pid), &mut status, 0)
+        if result == int(pid):
+            break
+        let code: i32 = 0
+        memcpy(&mut code, __error(), 4)
+        if result != -1 or code != 4:
+            raise Error(3, "could not wait for child process")
+    if (int(status) & 127) != 0:
+        return 128 + (int(status) & 127)
+    return (int(status) >> 8) & 255

@@ -1,0 +1,294 @@
+# Bounded SDK extraction into a fresh staging directory owned by the caller.
+# Only ASCII names, ordinary files and directories. No metadata from the
+# archive can request links, ownership changes, ACLs or privileged modes.
+from archive_deflate import inflate_frame
+from fs import read_file_limited, write_file, create_dir, create_dir_all, is_file, is_dir
+from strings import str_slice, ascii_lower, starts_with, ends_with, str_matches_at
+from maps import StrMap
+from mem import StrBuf
+from path import dirname
+from libc import chmod of c
+
+def inflate_raw(data: &str, limit: int) -> str raises Error:
+    return inflate_frame(data, 0, len(data), limit)?
+
+def archive_u16(data: &str, p: int) -> int:
+    return int(data[p]) | (int(data[p + 1]) << 8)
+
+def archive_u32(data: &str, p: int) -> int:
+    return archive_u16(data, p) | (archive_u16(data, p + 2) << 16)
+
+def archive_crc(data: &str, end: int) -> int:
+    let table = new_buf(int, 256)
+    for i in 0..256:
+        let v = i
+        for j in 0..8:
+            if (v & 1) != 0:
+                v = (v >> 1) ^ 0xedb88320
+            else:
+                v = v >> 1
+        table[i] = v
+    let crc = 0xffffffff
+    for i in 0..end:
+        crc = table[(crc ^ int(data[i])) & 255] ^ (crc >> 8)
+    return crc ^ 0xffffffff
+
+def archive_component(part: &str) -> void raises Error:
+    let n = len(part)
+    if n == 0 or n > 255 or part[n - 1] == '.' or part[n - 1] == ' ':
+        raise Error(1, "unsafe archive path component")
+    let end = n
+    for i in 0..n:
+        let c = part[i]
+        if c == '.' and end == n:
+            end = i
+        # Also reject DOS short-name aliases on Windows.
+        if c < 32 or c >= 127 or c == 34 or c == 92 or c == '<' or c == '>' or c == ':' or c == '|' or c == '?' or c == '*' or c == '~':
+            raise Error(1, "unsafe or non-ASCII archive name")
+    while end > 0 and part[end - 1] == ' ':
+        end -= 1
+    let base = ascii_lower(&str_slice(part, 0, end))
+    if base == "con" or base == "prn" or base == "aux" or base == "nul" or base == "conin$" or base == "conout$":
+        raise Error(1, "reserved archive path")
+    if end == 4 and (starts_with(&base, "com") or starts_with(&base, "lpt")) and base[3] >= '0' and base[3] <= '9':
+        raise Error(1, "reserved archive device name")
+
+class ArchiveSink:
+    root: str
+    prefix: str
+    seen: StrMap
+    names: StrMap
+    files: StrBuf
+    total: int
+
+    def check(mut self, name: &str, directory: bool, size: int) -> str raises Error:
+        if len(name) > 1024 or self.seen.length() >= 10000:
+            raise Error(1, "archive entry limit exceeded")
+        if size < 0 or size > 536870912 - self.total or (directory and size != 0):
+            raise Error(1, "invalid or oversized archive entry")
+        self.total += size
+        let n = len(name)
+        if directory and n > 0 and name[n - 1] == '/':
+            n -= 1
+        let start = len(self.prefix)
+        if n < start or not starts_with(name, &self.prefix) or (n > start and name[start] != '/') or (n == start and not directory):
+            raise Error(1, "archive member outside expected prefix")
+        let relative = ""
+        if n > start:
+            relative = str_slice(name, start + 1, n)
+            let part = 0
+            let depth = 1
+            for i in 0..len(relative) + 1:
+                if i != len(relative) and relative[i] != '/':
+                    continue
+                depth += 1
+                if depth > 48:
+                    raise Error(1, "archive path too deep")
+                archive_component(&str_slice(&relative, part, i))?
+                let spelling = str_slice(&relative, 0, i)
+                let key = ascii_lower(&spelling)
+                if key == ".tea-toolchain.json":
+                    raise Error(1, "reserved SDK metadata path")
+                if self.names.contains(&key):
+                    if self.names.get(&key) != spelling:
+                        raise Error(1, "ambiguous archive path")
+                else:
+                    if self.names.length() >= 20000:
+                        raise Error(1, "too many implicit archive directories")
+                    self.names.put(&key, &spelling)
+                part = i + 1
+        if not self.seen.put(&relative, ""):
+            raise Error(1, "duplicate archive member")
+        return relative
+
+    def save(mut self, name: &str, directory: bool, content: &str, mode: int) -> void raises Error:
+        if len(name) == 0:
+            return
+        let path = self.root + "/" + name
+        if directory:
+            if not create_dir_all(&path):
+                raise Error(1, f"cannot create directory: {path}")
+            return
+        if not create_dir_all(&dirname(&path)) or is_file(&path) or is_dir(&path):
+            raise Error(1, f"archive path conflict: {path}")
+        write_file(&path, content)?
+        when target.os != "windows":
+            let permissions = 420
+            if (mode & 73) != 0:
+                permissions = 493
+            if chmod(path, permissions) != 0:
+                raise Error(1, f"cannot set permissions: {path}")
+        self.files.push(clone *name)
+
+# A single gzip member. Optional name/comment fields never control a path.
+def archive_gunzip(data: &str) -> str raises Error:
+    let end = len(data) - 8
+    if end < 10 or archive_u16(data, 0) != 0x8b1f or data[2] != 8 or (int(data[3]) & 224) != 0:
+        raise Error(1, "invalid gzip header")
+    let flags = int(data[3])
+    let pos = 10
+    if (flags & 4) != 0:
+        if pos + 2 > end:
+            raise Error(1, "truncated gzip extra field")
+        pos += 2 + archive_u16(data, pos)
+    for i in 3..5:
+        if (flags & (1 << i)) != 0:
+            while pos < end and data[pos] != 0:
+                pos += 1
+            pos += 1
+    if (flags & 2) != 0:
+        if pos + 2 > end or archive_u16(data, pos) != (archive_crc(data, pos) & 65535):
+            raise Error(1, "invalid gzip header checksum")
+        pos += 2
+    let size = archive_u32(data, end + 4)
+    let result = inflate_frame(data, pos, end, size)?
+    if len(result) != size or archive_crc(&result, size) != archive_u32(data, end):
+        raise Error(1, "invalid gzip size or checksum")
+    return result
+
+def tar_octal(data: &str, start: int, width: int) -> int raises Error:
+    let n = 0
+    let digits = False
+    let finished = False
+    for i in start..start + width:
+        let c = data[i]
+        if c == 0 or c == 32:
+            if digits or c == 0:
+                finished = True
+        elif c >= '0' and c <= '7' and not finished:
+            n = n * 8 + int(c) - 48
+            digits = True
+        else:
+            raise Error(1, "invalid tar number")
+    if not digits:
+        raise Error(1, "missing tar number")
+    return n
+
+def tar_string(data: &str, start: int, width: int) -> str raises Error:
+    let end = start
+    while end < start + width and data[end] != 0:
+        end += 1
+    for i in end..start + width:
+        if data[i] != 0:
+            raise Error(1, "invalid tar name padding")
+    return str_slice(data, start, end)
+
+def archive_tar(data: &str, sink: &mut ArchiveSink) -> void raises Error:
+    let pos = 0
+    while pos + 512 <= len(data):
+        if data[pos] == 0:
+            if pos + 1024 > len(data) or len(data) % 512 != 0:
+                raise Error(1, "truncated tar terminator")
+            for i in pos..len(data):
+                if data[i] != 0:
+                    raise Error(1, "trailing tar contents")
+            return
+        let sum = 8 * 32
+        for i in 0..512:
+            if i < 148 or i >= 156:
+                sum += int(data[pos + i])
+        let expected = tar_octal(data, pos + 148, 8)?
+        if expected != sum or not str_matches_at(data, "ustar", pos + 257):
+            raise Error(1, "invalid tar header or checksum")
+        let kind = data[pos + 156]
+        let directory = kind == '5'
+        if not directory and kind != 0 and kind != '0':
+            raise Error(1, "unsupported tar entry type")
+        let name = tar_string(data, pos, 100)?
+        if data[pos + 262] == 0:
+            let parent = tar_string(data, pos + 345, 155)?
+            if len(parent) != 0:
+                name = parent + "/" + name
+        elif data[pos + 262] != 32:
+            raise Error(1, "unknown tar header format")
+        let size = tar_octal(data, pos + 124, 12)?
+        let mode = tar_octal(data, pos + 100, 8)?
+        pos += 512
+        if size > len(data) - pos:
+            raise Error(1, "truncated tar file")
+        let path = sink.check(&name, directory, size)?
+        sink.save(&path, directory, &str_slice(data, pos, pos + size), mode)?
+        pos += ((size + 511) // 512) * 512
+    raise Error(1, "missing tar terminator")
+
+# Require a single contiguous set of local records in central-directory
+# order. Matching offsets prevent overlapping records and repeated payloads.
+def archive_zip(data: &str, sink: &mut ArchiveSink) -> void raises Error:
+    let end = len(data) - 22
+    if end < 0 or archive_u32(data, end) != 0x06054b50 or archive_u16(data, end + 20) != 0:
+        raise Error(1, "invalid ZIP directory or unsupported comment")
+    let count = archive_u16(data, end + 10)
+    let pos = archive_u32(data, end + 16)
+    if archive_u32(data, end + 4) != 0 or count != archive_u16(data, end + 8) or count > 10000:
+        raise Error(1, "invalid ZIP disk or entry count")
+    if pos + archive_u32(data, end + 12) != end:
+        raise Error(1, "invalid ZIP directory length")
+    let boundary = pos
+    let local = 0
+    for i in 0..count:
+        if pos + 46 > end or archive_u32(data, pos) != 0x02014b50 or archive_u16(data, pos + 34) != 0:
+            raise Error(1, "invalid ZIP directory record")
+        let flags = archive_u16(data, pos + 8)
+        let method = archive_u16(data, pos + 10)
+        let crc = archive_u32(data, pos + 16)
+        let compressed = archive_u32(data, pos + 20)
+        let size = archive_u32(data, pos + 24)
+        let n = archive_u16(data, pos + 28)
+        let mode = archive_u16(data, pos + 40)
+        if (flags & 0xf7f9) != 0 or (method != 0 and method != 8):
+            raise Error(1, "unsupported ZIP compression or flags")
+        if n == 0 or n > 1024 or pos + 46 + n > end:
+            raise Error(1, "invalid ZIP filename length")
+        let name = str_slice(data, pos + 46, pos + 46 + n)
+        let directory = ends_with(&name, "/")
+        let kind = mode & 0xf000
+        if kind != 0 and ((directory and kind != 0x4000) or (not directory and kind != 0x8000)):
+            raise Error(1, "unsupported ZIP member type")
+        if archive_u32(data, pos + 42) != local or local + 30 + n > boundary or archive_u32(data, local) != 0x04034b50:
+            raise Error(1, "invalid ZIP local record")
+        if archive_u16(data, local + 6) != flags or archive_u16(data, local + 8) != method:
+            raise Error(1, "inconsistent ZIP method or flags")
+        if archive_u32(data, local + 14) != crc or archive_u32(data, local + 18) != compressed or archive_u32(data, local + 22) != size:
+            raise Error(1, "inconsistent ZIP size or checksum")
+        if archive_u16(data, local + 26) != n or not str_matches_at(data, &name, local + 30):
+            raise Error(1, "inconsistent ZIP filename")
+        let start = local + 30 + n + archive_u16(data, local + 28)
+        local = start + compressed
+        pos += 46 + n + archive_u16(data, pos + 30) + archive_u16(data, pos + 32)
+        if local > boundary or pos > end or (method == 0 and size != compressed):
+            raise Error(1, "invalid ZIP record size")
+        let path = sink.check(&name, directory, size)?
+        let content = ""
+        if method == 0:
+            content = str_slice(data, start, local)
+        else:
+            content = inflate_frame(data, start, local, size)?
+        if len(content) != size or archive_crc(&content, size) != crc:
+            raise Error(1, "ZIP member size or checksum mismatch")
+        sink.save(&path, directory, &content, mode)?
+    if pos != end or local != boundary:
+        raise Error(1, "trailing ZIP contents")
+
+# destination must not exist, with a private parent. The caller removes
+# partially extracted contents on error and only publishes after success.
+def unpack_archive(path: &str, destination: &str, prefix: &str) -> StrBuf raises Error:
+    archive_component(prefix)?
+    for i in 0..len(prefix):
+        if prefix[i] == '/':
+            raise Error(1, "expected a single archive root name")
+    let data = read_file_limited(path, 134217728)?
+    if not create_dir(destination):
+        raise Error(1, f"cannot create fresh archive directory: {destination}")
+    when target.os != "windows":
+        if chmod(*destination, 448) != 0:
+            raise Error(1, "cannot restrict archive directory permissions")
+    let sink = ArchiveSink(root=clone *destination, prefix=clone *prefix, seen=StrMap.new(),
+                           names=StrMap.new(), files=StrBuf.new(), total=0)
+    if ends_with(path, ".zip"):
+        archive_zip(&data, &mut sink)?
+    elif ends_with(path, ".tar.gz"):
+        let raw = archive_gunzip(&data)?
+        archive_tar(&raw, &mut sink)?
+    else:
+        raise Error(1, "expected .zip or .tar.gz")
+    return clone sink.files

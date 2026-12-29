@@ -1,0 +1,31 @@
+# Decode a flat JSON object in one pass, rejecting duplicate keys.
+from std.json import JsonReader
+from std.maps import StrMap
+
+def json_string_map(text: &str) -> StrMap raises Error:
+    let r = JsonReader.new()
+    let result = StrMap.new()
+    r.spaces(text)
+    if not r.eat(text, '{'):
+        raise Error(1, "expected JSON object")
+    r.spaces(text)
+    if not r.eat(text, '}'):
+        while True:
+            r.quoted(text, True)?
+            let key = r.scratch.build()
+            if result.contains(&key):
+                raise Error(1, "duplicate object key")
+            r.spaces(text)
+            if not r.eat(text, ':'):
+                raise Error(1, "expected colon")
+            r.spaces(text)
+            r.quoted(text, True)?
+            result.put(&key, &r.scratch.build())
+            r.spaces(text)
+            if r.eat(text, '}'):
+                break
+            if not r.eat(text, ','):
+                raise Error(1, "expected comma")
+            r.spaces(text)
+    r.finish(text)?
+    return result

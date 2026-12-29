@@ -1,0 +1,74 @@
+from kernel32 import GetFileAttributesW, GetLastError, LoadLibraryExA, GetProcAddress, FreeLibrary, WideCharToMultiByte of c
+from std.mem import StrBuf
+from std.sys import sys_path_has_nul
+from std.path import path_join
+from wide import wide_text
+
+def entry_kind(path: &str) -> int raises Error:
+    if sys_path_has_nul(path):
+        raise Error(1, "path contains NUL")
+    let wide = wide_text(path)
+    if len(wide) == 0:
+        raise Error(1, "invalid path")
+    let attrs = GetFileAttributesW(buf_ptr(wide))
+    if (int(attrs) & 0xffffffff) == 0xffffffff:
+        let code = GetLastError()
+        if code == 2 or code == 3:
+            return 0
+        raise Error(1, f"cannot inspect {path}")
+    # Test reparse points and devices before directories (junctions set both).
+    if (attrs & 0x440) != 0:
+        return 3
+    if (attrs & 0x10) != 0:
+        return 2
+    return 1
+
+class DirectorySearch:
+    dll: int
+    finish: int
+    handle: int
+
+    def __drop__(self) -> void:
+        if self.handle != -1:
+            call_addr(self.finish, self.handle)
+        if self.dll != 0:
+            FreeLibrary(self.dll)
+
+def directory_names(path: &str) -> StrBuf raises Error:
+    if entry_kind(path)? != 2:
+        raise Error(1, f"expected directory {path}")
+    let names = StrBuf.new()
+    let pattern = wide_text(&path_join(path, "*"))
+    if len(pattern) == 0:
+        raise Error(1, f"invalid directory {path}")
+    # WIN32_FIND_DATAW is 592 bytes, with cFileName at byte 44.
+    let data = new_buf(u32, 148)
+    # Resolve the search APIs from System32 for SDKs with a fixed PE import list.
+    let it = DirectorySearch(dll=LoadLibraryExA("kernel32.dll", 0, 2048), finish=0, handle=-1)
+    if it.dll == 0:
+        raise Error(1, "cannot open kernel32.dll")
+    let first = GetProcAddress(it.dll, "FindFirstFileW")
+    let advance = GetProcAddress(it.dll, "FindNextFileW")
+    it.finish = GetProcAddress(it.dll, "FindClose")
+    if first == 0 or advance == 0 or it.finish == 0:
+        raise Error(1, "directory search unavailable")
+    it.handle = call_addr(first, buf_ptr(pattern), buf_ptr(data))
+    if it.handle == -1:
+        if GetLastError() == 2:
+            return names
+        raise Error(1, f"cannot list {path}")
+    while True:
+        let raw = (int(buf_ptr(data)) + 44) as object
+        let n = WideCharToMultiByte(65001, 128, raw, -1, 0 as object, 0, 0 as object, 0 as object)
+        if n <= 1:
+            raise Error(1, f"invalid filename under {path}")
+        let leaf = str_alloc(n - 1)
+        if WideCharToMultiByte(65001, 128, raw, -1, leaf as object, n, 0 as object, 0 as object) != n:
+            raise Error(1, f"cannot convert filename under {path}")
+        if leaf != "." and leaf != "..":
+            names.push(leaf)
+        if i32(call_addr(advance, it.handle, buf_ptr(data))) == 0:
+            if GetLastError() != 18:
+                raise Error(1, f"cannot finish listing {path}")
+            break
+    return names

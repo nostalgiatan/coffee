@@ -1,0 +1,28 @@
+from System import _NSGetArgc, _NSGetArgv of c
+from libc import memcpy of c
+from std.mem import StrBuf
+from std.strings import join
+
+# Darwin returns addresses of the process globals. Copy each borrowed
+# spelling before adding the separator, including for an empty final word.
+def platform_cmdline() -> str raises Error:
+    let count = _NSGetArgc()
+    let vector = _NSGetArgv()
+    if int(count) == 0 or int(vector) == 0:
+        raise Error(1, "cannot read macOS command line")
+    let argc: i32 = 0
+    let argv = 0
+    memcpy(&mut argc, count, 4)
+    memcpy(&mut argv, vector, 8)
+    if argc < 0 or (argc > 0 and argv == 0):
+        raise Error(1, "invalid macOS argument vector")
+    let args = StrBuf.new()
+    for i in 0..int(argc):
+        let word = 0
+        memcpy(&mut word, (argv + 8 * i) as object, 8)
+        if word == 0:
+            raise Error(1, "missing macOS argument")
+        let ptr = word as object
+        args.push(ptr as str)
+    args.push("")
+    return join(&args, "\0")
