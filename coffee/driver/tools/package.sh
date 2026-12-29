@@ -22,8 +22,14 @@ mkdir -p "$D/bin"
 version=$("$W/coffee2" --version)
 printf '%s\n' "${version#coffee2 }" > "$D/VERSION"
 printf '%s\n' "$T" > "$D/TARGET"
+# Both RV64 packages have target.arch == "riscv64". Keep the archive
+# profile in the manager itself, including copies installed as launchers.
+manager_feature=
+if [ "$T" = riscv64-linux-rva23 ]; then
+  manager_feature=--features=tea.rva23
+fi
 "$W/coffee2" tea/toolchain/main.cf -I ../library -I ../library/std/src/platform/linux -I rt/src \
-  --target="$T" --static -j 1 --verify -o "$D/bin/tea-toolchain"
+  --target="$T" ${manager_feature:+"$manager_feature"} --static -j 1 --verify -o "$D/bin/tea-toolchain"
 # Keep the offline manager static. Append the independently linked online
 # client to the verified executable so launchers can copy it as one file.
 # The linker finds cross glibc in /usr/<cpu>-linux-gnu/lib, never in PATH.

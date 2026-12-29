@@ -1,12 +1,19 @@
 # The linker only needs the three open modes used by files.cf. Darwin
 # passes the variadic creation mode on the stack on Apple silicon.
-from libc import open of c
+from libc import access, open of c
+from std.platform.files import platform_path_mode
 
 def tool_open(path: str, flags: int, mode: object) -> int:
+    # cfld reads to EOF and verifies its output by reopening it. A FIFO can
+    # block either open, and a device can supply an unbounded input stream.
+    # Follow ordinary symlinks. O_NONBLOCK also covers a late switch to a FIFO.
+    if flags != 577 or access(path, 0) == 0:
+        if platform_path_mode(&path) != 0x8000:
+            return -1
     if flags == 0 or flags == 1:
-        return open(path, flags)
+        return open(path, flags | 4)
     if flags == 577:
-        return open(path, 0x0601, i32(int(mode)))
+        return open(path, 0x0605, i32(int(mode)))
     return -1
 
 def tool_clock_id() -> int:

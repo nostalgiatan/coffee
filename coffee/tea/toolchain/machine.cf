@@ -1,4 +1,4 @@
-from std.strings import replace, str_slice, contains, ascii_lower, starts_with, ends_with
+from std.strings import replace, str_slice, contains, ascii_lower, starts_with, ends_with, split
 from std.env import env_or
 from std.path import dirname, basename, path_join
 from std.fs import is_file
@@ -17,6 +17,8 @@ else:
 def host_name() -> str:
     when target.os == "windows":
         return "windows-x86_64"
+    elif target.os == "linux" and target.arch == "riscv64" and build.feature("tea.rva23"):
+        return "linux-riscv64-rva23"
     else:
         when target.os == "macos":
             let os = "macos-"
@@ -29,6 +31,14 @@ def host_name() -> str:
                 return os + "aarch64"
             else:
                 return os + "riscv64"
+
+# Archive names use os-cpu[-profile]. TARGET swaps only the first two fields.
+def sdk_target_name(host: &str) -> str:
+    let parts = split(host, "-")
+    let name = parts.items[1] + "-" + parts.items[0]
+    for i in 2..parts.len:
+        name += "-" + parts.items[i]
+    return name
 
 def suffix() -> str:
     when target.os == "windows":
@@ -140,6 +150,10 @@ def default_home() -> str raises Error:
         let home = env_or("HOME", "")?
     if len(home) == 0:
         raise Error(1, "set TEA_TOOLCHAIN_HOME")
+    # The launchers and version-only defaults are shared within one home.
+    # Never replace a baseline RV64 installation's launchers on RVA23 setup.
+    if host_name() == "linux-riscv64-rva23":
+        return manager_home(&(home + "/.coffee-rva23"))?
     return manager_home(&(home + "/.coffee"))?
 
 def lock_home(home: &str) -> int raises Error:

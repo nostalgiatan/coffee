@@ -1,6 +1,7 @@
 # Test release metadata without network access. Every assertion exercises
 # the native parser used before a download is eligible for installation.
 from acquire import sdk_filename, sdk_release, sdk_checksum, sdk_digest
+from machine import sdk_target_name
 from std.strings import replace
 
 def bad_release(data: &str, channel: &str) -> bool:
@@ -24,6 +25,15 @@ def acquire_error(err: Error) -> int:
 @catch(acquire_error)
 def main() -> int:
     let name = sdk_filename("1.2.3")
+    if sdk_target_name("linux-riscv64") != "riscv64-linux" or sdk_target_name("linux-riscv64-rva23") != "riscv64-linux-rva23":
+        return 8
+    when target.os == "linux" and target.arch == "riscv64":
+        when build.feature("tea.rva23"):
+            if name != "coffee-v1.2.3-linux-riscv64-rva23.tar.gz":
+                return 9
+        else:
+            if name != "coffee-v1.2.3-linux-riscv64.tar.gz":
+                return 10
     let a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     let b = "abcdefff0123456789abcdef0123456789abcdef0123456789abcdef01234567"
     let kit = "{\"name\":\"" + name + "\",\"digest\":\"sha256:" + a + "\"}"

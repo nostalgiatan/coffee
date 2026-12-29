@@ -102,6 +102,20 @@ def check(archive, previous=None, manager=None):
             raise AssertionError(report)
         inventory = json.loads(run(*cmd, "inspect", "--json"))
         kit = Path(report["root"])
+        stem = archive.name.removesuffix(".tar.gz").removesuffix(".zip")
+        host = stem.removeprefix(f"coffee-v{current}-")
+        if report["host"] != host or kit.name != f"{current}-{host}":
+            raise AssertionError(report)
+        if host in ("linux-riscv64", "linux-riscv64-rva23"):
+            other = "linux-riscv64" if host.endswith("-rva23") else "linux-riscv64-rva23"
+            run(*cmd, "install", current, "--archive", root / f"coffee-v{current}-{other}.tar.gz",
+                status=1, error="expected the native archive")
+            defaults = dict(env, HOME=str(root))
+            defaults.pop("TEA_TOOLCHAIN_HOME")
+            config = json.loads(run(manager, "config", "--json", scope=defaults))
+            expected_home = root / (".coffee-rva23" if host.endswith("-rva23") else ".coffee")
+            if Path(config["home"]) != expected_home:
+                raise AssertionError(config)
         files = inventory["artifacts"]
         for label in ("TARGET", "VERSION"):
             if (label in files) != (kit / label).is_file():

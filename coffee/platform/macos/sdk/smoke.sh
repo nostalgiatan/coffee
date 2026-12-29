@@ -46,6 +46,16 @@ expect 1 ./standalone ./alias.o 'extra file.o' --emit-obj
 /bin/ln -s first.o alias.out
 expect 1 ./standalone first.o -o alias.out
 /usr/bin/cmp first.o a.o
+# Neither end of a FIFO has a peer. The linker must return without waiting.
+PATH=/usr/bin:/bin mkfifo blocked.o
+/bin/ln -s blocked.o pipe-link.o
+expect 1 ./standalone blocked.o -o rejected
+expect 1 ./standalone first.o --emit-obj -o pipe-link.o
+test -p blocked.o
+test ! -e rejected
+/bin/ln -s first.o input-link.o
+PATH='' ./standalone input-link.o -o through-link
+expect 42 ./through-link
 PATH='' ./standalone first.o 'extra file.o' --emit-obj --time > times
 /usr/bin/grep -Eq '^  cli +[0-9]+ ms$' times
 /usr/bin/grep -Eq '^  link +[0-9]+ ms$' times

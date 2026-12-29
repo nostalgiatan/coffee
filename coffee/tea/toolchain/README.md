@@ -54,6 +54,24 @@ SDKs and handle `tea toolchain` even when the selected Tea predates it.
 Run setup from an external copy when replacing launchers on Windows.
 Keep the manager home and SDK store writable only by trusted users.
 
+### Linux RISC-V profiles
+
+The baseline RV64 manager keeps `~/.coffee` and selects
+`coffee-v<VERSION>-linux-riscv64.tar.gz`. Its existing directories and receipts
+stay valid. The manager packaged for RVA23 selects
+`coffee-v<VERSION>-linux-riscv64-rva23.tar.gz` and expects
+`riscv64-linux-rva23` in `TARGET` when present. Its default home is
+`~/.coffee-rva23`, with launchers in `bin` and SDKs under
+`toolchains/<VERSION>-linux-riscv64-rva23`. Use the manager from the desired
+archive for setup. If overriding `TEA_TOOLCHAIN_HOME`, use separate homes and
+stores for the two profiles so they keep independent launchers and defaults.
+
+The Linux packaging script passes `--features=tea.rva23` only when building
+the RVA23 manager. Both targets report `riscv64` as their architecture.
+The manager selects the package without executing a CPU probe.
+
+### Download transport
+
 Downloads use WinHTTP on Windows and system libcurl on macOS and Linux.
 On Linux the static manager carries a Coffee HTTPS client in the same
 executable. For online installation it extracts that client from
