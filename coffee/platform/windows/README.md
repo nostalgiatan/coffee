@@ -275,6 +275,27 @@ import library but predates the command.
 
 ## Static embedding
 
+### Coffee host without an external C toolchain
+
+From the repository root, compile the [Coffee example](../../jit/tests/win64/static_source.cf)
+with an x64 Coffee compiler. The script stages the serial JIT and builds
+one program using the built-in COFF linker with an empty `PATH`.
+
+```powershell
+python -B coffee/jit/tools/build-serial.py --compiler "$env:COFFEE_SDK/coffee2.exe" --output out/serial --source --static-host coffee/jit/tests/win64/static_source.cf
+./out/serial/cfjit-host-static.exe
+```
+
+The example imports `source_entry` from the source tree. It compiles a
+trusted unit, rejects an invalid one and checks that the original function
+still returns 42. Success exits with status zero. The executable needs
+only Windows system libraries. It executes synchronously on one coordinator
+and provides no worker, timeout or managed owner. To check both the import
+table and execution on Windows, run
+`python -B coffee/jit/tests/win64/check_static_source.py "$env:COFFEE_SDK/coffee2.exe"`.
+
+### Threaded C host
+
 For trusted in-process calls, link one copy of the threaded JIT into your
 x64 host. The development SDK ships a MinGW archive and a C example.
 From the extracted SDK directory, run

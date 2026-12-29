@@ -139,6 +139,19 @@ Get-Content price.txt
 
 ## 静态嵌入
 
+### Coffee 宿主，无需外部 C 工具链
+
+在源码仓库根目录运行以下命令。脚本清空 `PATH`，用 Coffee 自带的 COFF 链接器将宿主、源码前端与串行 JIT 编成一个程序。
+
+```powershell
+python -B coffee/jit/tools/build-serial.py --compiler "$env:COFFEE_SDK/coffee2.exe" --output out/serial --source --static-host coffee/jit/tests/win64/static_source.cf
+./out/serial/cfjit-host-static.exe
+```
+
+[示例](../../jit/tests/win64/static_source.cf) 从源码树导入 `source_entry`，先编译可信源码，再拒绝错误输入，最后确认原函数仍返回 42。成功时退出码为零。运行时只需 Windows 系统库。此模式同步串行执行，不提供进程隔离、超时或托管上下文。Windows 上可以用 `python -B coffee/jit/tests/win64/check_static_source.py "$env:COFFEE_SDK/coffee2.exe"` 复查导入表与执行结果。
+
+### 多线程 C 宿主
+
 开发版 x64 SDK 附带 MinGW 静态库和示例。在解压目录运行以下命令。
 
 ```sh

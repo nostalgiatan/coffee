@@ -70,7 +70,9 @@ cp "$jit/src/"{loader,embed_config}.cf "$jit/portable/macos/"{image_host.cf,darw
 flags=(-arch "$arch" -O2 -std=c11 -Wall -Wextra -Werror)
 stack=(-Wl,-stack_size,0x2000000)
 cc "${flags[@]}" "$work/cli.o" "$src/host.c" "${stack[@]}" -o "$sdk/bin/cfjit"
-cc "${flags[@]}" "-DCOFFEE_VERSION=\"$version\"" "$src/sdk/cfprof.c" -o "$sdk/bin/cfprof"
+"$cc2" "$src/sdk/cfprof.cf" -I "$repo/coffee/prof/src" -I "$repo/coffee/ir/src" -I "$repo/library" "${emit[@]}" -o "$work/prof.o"
+cc "${flags[@]}" "-DCOFFEE_VERSION=\"$version\"" "$work/prof.o" "$src/sdk/cfprof.c" "${stack[@]}" -o "$sdk/bin/cfprof"
+python3 -B "$repo/coffee/prof/tests/check_trace.py" "$sdk/bin/cfprof"
 
 # Static and dynamic embedders get the same threaded portable core.
 parts=("$objects/cfjit.$target.o")

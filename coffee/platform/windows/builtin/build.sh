@@ -32,7 +32,7 @@ tools=(coffee2)
 if $sdk; then tools+=(cfld cfprof); fi
 for tool in "${tools[@]}"; do
     if [[ $tool != coffee2 ]]; then
-        PATH='' "$compiler" "$windows/builtin/$tool.cf" "${includes[@]}" "${flags[@]}" -o "$stage/$tool.obj"
+        PATH='' "$compiler" "$windows/builtin/$tool.cf" -I "$root/prof/src" "${includes[@]}" "${flags[@]}" -o "$stage/$tool.obj"
     fi
     PATH='' "$compiler" --target=x86_64-windows --link-objects "$stage/$tool.obj" "$stage/files.obj" \
         --no-cc --import-lib=kernel32 --import-lib=shell32 -o "$stage/$tool.exe"

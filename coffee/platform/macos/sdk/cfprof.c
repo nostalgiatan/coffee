@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include <errno.h>
+#include <crt_externs.h>
 #include <inttypes.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -16,13 +17,15 @@ static int64_t micros(struct timeval t) {
 
 /* Like the Windows tool, measure one child and preserve its exit status.
  * Darwin reports ru_maxrss in bytes. There is no Linux ptrace dependency. */
-int main(int argc, char **argv) {
+int64_t profile_process(void) {
+    int argc = *_NSGetArgc();
+    char **argv = *_NSGetArgv();
     if (argc == 2 && !strcmp(argv[1], "--version")) {
         puts("cfprof " COFFEE_VERSION);
         return 0;
     }
     if (argc < 3 || strcmp(argv[1], "--") || !argv[2][0]) {
-        puts("usage: cfprof -- program [args...]");
+        puts("usage: cfprof -- program [args...]\n       cfprof --trace FILE [--json|--jit-json|--self-json|--events|--folded]");
         return argc == 2 && !strcmp(argv[1], "--help") ? 0 : 2;
     }
     pid_t pid;

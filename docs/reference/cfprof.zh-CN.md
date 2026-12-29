@@ -2,15 +2,19 @@
 
 [English](cfprof.md)
 
-[Windows](../../coffee/platform/windows/builtin/cfprof.cf) 和 [macOS](../../coffee/platform/macos/sdk/cfprof.c) SDK 中的 `cfprof -- 程序 [参数...]` 只统计单个进程的总耗时、用户态与内核态 CPU 时间以及峰值内存。要按阶段分析耗时，请构建下文的独立读取器。
+[Windows](../../coffee/platform/windows/builtin/cfprof.cf) 和 [macOS](../../coffee/platform/macos/sdk/cfprof.c) SDK 中的 `cfprof -- 程序 [参数...]` 只统计单个进程的总耗时、用户态与内核态 CPU 时间以及峰值内存。本分支的两个 SDK 还提供 `--trace` 离线读取功能。已发布的 0.13.1 包只提供进程统计。
 
 [cfprof](../../coffee/prof/src/main.cf) 在 Linux（x86-64、AArch64 或 RV64） 上启动程序，定期暂停程序以采样调用栈。每次暂停时，它读取寄存器，沿帧指针链（`rbp`、`x29` 或 `s0`）回溯。采样需要 procfs 和用 `ptrace` 跟踪子进程的权限，无需安装 `perf` 或 `valgrind`。本地构建、无跟踪单测和原生采样示例见[模块说明](../../coffee/prof/README.md)。
+
+## 托管 JIT 计数器
+
+使用本分支构建的 `cfprof --trace work.cftrace --jit-json` 读取性能测试产物。每条快照记录加载、绑定、调用或替换后的[累计工作量](../../coffee/prof/README.md#jit-compilation-counters)。模块替换后，新一代的计数重新开始。分析首调时，先区分已解码函数数和已生成机器码的函数数。
 
 ## 阶段计时
 
 请使用 0.13.1 的编译器和读取器。已发布的 v0.13.0 尚未提供 `--time=trace`。每次编译单独保存一份日志。`--diagnostics=json` 和 `--time=trace` 不能同时使用，需要 JSON 诊断时请另跑一次编译。
 
-Linux 的 `cfprof` 可离线读取编译日志，无需启动或跟踪子进程。Windows 和 macOS 可按[模块说明](../../coffee/prof/README.md#analyze-compiler-phases-offline)构建独立读取器，把下方的 `cfprof` 换成 `cfprof-trace`。
+Linux 的 `cfprof` 可离线读取编译日志，无需启动或跟踪子进程。使用 0.13.1 发行包的 Windows 和 macOS 用户可按[模块说明](../../coffee/prof/README.md#analyze-compiler-phases-offline)构建独立读取器，把下方的 `cfprof` 换成 `cfprof-trace`。
 
 ```sh
 coffee2 app.cf --time=trace -o app > build.log

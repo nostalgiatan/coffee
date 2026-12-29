@@ -273,7 +273,7 @@ Coffee 0.13.1 includes the toolchain manager. Some libraries and platform-specif
 | --- | --- |
 | Switch SDK versions or pin one per project | Use [Tea's toolchain manager](coffee/tea/toolchain/README.md) from a packaged build. The selected SDK supplies the compiler and project commands. |
 | Read tokens and syntax trees in an editor | Build [libtea](coffee/tea/lib/README.md) with the `frontend` feature group. It parses source without running it. |
-| Run trusted source in a Win64 host | Build the [serial DLL with `--source`](coffee/jit/windows/source.md). Serialize calls across all contexts. For imports or multiple files, build a CFLIB first. |
+| Run a trusted source unit | Threaded Linux, macOS and Windows builds from this checkout provide [`cfjit_load_source`](coffee/jit/windows/source.md). Check its capability and export. For the 0.13.1 threaded SDK, build a CFLIB first. |
 | Inspect compiler timings | Capture `coffee2 --time=trace` output and [read the trace offline](coffee/prof/README.md#analyze-compiler-phases-offline). Linux includes the reader in `cfprof`. On Windows and macOS build it separately. |
 
 ### Linux
@@ -391,7 +391,7 @@ can produce and run the matching runtime library in one command.
 tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 ```
 
-Linux x86-64 and AArch64 SDKs include `include/cfjit.h`, `lib/libcfjit.a` and `lib/libcfjit.so`. Link C hosts with `-pthread`. Both Mac SDKs have the same layout with `libcfjit.dylib` in place of the shared object. On Windows the header, `cfjit.dll` and GNU import library `libcfjit.dll.a` are at the SDK root. Both RV64 packages ship the CLI only for JIT use.
+Linux x86-64 and AArch64 SDKs include `include/cfjit.h`, `lib/libcfjit.a` and `lib/libcfjit.so`. Link C hosts with `-pthread`. Both Mac SDKs have the same layout with `libcfjit.dylib` in place of the shared object. On Windows the header, `cfjit.dll` and GNU import library `libcfjit.dll.a` are at the SDK root. Both RV64 packages ship the CLI only for JIT use. This checkout also offers a [MinGW static archive and an MSVC static build](coffee/platform/windows/README.md).
 
 These five embedding SDKs include `bindings/python` and `bindings/rust`. Set `CFJIT_LIB_DIR` to the absolute library directory (the SDK root on Windows). Put `bindings/python` on `PYTHONPATH` or use `bindings/rust` as a local Cargo dependency. Windows Rust builds use `x86_64-pc-windows-gnu` with the supplied import library. See the [C, Python and Rust tests](coffee/driver/tests/sdk/installed.py) and [Linux library build script](coffee/jit/tools/build-lib.sh).
 

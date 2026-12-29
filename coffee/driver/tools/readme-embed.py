@@ -40,7 +40,9 @@ def main():
                                              env=env, text=True, timeout=30)
             if result != "750\n600\n":
                 raise ValueError(f"Unexpected order totals from {name}: {result!r}")
-        print("README order totals verified for JIT and shared library")
+        (work / "source.py").write_text(example("python", 2), encoding="utf-8")
+        subprocess.run([sys.executable, "-B", "source.py"], cwd=work, env=env, check=True, timeout=30)
+        print("README order totals and embedded source verified")
 
 
 if __name__ == "__main__":

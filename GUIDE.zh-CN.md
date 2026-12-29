@@ -190,7 +190,7 @@ def main() -> int:
 | --- | --- |
 | 切换 SDK 或为项目固定版本 | 使用 0.13.1 SDK 自带的 [Tea 工具链管理器](coffee/tea/toolchain/README.md)。编译器和项目命令由选中的 SDK 提供。 |
 | 在编辑器里读取词法单元和语法树 | 选用 `frontend` 功能组构建 [libtea](coffee/tea/lib/README.md)。解析源码时不会执行程序。 |
-| 在 Windows x64 宿主中运行可信源码 | 用 [`--source` 构建串行 DLL](coffee/jit/windows/source.md)。所有上下文的调用都要串行执行。涉及导入或多个文件时，先构建 CFLIB。 |
+| 运行可信的单文件源码 | 本分支的 Linux、macOS、Windows 线程库支持 [`cfjit_load_source`](coffee/jit/windows/source.md)。先检查能力位与导出。已发布的 0.13.1 线程库需先编译 CFLIB。 |
 | 分析编译各阶段的耗时 | 保存 `coffee2 --time=trace` 的输出，再[离线读取记录](coffee/prof/README.md#analyze-compiler-phases-offline)。Linux 的 `cfprof` 内置了读取功能，Windows 和 macOS 需要单独构建读取工具。 |
 
 ### Linux
@@ -278,7 +278,7 @@ Linux 上 `cfjit prog.cflib` 即时编译并执行模块，命令行可选 `--sa
 tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 ```
 
-Linux x86-64 和 AArch64 的 SDK 包含 `include/cfjit.h`、`lib/libcfjit.a` 和 `lib/libcfjit.so`。C 宿主链接时加 `-pthread`。两个 Mac 包的目录布局相同，动态库名为 `libcfjit.dylib`。Windows 包将头文件、`cfjit.dll` 和 GNU 导入库 `libcfjit.dll.a` 放在 SDK 根目录。两种 RV64 包仅提供 JIT 命令行工具。
+Linux x86-64 和 AArch64 的 SDK 包含 `include/cfjit.h`、`lib/libcfjit.a` 和 `lib/libcfjit.so`。C 宿主链接时加 `-pthread`。两个 Mac 包的目录布局相同，动态库名为 `libcfjit.dylib`。Windows 包将头文件、`cfjit.dll` 和 GNU 导入库 `libcfjit.dll.a` 放在 SDK 根目录。两种 RV64 包仅提供 JIT 命令行工具。开发分支另提供 [MinGW 静态库及 MSVC 静态构建](coffee/platform/windows/README.md)。
 
 这五个带嵌入库的 SDK 均提供 `bindings/python` 和 `bindings/rust`。把 `CFJIT_LIB_DIR` 设为库目录的绝对路径，Windows 上设为 SDK 根目录。将 `bindings/python` 加入 `PYTHONPATH`，或将 `bindings/rust` 作为 Cargo 本地依赖。使用随包导入库的 Windows Rust 宿主选择 `x86_64-pc-windows-gnu` 目标。参见 [C、Python 和 Rust 接入测试](coffee/driver/tests/sdk/installed.py)和 [Linux 嵌入库构建脚本](coffee/jit/tools/build-lib.sh)。
 

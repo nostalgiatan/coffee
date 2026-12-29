@@ -7,8 +7,9 @@
 On [Windows](../../coffee/platform/windows/builtin/cfprof.cf) and
 [macOS](../../coffee/platform/macos/sdk/cfprof.c), run `cfprof -- program [args...]`
 to measure elapsed time, user and kernel CPU time and peak memory for one
-process. These SDK tools report totals only. For a breakdown by phase,
-use the standalone reader described below.
+process. In this checkout both SDKs also read completed traces with
+`--trace`. The published 0.13.1 packages on these hosts report process
+totals only.
 
 [`cfprof`](../../coffee/prof/src/main.cf) starts a program on Linux (x86-64, AArch64 or RV64)
 and pauses it periodically to sample its call stack. At each stop, it
@@ -20,6 +21,14 @@ See the [profiling guide](../how-to/find-hot-spots.md) for a walkthrough.
 The [module README](../../coffee/prof/README.md) covers local builds,
 unit tests that run without tracing and a native profiling example.
 
+## Managed JIT counters
+
+In builds from this checkout, run `cfprof --trace work.cftrace --jit-json`
+on a runtime comparison artifact. Each snapshot contains cumulative
+[owner metrics and progress](../../coffee/prof/README.md#jit-compilation-counters)
+at load, bind, call and replacement. A new generation resets the counters.
+Compare decoded and compiled counts before interpreting elapsed time.
+
 ## Phase timing
 
 Use the 0.13.1 compiler and trace reader. The v0.13.0 release
@@ -27,7 +36,7 @@ predates `--time=trace`. Capture the output from one compiler at a time.
 Run JSON diagnostics separately because `--diagnostics=json` conflicts
 with `--time=trace`. The Linux profiler reads
 completed logs without launching or tracing a program. On Windows and
-macOS build the [standalone reader](../../coffee/prof/README.md#analyze-compiler-phases-offline)
+macOS with a 0.13.1 release package, build the [standalone reader](../../coffee/prof/README.md#analyze-compiler-phases-offline)
 and substitute `cfprof-trace` for `cfprof` below.
 
 ```sh

@@ -106,6 +106,23 @@ PYTHONPATH=coffee/jit/bindings/python CFJIT_LIB_DIR="$W/embed" python3 -B host.p
 
 结果仍为 `750` 和 `600`。如果换成 Rust 宿主，可以[从声明生成绑定](docs/reference/managed-runtime.md#calling-from-a-host)，直接调用 `api.price(3, 250)?`。热更新时，[托管上下文](coffee/jit/README.md#managed-contexts-on-linux)让正在执行的调用用完旧版，再回收旧代码。
 
+### 在宿主进程内运行一段可信源码
+
+使用本分支构建的线程库和配套 Python 绑定。已发布的 0.13.1 动态库没有这个入口。下面的调用直接从内存编译单个源码单元，无需启动 `coffee2`。
+
+```python
+import cfjit
+
+if not getattr(cfjit, "has_source", lambda: False)():
+    raise RuntimeError("This SDK requires a precompiled CFLIB")
+
+with cfjit.Context.owner_new() as ctx:
+    ctx.load_source("c def twice(x: int) -> int: return x * 2\n")
+    assert ctx.call_i64("twice", 21) == 42
+```
+
+源码前端目前串行执行。托管上下文可以按入口生成机器码。含导入或多个文件时，请先构建 CFLIB。需要超时或隔离时，请保留受监督的独立进程。
+
 ## 首次调用和重复调用
 
 上面的单函数示例会在加载时编译。含至少 10 个函数且满足[调用图和签名要求](docs/reference/managed-runtime.md#entry-driven-compilation)的模块，可以等宿主选定入口后再编译相关函数。

@@ -106,6 +106,25 @@ PYTHONPATH=coffee/jit/bindings/python CFJIT_LIB_DIR="$W/embed" python3 -B host.p
 
 The results are again `750` and `600`. In Rust, [generate bindings from the declarations](docs/reference/managed-runtime.md#calling-from-a-host) and call `api.price(3, 250)?`. For hot replacement, a [managed context](coffee/jit/README.md#managed-contexts-on-linux) lets active calls finish on the old version before freeing its code.
 
+### Load one trusted source unit inside the host
+
+Use the Python binding and threaded library built from this checkout.
+The published 0.13.1 libraries lack this entry. The host can compile
+a self-contained unit in memory without launching `coffee2`.
+
+```python
+import cfjit
+
+if not getattr(cfjit, "has_source", lambda: False)():
+    raise RuntimeError("This SDK requires a precompiled CFLIB")
+
+with cfjit.Context.owner_new() as ctx:
+    ctx.load_source("c def twice(x: int) -> int: return x * 2\n")
+    assert ctx.call_i64("twice", 21) == 42
+```
+
+The front end serializes source compilation. A managed context can generate code on demand. Build a CFLIB first for imports or multiple files. Use a supervised process for isolation or timeouts.
+
 ## First result and repeated calls
 
 The one-function example above compiles at load time. Modules with at least 10 functions that meet the [call graph and signature requirements](docs/reference/managed-runtime.md#entry-driven-compilation) can defer compilation until the host selects an entry.

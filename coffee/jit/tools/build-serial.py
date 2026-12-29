@@ -13,7 +13,7 @@ WIN = JIT / "windows"
 PLATFORM = SRC / "platform/windows"
 
 
-def build(compiler, output, linker, cc, source=False, trace=False, crt=None):
+def build(compiler, output, linker, cc, source=False, trace=False, crt=None, host=None):
     if crt and linker != "coffee":
         raise ValueError("--crt requires --linker coffee")
     output.mkdir(parents=True, exist_ok=True)
@@ -54,12 +54,23 @@ def build(compiler, output, linker, cc, source=False, trace=False, crt=None):
                 if line.startswith(("c def GetSystemTimeAsFileTime(", "c def QueryPerformance")):
                     decls.append(line)
             (stage / "kernel32.cfc").write_text("\n".join(decls) + "\n", encoding="utf-8")
-        cmd = [compiler, entry, "--target=x86_64-windows", "--verify",
+        cmd = [compiler, host or entry, "--target=x86_64-windows", "--verify",
                "--coff-order=source", "-j", "1"]
         if features:
             cmd.append("--features=" + ",".join(features))
         for path in includes:
             cmd.extend(["-I", path])
+        if host:
+            # Compile the application's main and the imported Coffee JIT as
+            # one unit. No DLL import library or external C driver is used.
+            env = {**os.environ, "PATH": ""}
+            exe = "cfjit-host-static.exe"
+            subprocess.run([*cmd, "--emit-obj", "-o", "host.obj"], cwd=stage, env=env, check=True)
+            subprocess.run([compiler, "--target=x86_64-windows", "--link-objects", "host.obj",
+                            "--no-cc", "--import-lib=kernel32", "-o", exe],
+                           cwd=stage, env=env, check=True)
+            (stage / exe).replace(output / exe)
+            return
         dll = "cfjit-serial.dll"
         if linker == "coffee":
             # Keep every allocator and deallocator on the same runtime.
@@ -87,13 +98,20 @@ def main():
                         help="runtime for the Coffee linker (default: ucrt-heap)")
     parser.add_argument("--cc", help="link.exe or MinGW GCC path")
     parser.add_argument("--source", action="store_true", help="include the single-unit Coffee front end")
+    parser.add_argument("--static-host", type=Path, metavar="HOST.cf",
+                        help="build cfjit-host-static.exe from a Coffee host importing source_entry")
     parser.add_argument("--trace", action="store_true", help="record serial JIT phase timings")
     parser.add_argument("--smoke", action="store_true", help="run native tests on Windows x64")
     args = parser.parse_args()
     compiler, output = args.compiler.resolve(), args.output.resolve()
     if args.crt and args.linker != "coffee":
         parser.error("--crt requires --linker coffee")
-    build(compiler, output, args.linker, args.cc, args.source, args.trace, args.crt)
+    host = None
+    if args.static_host:
+        if not args.source or args.linker != "coffee" or args.cc or args.crt or args.smoke or args.trace:
+            parser.error("--static-host requires --source and the Coffee linker without DLL options")
+        host = args.static_host.resolve(strict=True)
+    build(compiler, output, args.linker, args.cc, args.source, args.trace, args.crt, host)
     if args.smoke:
         subprocess.run([sys.executable, "-B", JIT / "tests/win64/serial.py", compiler,
                         output / "cfjit-serial.dll", *(["--source"] if args.source else []),

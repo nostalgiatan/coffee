@@ -1,0 +1,31 @@
+# One trusted serial Coffee process. Import the implementation instead
+# of declaring external functions from the DLL.
+from source_entry import *
+
+def exercise(h: int) -> int:
+    let unit = "c def twice(x: int) -> int: return x * 2\n"
+    let err = new_buf(u8, 256)
+    let mod = cfjit_load_source(h, unit as object, len(unit), buf_ptr(err), len(err))
+    if mod <= 0:
+        return 2
+    if cfjit_load_source(h, "?" as object, 1, buf_ptr(err), len(err)) != -101:
+        return 3
+    let args = new_buf(int, 1)
+    args[0] = 21
+    let out = new_buf(int, 1)
+    if cfjit_call_i64v(h, "twice", buf_ptr(args), 1, buf_ptr(out), buf_ptr(err), len(err)) != 0:
+        return 4
+    if out[0] != 42 or cfjit_unload(h, mod) != 0:
+        return 5
+    return 0
+
+def main() -> int:
+    if cfjit_caps() != 132:
+        return 1
+    let h = cfjit_new()
+    if h <= 0:
+        return 1
+    let result = exercise(h)
+    if cfjit_close(h) != 0:
+        return 6
+    return result
