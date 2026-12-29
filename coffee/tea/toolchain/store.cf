@@ -1,0 +1,225 @@
+from machine import *
+from settings import *
+from probe import probe_tool
+from std.fs import *
+from std.strings import *
+from std.path import dirname, path_join
+from std.time import monotonic_ns
+from std.platform.directory import directory_names, entry_kind
+from std.mem import StrBuf
+from std.maps import StrMap
+from std.json import json_field_str, json_field_object
+from std.json_strings import json_string_map
+from std.sha256 import sha256
+from std.archive import unpack_archive
+from acquire import acquire, sdk_digest
+from std.io import write_fd
+when target.os != "windows":
+    from libc import access, chmod of c
+
+def tool_names() -> StrBuf:
+    return split("coffee2 tea cflsp cfjit cfld cfprof", " ")
+
+def bin_path(root: &str) -> str:
+    when target.os == "windows":
+        return clone *root
+    else:
+        return *root + "/bin"
+
+def tool_path(root: &str, tool: &str) -> str raises Error:
+    let names = tool_names()
+    for i in 0..names.len:
+        if names.items[i] == *tool:
+            let path = bin_path(root) + "/" + tool + suffix()
+            if entry_kind(&path)? == 1:
+                return path
+    raise Error(1, "tool unavailable: " + tool)
+
+def smoke(home: &str, root: &str, number: &str) -> void raises Error:
+    if not is_file(&(*root + "/library/std/src/std.cf")):
+        raise Error(1, "missing standard library")
+    probe_tool(home, &tool_path(root, "coffee2")?, &("coffee2 " + number))?
+    probe_tool(home, &tool_path(root, "tea")?, &("tea " + number))?
+
+def fresh(parent: &str) -> str raises Error:
+    let now = monotonic_ns()?
+    let path = *parent + f"/.tea-stage-{now}"
+    if not create_dir(&path):
+        raise Error(1, "cannot create staging directory")
+    when target.os != "windows":
+        if chmod(path, 448) != 0:
+            raise Error(1, "cannot make staging directory private")
+    return path
+
+# Only used on the manager's private staging directory or an SDK that was
+# fully verified and moved there under the exclusive management lock.
+def clear_stage(path: &str, depth: int) -> void raises Error:
+    if depth > 52:
+        raise Error(1, "unexpected staging depth")
+    let entries = directory_names(path)?
+    for i in 0..entries.len:
+        let p = path_join(path, &entries.items[i])
+        let kind = entry_kind(&p)?
+        if kind == 2:
+            clear_stage(&p, depth + 1)?
+        elif kind != 1 or not remove_file(&p):
+            raise Error(1, "cannot remove staging file " + p)
+    if not remove_dir(path):
+        raise Error(1, "cannot clear staging directory")
+
+def hash_file(path: &str) -> str raises Error:
+    return sha256(&read_file_limited(path, 536870912)?)
+
+def record_files(root: &str, files: &StrBuf, number: &str, digest: &str) -> void raises Error:
+    let out = StringBuilder.new()
+    out.append(&("{\"version\":" + quote(number) + ",\"host\":" + quote(&host_name()) + ",\"sha256\":" + quote(digest) + ",\"files\":{"))
+    for i in 0..files.len:
+        if i > 0:
+            out.append(",")
+        let name = files.get(i)
+        let hash = hash_file(&path_join(root, &name))?
+        out.append(&(quote(&name) + ":" + quote(&hash)))
+    out.append("}}\n")
+    save(&(*root + "/.tea-toolchain.json"), &out.build())?
+
+def receipt(root: &str, number: &str) -> str raises Error:
+    let path = *root + "/.tea-toolchain.json"
+    if entry_kind(root)? != 2 or entry_kind(&path)? != 1:
+        raise Error(1, "SDK not installed: " + number)
+    let doc = read_file_limited(&path, 16777216)?
+    if json_field_str(&doc, "version")? != *number or json_field_str(&doc, "host")? != host_name():
+        raise Error(1, "wrong version or host in SDK receipt")
+    sdk_digest(&json_field_str(&doc, "sha256")?)?
+    return doc
+
+# Never interpret receipt keys as filesystem paths. Visit real entries and
+# verify the exact byte contents of files that will be moved or copied.
+def walk(root: &str, rel: &str, files: &StrMap, dest: &str, strict: bool, depth: int) -> int raises Error:
+    if depth > 48:
+        raise Error(1, "unexpected SDK depth")
+    let names = directory_names(&path_join(root, rel))?
+    let count = 0
+    for i in 0..names.len:
+        let key = path_join(rel, &names.items[i])
+        if key == ".tea-toolchain.json":
+            continue
+        let src = path_join(root, &key)
+        let out = path_join(dest, &key)
+        let kind = entry_kind(&src)?
+        if kind == 2:
+            if len(dest) > 0 and not create_dir(&out):
+                raise Error(1, "cannot create SDK folder")
+            count += walk(root, &key, files, dest, strict, depth + 1)?
+        elif kind != 1:
+            raise Error(1, "unexpected link or special file " + src)
+        elif files.contains(&key):
+            let hash = files.get(&key)
+            if hash_file(&src)? != hash:
+                raise Error(1, "modified SDK file " + src)
+            if len(dest) > 0:
+                if not copy_file(&src, &out) or hash_file(&out)? != hash:
+                    raise Error(1, "SDK copy failed for " + key)
+                when target.os != "windows":
+                    if access(src, 1) == 0:
+                        executable_mode(&out)?
+            count += 1
+        elif strict:
+            raise Error(1, "unexpected SDK file " + src)
+    return count
+
+def verify_sdk(root: &str, number: &str, dest: &str, strict: bool) -> void raises Error:
+    let doc = receipt(root, number)?
+    let files = json_string_map(&json_field_object(&doc, "files")?)?
+    let prefix = str_slice(&bin_path(root), len(root), len(bin_path(root)))
+    let bin = strip_prefix(&(prefix + "/"), "/")
+    if files.length() < 3 or not files.contains(&(bin + "coffee2" + suffix())) or not files.contains(&(bin + "tea" + suffix())):
+        raise Error(1, "incomplete SDK receipt")
+    if len(dest) != 0 and not create_dir(dest):
+        raise Error(1, "cannot stage SDK copy")
+    if walk(root, "", &files, dest, strict, 0)? != files.length():
+        raise Error(1, "SDK files missing")
+    if len(dest) > 0:
+        save(&(*dest + "/.tea-toolchain.json"), &doc)?
+
+def activate(s: &Settings, number: &str) -> void raises Error:
+    let root = s.root(number)
+    verify_sdk(&root, number, "", False)?
+    smoke(&s.home, &root, number)?
+    if *number != s.current:
+        save(&(s.home + "/settings"), &(*number + "\n" + s.current + "\n"))?
+
+def installed_names(store: &str, strict: bool) -> StrBuf raises Error:
+    let names = StrBuf.new()
+    if entry_kind(store)? == 0 and not strict:
+        return names
+    let rows = directory_names(store)?
+    let tail = "-" + host_name()
+    for i in 0..rows.len:
+        let key = rows.get(i)
+        if not ends_with(&key, &tail):
+            if strict:
+                raise Error(1, "unexpected directory entry " + key)
+            continue
+        let n = version(&strip_suffix(&key, &tail))?
+        if n + tail != key:
+            raise Error(1, "unexpected SDK name")
+        names.push(n)
+    return names
+
+def copy_store(s: &Settings, src: &str, dest: &str) -> void raises Error:
+    let found = len(s.current) == 0
+    let names = installed_names(src, True)?
+    for i in 0..names.len:
+        let n = names.get(i)
+        let key = "/" + n + "-" + host_name()
+        let root = *src + key
+        let next = ""
+        if len(dest) > 0:
+            next = *dest + key
+        verify_sdk(&root, &n, &next, True)?
+        if len(next) == 0:
+            next = clone root
+        smoke(&s.home, &next, &n)?
+        if n == s.current:
+            found = True
+    if not found:
+        raise Error(1, "select a default available in both stores")
+
+def relocate(s: &mut Settings, target: &str) -> void raises Error:
+    let next = ""
+    if *target == "--rollback":
+        if len(s.prior) == 0:
+            raise Error(1, "no previous SDK directory")
+        next = clone s.prior
+        copy_store(s, &next, "")?
+    else:
+        next = safe_store(&s.home, target)?
+        if below(&s.store, &next) or below(&next, &s.store) or entry_kind(&next)? != 0:
+            raise Error(1, "use a new, non-overlapping SDK directory")
+        checked_dir(&s.store)?
+        checked_dir(&dirname(&next))?
+        let stage = fresh(&dirname(&next))?
+        try:
+            copy_store(s, &s.store, &stage)?
+            if entry_kind(&next)? != 0 or not rename_path(&stage, &next):
+                raise Error(1, "cannot publish SDK directory")
+        except Error as err:
+            clear_stage(&stage, 0)?
+            raise err
+    s.prior = clone s.store
+    s.store = clone next
+    s.save_config()?
+    write_fd(1, "SDK directory: " + next + "\nPrevious directory retained: " + s.prior + "\n")
+
+def uninstall(s: &Settings, v: &str) -> void raises Error:
+    if *v == s.current:
+        raise Error(1, "cannot remove default SDK")
+    let root = s.root(v)
+    verify_sdk(&root, v, "", True)?
+    let stage = fresh(&s.store)?
+    if not rename_path(&root, &(stage + "/removed")):
+        remove_dir(&stage)
+        raise Error(1, "cannot move SDK")
+    if *v == s.previous:
+        save(&(s.home + "/settings"), &(s.current + "\n\n"))?
+    clear_stage(&stage, 0)?

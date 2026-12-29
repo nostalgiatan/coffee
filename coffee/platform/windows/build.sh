@@ -26,6 +26,8 @@ cp "$J/tests/win64/"{host.c,host.cfc,first.cf,second.cf,plugin.cf,coffee_host.cf
         test -s "$name.cflib"
     done
     "${build[@]}" coffee_host.cf --no-cc -o coffee_host.exe
+    "${build[@]}" "$R/tea/toolchain/main.cf" -I "$R/../library" \
+        -I "$R/../library/std/src/platform/windows" --no-cc -o tea-toolchain.exe
     "${build[@]}" "$R/../apps/cfquery/src/main.cf" -I "$R/../library" --no-cc -o cfquery.exe
     "${build[@]}" "$R/../apps/cfserver/src/main.cf" -I "$R/../library" --no-cc -o cfserver.exe
     x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 host.c -Wl,--no-insert-timestamp -o host.exe
@@ -35,7 +37,6 @@ mkdir -p "$out/library/std/src"
 cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
 cp "$R/../LICENSE" "$R/../NOTICE" "$out/"
-python3 -B "$R/tea/toolchain/bundle.py" "$out/tea-toolchain.pyz"
 # Supply both host ABIs. Only the packaging machine needs LLVM's archive tool.
 llvm-dlltool -m i386:x86-64 -d "$J/windows/cfjit.def" -l "$out/cfjit.lib"
 bash "$J/tools/install-bindings.sh" "$out"

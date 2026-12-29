@@ -4,7 +4,7 @@ from libc import access of c
 from arg_text import argument_bytes
 
 def manager_error(err: Error) -> int:
-    say(f"tea toolchain: need Python 3.11+ on PATH ({err.note})\n")
+    say(f"tea toolchain: cannot launch tea-toolchain ({err.note})\n")
     return 1
 
 @catch(manager_error)
@@ -22,16 +22,11 @@ def run_toolchain(a: &Args) -> int:
     let name = new_txt()
     for i in 0..n:
         name.put_byte(int(data[i]))
-    let script = path_join(&dirname(&argument_bytes(&name)), "tea-toolchain.pyz")
-    if access(&script, 4) != 0:
-        say("tea toolchain: missing tea-toolchain.pyz beside tea\n")
+    let helper = path_join(&dirname(&argument_bytes(&name)), "tea-toolchain")
+    if access(&helper, 1) != 0:
+        say("tea toolchain: missing or non-executable tea-toolchain beside tea\n")
         return 1
-    let cmd = Command.new("python3")
-    cmd.arg("-I")
-    cmd.arg("-B")
-    cmd.arg("-X")
-    cmd.arg("utf8")
-    cmd.arg(script)
+    let cmd = Command.new(helper)
     for i in 2..a.n:
         cmd.arg(argument_bytes(&a.get(i)))
     return cmd.run()?

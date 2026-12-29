@@ -18,18 +18,17 @@
 #include <mach-o/dyld.h>
 #include <limits.h>
 
-int64_t tea_manager_paths(char *interpreter, char *script, int64_t capacity) {
+// Resolve a bundled executable relative to the running Tea image.
+static int sibling_path(const char *name, char *out, size_t capacity) {
     char image[PATH_MAX], path[PATH_MAX];
     uint32_t n = sizeof image;
-    if (capacity < 8 || _NSGetExecutablePath(image, &n) || !realpath(image, path))
+    if (strchr(name, '/') || _NSGetExecutablePath(image, &n) || !realpath(image, path))
         return -1;
     char *leaf = strrchr(path, '/');
     if (!leaf) return -1;
     leaf[1] = 0;
-    int len = snprintf(script, (size_t)capacity, "%stea-toolchain.pyz", path);
-    if (len < 0 || len >= capacity || access(script, R_OK)) return -1;
-    strcpy(interpreter, "python3");
-    return 0;
+    int len = snprintf(out, capacity, "%s%s", path, name);
+    return len < 0 || (size_t)len >= capacity || access(out, X_OK) ? -1 : 0;
 }
 
 const char *tea_arg(int64_t i) {
@@ -215,7 +214,9 @@ cancel:
 }
 
 int64_t tea_spawn(char *const *argv, int64_t sibling, const char *cwd, const char *log) {
-    if (sibling || !argv[0] || !*argv[0]) return -1;
+    char helper[PATH_MAX];
+    if (!argv[0] || !*argv[0]) return -1;
+    if (sibling && sibling_path(argv[0], helper, sizeof helper)) return -1;
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid) return collect(pid, *cwd != 0);
@@ -228,6 +229,7 @@ int64_t tea_spawn(char *const *argv, int64_t sibling, const char *cwd, const cha
         if (out > 2) close(out);
     }
     if (*cwd && (setpgid(0, 0) || chdir(cwd))) _exit(125);
-    execvp(argv[0], argv);
+    if (sibling) execv(helper, argv);
+    else execvp(argv[0], argv);
     _exit(127);
 }

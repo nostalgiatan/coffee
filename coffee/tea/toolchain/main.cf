@@ -1,0 +1,194 @@
+from store import *
+from launchers import setup, forward
+from settings import *
+from machine import *
+from acquire import acquire
+from std.archive import unpack_archive
+from std.platform.directory import entry_kind
+from std.args import read_args
+from std.mem import StrBuf
+from std.io import write_fd
+from std.strings import *
+from std.fs import *
+from std.path import basename, dirname
+from std.json import json_field_str
+
+def stage_install(s: &Settings, stage: &str, channel: &str, archive: &str, expected: &str) -> str raises Error:
+    let dl = acquire(channel, stage, archive, expected, s.effective()?)?
+    let root = s.root(&dl.number)
+    if entry_kind(&root)? != 0:
+        let doc = receipt(&root, &dl.number)?
+        if json_field_str(&doc, "sha256")? != dl.digest:
+            raise Error(1, "different SDK already installed for this version")
+        verify_sdk(&root, &dl.number, "", False)?
+        smoke(&s.home, &root, &dl.number)?
+    else:
+        let prefix = "coffee-v" + dl.number + "-" + host_name()
+        let tmp = *stage + "/sdk"
+        let files = unpack_archive(&dl.archive, &tmp, &prefix)?
+        smoke(&s.home, &tmp, &dl.number)?
+        record_files(&tmp, &files, &dl.number, &dl.digest)?
+        if entry_kind(&root)? != 0 or not rename_path(&tmp, &root):
+            raise Error(1, "cannot publish SDK")
+    return clone dl.number
+
+def install(s: &Settings, args: &StrBuf) -> void raises Error:
+    let action = args.get(0)
+    let channel = "stable"
+    let sha = ""
+    let archive = ""
+    let i = 1
+    if action != "update" and i < args.len and not starts_with(&args.items[i], "--"):
+        channel = args.get(i)
+        i += 1
+    while i < args.len:
+        if i + 1 == args.len or len(args.items[i+1]) == 0:
+            raise Error(1, "missing option value")
+        if args.items[i] == "--archive" and len(archive) == 0 and action != "update":
+            archive = args.get(i + 1)
+        elif args.items[i] == "--sha256" and len(sha) == 0:
+            sha = args.get(i + 1)
+        else:
+            raise Error(1, "unexpected installation argument")
+        i += 2
+    checked_dir(&s.store)?
+    let stage = fresh(&s.store)?
+    let number = ""
+    try:
+        number = stage_install(s, &stage, &channel, &archive, &sha)?
+    except Error as err:
+        clear_stage(&stage, 0)?
+        raise err
+    clear_stage(&stage, 0)?
+    if action == "setup":
+        if not is_file(&(s.home + "/config.toml")):
+            s.save_config()?
+        setup(s)?
+        write_fd(1, "Add this directory first on PATH: " + native_path(&(s.home + "/bin")) + "\n")
+    if action == "update" or len(s.current) == 0:
+        save(&(s.home + "/settings"), &(number + "\n" + s.current + "\n"))?
+    write_fd(1, "Installed Coffee " + number + " in " + native_path(&s.root(&number)) + "\n")
+
+def config_command(s: &mut Settings, a: &StrBuf) -> void raises Error:
+    let i = 1
+    let json = False
+    let change = False
+    while i < a.len:
+        if a.items[i] == "--json" and not json:
+            json = True
+        elif a.items[i] == "--offline" and not change and i + 1 < a.len and (a.items[i+1] == "on" or a.items[i+1] == "off"):
+            i += 1
+            change = True
+            s.offline = a.items[i] == "on"
+        else:
+            raise Error(1, "expected config [--offline on|off] [--json]")
+        i += 1
+    if change:
+        s.save_config()?
+    let effective = boolean(s.effective()?)
+    if json:
+        let doc = "{\"home\":" + quote(&native_path(&s.home)) + ",\"config\":" + quote(&native_path(&(s.home + "/config.toml")))
+        doc += ",\"directory\":" + quote(&s.store) + ",\"previous_directory\":" + quote(&s.prior)
+        doc += ",\"offline\":" + boolean(s.offline) + ",\"offline_effective\":" + effective
+        doc += ",\"default\":" + quote(&s.current) + ",\"previous\":" + quote(&s.previous)
+        write_fd(1, doc + "}\n")
+    else:
+        write_fd(1, "Home: " + s.home + "\nSDK directory: " + s.store + "\nPrevious directory: " + s.prior + "\nDefault: " + s.current + "\nOffline: " + effective + "\n")
+
+def describe(s: &Settings, a: &StrBuf) -> void raises Error:
+    let pick = select_sdk(s, "")?
+    let root = s.root(&pick.number)
+    let info = receipt(&root, &pick.number)?
+    if a.items[0] == "which":
+        write_fd(1, native_path(&tool_path(&root, &a.items[1])?) + "\n")
+        return
+    if a.items[0] == "doctor":
+        verify_sdk(&root, &pick.number, "", False)?
+        smoke(&s.home, &root, &pick.number)?
+    let names = tool_names()
+    let tools = ""
+    for i in 0..names.len:
+        if is_file(&(bin_path(&root) + "/" + names.items[i] + suffix())):
+            if len(tools) > 0:
+                tools += ","
+            tools += quote(&names.items[i])
+    let hash = json_field_str(&info, "sha256")?
+    if a.len == 2:
+        let doc = "{\"version\":" + quote(&pick.number) + ",\"host\":" + quote(&host_name()) + ",\"source\":" + quote(&pick.source)
+        doc += ",\"root\":" + quote(&native_path(&root)) + ",\"bin\":" + quote(&native_path(&bin_path(&root)))
+        write_fd(1, doc + ",\"tools\":[" + tools + "],\"sha256\":" + quote(&hash) + "}\n")
+    else:
+        write_fd(1, "Coffee " + pick.number + " (" + host_name() + ")\nSelected by " + pick.source + "\nSDK: " + root + "\nTools: " + tools + "\nSHA-256: " + hash + "\n")
+
+def manage(home: &str, a: &StrBuf) -> int raises Error:
+    let s = settings(home)?
+    let op = a.get(0)
+    if op == "setup" or op == "install" or op == "update":
+        install(&s, a)?
+    elif op == "config":
+        config_command(&mut s, a)?
+    elif op == "relocate" and a.len == 2:
+        relocate(&mut s, &a.items[1])?
+    elif op == "uninstall" and a.len == 2:
+        uninstall(&s, &version(&a.items[1])?)?
+    elif op == "default" and a.len == 2:
+        activate(&s, &version(&a.items[1])?)?
+    elif op == "rollback" and a.len == 1 and len(s.previous) != 0:
+        activate(&s, &s.previous)?
+    elif op == "list" and a.len == 1:
+        let names = installed_names(&s.store, False)?
+        for i in 0..names.len:
+            if is_file(&(s.root(&names.items[i]) + "/.tea-toolchain.json")):
+                write_fd(1, names.get(i) + "\n")
+    elif (op == "which" and a.len == 2) or ((op == "doctor" or op == "show") and (a.len == 1 or (a.len == 2 and a.items[1] == "--json"))):
+        describe(&s, a)?
+    elif op == "run" and a.len >= 3:
+        return forward(&s, &a.items[2], &version(&a.items[1])?, a, 3)?
+    else:
+        raise Error(1, "invalid arguments or no rollback available, see tea toolchain --help")
+    return 0
+
+def dispatch() -> int raises Error:
+    let args = read_args()?
+    let image = location(True)?
+    let tool = strip_suffix(&ascii_lower(&basename(&image)), &suffix())
+    let home = default_home()?
+    let first = 1
+    let names = tool_names()
+    for i in 0..names.len:
+        if tool == names.items[i]:
+            home = dirname(&dirname(&image))
+            if tool == "tea" and args.len > 1 and args.items[1] == "toolchain":
+                first = 2
+                break
+            let v = ""
+            if args.len > 1 and starts_with(&args.items[1], "+"):
+                first = 2
+                v = version(&strip_prefix(&args.items[1], "+"))?
+            let s = settings(&home)?
+            return forward(&s, &tool, &v, &args, first)?
+    let a = StrBuf.new()
+    for i in first..args.len:
+        a.push(clone args.items[i])
+    if a.len == 0 or a.items[0] == "--help" or a.items[0] == "help":
+        write_fd(1, "tea toolchain setup|install [stable|VERSION] [--archive PATH] [--sha256 HEX]\n  update | list | default VERSION | rollback | uninstall VERSION\n  config [--offline on|off] [--json] | relocate PATH | relocate --rollback\n  show | doctor [--json] | which TOOL | run VERSION TOOL [ARGS...]\n")
+        return 0
+    let op = a.get(0)
+    if op == "list" or op == "which" or op == "run" or op == "show" or (op == "config" and a.len <= 2):
+        return manage(&home, &a)?
+    checked_dir(&home)?
+    let h = lock_home(&home)?
+    try:
+        let status = manage(&home, &a)?
+        unlock_home(h)
+        return status
+    except Error as err:
+        unlock_home(h)
+        raise err
+
+def main() -> int:
+    try:
+        return dispatch()?
+    except Error as err:
+        write_fd(2, "tea toolchain: " + err.note + "\n")
+        return 1

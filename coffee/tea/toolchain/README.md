@@ -1,43 +1,42 @@
 # Tea toolchain
 
-Install complete Coffee SDKs side by side. Each SDK keeps its compiler,
-standard library, tools and available host bindings together. Management
-and project selection use Python 3.11+ with the standard library. An
-unpinned default tool starts without Python.
+Tea installs complete SDKs side by side. The manager and launchers are native
+Coffee executables. No Python installation or C compiler is needed to use them.
 
 ## First installation
 
-From this checkout, on Linux or macOS:
+From an SDK built on this branch, run `tea toolchain setup stable`.
+If Tea is not installed yet, run the verified `tea-toolchain` executable
+directly. The published v0.13.0 SDK predates the manager.
 
 ```sh
-python3 -I -B coffee/tea/toolchain/toolchain.py setup 0.13.0
+./tea-toolchain setup stable
 export PATH="$HOME/.coffee/bin:$PATH"
 tea toolchain doctor
 coffee2 --version
 ```
 
-In Windows x64 PowerShell:
+On Windows x64, use PowerShell.
 
 ```powershell
-python -I -B coffee/tea/toolchain/toolchain.py setup 0.13.0
+.\tea-toolchain.exe setup stable
 $env:Path = "$HOME\.coffee\bin;$env:Path"
 tea toolchain doctor
-coffee2 --version
 ```
 
-If the SDK includes `tea-toolchain.pyz` beside Tea, use
-`tea toolchain setup 0.13.0` instead of the Python command. Original
-0.13.0 packages need the checkout or a trusted copy of this zip application
-for bootstrap. After setup, the launcher handles `tea toolchain` even for
-older Tea binaries.
-
 Set `TEA_TOOLCHAIN_HOME` to an absolute private directory before setup
-to replace `~/.coffee`. Put its `bin` first on PATH. The examples update
-only the current shell. Setup never edits profiles or the Windows registry.
-It creates six launchers and installs the manager under `lib`. On Windows
-the verified SDK builds a native launcher with `coffee2 --no-cc`. Unix
-uses shell launchers. If the Python executable moves, repeat setup from
-the checkout. Keep the SDK paths and launcher files under your control.
+to replace `~/.coffee`. Put its `bin` first on PATH. Setup does not edit
+shell profiles or the registry. Each of the six launcher names receives a
+copy of the manager. Tea locates the selected SDK relative to the launcher's
+home and forwards arguments without a shell. The launchers can select older
+SDKs and handle `tea toolchain` even when the selected Tea predates it.
+Run setup from an external copy when replacing launchers on Windows.
+Keep the manager home and SDK store writable only by trusted users.
+
+Downloads use WinHTTP on Windows, system libcurl on macOS and
+`/usr/bin/curl` or `/bin/curl` on Linux. The static Linux runtime does
+not load shared libraries. Offline installations need none of these tools.
+Coffee's standard library handles SHA-256, ZIP, gzip and tar data.
 
 ## Releases and offline installation
 
@@ -93,8 +92,7 @@ before moving the SDKs.
 ```text
 ~/.coffee/                         # or TEA_TOOLCHAIN_HOME at setup
   bin/                             # stable commands on PATH
-  lib/tea-toolchain.pyz            # manager
-  lib/proxies.json                 # hashes of managed launchers and manager
+  lib/proxies.json                 # hashes of managed launchers
   config.toml                      # SDK storage and download policy
   settings                         # current and previous default versions
   .lock                            # OS lock for updates
@@ -163,11 +161,13 @@ language server.
 
 ## Packaging and tests
 
+The SDK packaging scripts build `main.cf` for each target. The Python
+integration harness tests a packaged native manager in a temporary home.
+It does not fetch releases or modify the user's installation.
+
 ```sh
-python3 -B coffee/tea/toolchain/bundle.py tea-toolchain.pyz
-python3 -B -m unittest discover -s coffee/tea/toolchain/tests -v
-python3 -B coffee/tea/toolchain/tests/installed.py /path/to/coffee-v0.13.0-linux-x86_64.tar.gz
+python3 -B coffee/tea/toolchain/tests/installed.py /path/to/SDK.tar.gz
 ```
 
-Pass `--previous ARCHIVE` to the integration test to exercise two versions
-and rollback. It uses a temporary home and does not fetch releases.
+Pass `--previous ARCHIVE` to exercise switching and rollback, or
+`--manager PATH` to use an external native manager with an older SDK.

@@ -1,0 +1,182 @@
+from machine import *
+from std.fs import *
+from std.path import dirname, path_join
+from std.strings import *
+from std.json import json_scalar
+from std.env import env_or
+from std.maps import StrMap
+from std.time import monotonic_ns
+from std.platform.directory import entry_kind
+
+def quote(value: &str) -> str:
+    return "\"" + replace(&replace(value, "\\", "\\\\"), "\"", "\\\"") + "\""
+
+def boolean(flag: bool) -> str:
+    if flag:
+        return "true"
+    return "false"
+
+def version(text: &str) -> str raises Error:
+    let n = strip_prefix(text, "v")
+    let dots = 0
+    let pre = False
+    let segment = False
+    for i in 0..len(n):
+        let c = n[i]
+        if (c >= '0' and c <= '9') or (pre and ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z'))):
+            segment = True
+        elif segment and (c == '.' or (c == '-' and dots == 2) or (pre and c == '_')):
+            if c == '-':
+                pre = True
+            if not pre:
+                dots += 1
+            segment = False
+        else:
+            raise Error(1, "invalid toolchain version")
+    if dots != 2 or not segment or len(n) > 64:
+        raise Error(1, "expected a version like 0.13.0")
+    return n
+
+def checked_dir(path: &str) -> void raises Error:
+    if not create_dir_all(path) or entry_kind(path)? != 2:
+        raise Error(1, "cannot create directory " + path)
+
+def save(path: &str, data: &str) -> void raises Error:
+    let now = monotonic_ns()?
+    let tmp = *path + f".tmp-{now}"
+    if entry_kind(&tmp)? != 0:
+        raise Error(1, "temporary file exists")
+    write_file(&tmp, data)?
+    if not rename_path(&tmp, path):
+        remove_file(&tmp)
+        raise Error(1, "cannot replace " + path)
+
+# Parse just the typed, flat TOML keys accepted by the manager.
+def properties(path: &str, project: bool) -> StrMap raises Error:
+    let values = StrMap.new()
+    let rows = split_lines(&read_file_limited(path, 65536)?)
+    let section = False
+    for i in 0..rows.len:
+        let line = trim(&rows.items[i])
+        let delim = 0
+        let escaped = False
+        for j in 0..len(line):
+            let c = int(line[j])
+            if escaped:
+                escaped = False
+            elif delim == 34 and c == 92:
+                escaped = True
+            elif delim == 0 and c == '#':
+                line = trim(&str_slice(&line, 0, j))
+                break
+            elif delim == 0 and (c == 34 or c == 39):
+                delim = c
+            elif delim == c:
+                delim = 0
+        if len(line) == 0:
+            continue
+        if project and not section and line == "[toolchain]":
+            section = True
+            continue
+        let eq = find(&line, "=")
+        if eq <= 0 or delim != 0:
+            raise Error(1, "invalid setting in " + path)
+        let key = trim(&str_slice(&line, 0, eq))
+        let raw = trim(&str_slice(&line, eq + 1, len(line)))
+        if values.contains(&key) or (project and (not section or key != "channel")) or (not project and key != "directory" and key != "previous_directory" and key != "offline"):
+            raise Error(1, "unknown or repeated setting " + key)
+        if key == "offline" and (raw == "true" or raw == "false"):
+            values.put(&key, &raw)
+        elif key != "offline" and len(raw) > 1 and raw[0] == 34:
+            let decoded = json_scalar(&raw)?
+            values.put(&key, &decoded.value)
+        elif key != "offline" and len(raw) > 1 and raw[0] == 39 and raw[len(raw)-1] == 39:
+            values.put(&key, &str_slice(&raw, 1, len(raw)-1))
+        else:
+            raise Error(1, "wrong setting type for " + key)
+    return values
+
+class Settings:
+    home: str
+    store: str
+    prior: str
+    current: str
+    previous: str
+    offline: bool
+
+    def effective(self) -> bool raises Error:
+        let env = env_or("TEA_TOOLCHAIN_OFFLINE", "")?
+        if len(env) == 0:
+            return self.offline
+        if env != "0" and env != "1":
+            raise Error(1, "expected TEA_TOOLCHAIN_OFFLINE=0 or 1")
+        return env == "1"
+
+    def save_config(self) -> void raises Error:
+        let text = "directory = " + quote(&self.store) + "\noffline = " + boolean(self.offline) + "\n"
+        if len(self.prior) > 0:
+            text += "previous_directory = " + quote(&self.prior) + "\n"
+        if len(text) > 65536:
+            raise Error(1, "configuration too large")
+        save(&(self.home + "/config.toml"), &text)?
+
+    def root(self, v: &str) -> str:
+        return self.store + "/" + v + "-" + host_name()
+
+def safe_store(home: &str, value: &str) -> str raises Error:
+    let path = clean_path(value)?
+    if below(home, &path) or below(&path, &(*home + "/bin")) or below(&path, &(*home + "/lib")):
+        raise Error(1, "invalid SDK directory")
+    let parent = clone path
+    while len(parent) > 1 and not ends_with(&parent, ":"):
+        let k = entry_kind(&parent)?
+        if k != 0 and k != 2:
+            raise Error(1, "expected a real directory " + parent)
+        parent = dirname(&parent)
+    return path
+
+def settings(home: &str) -> Settings raises Error:
+    let config = *home + "/config.toml"
+    let path = *home + "/settings"
+    let s = Settings(home=clone *home, store=*home + "/toolchains", prior="", current="", previous="", offline=False)
+    if entry_kind(&config)? != 0:
+        let info = properties(&config, False)?
+        s.offline = info.get("offline") == "true"
+        s.store = info.get_or("directory", &s.store)
+        if info.contains("previous_directory"):
+            s.prior = safe_store(home, &info.get("previous_directory"))?
+    s.store = safe_store(home, &s.store)?
+    if entry_kind(&path)? != 0:
+        let rows = split_lines(&read_file_limited(&path, 160)?)
+        if rows.len < 1 or rows.len > 2:
+            raise Error(1, "invalid default settings")
+        s.current = version(&rows.items[0])?
+        if rows.len == 2 and len(rows.items[1]) != 0:
+            s.previous = version(&rows.items[1])?
+    return s
+
+class Selected:
+    number: str
+    source: str
+
+def select_sdk(s: &Settings, explicit: &str) -> Selected raises Error:
+    if len(explicit) != 0:
+        return Selected(number=version(explicit)?, source="command line")
+    let env = env_or("TEA_TOOLCHAIN", "")?
+    if len(env) > 0:
+        return Selected(number=version(&env)?, source="TEA_TOOLCHAIN")
+    let folder = location(False)?
+    while True:
+        let pin = path_join(&folder, "coffee-toolchain.toml")
+        let k = entry_kind(&pin)?
+        if k == 1:
+            let data = properties(&pin, True)?
+            return Selected(number=version(&data.get("channel"))?, source=native_path(&pin))
+        if k != 0:
+            raise Error(1, "invalid project pin")
+        if folder == "/" or ends_with(&folder, ":") or ends_with(&folder, ":/"):
+            break
+        folder = dirname(&folder)
+    if len(s.current) == 0:
+        raise Error(1, "no default SDK")
+    return Selected(number=clone s.current, source="default")

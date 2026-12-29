@@ -7,13 +7,39 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zipfile
 
-SOURCE = Path(__file__).resolve().parents[1]
+from negative import check_invalid_inputs
+
 EXE = ".exe" if os.name == "nt" else ""
 
 
-def check(archive, previous=None):
+def packaged_manager(archive, root):
+    """Read only the native manager from the local CI package."""
+    fields = archive.with_name(archive.name + ".sha256").read_text("ascii").split()
+    if (len(fields) != 2 or fields[1].removeprefix("*") != archive.name
+            or hashlib.sha256(archive.read_bytes()).hexdigest() != fields[0].lower()):
+        raise AssertionError("archive checksum mismatch")
+    manager = root / ("tea-toolchain" + EXE)
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as package:
+            content = package.read(archive.stem + "/" + manager.name)
+    else:
+        name = archive.name.removesuffix(".tar.gz") + "/bin/" + manager.name
+        with tarfile.open(archive, "r:gz") as package:
+            member = package.getmember(name)
+            if not member.isfile():
+                raise AssertionError("expected a regular manager executable")
+            with package.extractfile(member) as source:
+                content = source.read()
+    manager.write_bytes(content)
+    manager.chmod(0o700)
+    return manager
+
+
+def check(archive, previous=None, manager=None):
     def number(path):
         match = re.match(r"coffee-v(.+)-(linux|macos|windows)-", path.name)
         if not match:
@@ -31,20 +57,20 @@ def check(archive, previous=None):
         env.pop("TEA_TOOLCHAIN", None)
         env.pop("CFJIT_BIN", None)
         env.pop("CFJIT_LIB_DIR", None)
-        launch = [sys.executable, "-I", "-B", "-X", "utf8"]
 
-        def run(*words, status=0, expected=None, scope=env):
+        def run(*words, status=0, expected=None, scope=env, error=None):
             result = subprocess.run(words, cwd=work, env=scope, timeout=150,
                                     capture_output=True, encoding="utf-8", errors="replace")
             stdout = result.stdout.strip()
-            if result.returncode != status or (expected is not None and stdout != expected):
+            if (result.returncode != status or (expected is not None and stdout != expected)
+                    or (error is not None and error not in result.stderr)):
                 raise AssertionError(f"{words}: {result.returncode} {stdout} {result.stderr}")
             return stdout
 
-        pyz = root / "tea-toolchain.pyz"
-        run(*launch, SOURCE / "bundle.py", pyz)
+        if manager is None:
+            manager = packaged_manager(archive, root)
         current = number(archive)
-        run(*launch, pyz, "setup", current, "--archive", archive)
+        run(manager, "setup", current, "--archive", archive)
         tea = home / "bin" / ("tea" + EXE)
         cc = home / "bin" / ("coffee2" + EXE)
         cmd = (tea, "toolchain")
@@ -54,7 +80,9 @@ def check(archive, previous=None):
             raise AssertionError("wrong SDK digest")
         if report["version"] != current or report["source"] != "default":
             raise AssertionError(report)
-        run(*cmd, "which", "coffee2", expected=str(Path(report["bin"]) / cc.name))
+        compiler = Path(report["bin"]) / cc.name
+        if Path(run(*cmd, "which", "coffee2")) != compiler:
+            raise AssertionError("which did not resolve the selected compiler")
         run(*cmd, "run", current, "tea", "--version", expected=f"tea {current}")
         run(tea, "--version", expected=f"tea {current}")
         run(cc, "--version", expected=f"coffee2 {current}")
@@ -68,11 +96,7 @@ def check(archive, previous=None):
             raise AssertionError(settings)
         if not Path(run(*cmd, "which", "coffee2")).is_relative_to(moved):
             raise AssertionError("which still uses the old SDK directory")
-        # The normal path must not start the interpreter. A missing manager
-        # should not stop a previously configured default compiler.
-        manager = home / "lib" / "tea-toolchain.pyz"
-        hidden = manager.with_suffix(".disabled")
-        manager.rename(hidden)
+        # A relocated SDK must work even when the original volume is absent.
         saved = home / "original"
         old.rename(saved)
         try:
@@ -80,7 +104,6 @@ def check(archive, previous=None):
             run(tea, "--version", expected=f"tea {current}")
         finally:
             saved.rename(old)
-            hidden.rename(manager)
         (work / "price & count.cf").write_text("def main() -> int:\n    return 42\n", encoding="utf-8")
         binary = "check result" + EXE
         mode = "--static" if sys.platform.startswith("linux") else "--no-cc"
@@ -99,8 +122,10 @@ def check(archive, previous=None):
         if not json.loads(run(*cmd, "show", "--json"))["source"].endswith(pin.name):
             raise AssertionError("project pin not selected")
         pin.unlink()
-        run(*cmd, "install", current, "--archive", archive, "--sha256", "0" * 64, status=1)
+        run(*cmd, "install", current, "--archive", archive, "--sha256", "0" * 64,
+            status=1, error="SHA-256 mismatch")
         run(*cmd, "uninstall", current, status=1)
+        check_invalid_inputs(run, cmd, root, archive, current, pin, moved)
         if previous:
             other = number(previous)
             run(*cmd, "install", other, "--archive", previous)
@@ -116,7 +141,8 @@ def check(archive, previous=None):
         run(*cmd, "list", expected=current)
         run(cc, "--version", expected=f"coffee2 {current}")
         run(*cmd, "relocate", "--rollback")
-        run(*cmd, "which", "coffee2", expected=str(Path(report["bin"]) / cc.name))
+        if Path(run(*cmd, "which", "coffee2")) != compiler:
+            raise AssertionError("directory rollback did not restore the compiler")
         run(cc, "--version", expected=f"coffee2 {current}")
         print(f"PASS Tea toolchain setup, pinning, dispatch and integrity for {report['host']}")
 
@@ -125,6 +151,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--manager", type=Path, help="native tea-toolchain executable for older SDK archives")
     args = parser.parse_args()
     check(args.archive.resolve(strict=True),
-          args.previous.resolve(strict=True) if args.previous else None)
+          args.previous.resolve(strict=True) if args.previous else None,
+          args.manager.resolve(strict=True) if args.manager else None)

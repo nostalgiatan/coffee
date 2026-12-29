@@ -1,0 +1,125 @@
+# Verify the installed tools before publishing the directory. Capture only
+# their version output; never parse a shell command or execute a project.
+from std.fs import read_file_limited, remove_file
+from std.strings import trim, StringBuilder
+from std.time import monotonic_ns
+from machine import native_path
+when target.os == "windows":
+    from machine import native_open
+    from std.platform.wide import wide_text
+    from std.platform.child import append_argument
+    from kernel32 import CreateProcessW, CloseHandle, WaitForSingleObject, GetExitCodeProcess, LoadLibraryExA, GetProcAddress, FreeLibrary of c
+else:
+    from libc import fork, execve, _exit, waitpid, close of c
+    from std.sys import sys_open
+    when target.os == "linux":
+        from std.platform.environment import process_environment
+        from std.platform.child import process_envp
+    else:
+        from libc import dup2, usleep, memcpy of c
+        from System import _NSGetEnviron, kill of c
+
+when target.os == "windows":
+    def probe_run(program: &str, dest: &str) -> bool raises Error:
+        let sa = new_buf(int, 3)
+        sa[0] = 24
+        sa[2] = 1
+        let output = wide_text(dest)
+        let fd = native_open(&output, 1, buf_ptr(sa))?
+        if fd == -1:
+            return False
+        let startup = new_buf(int, 13)
+        startup[0] = 104
+        startup[7] = 0x100 << 32
+        startup[11] = fd
+        startup[12] = fd
+        let child = new_buf(int, 3)
+        let text = StringBuilder.new()
+        append_argument(&mut text, &native_path(program))
+        append_argument(&mut text, "--version")
+        let words = wide_text(&text.build())
+        let file = wide_text(&native_path(program))
+        let nil = 0 as object
+        let ok = len(words) > 0 and len(file) > 0 and CreateProcessW(buf_ptr(file), buf_ptr(words), nil, nil, 1, 0, nil, nil, buf_ptr(startup), buf_ptr(child)) != 0
+        CloseHandle(fd)
+        if not ok:
+            return False
+        CloseHandle(child[1])
+        if WaitForSingleObject(child[0], 25000) != 0:
+            let dll = LoadLibraryExA("kernel32.dll", 0, 2048)
+            if dll != 0:
+                let stop = GetProcAddress(dll, "TerminateProcess")
+                if stop != 0:
+                    call_addr(stop, child[0], 1)
+                    WaitForSingleObject(child[0], 5000)
+                FreeLibrary(dll)
+            CloseHandle(child[0])
+            return False
+        let status = new_buf(u32, 1)
+        ok = GetExitCodeProcess(child[0], buf_ptr(status)) != 0 and status[0] == 0
+        CloseHandle(child[0])
+        return ok
+else:
+    def probe_run(program: &str, dest: &str) -> bool raises Error:
+        let arg = "--version"
+        let argv = new_buf(int, 3)
+        argv[0] = int((*program) as object)
+        argv[1] = int(arg as object)
+        when target.os == "linux":
+            let env = process_environment()?
+            let entries = process_envp(&env)
+            let envp = int(buf_ptr(entries.items))
+            when target.arch == "x86_64":
+                let dup_nr = 292
+                let sleep_nr = 35
+                let kill_nr = 62
+            else:
+                let dup_nr = 24
+                let sleep_nr = 101
+                let kill_nr = 129
+        else:
+            let envp = 0
+            memcpy(&mut envp, _NSGetEnviron(), 8)
+        let fd = sys_open(dest, 193)
+        if fd < 0:
+            return False
+        let pid = fork()
+        if pid == 0:
+            when target.os == "linux":
+                if syscall(dup_nr, fd, 1, 0) != 1:
+                    _exit(126)
+            else:
+                if dup2(fd, 1) != 1:
+                    _exit(126)
+            close(fd)
+            execve(*program, int(buf_ptr(argv)), envp)
+            _exit(127)
+        close(fd)
+        if pid < 0:
+            return False
+        let status = new_buf(int, 1)
+        let delay = new_buf(int, 2)
+        delay[1] = 10000000
+        for i in 0..2500:
+            let done = waitpid(pid, buf_ptr(status), 1)
+            if done == pid:
+                return status[0] == 0
+            when target.os == "linux":
+                syscall(sleep_nr, int(buf_ptr(delay)), 0)
+            else:
+                usleep(10000)
+        when target.os == "linux":
+            syscall(kill_nr, pid, 9)
+        else:
+            kill(pid, 9)
+        waitpid(pid, buf_ptr(status), 0)
+        return False
+
+def probe_tool(home: &str, program: &str, expected: &str) -> void raises Error:
+    let now = monotonic_ns()?
+    let dest = *home + f"/.probe-{now}"
+    if not probe_run(program, &dest)?:
+        raise Error(1, "version probe failed for " + program)
+    let got = read_file_limited(&dest, 4096)?
+    if not remove_file(&dest) or trim(&got) != *expected:
+        raise Error(1, "unexpected version for " + program)

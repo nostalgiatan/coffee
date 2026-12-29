@@ -39,7 +39,10 @@ jobs:
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
           python3 -B coffee/driver/tests/sdk/installed.py "$RUNNER_TEMP"/coffee-v*-linux-*
           python3 -B coffee/tea/toolchain/tests/installed.py dist/*.tar.gz
-          python3 -B -m unittest discover -s coffee/tea/toolchain/tests -v
+          for test in coffee/tea/toolchain/tests/test_acquire.cf library/std/tests/test_archive.cf library/std/tests/test_json_strings.cf; do
+            "$RUNNER_TEMP/w/coffee2" "$test" -I coffee/tea/toolchain -I library -I coffee/rt/src -j 1 --static --verify -o "$RUNNER_TEMP/check-native"
+            "$RUNNER_TEMP/check-native"
+          done
           python3 -B coffee/driver/tests/sdk/editor.py "$RUNNER_TEMP"/coffee-v*-linux-*
           kits=("$RUNNER_TEMP"/coffee-v*-linux-*)
           test "${#kits[@]}" = 1
@@ -111,7 +114,7 @@ jobs:
             tar -xzf "dist/$name.tar.gz"
             cmp LICENSE "$name/LICENSE"
             cmp NOTICE "$name/NOTICE"
-            for tool in coffee2 tea cflsp cfjit cfld cfprof; do test -x "$name/bin/$tool"; done
+            for tool in coffee2 tea tea-toolchain cflsp cfjit cfld cfprof; do test -x "$name/bin/$tool"; done
             for tool in coffee2 tea; do
               "${runner[@]}" "$name/bin/$tool" --version | grep -Fx "$tool ${VERSION#v}"
             done
@@ -164,7 +167,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'ABI check failed' }
           python -B coffee/tea/toolchain/tests/installed.py "$kit.zip"
           if ($LASTEXITCODE) { throw 'Toolchain check failed' }
-          python -B -m unittest discover -s coffee/tea/toolchain/tests -v
+          & "./$kit/tea-toolchain.exe" --help
       - name: Cancel running workers from the packaged DLL
         shell: pwsh
         run: |

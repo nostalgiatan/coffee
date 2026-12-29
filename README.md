@@ -211,7 +211,8 @@ Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(m
 
 ## Manage SDKs with Tea
 
-On this branch, run `tea toolchain setup stable` with Python 3.11 or newer.
+On this branch, run `tea toolchain setup stable`. The manager is a native Coffee executable.
+Online installs use WinHTTP on Windows, libcurl on macOS and the system curl command on Linux.
 Put the printed directory first on PATH. Use `tea toolchain doctor` to see
 which SDK a project selects. The published v0.13.0 Tea predates this command.
 Run `tea toolchain config` to locate your SDKs. Use `tea toolchain relocate`

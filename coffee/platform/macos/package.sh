@@ -43,7 +43,8 @@ chmod +x "$sdk/bin/cfld" "$sdk/smoke.sh"
 cp -R "$repo/library/std/"{coffee.toml,src} "$sdk/library/std/"
 cp -R "$objects/mac/cflsp-include" "$sdk/"
 cp "$src/sdk/host.c" "$jit/tests/win64/plugin.cf" "$sdk/examples/"
-python3 -B "$repo/coffee/tea/toolchain/bundle.py" "$sdk/bin/tea-toolchain.pyz"
+cc -arch "$arch" "$objects/mac/tea-toolchain-$cpu.o" -lcurl -Wl,-stack_size,0x2000000 \
+    -o "$sdk/bin/tea-toolchain"
 bash "$jit/tools/install-bindings.sh" "$sdk"
 
 # Compare compiler objects before the Apple linker adds UUID and signature
@@ -96,7 +97,7 @@ cc "${host[@]}" "$lib.dylib" -Wl,-rpath,@loader_path/../lib -o "$sdk/examples/ho
 [[ $("$work/static-host" "$work/plugin.cflib") == 42 ]]
 
 # Ensure valid ad hoc signatures on both Intel and Apple silicon.
-for binary in "$sdk/bin/"{coffee2,tea,cflsp,cfjit,cfprof} "$lib.dylib" "$sdk/examples/host"; do
+for binary in "$sdk/bin/"{coffee2,tea,tea-toolchain,cflsp,cfjit,cfprof} "$lib.dylib" "$sdk/examples/host"; do
     [[ $(lipo -archs "$binary" | sed 's/[[:space:]]*$//') == "$arch" ]]
     codesign --force -s - "$binary"
     codesign --verify --strict "$binary"

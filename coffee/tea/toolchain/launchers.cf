@@ -1,0 +1,137 @@
+from machine import *
+from settings import *
+from store import *
+from std.fs import *
+from std.platform.directory import entry_kind
+from std.strings import *
+from std.path import basename, dirname
+from std.mem import StrBuf
+from std.json_strings import json_string_map
+from std.maps import StrMap
+from std.env import env_or
+from std.process import Command
+when target.os == "linux":
+    from std.platform.environment import process_environment
+    from std.platform.child import command_wait
+when target.os == "windows":
+    from std.platform.wide import wide_text
+    from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary of c
+when target.os == "macos":
+    from libc import setenv of c
+
+def install_proxies(s: &Settings, stage: &str) -> void raises Error:
+    let bin = s.home + "/bin"
+    let lib = s.home + "/lib"
+    checked_dir(&bin)?
+    checked_dir(&lib)?
+    let owner = lib + "/proxies.json"
+    let prior = StrMap.new()
+    if entry_kind(&owner)? != 0:
+        prior = json_string_map(&read_file_limited(&owner, 65536)?)?
+    let image = location(True)?
+    let hash = hash_file(&image)?
+    let names = tool_names()
+    let changes = StrBuf.new()
+    let doc = "{"
+    for i in 0..names.len:
+        let key = names.get(i) + suffix()
+        if i > 0:
+            doc += ","
+        doc += quote(&key) + ":" + quote(&hash)
+        let path = bin + "/" + key
+        let kind = entry_kind(&path)?
+        if kind != 0:
+            if kind != 1 or prior.get(&key) != hash_file(&path)?:
+                raise Error(1, "refusing to overwrite unmanaged file " + path)
+            if prior.get(&key) == hash:
+                continue
+        let tmp = *stage + "/" + key
+        if not copy_file(&image, &tmp) or hash_file(&tmp)? != hash:
+            raise Error(1, "launcher copy failed")
+        executable_mode(&tmp)?
+        changes.push(key)
+    let done = 0
+    try:
+        for i in 0..changes.len:
+            let key = changes.get(i)
+            let path = bin + "/" + key
+            let tmp = *stage + "/" + key
+            if is_file(&path) and not rename_path(&path, &(tmp + ".old")):
+                raise Error(1, "cannot back up launcher")
+            done += 1
+            if not rename_path(&tmp, &path):
+                raise Error(1, "cannot publish launcher")
+        save(&owner, &(doc + "}\n"))?
+    except Error as err:
+        while done > 0:
+            done -= 1
+            let key = changes.get(done)
+            let old = *stage + "/" + key + ".old"
+            let path = bin + "/" + key
+            if is_file(&old):
+                if not rename_path(&old, &path):
+                    raise Error(1, "restore launcher from " + old)
+            else:
+                remove_file(&path)
+        raise err
+
+def setup(s: &Settings) -> void raises Error:
+    let stage = fresh(&s.home)?
+    install_proxies(s, &stage)?
+    clear_stage(&stage, 0)?
+
+when target.os != "linux":
+    def tool_env(name: &str, value: &str) -> void raises Error:
+        when target.os == "windows":
+            let dll = LoadLibraryExA("kernel32.dll", 0, 2048)
+            if dll == 0:
+                raise Error(1, "cannot load kernel32")
+            let proc = GetProcAddress(dll, "SetEnvironmentVariableW")
+            let key = wide_text(name)
+            let data = wide_text(value)
+            let ok = proc != 0 and len(key) != 0 and len(data) != 0 and u32(call_addr(proc, buf_ptr(key), buf_ptr(data))) != 0
+            FreeLibrary(dll)
+            if not ok:
+                raise Error(1, "cannot configure SDK environment")
+        else:
+            if setenv(*name, *value, 1) != 0:
+                raise Error(1, "cannot configure SDK environment")
+
+def forward(s: &Settings, tool: &str, explicit: &str, args: &StrBuf, first: int) -> int raises Error:
+    let selection = select_sdk(s, explicit)?
+    let root = s.root(&selection.number)
+    if entry_kind(&root)? != 2 or entry_kind(&(root + "/.tea-toolchain.json"))? != 1:
+        raise Error(1, "install SDK " + selection.number + " first")
+    let cmd = Command.new(native_path(&tool_path(&root, tool)?))
+    for i in first..args.len:
+        cmd.arg(clone args.items[i])
+    let bin = native_path(&bin_path(&root))
+    let jit = bin + "/cfjit" + suffix()
+    let path = env_or("PATH", "")?
+    when target.os == "linux":
+        let raw = process_environment()?
+        let env = StringBuilder.new()
+        env.append(&("PATH=" + bin + ":" + path))
+        env.append_byte(0)
+        env.append(&("CFJIT_BIN=" + jit))
+        env.append_byte(0)
+        env.append(&("CFJIT_LIB_DIR=" + root + "/lib"))
+        env.append_byte(0)
+        let start = 0
+        for i in 0..len(raw):
+            if raw[i] == 0:
+                let item = str_slice(&raw, start, i)
+                if not starts_with(&item, "PATH=") and not starts_with(&item, "CFJIT_BIN=") and not starts_with(&item, "CFJIT_LIB_DIR="):
+                    env.append(&item)
+                    env.append_byte(0)
+                start = i + 1
+        return command_wait(&cmd.words, &env.build())?
+    else:
+        when target.os == "windows":
+            tool_env("PATH", &(bin + ";" + path))?
+            tool_env("CFJIT_LIB_DIR", &bin)?
+        else:
+            tool_env("PATH", &(bin + ":" + path))?
+            tool_env("CFJIT_LIB_DIR", &(root + "/lib"))?
+        tool_env("CFJIT_BIN", &jit)?
+        return cmd.run()?

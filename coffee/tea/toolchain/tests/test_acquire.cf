@@ -1,0 +1,48 @@
+# Test release metadata without network access. Every assertion exercises
+# the native parser used before a download is eligible for installation.
+from acquire import sdk_filename, sdk_release, sdk_checksum, sdk_digest
+from std.strings import replace
+
+def bad_release(data: &str, channel: &str) -> bool:
+    try:
+        let info = sdk_release(data, channel)
+        return False
+    except Error as err:
+        return True
+
+def bad_checksum(data: &str, name: &str) -> bool:
+    try:
+        let hash = sdk_checksum(data, name)
+        return False
+    except Error as err:
+        return True
+
+def acquire_error(err: Error) -> int:
+    print(err.note)
+    return 100
+
+@catch(acquire_error)
+def main() -> int:
+    let name = sdk_filename("1.2.3")
+    let a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let b = "abcdefff0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+    let kit = "{\"name\":\"" + name + "\",\"digest\":\"sha256:" + a + "\"}"
+    let sum = "{\"name\":\"" + name + ".sha256\",\"digest\":\"sha256:" + b + "\"}"
+    let start = "{\"draft\":false,\"prerelease\":false,\"tag_name\":\"v1.2.3\",\"assets\":["
+    let data = start + kit + "," + sum + "]}"
+    let info = sdk_release(&data, "stable")
+    if info.number != "1.2.3" or info.archive_hash != a or info.checksum_hash != b:
+        return 1
+    if not bad_release(&data, "v1.2.4") or not bad_release(&replace(&data, "false", "true"), "stable"):
+        return 2
+    if not bad_release(&(start + kit + "]}"), "stable") or not bad_release(&(start + kit + "," + sum + "," + kit + "]}"), "stable"):
+        return 3
+    if not bad_release(&replace(&data, "sha256:", "md5:"), "1.2.3"):
+        return 4
+    if sdk_checksum(&(a + " *" + name + "\r\n"), &name) != a:
+        return 5
+    if not bad_checksum(&(a + "  other\n"), &name) or not bad_checksum(&(a + "  " + name + "\n" + a + "  " + name), &name):
+        return 6
+    if not bad_checksum(&("abc  " + name), &name) or not bad_checksum(&("!" + a + "  " + name), &name):
+        return 7
+    return 0

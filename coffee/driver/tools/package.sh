@@ -2,7 +2,7 @@
 # Builds the release archive of one target from a work dir that has the native `coffee2` (see build-from-seed.sh).
 # usage: package.sh <work dir> <version> <target> <out dir>
 #   target: x86_64-linux (the native tools), riscv64-linux, riscv64-linux-rva23, aarch64-linux (cross compiled, static)
-# The archive holds bin/{coffee2,tea,cflsp,cfjit,cfprof,cfld}, library/ and bilingual README, GUIDE and SYNTAX files.
+# The archive holds bin/{coffee2,tea,tea-toolchain,cflsp,cfjit,cfprof,cfld}, library/ and bilingual README, GUIDE and SYNTAX files.
 set -eu
 W=$(cd "$1" && pwd)
 V=$2
@@ -19,7 +19,8 @@ case "$T" in *rva23) P="coffee-$V-linux-riscv64-rva23";; riscv64-linux) P="coffe
 D="$O/$P"
 rm -rf "$D"
 mkdir -p "$D/bin"
-python3 -B tea/toolchain/bundle.py "$D/bin/tea-toolchain.pyz"
+"$W/coffee2" tea/toolchain/main.cf -I ../library -I ../library/std/src/platform/linux -I rt/src \
+  --target="$T" --static -j 1 --verify -o "$D/bin/tea-toolchain"
 if [ "$T" = x86_64-linux ]; then
   for t in coffee2 tea cflsp cfjit cfprof; do cp "$W/$t" "$D/bin/"; done
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --static -o "$D/bin/cfld"

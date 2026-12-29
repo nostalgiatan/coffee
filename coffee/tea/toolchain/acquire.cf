@@ -1,0 +1,191 @@
+# Select the native asset from the public release. A local archive never
+# triggers network access, even when its adjacent checksum is missing.
+from machine import host_name, slashes
+from settings import version
+from std.fs import is_file, read_file_limited, write_file, remove_file
+from std.path import basename, path_join
+from std.strings import ascii_space, ascii_lower, str_slice, starts_with, trim
+from std.sha256 import sha256
+from std.json import json_field_str, json_field_bool, json_field_array, json_array
+when target.os == "linux":
+    from std.process import Command
+else:
+    from std.platform.https import https_get
+
+class Download:
+    number: str
+    archive: str
+    digest: str
+
+def sdk_filename(number: &str) -> str:
+    let base = "coffee-v" + number + "-" + host_name()
+    when target.os == "windows":
+        return base + ".zip"
+    else:
+        return base + ".tar.gz"
+
+def sdk_digest(value: &str) -> str raises Error:
+    if len(value) != 64:
+        raise Error(1, "expected a SHA-256 digest of 64 hex digits")
+    let text = ascii_lower(value)
+    for i in 0..64:
+        let c = text[i]
+        if (c < '0' or c > '9') and (c < 'a' or c > 'f'):
+            raise Error(1, "invalid SHA-256 digest")
+    return text
+
+def sdk_checksum(data: &str, name: &str) -> str raises Error:
+    let text = trim(data)
+    if len(text) <= 65 or not ascii_space(int(text[64])):
+        raise Error(1, "expected a SHA-256 checksum and filename")
+    let i = 65
+    while i < len(text) and ascii_space(int(text[i])):
+        i += 1
+    if i < len(text) and text[i] == '*':
+        i += 1
+    if str_slice(&text, i, len(text)) != *name:
+        raise Error(1, f"expected a single checksum for {name}")
+    return sdk_digest(&str_slice(&text, 0, 64))?
+
+def sdk_fetch(url: &str, stage: &str, limit: int) -> str raises Error:
+    when target.os == "linux":
+        # Keep static Linux tools independent of a TLS ABI. Do not consult
+        # the user's curlrc or PATH, and never send redirects to plain HTTP.
+        let program = "/usr/bin/curl"
+        if not is_file(&program):
+            program = "/bin/curl"
+        if not is_file(&program):
+            raise Error(1, "online installation requires curl or use --archive")
+        let target = path_join(stage, "response.tmp")
+        let cmd = Command.new(program)
+        cmd.arg("-q")
+        cmd.arg("--fail")
+        cmd.arg("--silent")
+        cmd.arg("--show-error")
+        cmd.arg("--location")
+        cmd.arg("--max-redirs")
+        cmd.arg("8")
+        cmd.arg("--proto")
+        cmd.arg("=https")
+        cmd.arg("--proto-redir")
+        cmd.arg("=https")
+        cmd.arg("--max-time")
+        cmd.arg("45")
+        cmd.arg("--max-filesize")
+        cmd.arg(f"{limit}")
+        cmd.arg("--user-agent")
+        cmd.arg("tea-toolchain")
+        cmd.arg("--output")
+        cmd.arg(clone target)
+        cmd.arg(clone *url)
+        let status = cmd.run()?
+        if status != 0:
+            raise Error(1, f"HTTPS request failed (curl {status})")
+        let data = read_file_limited(&target, limit)?
+        if not remove_file(&target):
+            raise Error(1, "cannot remove temporary download")
+        return data
+    else:
+        return https_get(url, limit)?
+
+def sdk_url(number: &str, name: &str) -> str:
+    return "https://github.com/nostalgiatan/coffee/releases/download/v" + number + "/" + name
+
+class Release:
+    number: str
+    archive_hash: str
+    checksum_hash: str
+
+def sdk_release(data: &str, channel: &str) -> Release raises Error:
+    if json_field_bool(data, "draft")?:
+        raise Error(1, "unpublished GitHub release")
+    let number = version(&json_field_str(data, "tag_name")?)?
+    if *channel == "stable":
+        if json_field_bool(data, "prerelease")?:
+            raise Error(1, "the latest release is a prerelease")
+        for i in 0..len(number):
+            if number[i] == '-':
+                raise Error(1, "the latest release is not stable")
+    elif number != version(channel)?:
+        raise Error(1, "GitHub release tag mismatch")
+    let name = sdk_filename(&number)
+    let sidecar = name + ".sha256"
+    let assets = json_array(&json_field_array(data, "assets")?, -1)?
+    let binary = ""
+    let checksum = ""
+    for i in 0..assets.count:
+        let item = assets.item_object(i)?
+        let filename = json_field_str(&item, "name")?
+        if filename != name and filename != sidecar:
+            continue
+        let digest = json_field_str(&item, "digest")?
+        if not starts_with(&digest, "sha256:"):
+            raise Error(1, "missing GitHub SHA-256 digest")
+        let hash = sdk_digest(&str_slice(&digest, 7, len(digest)))?
+        if filename == name and len(binary) == 0:
+            binary = hash
+        elif filename == sidecar and len(checksum) == 0:
+            checksum = hash
+        else:
+            raise Error(1, "ambiguous GitHub asset")
+    if len(binary) == 0 or len(checksum) == 0:
+        raise Error(1, f"release lacks {name} or its checksum")
+    return Release(number=number, archive_hash=binary, checksum_hash=checksum)
+
+def sdk_official(channel: &str, stage: &str) -> Release raises Error:
+    let route = "latest"
+    if *channel != "stable":
+        route = "tags/v" + version(channel)?
+    let url = "https://api.github.com/repos/nostalgiatan/coffee/releases/" + route
+    let data = ""
+    try:
+        data = sdk_fetch(&url, stage, 2097152)
+    except Error as err:
+        err.note = err.note + ". Retry with an exact version and a trusted --sha256, or use --archive"
+        raise err
+    return sdk_release(&data, channel)?
+
+def acquire(channel: &str, stage: &str, archive: &str, expected: &str, offline: bool) -> Download raises Error:
+    let pinned = ""
+    if len(expected) > 0:
+        pinned = sdk_digest(expected)?
+    let number = ""
+    let data = ""
+    if len(archive) > 0:
+        number = version(channel)?
+        let name = sdk_filename(&number)
+        if basename(&slashes(archive)) != name:
+            raise Error(1, f"expected the native archive {name}")
+        if len(pinned) == 0:
+            let sidecar = read_file_limited(&(archive + ".sha256"), 4096)?
+            pinned = sdk_checksum(&sidecar, &name)?
+        data = read_file_limited(archive, 134217728)?
+    else:
+        if offline:
+            raise Error(1, "offline mode requires --archive PATH")
+        let sidecar_hash = ""
+        if len(pinned) > 0 and *channel != "stable":
+            # An independent exact pin avoids the GitHub API quota.
+            number = version(channel)?
+        else:
+            let info = sdk_official(channel, stage)?
+            if len(pinned) > 0 and info.archive_hash != pinned:
+                raise Error(1, "release digest differs from --sha256")
+            number = clone info.number
+            pinned = clone info.archive_hash
+            sidecar_hash = clone info.checksum_hash
+        let name = sdk_filename(&number)
+        let url = sdk_url(&number, &name)
+        let sums = sdk_fetch(&(url + ".sha256"), stage, 4096)?
+        if len(sidecar_hash) > 0 and sha256(&sums) != sidecar_hash:
+            raise Error(1, "release checksum digest differs from GitHub")
+        if sdk_checksum(&sums, &name)? != pinned:
+            raise Error(1, "release checksum differs from expected SHA-256")
+        data = sdk_fetch(&url, stage, 134217728)?
+    if sha256(&data) != pinned:
+        raise Error(1, "SDK archive SHA-256 mismatch")
+    let destination = path_join(stage, &sdk_filename(&number))
+    if is_file(&destination):
+        raise Error(1, "staging file already exists")
+    write_file(&destination, &data)?
+    return Download(number=number, archive=destination, digest=pinned)

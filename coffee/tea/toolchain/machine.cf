@@ -1,0 +1,177 @@
+from std.strings import replace, str_slice, contains, ascii_lower, starts_with, ends_with
+from std.env import env_or
+from std.path import dirname
+from std.fs import is_file
+from libc import memcpy of c
+when target.os == "windows":
+    from kernel32 import GetModuleFileNameW, GetCurrentDirectoryW, WideCharToMultiByte, LoadLibraryExA, GetProcAddress, FreeLibrary, CloseHandle of c
+    from std.platform.wide import wide_text
+else:
+    from libc import getcwd, close, open of c
+    when target.os == "macos":
+        from libc import chmod of c
+        from System import _NSGetExecutablePath of c
+
+def host_name() -> str:
+    when target.os == "windows":
+        return "windows-x86_64"
+    else:
+        when target.os == "macos":
+            let os = "macos-"
+        else:
+            let os = "linux-"
+        when target.arch == "x86_64":
+            return os + "x86_64"
+        else:
+            when target.arch == "aarch64":
+                return os + "aarch64"
+            else:
+                return os + "riscv64"
+
+def suffix() -> str:
+    when target.os == "windows":
+        return ".exe"
+    else:
+        return ""
+
+def native_path(path: &str) -> str:
+    when target.os == "windows":
+        return replace(path, "/", "\\")
+    else:
+        return clone *path
+
+def slashes(path: &str) -> str:
+    when target.os == "windows":
+        return replace(path, "\\", "/")
+    else:
+        return clone *path
+
+def location(image: bool) -> str raises Error:
+    let data = new_buf(u8, 98304)
+    when target.os == "windows":
+        let wide = new_buf(u16, 32768)
+        let size = 0
+        if image:
+            size = GetModuleFileNameW(0 as object, buf_ptr(wide), len(wide))
+        else:
+            size = GetCurrentDirectoryW(len(wide), buf_ptr(wide))
+        if size <= 0 or size >= len(wide):
+            raise Error(1, "cannot resolve Windows path")
+        let n = WideCharToMultiByte(65001, 128, buf_ptr(wide), size, buf_ptr(data), len(data), 0 as object, 0 as object)
+        if n <= 0:
+            raise Error(1, "invalid Windows path")
+    else:
+        if image:
+            when target.os == "macos":
+                let size = new_buf(i32, 1)
+                size[0] = i32(len(data))
+                if _NSGetExecutablePath(buf_ptr(data), buf_ptr(size)) != 0:
+                    raise Error(1, "cannot resolve executable")
+            else:
+                when target.arch == "x86_64":
+                    let nr = 267
+                else:
+                    let nr = 78
+                let path = "/proc/self/exe"
+                let used = syscall(nr, -100, int(path as object), int(buf_ptr(data)), len(data))
+                if used <= 0 or used >= len(data):
+                    raise Error(1, "cannot resolve /proc/self/exe")
+                data[used] = u8(0)
+        elif int(getcwd(buf_ptr(data), len(data))) == 0:
+            raise Error(1, "cannot resolve working directory")
+        let n = 0
+        while n < len(data) and data[n] != 0:
+            n += 1
+    let result = str_alloc(n)
+    memcpy(result as object, buf_ptr(data), n)
+    return slashes(&result)
+
+def clean_path(path: &str) -> str raises Error:
+    let s = slashes(path)
+    when target.os == "windows":
+        if len(s) <= 3 or s[1] != ':' or s[2] != '/' or contains(&s, ";") or contains(&str_slice(&s, 2, len(s)), ":"):
+            raise Error(1, "expected an absolute drive path")
+    else:
+        if not starts_with(&s, "/") or contains(&s, ":"):
+            raise Error(1, "expected an absolute path")
+    for i in 0..len(s):
+        if s[i] < 32 or s[i] == 127 or s[i] == 34 or s[i] == 92:
+            raise Error(1, "unsafe path")
+    if ends_with(&s, "/"):
+        s = str_slice(&s, 0, len(s) - 1)
+    if contains(&s, "//") or contains(&(s + "/"), "/../") or contains(&(s + "/"), "/./") or len(s) < 2:
+        raise Error(1, "use a canonical absolute directory")
+    return s
+
+def below(path: &str, parent: &str) -> bool:
+    when target.os == "windows":
+        return starts_with(&(ascii_lower(path) + "/"), &(ascii_lower(parent) + "/"))
+    else:
+        return starts_with(&(*path + "/"), &(*parent + "/"))
+
+def default_home() -> str raises Error:
+    let custom = env_or("TEA_TOOLCHAIN_HOME", "")?
+    if len(custom) > 0:
+        return clean_path(&custom)?
+    when target.os == "windows":
+        let home = env_or("USERPROFILE", "")?
+    else:
+        let home = env_or("HOME", "")?
+    if len(home) == 0:
+        raise Error(1, "set TEA_TOOLCHAIN_HOME")
+    return clean_path(&(home + "/.coffee"))?
+
+def lock_home(home: &str) -> int raises Error:
+    let path = *home + "/.lock"
+    when target.os == "windows":
+        let wide = wide_text(&path)
+        if len(wide) == 0:
+            raise Error(1, "invalid lock path")
+        let handle = native_open(&wide, 4, 0 as object)?
+    else:
+        when target.os == "macos":
+            # O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CREAT | O_CLOEXEC
+            let handle = open(&path, 0x1000326, 384 as object)
+        else:
+            let handle = open(&path, 0xa0042, 384 as object)
+            when target.arch == "x86_64":
+                let nr = 73
+            else:
+                let nr = 32
+            if handle >= 0 and syscall(nr, handle, 6) != 0:
+                close(handle)
+                handle = -1
+    if handle == -1:
+        raise Error(1, "cannot acquire toolchain lock")
+    return handle
+
+def unlock_home(handle: int) -> void:
+    when target.os == "windows":
+        CloseHandle(handle)
+    else:
+        close(handle)
+
+def executable_mode(path: &str) -> void raises Error:
+    when target.os == "linux":
+        when target.arch == "x86_64":
+            let nr = 268
+        else:
+            let nr = 53
+        if syscall(nr, -100, int((*path) as object), 493) != 0:
+            raise Error(1, "cannot set executable mode")
+    when target.os == "macos":
+        if chmod(path, 493) != 0:
+            raise Error(1, "cannot set executable mode")
+    return
+
+when target.os == "windows":
+    def native_open(wide: &buf<u16>, create: int, sa: object) -> int raises Error:
+        let dll = LoadLibraryExA("kernel32.dll", 0, 2048)
+        if dll == 0:
+            raise Error(1, "cannot resolve kernel32")
+        let fn = GetProcAddress(dll, "CreateFileW")
+        let h = -1
+        if fn != 0 and len(wide) > 0:
+            h = call_addr(fn, buf_ptr(*wide), 0x40000000, 0, sa, create, 0x200080, 0)
+        FreeLibrary(dll)
+        return h

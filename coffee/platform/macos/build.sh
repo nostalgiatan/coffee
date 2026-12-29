@@ -28,9 +28,11 @@ for cpu in "${cpus[@]}"; do
     coffee2 "$stage/main.cf" "${inc[@]}" -I "$root/../library" \
         --target="$cpu-macos" -j 1 --verify --emit-obj -o "$stage/cflsp-$cpu.o"
     coffee2 "$stage/compiler/main.cf" "${inc[@]}" --target="$cpu-macos" -j 1 --verify --emit-obj -o "$stage/coffee2-$cpu.o"
+    coffee2 "$root/tea/toolchain/main.cf" -I "$root/../library" -I "$root/../library/std/src/platform/macos" \
+        --target="$cpu-macos" -j 1 --verify --emit-obj -o "$stage/tea-toolchain-$cpu.o"
 done
 cp "$root/driver/tests/portable/"{formatter,owned}.cf "$out/"
-cp "$p/host.c" "$p/link.sh" "$p/smoke.sh" "$stage"/{cflsp,coffee2}-*.o "$out/"
+cp "$p/host.c" "$p/link.sh" "$p/smoke.sh" "$stage"/{cflsp,coffee2,tea-toolchain}-*.o "$out/"
 # For editor analysis: cflsp -I OUT/cflsp-include -I REPO/library
 # Keep this read-only host adapter separate from the user's standard library.
 overlay="$out/cflsp-include/std/src/platform/macos"

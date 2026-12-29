@@ -55,23 +55,13 @@ def launch_to(words: &StrBuf, sibling: bool, cwd: &str, log: &str) -> int:
         return 1
     return status
 
-# The manager is optional. No compiler, editor or build command needs Python.
+# The manager belongs to this SDK, even if PATH points at another one.
 def run_toolchain(a: &Args) -> int:
-    let python = new_buf(u8, 98304)
-    let script = new_buf(u8, 98304)
-    if tea_manager_paths(buf_ptr(python), buf_ptr(script), len(script)) != 0:
-        say("tea toolchain: need the SDK's tea-toolchain.pyz and Python 3.11+ on PATH\n")
-        return 1
     let words = StrBuf.new()
-    words.push(buf_ptr(python) as str)
-    words.push("-I")
-    words.push("-B")
-    words.push("-X")
-    words.push("utf8")
-    words.push(buf_ptr(script) as str)
+    words.push(tool_name("tea-toolchain"))
     for i in 2..a.n:
         words.push(command_text(&a.get(i)))
-    return launch(&words, False)
+    return launch(&words, True)
 
 def run_lsp(a: &Args) -> int:
     let server = tool_name("cflsp")

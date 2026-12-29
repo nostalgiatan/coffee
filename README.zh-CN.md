@@ -210,7 +210,8 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 ## 用 Tea 管理编译器版本
 
 在本分支构建的 SDK 中，运行 `tea toolchain setup stable`，把输出的目录放到 PATH 最前面。
-进入项目后，用 `tea toolchain doctor` 查看实际选中的版本。管理命令需要 Python 3.11 或更新版本。
+进入项目后，用 `tea toolchain doctor` 查看实际选中的版本。工具链管理器由 Coffee 编写，不需要 Python。
+在线安装在 Windows 使用 WinHTTP，macOS 使用系统 libcurl，Linux 使用系统 curl 命令。
 已发布的 v0.13.0 尚无该子命令，首次安装请看[工具链指南](coffee/tea/toolchain/README.md)。
 
 `tea toolchain config` 显示当前目录和离线设置。给 `tea toolchain relocate` 传入一个尚不存在的绝对路径，
