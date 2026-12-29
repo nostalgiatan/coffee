@@ -213,9 +213,18 @@ if it has a side effect. Scope validity and argument checks apply to both.
 
 When Coffee proves that a straight-line unary integer function computes an
 affine transform, supported builds use SSE2 or AArch64 NEON and process the
-tail with scalar instructions. Other signatures use native calls. Serial
+tail with scalar instructions. Serial
 named and bound maps reuse the proof under the original generation pin,
 even when input and output coincide. Arbitrary filters do not qualify.
+
+For a pure two-argument integer entry, Coffee can prove a single sum,
+difference, product, bitwise AND, OR or XOR followed by an affine transform.
+The threaded scope selects that operation once per batch. A single row may
+write over either argument. Multiple rows require disjoint input and output.
+The direct scalar gate keeps the same token, signature and reentry checks.
+On Intel Macs it groups arithmetic and bitwise operations into small
+selections to avoid a second indirect dispatch after thread-local lookup.
+Entries without a proof still execute the pinned guest for every row.
 
 To bind a fixed final integer argument, `cfjit_load_constant_i64` checks
 the selected closure, replaces the last parameter with a constant,

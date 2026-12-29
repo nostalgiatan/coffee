@@ -145,6 +145,19 @@ static void compare_pair(cfjit_scope token, void *p) {
         CHECK(!cfjit_scope_i64v(token, pair, 2, &scalar) && scalar == guest);
         CHECK(!cfjit_scope_batch_i64(token, pair, 2, 1, pair + 1) && pair[1] == guest);
     }
+    /* Exercise the unswitched loops beyond a vector block, including an
+     * odd tail. The guest reference is independent of the scope plan. */
+    int64_t input[2 * 65], results[67];
+    for (int i = 0; i < 130; ++i)
+        input[i] = (int64_t)((uint64_t)i * UINT64_C(11400714819323198485));
+    results[0] = 42;
+    results[66] = 17;
+    CHECK(!cfjit_scope_batch_i64(token, input, 2, 65, results + 1));
+    CHECK(results[0] == 42 && results[66] == 17);
+    for (int i = 0; i < 65; ++i) {
+        CHECK(!cfjit_call_bound_i64v(ref->ctx, &ref->key, input + 2*i, 2, &guest, NULL, 0));
+        CHECK(results[i+1] == guest);
+    }
 }
 
 static void counted_pair(cfjit_scope token, void *p) {

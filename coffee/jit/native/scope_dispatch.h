@@ -204,9 +204,16 @@ static inline void scope_result(int64_t *out, uint64_t value) {
     memcpy(out, &value, sizeof value);
 }
 
-static inline uint64_t scope_binary(const struct scope_frame *f, uint64_t x, uint64_t y) {
+static inline uint64_t scope_binary_op(int plan, uint64_t x, uint64_t y) {
+#if defined(__APPLE__) && defined(__x86_64__)
+    /* Darwin TLV lookup already requires an indirect call. Group the
+     * arithmetic and bitwise operations into small select trees so clang
+     * need not dispatch a second time through a six-way jump table. */
+    if (plan <= 5) return plan == 5 ? x * y : (plan == 3 ? x + y : x - y);
+    return plan == 6 ? x & y : (plan == 7 ? x | y : x ^ y);
+#else
     uint64_t value;
-    switch (f->plan) {
+    switch (plan) {
     case 3: value = x + y; break;
     case 4: value = x - y; break;
     case 5: value = x * y; break;
@@ -214,7 +221,38 @@ static inline uint64_t scope_binary(const struct scope_frame *f, uint64_t x, uin
     case 7: value = x | y; break;
     default: value = x ^ y; break; /* tag 8 */
     }
-    return f->multiplier * value + f->bias;
+    return value;
+#endif
+}
+
+static inline uint64_t scope_binary(const struct scope_frame *f, uint64_t x, uint64_t y) {
+    return f->multiplier * scope_binary_op(f->plan, x, y) + f->bias;
+}
+
+/* Unswitch the proven operation once per span. The scalar path also
+ * handles the one-row alias case before any stores can affect its input. */
+static inline void scope_binary_rows(const struct scope_frame *f, const int64_t *src,
+                                     int64_t *dst, int64_t rows) {
+    if (rows == 1) {
+        scope_result(dst, scope_binary(f, (uint64_t)src[0], (uint64_t)src[1]));
+        return;
+    }
+    const uint64_t factor = f->multiplier, bias = f->bias;
+#define BINARY_ROWS(TAG) case TAG: \
+    for (int64_t i = 0; i < rows; ++i) { \
+        uint64_t v = scope_binary_op(TAG, (uint64_t)src[2*i], (uint64_t)src[2*i+1]); \
+        scope_result(dst + i, factor * v + bias); \
+    } \
+    break
+    switch (f->plan) {
+        BINARY_ROWS(3);
+        BINARY_ROWS(4);
+        BINARY_ROWS(5);
+        BINARY_ROWS(6);
+        BINARY_ROWS(7);
+        BINARY_ROWS(8);
+    }
+#undef BINARY_ROWS
 }
 
 /* Keep the scalar arguments in their native ABI positions. Each gate
@@ -310,10 +348,7 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
                         in - dst < (uintptr_t)rows * 8) return -1;
     }
     if (kind == 1 && argc == 2 && f->plan) {
-        const int64_t *src = args;
-        int64_t *dst = out;
-        for (int64_t i = 0; i < rows; ++i)
-            scope_result(dst + i, scope_binary(f, (uint64_t)src[2*i], (uint64_t)src[2*i+1]));
+        scope_binary_rows(f, args, out, rows);
         return 0;
     }
     /* Only a checked pure constant reaches this path. No guest code runs,
