@@ -15,6 +15,8 @@ Coffee 用缩进划分代码块，在运行前检查类型。你可以在 Coffee
 
 ## 操作指南
 
+- [选择并验证 Linux、macOS 或 Windows SDK](../GUIDE.zh-CN.md#下载与验证)
+- [使用 macOS 工具并嵌入可信 JIT 模块](../coffee/platform/macos/sdk/README.md)
 - [构建自举编译器](how-to/build-the-compiler.zh-CN.md)
 - [使用本地版本约束和离线归档](reference/tea.zh-CN.md#版本与离线更新)
 - [配置 Coffee 语言服务器](../coffee/lsp/README.zh-CN.md)
@@ -33,7 +35,7 @@ Coffee 用缩进划分代码块，在运行前检查类型。你可以在 Coffee
 
 - [v0.13.0 发布说明与迁移步骤](releases/v0.13.0.zh-CN.md)
 - [dev3 平台验收与性能数据](reference/dev3-platform.zh-CN.md)
-- [CFL2 文件类型、目标命名和校验](reference/ir-object.md)
+- [CFL2 文件类型、目标命名和校验](reference/ir-object.md) · [JSON 检查结果](reference/ir-object.md#read-a-machine-readable-inventory)
 - [托管 JIT、runtime v2 迁移和首次调用开销（0.13 开发分支）](reference/managed-runtime.md)
 - [命令行](reference/cli.zh-CN.md)
 - [编译流水线](reference/pipeline.zh-CN.md)

@@ -27,6 +27,8 @@ and Simplified Chinese. Some backend notes and historical reports are in Chinese
 
 ## How-to guides
 
+- [Choose and verify a Linux, macOS or Windows SDK](../GUIDE.md#download-and-verify)
+- [Run the macOS tools and embed trusted JIT modules](../coffee/platform/macos/sdk/README.md)
 - [Bootstrap the compiler](how-to/build-the-compiler.md)
 - [Set local version constraints and create offline archives](reference/tea.md#版本与离线更新)
 - [Configure the Coffee language server](../coffee/lsp/README.md)
@@ -47,7 +49,7 @@ and Simplified Chinese. Some backend notes and historical reports are in Chinese
 
 - [v0.13.0 release notes and upgrade instructions](releases/v0.13.0.md)
 - [dev3 platform checks and performance](reference/dev3-platform.md)
-- [CFL2 profiles, target names and validation](reference/ir-object.md)
+- [CFL2 profiles, target names and validation](reference/ir-object.md) · [JSON inventory](reference/ir-object.md#read-a-machine-readable-inventory)
 - [Managed JIT, runtime v2 migration and first-call costs (0.13 development)](reference/managed-runtime.md)
 - [Command-line options](reference/cli.md)
 - [Compiler pipeline](reference/pipeline.md)

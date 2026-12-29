@@ -2,8 +2,9 @@
 
 English | [简体中文](portable-targets.zh-CN.md)
 
-Build the compiler from this checkout and select the output format for your
-host. You can run the resulting program without installing Coffee.
+Use a [prebuilt SDK](../releases/v0.13.0.md#downloads) or build the compiler
+from source. Select the output format for the destination host. You can run
+the resulting program without installing Coffee.
 
 ## Call a function from JavaScript
 
@@ -42,7 +43,7 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object, executable or dynamic library, minimum macOS 11 | The direct linker supports writable globals and [49 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use the SDK for other imports. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object, executable or dynamic library, minimum macOS 11 | The direct linker supports writable globals and [49 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use Apple's linker for other imports. |
 | `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links a whole program with selected imports or [separate Coffee objects](windows-backend.md#link-separate-coffee-objects) with the CRT and explicitly selected imports. Use `--shared` for [named DLL exports](../../coffee/ld/tests/pe-shared.md). |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
@@ -117,7 +118,29 @@ Both CPU variants of Windows and macOS can [relink a closed application](../arch
 from runtime libraries and a manifest. The native cache validates the machine
 objects and image before reuse. A changed library causes a fresh layout.
 
+## Run the macOS SDK
+
+Download the [Mac SDK](../../coffee/platform/macos/sdk/README.md) for Intel or
+Apple silicon. Run `./smoke.sh` from the extracted directory. The binaries
+carry ad hoc signatures and have no Apple notarization. To use the shipped
+embedding example, run
+
+```bash
+./bin/coffee2 examples/plugin.cf --emit-lib=runtime -o price.cflib
+./bin/coffee2 --check-lib price.cflib --entry=price --json
+./examples/host price.cflib
+```
+
+The host prints `42`. Both packages include `include/cfjit.h`, `lib/libcfjit.a`,
+`lib/libcfjit.dylib` and Python and Rust binding sources. The SDK bindings
+run trusted code in process. The host must allow executable JIT mappings.
+The Linux worker, process-job and sandbox APIs are unavailable.
+
 ## Build the host previews
+
+The following instructions build the compiler and test hosts from source.
+For just the Windows ARM64 compiler, the [Coffee bootstrap](../../coffee/platform/windows/README.md#build-just-the-compiler-without-a-c-compiler)
+uses PowerShell 7 and a working Coffee compiler without MSVC.
 
 Start on Linux with the current `coffee2` on `PATH`. The
 [CI build](../../coffee/driver/tools/portable-checks.sh) uses LLD as an
@@ -144,7 +167,7 @@ Mac Tea supports init, dependency listing, lock, formatting, check, build,
 run, serial tests and LSP launch. Use whole builds and `-j 1`. On Windows
 ARM64 with MSVC and PowerShell 7, run
 `./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE`.
-Both previews include a compiler and stdio language server. The
+Both source builds include a compiler and stdio language server. The
 [embedding probes](../../coffee/jit/portable/) link a trusted C host against
 `cfjit.TARGET.o` with pthreads on macOS and SRW locks on Windows ARM64.
 Pass the object and matching first and second CFL2 files to `test-macos.sh`
@@ -155,9 +178,10 @@ portable/owner.h should use the public cfjit.h header instead. Run
 `coffee/jit/portable/test-linux.sh "$(command -v coffee2)" objects` for the
 Linux C probe and Darwin mapping doubles. Native execution still requires
 each target host. The Mac probe uses ordinary executables without hardened runtime.
-Use [portable child calls](../../coffee/jit/README.md#portable-child-calls)
-to handle a crash or timeout in a trusted plugin. Only the direct child is
-supervised. These previews lack a sandbox and a packaged SDK.
+The separate [portable child call probes](../../coffee/jit/README.md#portable-child-calls)
+test crashes and timeouts with a single-threaded host. They supervise
+only the direct child and provide no sandbox. Windows ARM64 has no
+prebuilt SDK.
 
 The Windows ARM64 preview reuses the [Windows capability mask](../../coffee/jit/windows/embed_gate.cf).
 Its `cfjit_caps()` result of 127 overstates what the [portable build](../../coffee/jit/portable/build.sh)

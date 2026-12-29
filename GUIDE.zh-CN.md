@@ -9,7 +9,8 @@
 | 平台 | 编译和运行 | 项目与编辑器 |
 | --- | --- | --- |
 | Linux x86-64、AArch64、RV64 | ELF、原生链接、JIT、独立 worker 和沙盒 | [Tea](docs/reference/tea.zh-CN.md)、[cflsp](coffee/lsp/README.zh-CN.md)、分析工具 |
-| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | 支持 Tea 的十三个命令（含更新恢复）和 cflsp |
+| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | Tea、cflsp、链接 COFF 的 cfld、统计进程开销的 cfprof |
+| [macOS Intel 和 Apple Silicon](coffee/platform/macos/sdk/README.md) | 内置 Mach-O 链接、可信进程内 JIT | Tea、cflsp、链接 Mach-O 的 cfld、统计进程开销的 cfprof |
 
 另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
@@ -17,12 +18,24 @@
 
 ## 下载与验证
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。下面使用 [v0.13.0 SDK](docs/releases/v0.13.0.zh-CN.md) 的文件名。在 Linux x86-64 上，先核对摘要，再解压。
+从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0)下载运行 Coffee 的宿主对应的 SDK 和同名 `.sha256` 文件。[七种发行包](docs/releases/v0.13.0.zh-CN.md#下载)覆盖 Linux x86-64、AArch64、RV64、支持 RVA23 的 RV64，Windows x86-64，以及 Intel Mac 和 Apple Silicon。移动时请保留完整的 SDK 目录。Coffee 尚未稳定，升级前请核对接口和模块格式。
+
+在 Linux x86-64 上，先核对摘要，再解压。
 
 ```bash
 sha256sum -c coffee-v0.13.0-linux-x86_64.tar.gz.sha256
 tar -xzf coffee-v0.13.0-linux-x86_64.tar.gz
 cd coffee-v0.13.0-linux-x86_64
+export PATH="$PWD/bin:$PATH"
+```
+
+Apple Silicon 选择 `macos-aarch64`，Intel Mac 选择 `macos-x86_64`。Mac 二进制文件使用临时签名，未通过 Apple 公证。以 Apple Silicon 为例，执行以下命令。
+
+```bash
+shasum -a 256 -c coffee-v0.13.0-macos-aarch64.tar.gz.sha256
+tar -xzf coffee-v0.13.0-macos-aarch64.tar.gz
+cd coffee-v0.13.0-macos-aarch64
+./smoke.sh
 export PATH="$PWD/bin:$PATH"
 ```
 
@@ -42,7 +55,7 @@ def main() -> int:
     return 0
 ```
 
-在 Linux 仓库根目录用当前版本的 `coffee2` 编译运行。驱动会为未绑定的直接调用 `print(...)` 按需载入标准库。
+在 Linux 或 macOS 上，把 SDK 的 `bin` 加入 `PATH` 后，从解压目录根部运行。Linux 也可从仓库根目录使用[自行构建的编译器](#linux)。驱动会为未绑定的直接调用 `print(...)` 按需载入标准库。
 
 ```bash
 coffee2 hello.cf -I library/std/src -j 1 -o hello
@@ -182,6 +195,11 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | --- | --- |
 | `coffee2 input.cf -o prog` | 编译并链接 |
 | `coffee2 input.cf --emit-obj` | 只生成目标文件 |
+| `coffee2 plugin.cf --shared -o libplugin.so` | 使用内置链接器构建共享库 |
+| `coffee2 plugin.cf --pic --emit-obj -o plugin.o`，再执行 `cfld --shared plugin.o -o libplugin.so` | 将单个 Coffee PIC 目标文件链接为 ELF 共享库 |
+| `coffee2 --inspect-lib plugin.cflib --json` | 读取[模块信息](docs/reference/ir-object.md#read-a-machine-readable-inventory)，runtime 模块还会列出显式引用的外部符号 |
+| `coffee2 --check-lib plugin.cflib --target=x86_64-windows --json` | 部署前按目标平台完整检查函数。退出码为零时读取 JSON |
+| `cfprof --json report.json -- ./prog` | 在 Linux x86-64 上把采样报告写入新文件 |
 | `coffee2 input.cf --incremental target/obj -j 1` | 在 Linux 按源文件增量编译，复用未变化的目标文件 |
 | `coffee2 input.cf --modules target/units -j 1 -o app` | 为 Linux、Windows 或 macOS 保存[模块集合](docs/architecture/modular-bootstrap.md) |
 | `coffee2 --link-modules target/units --incremental target/slots -o restored` | 从模块集合无源码重建同目标程序 |
@@ -201,13 +219,13 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 在空目录依次运行 `tea init hello`、`tea lock`、`tea test --locked` 和 `tea run --locked`，最后会看到 `Hello, Coffee!`。这个 Linux 示例在 `PATH` 中只需 `tea` 和 `coffee2`。可选测试缓存和 JIT 缓存都由 Tea 扫描目录。见 [Tea 指南](docs/reference/tea.zh-CN.md)。
 
-编译器包含 SSA 优化器、ELF 和 COFF 生成器、ELF 链接器 `cfld` 和内置 PE 链接器，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
+编译器包含 SSA 优化器和内置的 ELF、PE、Mach-O 链接器，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
 
 各阶段的测试可在对应包目录运行，包括 [兼容性测试](coffee/compat/)和[标准库测试](library/std/tests/)。另有用 Coffee 编写的[差分测试工具](coffee/driver/tools/differential.md)和[词法检查工具](coffee/lexer/tools/README.md)。
 
 ### Windows x86-64
 
-Linux 上已有当前版 `coffee2` 时，可以直接交叉编译一个程序。构建整套 Windows 工具包另需 MinGW-w64，它负责链接工具本身的 Win32 适配代码。
+Linux 上已有当前版 `coffee2` 时，可以直接交叉编译一个程序。[Windows 编译器自举](coffee/platform/windows/README.md#build-just-the-compiler-without-a-c-compiler)使用 Coffee 的 PE 链接器。构建整套 Windows 工具包仍需 MinGW-w64 处理 JIT 等工具的宿主适配代码。
 
 ```bash
 coffee2 hello.cf -I library/std/src --target=x86_64-windows --no-cc -o hello.exe
@@ -229,6 +247,14 @@ Set-Location demo
 
 最后一条命令打印 `Hello, Coffee!`，程序保存在 `target/build/demo.exe`。Windows Tea 支持 `init`、`deps`、`fmt`、`lock`、`pack`、`unpack`、`update`、`recover`、`check`、`build`、`run`、`test` 和 `lsp`。更新中断后从原项目目录执行 [tea recover](docs/reference/tea.zh-CN.md#tea-recover)。本地源码依赖的 `coffee.lock` 可与 Linux 共用。编辑器可在项目根目录启动 `tea.exe lsp --locked`，校验依赖后支持诊断、增量编辑、查找引用、重命名和按类型补全实例成员。详细步骤见 [Windows 指南](docs/reference/windows-backend.zh-CN.md)。
 
+Windows 的 `cfld.exe hello.obj -o hello.exe` 可链接 Coffee COFF 目标文件。生成 DLL 用 `coffee2.exe plugin.cf --shared -o plugin.dll`。运行 `cfprof.exe -- .\hello.exe` 查看耗时、CPU 时间及峰值工作集。
+
+### macOS
+
+在 [Mac SDK](coffee/platform/macos/sdk/README.md) 根目录执行 `./smoke.sh` 即可自检，无需源码仓库。`cfld hello.o -o hello` 调用编译器内置的 Mach-O 链接器。生成动态库用 `coffee2 plugin.cf --shared -o libplugin.dylib`。macOS 和 Windows 上的 `cfprof -- program` 都统计单个进程的开销，不支持 Linux 的采样选项。
+
+Mac 命令行工具 `cfjit main.cflib` 运行可信模块中无参数、返回 `int` 或 `void` 的 `main`。嵌入式 JIT 只支持在进程内运行可信模块，宿主须允许映射 JIT 可执行内存。Mac 不提供沙盒、worker 和进程任务接口。
+
 ### 嵌入 cfjit
 
 宿主头文件、运行时和编译器应使用同一版本。从 0.12.x 升级时，先[重新构建 runtime 插件](docs/reference/managed-runtime.md)。新格式记录了 JIT 首次调用所需的函数依赖。
@@ -241,7 +267,9 @@ Linux 上 `cfjit prog.cflib` 即时编译并执行模块，命令行可选 `--sa
 tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 ```
 
-用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
+Linux x86-64 和 AArch64 的 SDK 包含 `include/cfjit.h`、`lib/libcfjit.a` 和 `lib/libcfjit.so`。C 宿主链接时加 `-pthread`。两个 Mac 包的目录布局相同，动态库名为 `libcfjit.dylib`。Windows 包将头文件、`cfjit.dll` 和 GNU 导入库 `libcfjit.dll.a` 放在 SDK 根目录。两种 RV64 包仅提供 JIT 命令行工具。
+
+这五个带嵌入库的 SDK 均提供 `bindings/python` 和 `bindings/rust`。把 `CFJIT_LIB_DIR` 设为库目录的绝对路径，Windows 上设为 SDK 根目录。将 `bindings/python` 加入 `PYTHONPATH`，或将 `bindings/rust` 作为 Cargo 本地依赖。使用随包导入库的 Windows Rust 宿主选择 `x86_64-pc-windows-gnu` 目标。参见 [C、Python 和 Rust 接入测试](coffee/driver/tests/sdk/installed.py)和 [Linux 嵌入库构建脚本](coffee/jit/tools/build-lib.sh)。
 
 Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
 
@@ -291,7 +319,7 @@ coffee2 answer.cf --target=aarch64-none --emit-obj --verify -o answer.o
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
 - Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。直接从源码增量编译、机器码验证和静态运行时仍限 Linux。Windows 和 macOS 可用 `--link-modules DIR --incremental CACHE` 复用模块的机器码。Windows 沙盒使用 Job Object。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
-- [可移植目标](docs/reference/portable-targets.zh-CN.md)包括带整数宿主接口、字符串和缓冲区的 WebAssembly 模块。macOS 与 Windows ARM64 可从源码构建编译器、Tea、LSP 和可信嵌入式 JIT。macOS 可用 `--no-cc` 直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入需要系统 SDK。FreeBSD 和裸机目标需要外部链接器和启动环境。
+- [可移植目标](docs/reference/portable-targets.zh-CN.md)包括带整数宿主接口、字符串和缓冲区的 WebAssembly 模块。Windows ARM64 可从源码构建编译器、Tea、LSP 和可信嵌入式 JIT。macOS 可用 `--no-cc` 直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入需要 Apple 的链接工具。FreeBSD 和裸机目标需要外部链接器和启动环境。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。
 
 ## 许可证

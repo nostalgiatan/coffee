@@ -22,7 +22,7 @@ c def price(quantity: int, cents: int) -> int:
 
 For a fixed rule, compile the function into a shared library. If the rule changes while the application runs, load a `.cflib` module. Coffee generates the machine code in both cases.
 
-These examples use this checkout. On Linux x86-64 or AArch64, [build the toolchain](docs/how-to/build-the-compiler.md) in Bash from the repository root.
+These examples use the source tree. With the Linux x86-64 or AArch64 SDK, set `SDK` to its absolute path and `W="$SDK/bin"`. To [build the tools yourself](docs/how-to/build-the-compiler.md) instead, run this in Bash from the repository root.
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -39,7 +39,7 @@ coffee/driver/tools/build-from-seed.sh "$W"
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.so
 ```
 
-On Windows x64, use `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`. With a [native macOS build](docs/reference/portable-targets.md#build-the-host-previews), use `coffee2 coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.dylib`. Run this Python 3 example in the library directory. It prints `750` and `600`.
+On Windows x64, use `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`. With a [macOS SDK](coffee/platform/macos/sdk/README.md), use `coffee2 coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.dylib`. Run this Python 3 example in the library directory. It prints `750` and `600`.
 
 ```python
 import ctypes
@@ -61,11 +61,11 @@ In the same Linux shell, compile the function into a runtime module. `--check-li
 
 ```bash
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o price.cflib
-"$W/coffee2" --inspect-lib price.cflib
+"$W/coffee2" --inspect-lib price.cflib --json
 "$W/coffee2" --check-lib price.cflib --entry=price --signature='(i64,i64)->i64'
 ```
 
-For cross-builds, `--inspect-lib` reads the target from the file. Pass the destination to `--check-lib`, for example `--target=x86_64-windows`, to reject a [mismatched module](docs/reference/ir-object.md#check-a-library-before-transfer) before deployment.
+`--inspect-lib --json` reports the target, ABI, features and [explicit external symbols](docs/reference/ir-object.md#read-a-machine-readable-inventory) recorded in the module. Pass the destination to `--check-lib`, for example `--target=x86_64-windows`, to reject a [mismatched module](docs/reference/ir-object.md#check-a-library-before-transfer) before deployment.
 
 To try the rule in a child process, use the `cfjit` executable from the seed build. The result path must be new. A successful call writes `i64 750`.
 
@@ -89,7 +89,13 @@ with cfjit.Context.owner_new() as ctx:
     print(ctx.call_i64("price", 5, 120))
 ```
 
-The Python binding needs the full `libcfjit.so`. If you already have a matching build, point `CFJIT_LIB_DIR` at its directory. To package this library from source on Linux, the [build script](coffee/jit/tools/build-lib.sh) uses `cc` for threading, process management and unload hooks. It also uses `ar` and `objcopy`.
+The Linux x86-64 and AArch64 SDKs include `libcfjit.so` and the Python binding. From the directory containing `host.py` and `price.cflib`, run
+
+```bash
+PYTHONPATH="$SDK/bindings/python" CFJIT_LIB_DIR="$SDK/lib" python3 -B host.py
+```
+
+If you built from the seed, package the library with the [Linux build script](coffee/jit/tools/build-lib.sh). This step uses `cc` for threading, process management and unload hooks, plus `ar` and `objcopy`.
 
 ```bash
 coffee/jit/tools/build-lib.sh "$W/coffee2" "$W/embed"
@@ -149,7 +155,9 @@ Try adding `show(job)` after `run(job)`. The compiler flags the transfer with **
 
 Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
 
-**Linux** · x86-64, AArch64 or RV64
+**Linux** · x86-64, AArch64, RV64 or RV64 with RVA23
+
+**macOS** · Intel or Apple silicon. The [Mac SDK](coffee/platform/macos/sdk/README.md) has ad hoc signatures and no Apple notarization. Its JIT bindings run trusted code in process.
 
 ```bash
 ./bin/coffee2 job.cf -I library/std/src -o job
@@ -163,7 +171,7 @@ Download the archive and its matching `.sha256` file from [Releases](https://git
 .\job.exe
 ```
 
-Both versions print the same two lines.
+All three platforms print the same two lines.
 
 ```text
 queued draft
@@ -200,6 +208,10 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(match ready: (True -> 10, False -> 0))`. An [async task](docs/reference/async.md) can keep an owned class or a nested buffer across a wait. If you cancel the task, Coffee releases the value it saved when it last suspended.
 
 </details>
+
+## SDK contents
+
+All seven archives ship `coffee2`, `tea`, `cflsp`, `cfjit`, `cfld` and `cfprof`. On Linux, `cfld --shared plugin.o -o libplugin.so` links a single Coffee ELF object built with `--pic`. The two RV64 archives provide the JIT CLI. The other five also include the C header, native JIT library and Python and Rust binding sources. See the [platform guide](GUIDE.md#download-and-verify) for archive names and [tool differences](GUIDE.md#building-and-using-the-toolchain).
 
 ## Further reading
 

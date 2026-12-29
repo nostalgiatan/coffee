@@ -2,7 +2,7 @@
 
 [English](portable-targets.md) | 简体中文
 
-用当前源码构建编译器，再选择适合宿主的输出格式。运行生成的程序时无需安装 Coffee。
+可以使用[预编译 SDK](../releases/v0.13.0.zh-CN.md#下载)或从源码构建编译器，再选择适合宿主的输出格式。运行生成的程序时无需安装 Coffee。
 
 ## 从 JavaScript 调用
 
@@ -57,9 +57,23 @@ coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc 
 
 ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持通过栈传递[标量变参](../../coffee/ir/tests/darwin_varargs.md)。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、ELF 布局回放、调试映像和沙盒。Windows 和 macOS 双架构可用[模块清单](../architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭程序，支持校验与复用对象和镜像，库变化后重新布局。
 
+## 使用 macOS SDK
+
+下载适合 Intel 或 Apple Silicon 的 [Mac SDK](../../coffee/platform/macos/sdk/README.md)，在解压目录中运行 `./smoke.sh`。二进制文件使用临时签名，未通过 Apple 公证。以下命令运行随包提供的嵌入示例。
+
+```bash
+./bin/coffee2 examples/plugin.cf --emit-lib=runtime -o price.cflib
+./bin/coffee2 --check-lib price.cflib --entry=price --json
+./examples/host price.cflib
+```
+
+宿主会打印 `42`。两个包都提供 `include/cfjit.h`、`lib/libcfjit.a`、`lib/libcfjit.dylib` 和 Python、Rust 绑定源码。绑定仅支持在进程内运行可信代码，宿主须允许映射 JIT 可执行内存。Linux 的 worker、进程任务和沙盒接口在此不可用。
+
 ## 工具链预览与启动验证
 
-按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信多线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。托管上下文支持并发调用与延迟回收，独立子进程接口仍需单线程宿主。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。[子进程接口](../../coffee/jit/README.md#portable-child-calls)可处理可信插件的崩溃和超时，只管理直接子进程。暂无沙盒和发行包。
+从源码构建完整测试环境时，按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 提供编译器、Tea、标准输入输出 LSP，以及供可信多线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。托管上下文支持并发调用与延迟回收。另行构建的[子进程测试](../../coffee/jit/README.md#portable-child-calls)仅适用于单线程宿主，能处理可信插件的崩溃和超时，只管理直接子进程，不提供沙盒。
+
+构建 Mac 工具本身需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 暂无打包发行的 SDK。完整测试环境需要 MSVC 和 PowerShell 7。只构建 [Windows ARM64 编译器](../../coffee/platform/windows/README.md#build-just-the-compiler-without-a-c-compiler)时，用 PowerShell 7 和已有的 Coffee 编译器即可。
 
 Windows ARM64 预览版复用 [Windows 的能力位](../../coffee/jit/windows/embed_gate.cf)，`cfjit_caps()` 会报告 127。这个数值高估了[可移植构建](../../coffee/jit/portable/build.sh)实际提供的接口。请按链接的符号使用 `cfjit_portable_run`。不能据此启用完整 DLL 的工作进程、沙盒、快照或异步任务接口。
 

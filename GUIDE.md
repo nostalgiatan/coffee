@@ -15,19 +15,29 @@ or use `c def` to export Coffee functions to C.
 | Platform | Compilation and execution | Project and editor tools |
 | --- | --- | --- |
 | Linux x86-64, AArch64 and RV64 | ELF, native linking, JIT, standalone worker and sandbox | [Tea](docs/reference/tea.md), [cflsp](coffee/lsp/README.md) and x86-64 profiling tools |
-| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Thirteen Tea commands, including update recovery, plus cflsp |
+| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Tea, cflsp, COFF linking with cfld and process totals with cfprof |
+| [macOS Intel and Apple silicon](coffee/platform/macos/sdk/README.md) | Built-in Mach-O linking and trusted in-process JIT | Tea, cflsp, Mach-O linking with cfld and process totals with cfprof |
 
 ## Download and verify
 
-Choose a Linux archive for your CPU or the Windows x86-64 SDK from
-[Releases](https://github.com/nostalgiatan/coffee/releases). Download the
-matching `.sha256` file alongside it. These commands use the [v0.13.0 SDK](docs/releases/v0.13.0.md).
-On Linux x86-64, verify the checksum before extracting.
+Choose the [v0.13.0 SDK](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) for the machine that runs Coffee. The [archive list](docs/releases/v0.13.0.md#downloads) covers Linux x86-64, AArch64, RV64 and RV64 with RVA23, Windows x86-64, and macOS on Intel and Apple silicon. Keep each SDK together. When upgrading, note that Coffee can change interfaces and module formats.
+
+Download the matching `.sha256` file and verify the checksum before extraction. On Linux x86-64, run
 
 ```bash
 sha256sum -c coffee-v0.13.0-linux-x86_64.tar.gz.sha256
 tar -xzf coffee-v0.13.0-linux-x86_64.tar.gz
 cd coffee-v0.13.0-linux-x86_64
+export PATH="$PWD/bin:$PATH"
+```
+
+On a Mac, use `macos-aarch64` for Apple silicon or `macos-x86_64` for Intel. The binaries have ad hoc signatures and no Apple notarization. For Apple silicon, run
+
+```bash
+shasum -a 256 -c coffee-v0.13.0-macos-aarch64.tar.gz.sha256
+tar -xzf coffee-v0.13.0-macos-aarch64.tar.gz
+cd coffee-v0.13.0-macos-aarch64
+./smoke.sh
 export PATH="$PWD/bin:$PATH"
 ```
 
@@ -58,8 +68,8 @@ def main() -> int:
     return 0
 ```
 
-On Linux, start at the extracted archive root or the repository root with a
-current [build of `coffee2`](#linux). The driver loads the standard library on demand
+On Linux or macOS, start at the extracted archive root with `bin` on `PATH`.
+On Linux you can also use a [source build](#linux) from the repository root. The driver loads the standard library on demand
 when it sees a direct call to `print(...)` with no binding in scope.
 
 ```bash
@@ -271,6 +281,11 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | --- | --- |
 | `coffee2 input.cf -o prog` | Compile and link a program. |
 | `coffee2 input.cf --emit-obj` | Emit an object file without linking. |
+| `coffee2 plugin.cf --shared -o libplugin.so` | Build a shared library with Coffee's linker. |
+| `coffee2 plugin.cf --pic --emit-obj -o plugin.o`, then `cfld --shared plugin.o -o libplugin.so` | Link one Coffee PIC object into an ELF shared library. |
+| `coffee2 --inspect-lib plugin.cflib --json` | Read the [module inventory](docs/reference/ir-object.md#read-a-machine-readable-inventory), including explicit external symbols for runtime files. |
+| `coffee2 --check-lib plugin.cflib --target=x86_64-windows --json` | Check every function for the destination target before deployment. Read JSON only on success. |
+| `cfprof --json report.json -- ./prog` | Save a sampling report to a new file on x86-64 Linux. |
 | `coffee2 input.cf --incremental target/obj -j 1` | Build incrementally on Linux, reusing valid objects per source file. |
 | `coffee2 input.cf --modules target/units -j 1 -o app` | Save a closed program as [checked units](docs/architecture/modular-bootstrap.md) for Linux, Windows or macOS. |
 | `coffee2 --link-modules target/units --incremental target/slots -o restored` | Rebuild for the same target without the source files. |
@@ -294,8 +309,7 @@ The last command prints `Hello, Coffee!`. On Linux this example needs only
 `tea` and `coffee2` on `PATH`. Tea scans directories for both the optional
 test cache and the JIT cache. See the [Tea guide](docs/reference/tea.md).
 
-The compiler includes an SSA optimizer, ELF and COFF emitters, the `cfld` ELF
-linker and a built-in PE linker. Bootstrapping requires neither Rust nor LLVM.
+The compiler includes an SSA optimizer and built-in ELF, PE and Mach-O linkers. Bootstrapping requires neither Rust nor LLVM.
 In `int(N)+` and `float(N)`, `N` counts bytes. `int(4)+` corresponds to C `int`.
 
 Run tests from the relevant package directory. This applies to both the
@@ -306,8 +320,7 @@ and [lexer checks](coffee/lexer/tools/README.md) written in Coffee.
 ### Windows x86-64
 
 A current Linux build of `coffee2` can cross-compile individual programs.
-Building the full Windows toolkit also requires MinGW-w64 to link the Win32
-adapters for the tools themselves.
+The [Windows compiler bootstrap](coffee/platform/windows/README.md#build-just-the-compiler-without-a-c-compiler) uses Coffee's PE linker. Building the full Windows toolkit also requires MinGW-w64 for the JIT and other host adapters.
 
 ```bash
 coffee2 hello.cf -I library/std/src --target=x86_64-windows --no-cc -o hello.exe
@@ -337,6 +350,14 @@ The last command prints `Hello, Coffee!` and leaves the executable at
 providing diagnostics, incremental edits, references, rename and [type-aware member completion](coffee/lsp/README.md#instance-members). See the
 [Windows guide](docs/reference/windows-backend.md).
 
+Windows `cfld.exe hello.obj -o hello.exe` links Coffee COFF objects. Use `coffee2.exe plugin.cf --shared -o plugin.dll` for DLLs. Run `cfprof.exe -- .\hello.exe` for elapsed time, CPU time and peak working set.
+
+### macOS
+
+The [Mac SDK](coffee/platform/macos/sdk/README.md) can test itself without the source tree. Run `./smoke.sh` from its root. To link an object use `cfld hello.o -o hello`. The wrapper invokes the driver's built-in Mach-O linker. Use `coffee2 plugin.cf --shared -o libplugin.dylib` for a dynamic library. Windows and macOS support process totals with `cfprof -- program`. The Linux sampling options are unavailable.
+
+The Mac CLI runs `cfjit main.cflib` for a trusted zero-argument `main` returning `int` or `void`. The embedded JIT runs trusted modules in process only. It requires a host that allows executable JIT mappings. Sandbox, worker and process-job interfaces are unavailable.
+
 <a id="嵌入-cfjit"></a>
 
 ### Embedding cfjit
@@ -359,8 +380,9 @@ can produce and run the matching runtime library in one command.
 tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 ```
 
-To embed the JIT, build the Linux library with the
-[packaging script](coffee/jit/tools/build-lib.sh). Link C hosts with `-pthread`.
+Linux x86-64 and AArch64 SDKs include `include/cfjit.h`, `lib/libcfjit.a` and `lib/libcfjit.so`. Link C hosts with `-pthread`. Both Mac SDKs have the same layout with `libcfjit.dylib` in place of the shared object. On Windows the header, `cfjit.dll` and GNU import library `libcfjit.dll.a` are at the SDK root. Both RV64 packages ship the CLI only for JIT use.
+
+These five embedding SDKs include `bindings/python` and `bindings/rust`. Set `CFJIT_LIB_DIR` to the absolute library directory (the SDK root on Windows). Put `bindings/python` on `PYTHONPATH` or use `bindings/rust` as a local Cargo dependency. Windows Rust builds use `x86_64-pc-windows-gnu` with the supplied import library. See the [C, Python and Rust tests](coffee/driver/tests/sdk/installed.py) and [Linux library build script](coffee/jit/tools/build-lib.sh).
 
 Linux hosts can use the [C API](coffee/jit/include/cfjit.h),
 [Rust bindings](coffee/jit/bindings/rust/README.md) or
@@ -461,7 +483,7 @@ link checks only. 32-bit Arm Cortex-M targets are unsupported.
 
 - [LoongArch64, PPC64LE and MIPS64EL](docs/architecture/targets.md) support static scalar programs and a limited set of relocatable objects. Cross-object tests cover only calls between Coffee functions with fixed arity and 64-bit integer arguments and results.
 - The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports multiple same-target Coffee COFF objects and selected imports from system libraries and `cfjit.dll`. Source-level incremental builds, machine-code verification and the static runtime require Linux. Windows and macOS can reuse compiled modules with `--link-modules DIR --incremental CACHE`. The Windows sandbox uses a Job Object. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
-- [Portable targets](docs/reference/portable-targets.md) include Wasm with integer host calls, strings and buffers. macOS and Windows ARM64 have source-built compiler, Tea, LSP and trusted JIT previews. On macOS, `--no-cc` supports writable globals and [49 libSystem functions](coffee/ld/tests/mach-imports.md). Use the SDK for other imports. FreeBSD and freestanding targets require host startup and linking.
+- [Portable targets](docs/reference/portable-targets.md) include Wasm with integer host calls, strings and buffers. Windows ARM64 has source-built compiler, Tea, LSP and trusted JIT previews. On macOS, `--no-cc` supports writable globals and [49 libSystem functions](coffee/ld/tests/mach-imports.md). Use Apple’s linker for other imports. FreeBSD and freestanding targets require host startup and linking.
 - Dependencies must be local. Configure search paths with `-I` or `coffee.toml`. Interfaces use static dispatch, and anonymous functions cannot capture local variables. See [Project status](docs/explanation/status.md).
 
 ## License

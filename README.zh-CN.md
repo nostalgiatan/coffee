@@ -22,7 +22,7 @@ c def price(quantity: int, cents: int) -> int:
 
 规则固定时，可以直接把函数编译进共享库。需要在程序运行时换规则时，可以加载 `.cflib` 模块。两种做法都由 Coffee 生成机器码。
 
-下面的命令使用当前源码。请在 Linux x86-64 或 AArch64 上，从仓库根目录打开 Bash，先[构建工具链](docs/how-to/build-the-compiler.zh-CN.md)。
+下面的命令使用仓库里的源文件。已有 Linux x86-64 或 AArch64 SDK 时，把 `SDK` 设为解压目录的绝对路径，再设置 `W="$SDK/bin"`。如果准备[自行构建工具链](docs/how-to/build-the-compiler.zh-CN.md)，请从仓库根目录打开 Bash，运行以下命令。
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -39,7 +39,7 @@ coffee/driver/tools/build-from-seed.sh "$W"
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.so
 ```
 
-Windows x64 使用 `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`。使用 [macOS 原生编译器](docs/reference/portable-targets.md#build-the-host-previews)时，运行 `coffee2 coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.dylib`。在生成库的目录运行下面的 Python 3 代码，两笔订单的总价分别是 `750` 和 `600`。
+Windows x64 使用 `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`。使用 [macOS SDK](coffee/platform/macos/sdk/README.md)时，运行 `coffee2 coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.dylib`。在生成库的目录运行下面的 Python 3 代码，两笔订单的总价分别是 `750` 和 `600`。
 
 ```python
 import ctypes
@@ -61,11 +61,11 @@ print(price(5, 120))
 
 ```bash
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o price.cflib
-"$W/coffee2" --inspect-lib price.cflib
+"$W/coffee2" --inspect-lib price.cflib --json
 "$W/coffee2" --check-lib price.cflib --entry=price --signature='(i64,i64)->i64'
 ```
 
-交叉编译时，`--inspect-lib` 会读取文件记录的目标。部署前给 `--check-lib` 指定目标，例如 `--target=x86_64-windows`，可以提前发现[目标不匹配的模块](docs/reference/ir-object.md#check-a-library-before-transfer)。
+`--inspect-lib --json` 会输出模块记录的目标、ABI、特性和[显式引用的外部符号](docs/reference/ir-object.md#read-a-machine-readable-inventory)。部署前给 `--check-lib` 指定目标，例如 `--target=x86_64-windows`，可以提前发现[目标不匹配的模块](docs/reference/ir-object.md#check-a-library-before-transfer)。
 
 可以直接用自举生成的 `cfjit` 在子进程中试算。结果文件必须是新文件，成功时内容为 `i64 750`。
 
@@ -89,7 +89,13 @@ with cfjit.Context.owner_new() as ctx:
     print(ctx.call_i64("price", 5, 120))
 ```
 
-Python 绑定需要完整的 `libcfjit.so`。如果已有同版本的库，把 `CFJIT_LIB_DIR` 指向它所在的目录。要在 Linux 上从源码打包这个库，[构建脚本](coffee/jit/tools/build-lib.sh)还要用 `cc` 编译线程、进程和卸载代码，并用到 `ar` 和 `objcopy`。
+Linux x86-64 和 AArch64 的 SDK 已包含 `libcfjit.so` 和 Python 绑定。在 `host.py` 和 `price.cflib` 所在目录执行以下命令。
+
+```bash
+PYTHONPATH="$SDK/bindings/python" CFJIT_LIB_DIR="$SDK/lib" python3 -B host.py
+```
+
+如果使用种子自举的工具链，请先用 [Linux 构建脚本](coffee/jit/tools/build-lib.sh)打包嵌入库。这一步用 `cc` 编译线程、进程和卸载代码，还需要 `ar` 和 `objcopy`。
 
 ```bash
 coffee/jit/tools/build-lib.sh "$W/coffee2" "$W/embed"
@@ -147,7 +153,9 @@ def main() -> int:
 
 从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
 
-**Linux** · x86-64、AArch64 或 RV64
+**Linux** · x86-64、AArch64、RV64 或支持 RVA23 的 RV64
+
+**macOS** · Intel 或 Apple Silicon。[Mac SDK](coffee/platform/macos/sdk/README.md) 使用临时签名，未通过 Apple 公证。JIT 绑定仅供可信代码在进程内运行。
 
 ```bash
 ./bin/coffee2 job.cf -I library/std/src -o job
@@ -161,7 +169,7 @@ def main() -> int:
 .\job.exe
 ```
 
-两个平台的输出相同。
+三个平台的输出相同。
 
 ```text
 queued draft
@@ -198,6 +206,10 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 支持在调用参数等[表达式位置使用 match](SYNTAX.zh-CN.md#match-语句)，例如 `scale(match ready: (True -> 10, False -> 0))`。[异步任务](docs/reference/async.zh-CN.md)在等待期间可保留拥有所有权的类或嵌套缓冲区，任务取消时自动释放最后一次挂起保存的值。
 
 </details>
+
+## SDK 内容
+
+七个压缩包都提供 `coffee2`、`tea`、`cflsp`、`cfjit`、`cfld` 和 `cfprof`。在 Linux 上，`cfld --shared plugin.o -o libplugin.so` 可链接单个用 `--pic` 编译的 Coffee ELF 目标文件。两种 RV64 包提供 JIT 命令行工具，其余五个包另含 C 头文件、原生 JIT 库及 Python 和 Rust 绑定源码。[平台指南](GUIDE.zh-CN.md#下载与验证)列出了压缩包名称和各平台的工具差异。
 
 ## 继续阅读
 
