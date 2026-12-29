@@ -51,6 +51,7 @@ and Simplified Chinese. Some backend notes and historical reports are in Chinese
 - [dev3 platform checks and performance](reference/dev3-platform.md)
 - [CFL2 profiles, target names and validation](reference/ir-object.md) · [JSON inventory](reference/ir-object.md#read-a-machine-readable-inventory)
 - [Managed JIT, runtime v2 migration and first-call costs (0.13 development)](reference/managed-runtime.md)
+- [Short-lived contexts and direct FFI calls against v0.13.0](reference/managed-runtime.md#short-lived-contexts-and-direct-calls)
 - [Command-line options](reference/cli.md)
 - [Compiler pipeline](reference/pipeline.md)
 - [Intermediate representation (IR)](reference/ir.md)

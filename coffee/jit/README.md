@@ -1,4 +1,11 @@
-# jit
+# Coffee JIT
+
+Use the full runtime for [managed compilation](#managed-jit-startup)
+and [scoped FFI calls](../../docs/reference/managed-runtime.md#calling-from-a-host).
+The [Win64 serial build](#building-and-checking-the-win64-jit-locally)
+in this checkout targets trusted, synchronous hosts. It can optionally
+compile source in memory. The v0.13.0 SDK does not ship that DLL or the
+new `cfjit_direct_*` exports.
 
 To embed trusted modules on Intel or ARM64 Macs or Windows ARM64, follow
 the [trusted C embedding preview](../../docs/reference/portable-targets.md#build-the-host-previews).
@@ -708,8 +715,9 @@ It loads trusted runtime CFLIB eagerly. The thirteen entries in
 ordinals of the full library. These cover context lifetime, host registration,
 loading, replacement, swap, unload, checked void and integer calls, and
 integer bindings. The default build advertises only `CFJIT_CAP_SWAP`.
-No isolation, async jobs, owner, floating-point calls, raw symbols, or scopes
-are exported. Use the full DLL for those operations.
+The serial DLL omits isolation, async jobs, managed owners, floating-point
+calls, raw symbols and scopes. Check the full DLL's
+[`cfjit_caps()`](include/cfjit.h) flags for platform-specific support.
 
 Add [`--source`](windows/source.md) to compile a trusted, self-contained
 Coffee unit in memory. This build adds `cfjit_load_source` and advertises

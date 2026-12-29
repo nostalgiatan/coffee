@@ -17,6 +17,13 @@ builds on this branch report `0.13.0`. The Linux SDK's `cfjit`, `cfld`, `cflsp` 
 run `tea --help`. Both `tea help build` and `tea build --help` describe one
 command. Options after `tea run --` belong to the program.
 
+The published v0.13.0 SDK lacks `tea toolchain` and `tea build --native-lib`.
+For side-by-side installs, use the [native manager](../../coffee/tea/toolchain/README.md)
+from a package built on this branch. Its launcher handles `tea toolchain`
+even when the selected SDK is older. Run `tea toolchain which tea` to locate
+the Tea executable that handles project commands. Check `tea help build`
+for `--native-lib` before building [libtea](../../coffee/tea/lib/README.md).
+
 On Linux and macOS, `tea doctor` lists the tools on `PATH` and checks for a readable
 `std.cf` in the working directory's library or the SDK of the selected
 `coffee2`. Linux follows compiler symlinks. On Windows, Tea looks for the compiler beside
@@ -61,7 +68,8 @@ On Linux, macOS and Windows the names are `lib<package>.so`,
 For example, run `tea build --native-lib --no-default-features --features frontend`
 in [coffee/tea/lib](../../coffee/tea/lib/README.md) to expose tokens, syntax
 nodes and parser diagnostics to a host. Select `tokens` alone for lexical
-analysis. Inspect `tea_capabilities()` before resolving optional functions.
+analysis. Check that `tea_abi_version()` returns 1, then inspect
+`tea_capabilities()` before resolving optional functions.
 
 ## Portable libraries
 

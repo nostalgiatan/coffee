@@ -1,8 +1,9 @@
 # libtea
 
 Build an in-process Tea library from this directory with the compiler and Tea
-from the same checkout. The command uses Coffee's native shared linker.
-Only host builds are supported by this Tea command.
+from the same checkout. Check that `tea help build` lists `--native-lib`.
+The published v0.13.0 SDK lacks this option. Tea uses Coffee's native
+shared linker for the host platform. Choose one build below.
 
 ```sh
 tea build --native-lib
@@ -26,7 +27,7 @@ any selected features exports only the two discovery functions.
 Load the library once and look up `tea_abi_version` and `tea_capabilities`.
 Require ABI 1 and check the appropriate bits before looking up optional
 symbols. [tea.h](tea.h) lists the signatures. The following Python example
-uses the default profile.
+requires `fmt`. Run `tea build --native-lib` first for the default profile.
 
 ```python
 import ctypes as c

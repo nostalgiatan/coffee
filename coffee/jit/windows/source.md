@@ -1,6 +1,7 @@
 # Load Coffee source from memory on Win64
 
-Build from the repository root with a current Coffee compiler.
+Build from the repository root with a compiler built from this checkout.
+The v0.13.0 SDK lacks this optional serial DLL.
 
 ```powershell
 python -B coffee/jit/tools/build-serial.py --compiler ./coffee2.exe --output out/source --source --smoke
@@ -14,10 +15,13 @@ The host needs neither a compiler executable nor temporary source files.
 
 Only compile **trusted** code. Serialize calls across **all** contexts in
 the DLL. Do not reenter it from a callback. There is no worker process,
-timeout or sandbox. Use the full worker runtime for isolation.
+timeout or sandbox. For process supervision, build a runtime CFLIB first
+and use the [Windows worker](../README.md#windows-x86-64-preview).
+The CLI worker inherits the host's OS permissions.
 
 The [C declaration](../include/cfjit_source.h) accepts a single Coffee unit
-of 1 to 1,048,576 bytes without a terminating NUL. Use self-contained
+of 1 to 1,048,576 bytes. Exclude the string terminator from the length.
+An embedded NUL fails compilation. Use self-contained
 functions. For imports, C declarations and projects with several files,
 compile a CFLIB ahead of time and use `cfjit_load`. Check `CFJIT_CAP_SOURCE`
 before looking up the optional symbol dynamically.

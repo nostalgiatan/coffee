@@ -9,6 +9,12 @@ From an SDK built on this branch, run `tea toolchain setup stable`.
 If Tea is not installed yet, run the verified `tea-toolchain` executable
 directly. The published v0.13.0 SDK predates the manager.
 
+After setup, the launcher in `~/.coffee/bin` handles `tea toolchain` itself.
+It forwards project commands such as `tea build` to the selected SDK.
+Check `tea toolchain which tea` and `tea help build` if a build option
+is missing. Installing `stable` selects a released SDK on first setup,
+even when the manager came from a development build.
+
 ```sh
 ./tea-toolchain setup stable
 export PATH="$HOME/.coffee/bin:$PATH"

@@ -12,6 +12,8 @@ Linux 和 macOS 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录
 
 `tea build --lib` 先暂存并验证新 `.cflib` 的索引，再替换上次成功的产物。即使自定义编译器返回 0，输出缺失、为空或索引无效时构建也会失败。
 
+已发布的 v0.13.0 SDK 没有 `tea toolchain` 和 `tea build --native-lib`。如需并排安装多个版本，使用当前分支打包的[原生管理器](../../coffee/tea/toolchain/README.md)。即使选中了旧 SDK，启动器仍会处理 `tea toolchain`。用 `tea toolchain which tea` 定位负责项目命令的 Tea。构建 [libtea](../../coffee/tea/lib/README.md) 前，先用 `tea help build` 确认它支持 `--native-lib`。
+
 ## 结构化测试结果
 
 Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文件输出一行 [JSON](tea.md#machine-readable-tests)。Linux 还支持并行测试和缓存。macOS 和 Windows 串行执行，`cached` 始终为 `false`。
@@ -22,7 +24,7 @@ Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文�
 
 在导出 C ABI 函数的项目里，运行 `tea build --native-lib`。Tea 调用 Coffee 内置链接器，在 `target/build/` 生成当前平台的动态库。Linux 生成 `lib<包名>.so`，macOS 生成 `lib<包名>.dylib`，Windows 生成 `<包名>.dll`。
 
-例如，在 [coffee/tea/lib](../../coffee/tea/lib/README.md) 运行 `tea build --native-lib --no-default-features --features frontend`，宿主就能读取词法单元、语法节点和语法诊断。只做词法分析时，把 `frontend` 换成 `tokens` 即可。宿主应先查询 `tea_capabilities()`，再按需查找导出函数。
+例如，在 [coffee/tea/lib](../../coffee/tea/lib/README.md) 运行 `tea build --native-lib --no-default-features --features frontend`，宿主就能读取词法单元、语法节点和语法诊断。只做词法分析时，把 `frontend` 换成 `tokens` 即可。宿主应先确认 `tea_abi_version()` 返回 1，再查询 `tea_capabilities()`，按需查找导出函数。
 
 ## 可移植库
 

@@ -2,9 +2,13 @@
 
 [English](cfprof.md)
 
+[Windows](../../coffee/platform/windows/builtin/cfprof.cf) 和 [macOS](../../coffee/platform/macos/sdk/cfprof.c) SDK 中的 `cfprof -- 程序 [参数...]` 只统计单个进程的总耗时、用户态与内核态 CPU 时间以及峰值内存。要按阶段分析耗时，请构建下文的独立读取器。
+
 [cfprof](../../coffee/prof/src/main.cf) 在 Linux（x86-64、AArch64 或 RV64） 上启动程序，定期暂停程序以采样调用栈。每次暂停时，它读取寄存器，沿帧指针链（`rbp`、`x29` 或 `s0`）回溯。采样需要 procfs 和用 `ptrace` 跟踪子进程的权限，无需安装 `perf` 或 `valgrind`。本地构建、无跟踪单测和原生采样示例见[模块说明](../../coffee/prof/README.md)。
 
 ## 阶段计时
+
+请用本分支源码构建编译器和读取器。已发布的 v0.13.0 尚未提供 `--time=trace`。每次编译单独保存一份日志。`--diagnostics=json` 和 `--time=trace` 不能同时使用，需要 JSON 诊断时请另跑一次编译。
 
 Linux 的 `cfprof` 可离线读取编译日志，无需启动或跟踪子进程。Windows 和 macOS 可按[模块说明](../../coffee/prof/README.md#analyze-compiler-phases-offline)构建独立读取器，把下方的 `cfprof` 换成 `cfprof-trace`。
 
@@ -41,6 +45,7 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--js
 | `--seconds N` | 时限为 1 至 9223372036 秒，省略时不限时。上限确保换算成纳秒后能存入有符号 64 位整数。 |
 | `--lines 文件` | 加载同一次构建的行号表。原生程序用 `coffee2 prog.cf -g --lines prog.lines -o prog` 生成。JIT 用 `cfjit prog.cflib --lines --no-run` 生成 `prog.cflib.lines`。 |
 | `--folded 文件` | 按采样顺序写入折叠栈，每个样本一行，格式为 `a;b;c 1`，最外层在前。可交给 flamegraph.pl 或 speedscope，行数不受 `--top` 限制。 |
+| `--json 文件` | 将采样报告写入新文件。每次运行请使用尚不存在的路径。 |
 | `--jit-map 文件` | 独占创建一个新文件供本次 `cfjit` 写入映射，已有同名文件时报错。采样后通过原文件描述符读取，清理路径。 |
 | `--syms elf` | 从指定 ELF 读取函数符号，默认读取被运行的程序。 |
 

@@ -1,6 +1,7 @@
 # Diagnose Win64 serial JIT latency
 
-Build a separate DLL for diagnostics. Keep the normal DLL for performance
+Build a separate DLL for diagnostics with a compiler from this checkout.
+Keep the normal DLL for performance
 comparisons. Timing calls and three extra context fields affect the sample.
 
 ```powershell
@@ -31,7 +32,8 @@ An empty sample returns zero. Clock or timestamp errors return -1.
 The reader converts raw performance-counter ticks to nanoseconds and
 formats CFTRACE v1 lines after measurement. Each depth-0 total follows
 its depth-1 children. Save the bytes without the NUL to a `.cftrace`
-file for `cfprof --trace`. Zero durations are possible at timer resolution.
+file for [`cfprof --trace`](../../../docs/reference/cfprof.md) from this
+checkout. Zero durations are possible at timer resolution.
 
 | Phase | What it covers |
 | --- | --- |

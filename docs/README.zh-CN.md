@@ -37,6 +37,7 @@ Coffee 用缩进划分代码块，在运行前检查类型。你可以在 Coffee
 - [dev3 平台验收与性能数据](reference/dev3-platform.zh-CN.md)
 - [CFL2 文件类型、目标命名和校验](reference/ir-object.md) · [JSON 检查结果](reference/ir-object.md#read-a-machine-readable-inventory)
 - [托管 JIT、runtime v2 迁移和首次调用开销（0.13 开发分支）](reference/managed-runtime.md)
+- [短生命周期上下文与 FFI 直接调用实测](reference/managed-runtime.md#short-lived-contexts-and-direct-calls)
 - [命令行](reference/cli.zh-CN.md)
 - [编译流水线](reference/pipeline.zh-CN.md)
 - [IR](reference/ir.md)

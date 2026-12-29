@@ -105,7 +105,7 @@ require a Linux host.
 | `--stats` | Print [code size and instruction counts](#compiler-reports) for the 30 largest functions and totals for the whole program. |
 | `--lint-perf` | Report [potential performance problems and redundant operations](#compiler-reports). |
 | `--time` | Report elapsed wall time in milliseconds for each build phase. |
-| `--time=trace` | Write a CFTRACE record for each timed phase. Capture standard output with `coffee2 main.cf --time=trace -o app > build.trace` and inspect it with `cfprof --trace build.trace`. Each record has five tab-separated fields in order, `CFTRACE`, version `1`, depth, elapsed nanoseconds and phase name. Ignore other lines. Children precede their parent. Sum depth 0 only because `object` includes its depth 1 children. Spaces in phase names become underscores. Incompatible with `--diagnostics=json`. |
+| `--time=trace` | Write a CFTRACE record for each timed phase. Capture standard output with `coffee2 main.cf --time=trace -o app > build.trace` and inspect it with `cfprof --trace build.trace` on Linux. On Windows and macOS, build the [standalone reader](../../coffee/prof/README.md#analyze-compiler-phases-offline). Each record has five tab-separated fields in order, `CFTRACE`, version `1`, depth, elapsed nanoseconds and phase name. Ignore other lines. Children precede their parent. Sum depth 0 only because `object` includes its depth 1 children. Spaces in phase names become underscores. Incompatible with `--diagnostics=json`. |
 
 ### Source diagnostics
 

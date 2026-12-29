@@ -72,7 +72,7 @@ coffee2 -c header.h [-o output.cfc]
 | `--coff-order=source` | 在 Windows COFF 函数节名中加入发射序号，适用于非增量的 `--emit-obj` 或 `--shared` 构建。详见 [Windows 后端](windows-backend.zh-CN.md)。 |
 | `--static` | 实验标量目标默认直接写静态 ELF，`--static` 不能与 `--emit-obj` 同用。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。显式静态链接也支持有限的 `printf`，可格式化整数、字符和字符串。没有可用静态定义的符号（如 libm 的 `sqrt`）会报 `undefined symbol`。 |
 | `--time` | 按阶段报告墙钟毫秒。原生整编中缩进的七行细分 `object`，统计总耗时只加外层。增量构建报告复用量，单进程时按阶段汇总各文件耗时，多进程时用 `units` 显示总耗时。 |
-| `--time=trace` | 用 `coffee2 main.cf --time=trace -o app > build.trace` 保存标准输出，再用 `cfprof --trace build.trace` 查看。每行记录按制表符分为五列，依次为 `CFTRACE`、版本 `1`、深度、耗时（纳秒）和阶段名。忽略其他行。子阶段先于父阶段输出。`object` 已包含深度 1 的子阶段，汇总时只加深度 0 的记录。阶段名中的空格转换为下划线。不能和 `--diagnostics=json` 同用。 |
+| `--time=trace` | 用 `coffee2 main.cf --time=trace -o app > build.trace` 保存标准输出，Linux 上用 `cfprof --trace build.trace` 查看。Windows 和 macOS 请构建[独立读取器](../../coffee/prof/README.md#analyze-compiler-phases-offline)。每行记录按制表符分为五列，依次为 `CFTRACE`、版本 `1`、深度、耗时（纳秒）和阶段名。忽略其他行。子阶段先于父阶段输出。`object` 已包含深度 1 的子阶段，汇总时只加深度 0 的记录。阶段名中的空格转换为下划线。不能和 `--diagnostics=json` 同用。 |
 
 ## 代码生成目标
 

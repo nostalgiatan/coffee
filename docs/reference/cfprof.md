@@ -4,6 +4,12 @@
 
 [简体中文](cfprof.zh-CN.md)
 
+On [Windows](../../coffee/platform/windows/builtin/cfprof.cf) and
+[macOS](../../coffee/platform/macos/sdk/cfprof.c), run `cfprof -- program [args...]`
+to measure elapsed time, user and kernel CPU time and peak memory for one
+process. These SDK tools report totals only. For a breakdown by phase,
+use the standalone reader described below.
+
 [`cfprof`](../../coffee/prof/src/main.cf) starts a program on Linux (x86-64, AArch64 or RV64)
 and pauses it periodically to sample its call stack. At each stop, it
 reads the registers and follows the frame pointer chain from `rbp`, `x29` or `s0`.
@@ -16,7 +22,10 @@ unit tests that run without tracing and a native profiling example.
 
 ## Phase timing
 
-Capture the output from one compiler at a time. The Linux profiler reads
+Use a compiler and reader built from this branch. The v0.13.0 release
+predates `--time=trace`. Capture the output from one compiler at a time.
+Run JSON diagnostics separately because `--diagnostics=json` conflicts
+with `--time=trace`. The Linux profiler reads
 completed logs without launching or tracing a program. On Windows and
 macOS build the [standalone reader](../../coffee/prof/README.md#analyze-compiler-phases-offline)
 and substitute `cfprof-trace` for `cfprof` below.
@@ -71,6 +80,7 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--json f
 | `--seconds N` | Limit the run to 1 to 9,223,372,036 seconds. The upper bound keeps the duration in nanoseconds within a signed 64-bit integer. | No limit |
 | `--lines file` | Read the source line table from the same build as the program. | No line table |
 | `--folded file` | Write one folded stack per sample in collection order, outermost frame first. | No folded output |
+| `--json file` | Save the sampling report to a new file. Choose a fresh path for each run. | No JSON output |
 | `--syms elf` | Read function symbols from the specified ELF file. | Program executable |
 | `--jit-map file` | Reserve a new file for `cfjit` to record function addresses. An existing path causes an error. | No JIT map |
 

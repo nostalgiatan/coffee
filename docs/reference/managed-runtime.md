@@ -1,8 +1,10 @@
-# Managed JIT and runtime v2 (0.13 development)
+# Managed JIT and runtime CFLIB v2
 
-See [JIT tail latency and workspace reuse](dev2-tails.md) for the latest
-four-platform comparisons. The [previous run](dev2-workspace.md) found
-that first-call medians and tails could move in opposite directions.
+This guide describes the threaded runtime in this checkout. The
+[Win64 serial DLL](../../coffee/jit/README.md#building-and-checking-the-win64-jit-locally)
+loads eagerly and has no managed owners or scopes. The measurements below
+and the [tail latency study](dev2-tails.md) cover earlier development
+builds. Use the revisions listed with each table when reproducing a result.
 
 ## Build and migration
 
@@ -206,6 +208,16 @@ or callback return. Replacement keeps the pinned generation callable
 until the callback finishes. [Rust](../../coffee/jit/bindings/rust/README.md#version-pinned-scopes)
 provides a borrowed `Fn` for every supported arity.
 
+The C and C++ helpers above use the existing vector calls and can link
+against a v0.13.0 scope runtime. For a fixed signature, this checkout
+also adds six optional exports, `cfjit_direct_i64_0` through
+`cfjit_direct_i64_2` and their `f64` counterparts. For example,
+`cfjit_direct_i64_2(token, a, b, &out)` passes both arguments by value
+and returns a status. Read `out` only on success. These calls still
+require a live scope. When loading a library dynamically, resolve the
+symbol by name and fall back to the corresponding scope helper if absent.
+`cfjit_caps()` has no flag for these exports.
+
 For a zero-argument integer entry, a pure single block with only a
 return of an integer literal lets the scope copy the value directly.
 Even a call that always returns the same number must run once per row
@@ -275,6 +287,52 @@ The tool rejects mismatched revisions, incomplete matrices and unexpected work c
 The resource sampler records process-wide values at 64-cycle intervals
 after 32 warmups. macOS reports peak RSS only. Linux heap counts include
 allocator caches. A flat handle count does not establish leak freedom.
+
+## Short-lived contexts and direct calls
+
+These runs compare v0.13.0 (`1a56dc4`) with [`b9f40be`](https://github.com/nostalgiatan/coffee/commit/b9f40becf3e2df6be2b4df44f7cfeb011a6ac0e3).
+The [Linux](https://github.com/nostalgiatan/coffee/actions/runs/52509631986),
+[Windows](https://github.com/nostalgiatan/coffee/actions/runs/52509631937)
+and [macOS](https://github.com/nostalgiatan/coffee/actions/runs/52509631900)
+jobs supply the samples. Only one Apple Silicon run was available for this review.
+
+The [lifecycle probe](../../coffee/jit/tools/perf/demand.py) starts with a
+512-function module in memory. It creates an owner, loads the module, calls
+one entry by name and closes the owner. Times include the Python ctypes calls.
+Each [round](../../coffee/jit/tools/perf/churn.py) alternates six fresh process
+pairs. Pool the two batches of 100 measured cycles per process for each build
+in `churn.jsonl` (1,200 samples per side). Use the median and nearest-rank P95
+and P99. Each cell gives release → candidate in microseconds, then the change
+relative to the release. Compare within each row.
+
+| Platform · round | P50 (µs) | P95 (µs) | P99 (µs) |
+| --- | ---: | ---: | ---: |
+| Linux x64 · 1 | 335.85 → 263.03 (-21.7%) | 359.57 → 284.22 (-21.0%) | 369.69 → 296.57 (-19.8%) |
+| Linux x64 · 2 | 362.44 → 295.91 (-18.4%) | 390.05 → 317.47 (-18.6%) | 414.74 → 331.44 (-20.1%) |
+| Linux ARM64 · 1 | 446.36 → 331.73 (-25.7%) | 480.45 → 366.12 (-23.8%) | 491.03 → 375.22 (-23.6%) |
+| Linux ARM64 · 2 | 440.48 → 328.13 (-25.5%) | 472.55 → 362.67 (-23.3%) | 482.74 → 374.31 (-22.5%) |
+| macOS Intel · 1 | 769.41 → 675.13 (-12.3%) | 995.83 → 984.35 (-1.2%) | 1207.44 → 1402.96 (+16.2%) |
+| macOS Intel · 2 | 519.54 → 469.68 (-9.6%) | 768.88 → 681.98 (-11.3%) | 855.24 → 904.49 (+5.8%) |
+| macOS ARM64 · 1 | 365.00 → 306.12 (-16.1%) | 1007.83 → 766.08 (-24.0%) | 1250.88 → 1015.25 (-18.8%) |
+| Windows x64 · 1 | 361.85 → 271.80 (-24.9%) | 500.00 → 391.90 (-21.6%) | 531.00 → 427.40 (-19.5%) |
+| Windows x64 · 2 | 379.50 → 281.55 (-25.8%) | 499.90 → 392.30 (-21.5%) | 524.50 → 476.70 (-9.1%) |
+
+Intel Mac P99 increased in both rounds despite lower medians. The size of
+the change varied between runners. These measurements alone cannot identify
+which part of the cycle caused the increase.
+
+The [native host](../../coffee/jit/tools/perf/scope.c) separately times
+4,096 calls per sample inside a live scope. The release uses the inline
+`cfjit_scope_i64_2` adapter. The candidate uses `cfjit_direct_i64_2`.
+For the Windows x64 `direct` rows in `callable.csv`, divide elapsed time by
+4,096 before taking percentiles across [600 samples per build](../../coffee/jit/tools/perf/callable.py).
+These percentiles describe batch averages. They exclude binding, opening
+the scope and compiling the function.
+
+| Windows x64 · round | P50 (ns/call) | P95 (ns/call) | P99 (ns/call) |
+| --- | ---: | ---: | ---: |
+| 1 | 9.497 → 4.077 | 11.108 → 4.077 | 17.261 → 6.836 |
+| 2 | 9.497 → 4.077 | 9.644 → 6.177 | 14.771 → 6.689 |
 
 ## Public baseline for 0.13 development
 

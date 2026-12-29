@@ -3,6 +3,10 @@
 Run `tea --help` for the command list or `tea help check` for help with
 source checks. To locate the compiler and standard library, run `tea doctor`.
 
+This branch adds [SDK management](toolchain/README.md) and native library
+builds. Both the branch and the published v0.13.0 SDK print `0.13.0`.
+Check `tea help build` for `--native-lib` in the selected SDK.
+
 From a package root, `tea fmt --check` scans `src/` and `tests/` on Linux,
 macOS and Windows. For machine-readable output, use `tea check --json` for
 source diagnostics and `tea test --json` for individual test results. See the [Tea reference](../../docs/reference/tea.md#check-an-installation)

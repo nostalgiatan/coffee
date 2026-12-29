@@ -182,6 +182,17 @@ def main() -> int:
 
 ## 构建与工具
 
+### 当前分支新增的功能
+
+发行包和当前分支都显示 `0.13.0`。下列功能需要从当前分支构建。
+
+| 需求 | 用法 |
+| --- | --- |
+| 切换 SDK 或为项目固定版本 | 使用本分支打包的 [Tea 工具链管理器](coffee/tea/toolchain/README.md)。切换到发行版后，编译器和构建命令仍以该发行版为准。 |
+| 在编辑器里读取词法单元和语法树 | 选用 `frontend` 功能组构建 [libtea](coffee/tea/lib/README.md)。解析源码时不会执行程序。 |
+| 在 Windows x64 宿主中运行可信源码 | 用 [`--source` 构建串行 DLL](coffee/jit/windows/source.md)。所有上下文的调用都要串行执行。涉及导入或多个文件时，先构建 CFLIB。 |
+| 分析编译各阶段的耗时 | 保存 `coffee2 --time=trace` 的输出，再[离线读取记录](coffee/prof/README.md#analyze-compiler-phases-offline)。Linux 的 `cfprof` 内置了读取功能，Windows 和 macOS 需要单独构建读取工具。 |
+
 ### Linux
 
 在 x86-64 或 AArch64 Linux 上，仓库提供静态种子编译器。种子支持当前源码语法时，可用以下命令构建工具链。开发中的新语法可能需要先用同版本的 `coffee2`。
@@ -199,7 +210,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `coffee2 plugin.cf --pic --emit-obj -o plugin.o`，再执行 `cfld --shared plugin.o -o libplugin.so` | 将单个 Coffee PIC 目标文件链接为 ELF 共享库 |
 | `coffee2 --inspect-lib plugin.cflib --json` | 读取[模块信息](docs/reference/ir-object.md#read-a-machine-readable-inventory)，runtime 模块还会列出显式引用的外部符号 |
 | `coffee2 --check-lib plugin.cflib --target=x86_64-windows --json` | 部署前按目标平台完整检查函数。退出码为零时读取 JSON |
-| `cfprof --json report.json -- ./prog` | 在 Linux x86-64 上把采样报告写入新文件 |
+| `cfprof --json report.json -- ./prog` | 在 Linux x86-64、AArch64 或 RV64 上把采样报告写入新文件。采样器和被测程序的架构须一致 |
 | `coffee2 input.cf --incremental target/obj -j 1` | 在 Linux 按源文件增量编译，复用未变化的目标文件 |
 | `coffee2 input.cf --modules target/units -j 1 -o app` | 为 Linux、Windows 或 macOS 保存[模块集合](docs/architecture/modular-bootstrap.md) |
 | `coffee2 --link-modules target/units --incremental target/slots -o restored` | 从模块集合无源码重建同目标程序 |

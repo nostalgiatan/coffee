@@ -9,6 +9,8 @@ Coffee 是一门静态类型语言，用缩进划分代码块，在编译时检�
 > [!WARNING]
 > Coffee 尚未稳定。每次更新都可能改动接口和模块格式。项目可以固定在已验证的版本，按需迁移。[升级到 v0.13.0](docs/releases/v0.13.0.zh-CN.md) 时，请从源码重建无版本号和 v1 格式的 runtime 插件。
 
+发行包和当前源码都显示 `0.13.0`。使用 `tea toolchain`、libtea 或 `cfprof --trace` 前，先核对[构建方式和平台限制](GUIDE.zh-CN.md#当前分支新增的功能)。
+
 想先写个独立程序，可以从[第一个程序](#第一个程序)开始。要在已有应用中调用 Coffee，下面用同一个函数演示两种做法。
 
 ## 在宿主程序里调用 Coffee
@@ -108,7 +110,13 @@ PYTHONPATH=coffee/jit/bindings/python CFJIT_LIB_DIR="$W/embed" python3 -B host.p
 
 上面的单函数示例会在加载时编译。含至少 10 个函数且满足[调用图和签名要求](docs/reference/managed-runtime.md#entry-driven-compilation)的模块，可以等宿主选定入口后再编译相关函数。
 
-下图比较两个开发提交从加载模块到返回第一个结果的耗时。每轮使用 100 个新建的托管上下文，模块含 2,048 个导出函数，已读入内存。计时不含启动进程、创建上下文或从源码编译的时间。
+如果宿主每次请求都新建上下文，关闭耗时也会影响响应时间。[与 v0.13.0 的对照测试](docs/reference/managed-runtime.md#short-lived-contexts-and-direct-calls)覆盖创建上下文、加载 512 个函数、调用一个入口和关闭。Windows x64 两轮中位耗时分别从 362 降到 272 µs、从 380 降到 282 µs。macOS Intel 的中位耗时也下降了，但 P99 分别增加 16.2% 和 5.8%。
+
+如果宿主重复调用同一函数，可以在 `cfjit_with_scope` 回调内复用固定版本。当前源码提供[按签名直接调用的接口](docs/reference/managed-runtime.md#calling-from-a-host)。Windows x64 原生宿主在作用域内连续调用双参数整数函数，两轮每次调用的平均耗时中位数均从 9.50 降到 4.08 ns。这个数字不含首次编译和 Python 开销。
+
+### 按需编译的历史对照
+
+下图比较 `0c67905` 和 `ac9aa5b`从加载模块到返回第一个结果的耗时。每轮使用 100 个新建的托管上下文，模块含 2,048 个导出函数，已读入内存。计时不含启动进程、创建上下文或从源码编译的时间。
 
 ![每个平台两轮独立测试的加载到首次返回中位数，单位为毫秒](assets/benchmarks/managed-jit.svg)
 
@@ -211,7 +219,7 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 
 在本分支构建的 SDK 中，运行 `tea toolchain setup stable`，把输出的目录放到 PATH 最前面。
 进入项目后，用 `tea toolchain doctor` 查看实际选中的版本。工具链管理器由 Coffee 编写，不需要 Python。
-在线安装在 Windows 使用 WinHTTP，macOS 使用系统 libcurl，Linux 使用系统 curl 命令。
+在线安装时，Windows 使用 WinHTTP，macOS 和 Linux 使用系统 libcurl。Linux 需要允许执行文件的 SDK 目录、glibc 2.34 或更高版本、支持 HTTPS 的 `libcurl.so.4` 和受信任的 CA 证书。用 `--archive` 离线安装时无需启动 HTTPS 客户端。
 已发布的 v0.13.0 尚无该子命令，首次安装请看[工具链指南](coffee/tea/toolchain/README.md)。
 
 `tea toolchain config` 显示当前目录和离线设置。给 `tea toolchain relocate` 传入一个尚不存在的绝对路径，

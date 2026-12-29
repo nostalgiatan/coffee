@@ -3,8 +3,12 @@
 [cfprof](src/main.cf) starts and samples a single program on native
 Linux x86-64, AArch64 and RV64. Use a profiler built for the same
 architecture as the program.
-It needs procfs. For live profiling only, it also needs permission to trace
-the child with `ptrace`. See the [command reference](../../docs/reference/cfprof.md)
+Live sampling needs procfs and permission to trace the child with `ptrace`.
+The [Windows](../platform/windows/builtin/cfprof.cf) and
+[macOS](../platform/macos/sdk/cfprof.c) SDKs provide `cfprof -- program [args...]`
+for elapsed time, CPU time and peak memory. For phase timings on those
+systems, build the standalone reader below.
+See the [command reference](../../docs/reference/cfprof.md)
 for the options and the [profiling guide](../../docs/how-to/find-hot-spots.md)
 for the Tea workflow.
 
@@ -27,15 +31,32 @@ coffee2 coffee/prof/tests/test_trace.cf -I coffee/prof/src -I coffee/ir/src --ve
 python3 -B coffee/prof/tests/check_trace.py ./cfprof-trace build.log
 ```
 
-Use `.exe` output names on Windows and preserve the compiler's UTF-8 bytes
-when redirecting stdout. The Coffee test checks the writer and reader
+On Windows, run these commands in PowerShell with `coffee2.exe` on PATH.
+Redirect through `cmd.exe` to preserve the compiler's output bytes even
+in Windows PowerShell 5.1.
+
+```powershell
+$w = 'target/prof-doc-check'
+New-Item -ItemType Directory -Path $w -Force | Out-Null
+coffee2 coffee/prof/src/trace_main.cf -I coffee/prof/src -I coffee/ir/src -I library --verify -j 1 -o "$w/cfprof-trace.exe"
+if ($LASTEXITCODE) { throw 'Reader build failed' }
+cmd.exe /d /c "coffee2 coffee/prof/tests/test_trace.cf -I coffee/prof/src -I coffee/ir/src --verify -j 1 --time=trace -o $w/test-trace.exe > $w/build.log"
+if ($LASTEXITCODE) { throw 'Test build failed' }
+& "$w/test-trace.exe"
+if ($LASTEXITCODE) { throw 'Trace test failed' }
+& "$w/cfprof-trace.exe" --trace "$w/build.log" --events
+& "$w/cfprof-trace.exe" --trace "$w/build.log" --folded
+python -B coffee/prof/tests/check_trace.py "$w/cfprof-trace.exe" "$w/build.log"
+```
+
+The Coffee test checks the writer and reader
 together. The optional Python test checks CLI failures, text and JSON,
 20,001 records, 1,024 distinct paths and any logs passed after the binary.
 See [phase timing](../../docs/reference/cfprof.md#phase-timing) for the format.
 
 ## Build and test without tracing
 
-Run these commands from the repository root. They use the existing `coffee2`
+Run these commands on Linux from the repository root. They use the existing `coffee2`
 and `tea` in `target/coffee-seed` to build a separate binary on the project disk.
 
 ```bash

@@ -265,6 +265,18 @@ the whole function. See [Error handling](SYNTAX.md#异常处理).
 
 ## Building and using the toolchain
 
+### Features available from this checkout
+
+Both the published SDK and this branch report `0.13.0`. The following features
+require a build from this branch.
+
+| Goal | What to use |
+| --- | --- |
+| Switch SDK versions or pin one per project | Use [Tea's toolchain manager](coffee/tea/toolchain/README.md) from a packaged build. Selecting the released SDK still gives you its original compiler and build commands. |
+| Read tokens and syntax trees in an editor | Build [libtea](coffee/tea/lib/README.md) with the `frontend` feature group. It parses source without running it. |
+| Run trusted source in a Win64 host | Build the [serial DLL with `--source`](coffee/jit/windows/source.md). Serialize calls across all contexts. For imports or multiple files, build a CFLIB first. |
+| Inspect compiler timings | Capture `coffee2 --time=trace` output and [read the trace offline](coffee/prof/README.md#analyze-compiler-phases-offline). Linux includes the reader in `cfprof`. On Windows and macOS build it separately. |
+
 ### Linux
 
 The repository includes a static seed compiler for x86-64 and AArch64 Linux.
@@ -285,7 +297,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `coffee2 plugin.cf --pic --emit-obj -o plugin.o`, then `cfld --shared plugin.o -o libplugin.so` | Link one Coffee PIC object into an ELF shared library. |
 | `coffee2 --inspect-lib plugin.cflib --json` | Read the [module inventory](docs/reference/ir-object.md#read-a-machine-readable-inventory), including explicit external symbols for runtime files. |
 | `coffee2 --check-lib plugin.cflib --target=x86_64-windows --json` | Check every function for the destination target before deployment. Read JSON only on success. |
-| `cfprof --json report.json -- ./prog` | Save a sampling report to a new file on x86-64 Linux. |
+| `cfprof --json report.json -- ./prog` | Save a sampling report to a new file on Linux x86-64, AArch64 or RV64. Use a profiler matching the program's architecture. |
 | `coffee2 input.cf --incremental target/obj -j 1` | Build incrementally on Linux, reusing valid objects per source file. |
 | `coffee2 input.cf --modules target/units -j 1 -o app` | Save a closed program as [checked units](docs/architecture/modular-bootstrap.md) for Linux, Windows or macOS. |
 | `coffee2 --link-modules target/units --incremental target/slots -o restored` | Rebuild for the same target without the source files. |
