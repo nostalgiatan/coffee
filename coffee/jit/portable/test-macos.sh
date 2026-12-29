@@ -29,6 +29,9 @@ if ! grep -q ' _cfjit_materialize$' "$stage/symbols"; then flags+=(-DCFJIT_LEGAC
 # entries. Always require the complete ABI in the normal three-argument test.
 if (( $# == 4 )) && ! grep -Eq ' _cfjit_(cancel_all|submit_void|call_i64_isolated)$' "$stage/symbols"; then
     flags+=(-DCFJIT_LEGACY_PROCESS_ABI)
+elif (( $# == 4 )) && ! grep -Eq ' _cfjit_run(_i64v_isolated|_i64v_worker|_void_worker)?$' "$stage/symbols"; then
+    # Transitional baselines provided ten narrow entries in Coffee.
+    flags+=(-DCFJIT_LEGACY_NARROW_PROCESS_ABI)
 fi
 cc -arch "$arch" -std=c11 -O2 -Wall -Wextra -Werror -pthread "$here/../tests/lazy_dispatch.c" -o "$stage/schedule"
 "$stage/schedule"

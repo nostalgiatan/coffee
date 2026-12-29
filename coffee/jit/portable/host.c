@@ -86,16 +86,22 @@ static void check_process_abi(void) {
         UNAVAILABLE(cfjit_submit_i64v(0, NULL, NULL, 0, err, n));
         UNAVAILABLE(cfjit_submit_void(0, NULL, NULL, 0, err, n));
         UNAVAILABLE(cfjit_wait(0, 0, &out, 0, err, n));
+#ifndef CFJIT_LEGACY_NARROW_PROCESS_ABI
         /* These four pass at least one diagnostic argument on the ARM64 stack. */
         UNAVAILABLE(cfjit_run_i64v_isolated(0, NULL, 0, NULL, NULL, 0, &out, err, n));
         UNAVAILABLE(cfjit_run(NULL, NULL, 0, NULL, NULL, 0, &out, 2, 17, 64, err, n));
         UNAVAILABLE(cfjit_run_i64v_worker(NULL, NULL, 0, NULL, NULL, 0, &out, 17, err, n));
         UNAVAILABLE(cfjit_run_void_worker(NULL, NULL, 0, NULL, NULL, 0, 17, err, n));
+#endif
 #undef UNAVAILABLE
     }
     CHECK(cfjit_cancel(0, 0) == -8);
     CHECK(cfjit_cancel_all(0) == -8);
+#ifdef CFJIT_LEGACY_NARROW_PROCESS_ABI
+    puts("PASS legacy portable process ABI: 10 unsupported entries");
+#else
     puts("PASS portable process ABI: 14 unsupported entries, bounded errors and unchanged results");
+#endif
 }
 #endif
 

@@ -131,6 +131,15 @@ jobs:
               "${runner[@]}" "$name/bin/$tool" --version | grep -Fx "$tool ${VERSION#v}"
             done
             "${runner[@]}" "$name/bin/tea-toolchain" --help | grep -F 'tea toolchain setup'
+            if [[ $cpu == riscv64 ]]; then
+              home="$RUNNER_TEMP/home-$a"
+              mkdir -p "$home"
+              leaf=.coffee
+              if [[ $a == riscv64-rva23 ]]; then leaf=.coffee-rva23; fi
+              env -u TEA_TOOLCHAIN_HOME HOME="$home" TEA_TOOLCHAIN_OFFLINE=1 \
+                "${runner[@]}" "$name/bin/tea-toolchain" config --json > "$home/config.json"
+              python3 -c 'import json,sys; actual=json.load(sys.stdin)["home"]; sys.exit(0 if actual==sys.argv[1] else f"unexpected manager home {actual}")' "$home/$leaf" < "$home/config.json"
+            fi
             "${runner[@]}" "$name/bin/coffee2" smoke.cf "--target=$target" --static -o "smoke.$a"
             rc=0
             "${runner[@]}" "./smoke.$a" || rc=$?
