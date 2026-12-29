@@ -34,7 +34,8 @@ LD_LIBRARY_PATH="$SDK/lib" "$work/check" "$work/bound.cflib"
 The host checks both ordinary and managed contexts. It compares bound
 results with by-name calls for extreme inputs, aliasing either argument,
 and verifies that stateful lookalikes still update globals. It also checks
-failed replacement, retained and stale bindings, and calls after close.
+failed replacement, retained and stale bindings, the surviving binding
+after unloading the original module, and calls after close.
 
 Use [the contention probe](../tools/perf/contention.c) for concurrent
 replacement and stable reads. Compare arities zero and one against the

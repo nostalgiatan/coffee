@@ -175,6 +175,11 @@ int main(int argc, char **argv) {
     CHECK(cfjit_owner_progress(ctx, mod, progress) == -1);
     for (int i = 0; i < 4; ++i) CHECK(progress[i] == 0);
     CHECK(!cfjit_bind_i64(ctx, "transform", 1, &key, err, sizeof err));
+    /* Only the replacement survives, possibly above an empty slot zero. */
+    CHECK(cfjit_call_bound_i64v(ctx, &saved, &x, 1, &value, err, sizeof err) == -2);
+    CHECK(value == -501 && err[0]);
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, &x, 1, &value, err, sizeof err));
+    CHECK(value == 44 && !err[0]);
     CHECK(cfjit_swap(ctx, next, data, n, err, sizeof err) > 0);
     check_f64(ctx);
     CHECK(cfjit_call_bound_i64v(ctx, &key, &x, 1, &value, err, sizeof err) == -2);

@@ -43,9 +43,17 @@ def try_bind_i64(h: int, name: object, argc: int, out: object, err: object, errn
 def bound_root(c: &Ctx, p: int, argc: int, target: &mut int) -> int:
     if peek64(p) != c.handle:
         return -1
-    let id = c.index_of(peek64(p + 8))
-    if id < 0:
-        return -1
+    let key = peek64(p + 8)
+    # A single live generation in slot zero needs no hash lookup. A
+    # retained generation or a hole still uses the full handle table.
+    let id = 0
+    if c.nm == 1 and len(c.mods[0]) != 0:
+        if key <= 0 or c.mods[0][0].handle != key:
+            return -1
+    else:
+        id = c.index_of(key)
+        if id < 0:
+            return -1
     let m = &c.mods[id][0]
     let row = peek64(p + 16)
     if m.state != ModuleState.Live or row < 0 or row >= m.ne:
@@ -163,8 +171,9 @@ c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out:
     # Heat accounting still runs on every call. Keep tier transitions,
     # tracing and every unproven entry on the ordinary unlocked path.
     when not build.feature("cfjit.trace"):
-        if argc <= 2 and mode == int(AccessMode.Pure) and promote == 0:
-            if apply_bound_plan(&ctxs[slot][0].mods[root][0].affine, row, int(args), argc, int(out)):
+        let off = row * 3
+        if argc <= 2 and mode == int(AccessMode.Pure) and promote == 0 and off < len(m.affine) and m.affine[off] != 0:
+            if apply_bound_plan(&m.affine, row, int(args), argc, int(out)):
                 if int(err) != 0 and errn > 0:
                     poke8(int(err), 0)
                 ctxs[slot][0].release_direct(mode, generation, root)
