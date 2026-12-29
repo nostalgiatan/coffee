@@ -1,4 +1,5 @@
 """Offline JS/TS and broker client check for an extracted embedding SDK."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -27,6 +28,27 @@ def check_files(js):
     print("PASS JS modules, TypeScript declarations, README and Python client")
 
 
+def build_host(sdk, work, env):
+    # Cargo's build.target can add a target triple below --target-dir.
+    build = subprocess.run(
+        ["cargo", "build", "--offline", "--locked", "--message-format=json",
+         "--manifest-path", sdk / "bindings/rust/Cargo.toml", "--bin", "cfjit-host",
+         "--target-dir", work / "target"],
+        cwd=work, env=env, stdout=subprocess.PIPE, timeout=120)
+    hosts = []
+    for line in build.stdout.splitlines():
+        msg = json.loads(line)
+        if msg["reason"] == "compiler-message":
+            sys.stderr.write(msg["message"].get("rendered") or msg["message"]["message"] + "\n")
+        elif (msg["reason"] == "compiler-artifact" and msg["target"]["name"] == "cfjit-host"
+              and "bin" in msg["target"]["kind"] and msg.get("executable")):
+            hosts.append(Path(msg["executable"]))
+    build.check_returncode()
+    if len(hosts) != 1 or not hosts[0].is_file():
+        raise RuntimeError(f"expected one cfjit-host executable from Cargo, got {hosts}")
+    return hosts[0]
+
+
 def check_host(sdk, work):
     node = shutil.which("node")
     if not node:
@@ -53,10 +75,8 @@ def check_host(sdk, work):
     run(node, source / "test_optional.mjs", js / "cfjit.mjs")
     (work / "price.cf").write_text("c def price(q: int, cents: int) -> int:\n    return q * cents\n")
     run(compiler, "price.cf", "--emit-lib=runtime", "--verify", "-j", "1", "-o", "price.cflib")
-    run("cargo", "build", "--offline", "--locked", "--manifest-path", sdk / "bindings/rust/Cargo.toml",
-        "--bin", "cfjit-host", "--target-dir", work / "target")
-    run(node, fixture / "host.mjs", js / "cfjit_client.mjs", work / "target/debug" / ("cfjit-host" + ext),
-        sys.executable, sdk / "bindings/python")
+    host = build_host(sdk, work, env)
+    run(node, fixture / "host.mjs", js / "cfjit_client.mjs", host, sys.executable, sdk / "bindings/python")
     print("PASS JS capability selection and shared JS/Python broker calls")
 
 
