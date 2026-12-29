@@ -7,15 +7,25 @@ from files import write_output, txt_of
 from txt_buffer import new_txt
 from pe_objects import link_pe_files
 from pe_implib import write_implib
+from pe_archive import write_archive
+from txt_buffer import Txt
 from pe import pe_libraries
 from say import say
 
 def usage() -> int:
     say("usage: cfld [--target=x86_64-windows|--target=aarch64-windows] [--import-lib=NAME] [-o out.exe] file.obj ...\n")
     say("       cfld --implib NAME.dll FILE.def -o FILE.lib  (Windows x64)\n")
+    say("       cfld --archive -o FILE.lib FILE.obj ...  (Windows x64)\n")
     return 2
 
 def link(args: &StrBuf) -> int:
+    if args.len > 1 and args.items[1] == "--archive":
+        if args.len < 5 or args.items[2] != "-o":
+            return usage()
+        let objects = new_buf(Txt, args.len - 4)
+        for k in 4..args.len:
+            objects[k - 4] = txt_of(&args.items[k])
+        return write_archive(&objects, &txt_of(&args.items[3]))
     if args.len > 1 and args.items[1] == "--implib":
         if args.len != 6 or args.items[4] != "-o":
             return usage()

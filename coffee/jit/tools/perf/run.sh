@@ -106,6 +106,7 @@ for side in "${sides[@]}"; do
 done
 order=("${sides[@]}")
 if [[ $round == 2 ]]; then order[0]=candidate; order[1]=previous; fi
+python3 -B "$perf/../../tests/check_source.py" candidate/libcfjit.so
 cmp previous/contention.cflib candidate/contention.cflib
 printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do

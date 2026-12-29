@@ -32,6 +32,7 @@ for side in previous candidate; do
     (cd "$dst" && sha256sum coffee2 libcfjit.a libcfjit.so contention.cflib) > "$out/$side.sha256"
 done
 cd "$work"
+python3 -B "$perf/../../tests/check_source.py" candidate/libcfjit.so
 cmp previous/contention.cflib candidate/contention.cflib
 order=(previous candidate)
 if [[ $round == 2 ]]; then order=(candidate previous); fi

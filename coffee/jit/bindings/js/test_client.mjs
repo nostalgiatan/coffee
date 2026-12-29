@@ -11,7 +11,7 @@ const plugin = fs.readFileSync(pluginPath);
 const client = await CfjitClient.connect({ socketPath });
 try {
   assert.equal(await client.ping(), true);
-  assert.equal(await client.caps(), 127);
+  assert.equal((await client.caps()) & 127, 127);
   const mod = await client.load(plugin);
   assert.ok(mod > 0);
   assert.equal(await client.callI64("eight", 1, 2, 3, 4, 5, 6, 7, 8), 204);

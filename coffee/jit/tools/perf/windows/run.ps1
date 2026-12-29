@@ -93,6 +93,7 @@ foreach ($side in 'previous','candidate') {
         Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS @scopeFlags "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe
         if ($side -eq 'candidate') {
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../hybrid/check.py" $compiler "$out/cfjit.dll"
+            Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../tests/check_source.py" "$out/cfjit.dll"
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../managed.py" $compiler "$out/cfjit.dll"
         }
         Get-FileHash -LiteralPath $compiler, 'cfjit.dll', 'cfjit.exe', 'work.obj', 'work.cflib', 'profile-portable.cflib', 'profile-runtime.cflib', 'reference.dll', 'aot.dll', 'kernels.exe', 'lifecycle.exe', 'cold-clang.dll', 'cold.dll', 'first.exe', 'scope.exe', 'contention.cflib' |

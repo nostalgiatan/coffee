@@ -12,6 +12,10 @@ __all__ = [
     "CAP_OWNER",
     "CAP_SANDBOX",
     "CAP_SWAP",
+    "CAP_SOURCE",
+    "has_source",
+    "has_prepared",
+    "Prepared",
     "CAP_THREADED",
     "CAP_WORKER",
     "Context",
@@ -28,6 +32,7 @@ CAP_WORKER = 1 << 3
 CAP_SANDBOX = 1 << 4
 CAP_FORK_ISOLATED = 1 << 5
 CAP_ASYNC_JOBS = 1 << 6
+CAP_SOURCE = 1 << 7
 
 if os.name == "nt":
     _LIB_NAME = "cfjit.dll"
@@ -51,26 +56,57 @@ def _bind(name, *types):
 
 _caps = _bind("caps")
 _new = _bind("new")
+_flags = _caps()
+if _flags < 0:
+    raise RuntimeError("invalid cfjit_caps result")
+
+
+def _optional(name, flag, *types):
+    if _flags & flag == flag and hasattr(_lib, "cfjit_" + name):
+        return _bind(name, *types)
+    return None
+
+
+def _require(fn, name):
+    if fn is None:
+        raise JitError("cfjit_" + name, -8, "unsupported by this runtime")
+    return fn
+
 
 
 def caps():
     """Return the runtime CFJIT_CAP_* capability bitmask."""
     return _caps()
 
-_owner_new = _bind("owner_new")
-_owner_replace = _bind("owner_replace", _i64, _i64, C.c_void_p, _i64, *_err)
-_owner_drain = _bind("owner_drain", _i64)
+
+_owner_new = _optional("owner_new", CAP_OWNER)
+_owner_replace = _optional("owner_replace", CAP_OWNER, _i64, _i64, C.c_void_p, _i64, *_err)
+_owner_drain = _optional("owner_drain", CAP_OWNER, _i64)
 _close = _bind("close", _i64)
 _register = _bind("register", _i64, C.c_char_p, C.c_void_p)
 _load = _bind("load", _i64, C.c_void_p, _i64, *_err)
 _replace = _bind("replace", _i64, _i64, C.c_void_p, _i64, *_err)
-_swap = _bind("swap", _i64, _i64, C.c_void_p, _i64, *_err)
+_swap = _optional("swap", CAP_SWAP, _i64, _i64, C.c_void_p, _i64, *_err)
 _unload = _bind("unload", _i64, _i64)
 _call_i64 = _bind("call_i64v", _i64, C.c_char_p, _vec, _i64, _vec, *_err)
 _call_void = _bind("call_void", _i64, C.c_char_p, _vec, _i64, *_err)
-_map = _bind("map_i64", _i64, C.c_char_p, _vec, _i64, _vec, _i64, *_err)
-_run = None if sys.platform == "darwin" and not hasattr(_lib, "cfjit_run") else _bind("run", C.c_char_p, C.c_void_p, _i64, C.c_char_p,
-             _vec, _i64, _vec, _i64, _i64, _i64, *_err)
+_map = _optional("map_i64", CAP_THREADED, _i64, C.c_char_p, _vec, _i64, _vec, _i64, *_err)
+_run = _optional("run", 0, C.c_char_p, C.c_void_p, _i64, C.c_char_p,
+                 _vec, _i64, _vec, _i64, _i64, _i64, *_err)
+_load_source = _optional("load_source", CAP_SOURCE, _i64, C.c_void_p, _i64, *_err)
+_prepare = _optional("prepare", CAP_OWNER, C.c_void_p, _i64, *_err)
+_load_prepared = _optional("load_prepared", CAP_OWNER, _i64, _i64, *_err)
+_prepared_release = _optional("prepared_release", CAP_OWNER, _i64)
+
+
+def has_source():
+    """Whether this library advertises and exports the source front end."""
+    return _load_source is not None
+
+
+def has_prepared():
+    """Preparation requires managed owners and the entire release protocol."""
+    return all(f is not None for f in (_owner_new, _prepare, _load_prepared, _prepared_release))
 
 
 class JitError(RuntimeError):
@@ -120,6 +156,35 @@ def _arguments(args):
     return (_i64 * len(args))(*map(_integer, args))
 
 
+class Prepared:
+    """One indexed runtime module shared by managed contexts. Prefer a with block."""
+
+    def __init__(self, data):
+        if not has_prepared():
+            raise JitError("cfjit_prepare", -8, "missing prepared module support")
+        self._key = _checked(_prepare, *_library(data))
+        self._cleanup = weakref.finalize(self, _prepared_release, self._key)
+        self._cleanup.atexit = False
+
+    def _open(self):
+        if not self._cleanup.alive:
+            raise JitError("cfjit_load_prepared", -1, "prepared input is closed")
+        return self._key
+
+    def close(self):
+        # finalize runs at most once. The runtime pins any in-flight loaders.
+        rc = self._cleanup()
+        if rc:
+            raise JitError("cfjit_prepared_release", rc, "cannot release prepared input")
+
+    def __enter__(self):
+        self._open()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 class Context:
     """A persistent in-process JIT for trusted code. Prefer 'with Context()'."""
 
@@ -130,7 +195,7 @@ class Context:
     def owner_new(cls):
         """Create a managed context. No module address may escape a checked call."""
         ctx = cls.__new__(cls)
-        ctx._initialize(_owner_new)
+        ctx._initialize(_require(_owner_new, "owner_new"))
         return ctx
 
     def _initialize(self, create):
@@ -188,24 +253,39 @@ class Context:
         """Load a trusted .cflib and return its module handle."""
         return _checked(_load, self._open(), *_library(data))
 
+    def load_source(self, source):
+        """Compile one trusted self-contained str or bytes unit inside the host."""
+        handle = self._open()
+        if type(source) is str:
+            source = source.encode("utf-8")
+        if type(source) is not bytes:
+            raise TypeError("source must be str or bytes")
+        return _checked(_require(_load_source, "load_source"), handle, source, len(source))
+
+    def load_prepared(self, prepared):
+        """Load an independent instance. The preparation may be closed afterwards."""
+        if not isinstance(prepared, Prepared):
+            raise TypeError("expected Prepared")
+        return _checked(_require(_load_prepared, "load_prepared"), self._open(), prepared._open())
+
     def replace(self, module, data):
         """Return a new handle. The retired module still needs unloading."""
         return _checked(_replace, self._open(), _integer(module, "module"), *_library(data))
 
     def owner_replace(self, module, data):
         """Publish in a managed context. The last checked return frees the old module."""
-        return _checked(_owner_replace, self._open(), _integer(module, "module"), *_library(data))
+        return _checked(_require(_owner_replace, "owner_replace"), self._open(), _integer(module, "module"), *_library(data))
 
     def owner_drain(self):
         """Poll once. Pending publication or deferred reclamation reports -6."""
-        rc = _owner_drain(self._open())
+        rc = _require(_owner_drain, "owner_drain")(self._open())
         if rc:
             why = "publication or reclamation pending" if rc == -6 else "expected a managed context"
             raise JitError("cfjit_owner_drain", rc, why)
 
     def swap(self, module, data):
         """Replace and reclaim at an idle point. Busy contexts report -6."""
-        return _checked(_swap, self._open(), _integer(module, "module"), *_library(data))
+        return _checked(_require(_swap, "swap"), self._open(), _integer(module, "module"), *_library(data))
 
     def unload(self, module):
         rc = _unload(self._open(), _integer(module, "module"))
@@ -230,7 +310,7 @@ class Context:
             raise ValueError("map requires at least one input")
         vector = _i64 * len(values)
         out = vector()
-        _checked(_map, handle, _name(name), vector(*values), len(values), out, workers)
+        _checked(_require(_map, "map_i64"), handle, _name(name), vector(*values), len(values), out, workers)
         return out[:]
 
 
@@ -240,8 +320,8 @@ def _invoke(data, name, args, out, mode, timeout_ms, heap_mb, exe):
     sandbox = mode == "sandbox"
     _integer(timeout_ms, "timeout_ms", 0, 2147483647)
     _integer(heap_mb, "heap_mb", 0, 4096 if sandbox else 0)
-    if _run is None:
-        raise NotImplementedError("this macOS runtime supports in-process calls only via this binding")
+    if _run is None or not _flags & (CAP_SANDBOX if sandbox else CAP_WORKER):
+        raise NotImplementedError(f"runtime does not provide {mode} execution")
     path = os.fsencode(os.environ["CFJIT_BIN"] if exe is None else exe)
     if not path or b"\0" in path:
         raise ValueError("expected a nonempty executable path without NUL")

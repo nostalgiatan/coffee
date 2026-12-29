@@ -12,7 +12,13 @@ trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 bash "$P/builtin/build.sh" --sdk "$C" "$work"
 "$P/tests/driver-cross.sh" "$work"
-"$J/tools/build-win64.sh" "$C" "$work"
+# Build the host cfld here. The bootstrap SDK may predate the COFF writer.
+includes=()
+for module in ld ir driver own types sema parser lexer rt; do
+    includes+=(-I "$R/$module/src")
+done
+"$C" "$R/ld/src/main.cf" "${includes[@]}" --static --verify -j 1 -o "$work/cfld"
+"$J/tools/build-win64.sh" "$C" "$work" "$work/cfld"
 "$R/tea/tools/build-win64.sh" "$C" "$work"
 "$R/lsp/tools/build-win64.sh" "$C" "$work"
 
@@ -37,13 +43,8 @@ mkdir -p "$out/library/std/src"
 cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
 cp "$R/../LICENSE" "$R/../NOTICE" "$out/"
-# Build the Linux cfld from this checkout. A seed work directory has no
-# installed cfld, and a previous SDK might predate the --implib command.
-includes=()
-for module in ld ir driver own types sema parser lexer rt; do
-    includes+=(-I "$R/$module/src")
-done
-"$C" "$R/ld/src/main.cf" "${includes[@]}" --static --verify -j 1 -o "$work/cfld"
+cp "$J/tests/win64/static_host.c" "$out/"
+mv "$work/libcfjit-static.a" "$out/"
 "$work/cfld" --implib cfjit.dll "$J/windows/cfjit.def" -o "$out/cfjit.lib"
 bash "$J/tools/install-bindings.sh" "$out"
 mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cflib,README.md,README.zh-CN.md,smoke.cmd} "$out/"

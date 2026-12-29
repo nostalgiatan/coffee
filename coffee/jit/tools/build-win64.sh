@@ -20,9 +20,20 @@ cp "$P/"{image_host.cf,kernel32.cfc} "$work/"
 inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
     -I "$R/ir/src" -I "$R/own/src" -I "$R/types/src" -I "$R/sema/src" \
     -I "$R/parser/src" -I "$R/lexer/src" --target=x86_64-windows -j 1 --verify --emit-obj)
-"$C" "$work/library.cf" "${inc[@]}" -o "$work/core.obj"
-x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared -static \
-    "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/cfjit.def" \
+mkdir "$work/frontend"
+cp "$D/native/"{say.cf,source_diag.cfc,stage_time.cf} "$R/ir/src/drive.cf" "$work/frontend/"
+"$C" "$work/library.cf" -I "$work/frontend" --features=cfjit.source "${inc[@]}" -o "$work/core.obj"
+cc=(x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2)
+objects=("$work/core.obj")
+for unit in gates worker_client jobs_win snapshot; do
+    member="$work/${unit/worker_client/worker}.obj"
+    "${cc[@]}" -c "$D/windows/$unit.c" -o "$member"
+    objects+=("$member")
+done
+if [[ -n ${3:-} ]]; then
+    "$3" --archive -o "$O/libcfjit-static.a" "${objects[@]}"
+fi
+"${cc[@]}" -shared -static "${objects[@]}" "$D/windows/cfjit.def" \
     -Wl,--no-insert-timestamp,--out-implib,"$work/libcfjit.dll.a" -o "$work/cfjit.dll"
 # The scope token uses thread-local storage. MinGW can lower TLS to
 # libgcc helpers, which must not require a separate compiler installation.

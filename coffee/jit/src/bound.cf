@@ -124,9 +124,14 @@ def apply_bound_plan(plan: &buf<int>, row: int, args: int, argc: int, out: int) 
     let value = 0
     if argc == 1 and tag == 1:
         value = peek64(args)
-    elif argc == 2 and tag >= 3 and tag <= 8:
+    elif argc == 2 and tag >= 3 and tag <= 14:
         let x = peek64(args)
         let y = peek64(args + 8)
+        let shifted = tag > 8
+        if shifted:
+            tag -= 6
+            x += plan[off + 1]
+            y += plan[off + 2]
         if tag == 3:
             value = x + y
         elif tag == 4:
@@ -139,6 +144,9 @@ def apply_bound_plan(plan: &buf<int>, row: int, args: int, argc: int, out: int) 
             value = x | y
         else:
             value = x ^ y
+        if shifted:
+            poke64(out, value)
+            return True
     else:
         return False
     poke64(out, value * plan[off + 1] + plan[off + 2])

@@ -1,0 +1,75 @@
+from drive import *
+
+# Keep all stages in the owning process. The normal loader verifies the
+# serialized module and publishes it only after linking succeeds.
+def source_image(input: object, n: int) -> Txt:
+    let source = new_buf(int, n)
+    for i in 0..n:
+        let b = peek8((int(input) + i) as object)
+        if b == 0:
+            say("embedded NUL in source")
+            return new_txt()
+        source[i] = b
+    let a = parse_bytes(source, n)
+    if a.err_count > 0:
+        report_parse_errors(&a)
+        return new_txt()
+    let it = a.child[a.root]
+    if it < 0:
+        say("empty source module")
+        return new_txt()
+    while it >= 0:
+        if a.kind[it] == int(Nk.Import):
+            say("source loading requires a self-contained module")
+            return new_txt()
+        it = a.next[it]
+    let types = new_tys()
+    let symbols = new_globals()
+    let unit = module_ast(a, 1, "", &mut types, &mut symbols)
+    if unit.bad != 0:
+        return new_txt()
+    return write_runtime_lib(&unit, unit.opt)
+
+def compile_source_unit(input: object, n: int, err: object, errn: int) -> buf<u8>:
+    capture_source_errors(err, errn)
+    let lib = source_image(input, n)
+    let written = finish_source_errors()
+    if lib.n == 0 and written == 0:
+        put_err_lit(err, errn, "source compilation failed")
+    let data = new_buf(u8, lib.n)
+    for i in 0..lib.n:
+        data[i] = u8(lib.b[i])
+    return data
+
+def finish_source(s: int, input: object, n: int, err: object, errn: int) -> int:
+    # The shared compiler is configured by boot_native. Never reconfigure
+    # it while independent owners are compiling. Keep the front-end gate
+    # outside the registry lock and release it before dispatching IR.
+    if threaded_embed():
+        codegen_lock()
+    let data = compile_source_unit(input, n, err, errn)
+    if threaded_embed():
+        codegen_unlock()
+    if len(data) == 0:
+        let guard = lock_registry()
+        ctxs[s][0].exclusive = False
+        return -101
+    let demand = threaded_embed() and ctxs[s][0].managed and lazy_supported()
+    return finish_edit(s, ModuleEdit.Load, 0, buf_ptr(data), len(data), err, errn, demand)
+
+c def cfjit_load_source(h: int, input: object, n: int, err: object, errn: int) -> int:
+    if n < 1 or n > 1048576 or int(input) == 0:
+        put_err_lit(err, errn, "expected 1 to 1048576 source bytes")
+        return -1
+    let s = reserve_edit(h, ModuleEdit.Load, 0, input, n, err, errn)
+    if s < 0:
+        return s
+    when build.feature("cfjit.trace"):
+        trace_load_begin(True)
+    if threaded_embed():
+        return finish_source(s, input, n, err, errn)
+    let settings = enter_embed_compile(embed_machine)
+    let result = finish_source(s, input, n, err, errn)
+    when build.feature("cfjit.trace"):
+        trace_load_end(result)
+    return result

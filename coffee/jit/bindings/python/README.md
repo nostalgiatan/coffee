@@ -8,6 +8,45 @@ Bootstrapping Coffee does not require Python.
 
 The macOS SDK supports in-process calls through `Context`. Its portable runtime has no `cfjit_run`, so fresh-process helpers raise `NotImplementedError`. Use the full Linux library or Windows x64 DLL for those helpers.
 
+## Loading a trusted source unit
+
+Check the library you loaded. `has_source()` requires both the capability
+and the entry point. A 0.13.1 release library still accepts CFLIB input.
+The new threaded builds also accept a single self-contained source unit,
+without imports, embedded NUL bytes or filesystem access during loading.
+Pass a string or 1 to 1,048,576 bytes. Compiled code runs with host privileges.
+Never use this path as a fallback from a sandbox or worker.
+
+```python
+import cfjit
+
+if cfjit.has_source():
+    with cfjit.Context.owner_new() as ctx:
+        ctx.load_source("c def twice(x: int) -> int: return x * 2\n")
+        assert ctx.call_i64("twice", 21) == 42
+```
+
+Use the threaded library for this example. A serial Win64 build has
+`Context()` only. Serialize every call across the DLL, including closes,
+and keep callbacks from reentering it. Unsupported optional in-process
+methods raise `JitError` with code `-8`.
+
+For a trusted, eligible indexed runtime CFLIB, `has_prepared()` checks
+the whole prepare/load/release interface. Each managed context owns an
+independent instance. Closing the preparation prevents new loads and
+keeps existing instances valid.
+
+```python
+with cfjit.Context.owner_new() as a, cfjit.Context.owner_new() as b:
+    with cfjit.Prepared(data) as image:
+        a.load_prepared(image)
+        b.load_prepared(image)
+    assert a.call_i64("twice", 21) == b.call_i64("twice", 21)
+```
+
+Here `data` must contain an indexed runtime module with at least ten
+eligible exports, including `twice`.
+
 ## Fresh processes
 
 Choose the mode explicitly. Use `mode="sandbox"` for restricted execution and set

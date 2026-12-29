@@ -137,6 +137,25 @@ Get-Content price.txt
 
 运行器只解析系统 MSVCRT 的 `malloc calloc realloc free memcpy memmove memset memcmp strlen printf puts fflush` 和 `read write`（对应下划线版本）。需要额外函数时使用 DLL，由宿主注册。Linux 和 Windows 的 CFL2 不能互换。从 Linux 生成 Windows CFL2 时加 `--target=x86_64-windows`。Windows 不注入 Linux 最小运行时，不支持 `syscall`。
 
+## 静态嵌入
+
+开发版 x64 SDK 附带 MinGW 静态库和示例。在解压目录运行以下命令。
+
+```sh
+gcc -std=c11 -O2 -static static_host.c libcfjit-static.a -Wl,--stack,33554432 -o static_host.exe
+./static_host.exe
+```
+
+使用 MSVC 时，将 `COFFEE_SDK` 指向同一开发版 SDK。在 x64 Developer PowerShell 中进入源码根目录，选择新的输出目录，并保持宿主和静态库都使用 `/MT`。
+
+```powershell
+./coffee/jit/tools/build-win64.ps1 -Compiler "$env:COFFEE_SDK/coffee2.exe" -Output out/jit -Static
+cl.exe /std:c11 /O2 /MT /Iout/jit coffee/jit/tests/win64/static_host.c out/jit/cfjit-static.lib /Fe:out/jit/host.exe /link /stack:33554432
+./out/jit/host.exe
+```
+
+两种构建都用 `cfld --archive` 生成 COFF 静态库。线程与进程适配层仍需 C 工具链。请勿混用 MinGW 与 MSVC 的静态库。示例在内存中编译可信源码，检查失败回滚、四线程批处理和绑定失效。运行时无需 `cfjit.dll` 或编译器。快照调用和异步任务仍需把配套的 `cfjit.exe` 放在宿主旁。静态链接不提供进程隔离，不同运行库实例之间不能传递句柄。
+
 ## 嵌入应用
 
 在进程内调用插件时，插件退出或崩溃可能终止宿主。选择执行方式前，请用 `cfjit_caps()` 查询支持的功能。x86-64 版 `cfjit.dll` 还支持快照调用和异步任务。要在新进程中运行并设置超时，可向 `cfjit_run` 传入同版本的工作进程程序。选择 `CFJIT_SANDBOX` 即可启用上面的 Windows 限制。

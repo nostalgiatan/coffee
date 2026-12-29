@@ -21,7 +21,7 @@ cp "$root/ir/src/"*.cf "$stage/"
 cp "$jit/src/"{embed_core,embed_config,loader,batch,lazy}.cf "$stage/"
 cp "$here/"{threaded.cf,portable_io.cfc,portable_worker.cf,portable_worker.cfc} "$stage/"
 cp "$here/host_io.cf" "$stage/"
-cp "$jit/native/"{lazy_gate.cf,lazy_dispatch.cfc} "$stage/"
+cp "$jit/native/"{lazy_gate.cf,lazy_dispatch.cfc,say.cf,source_diag.cfc,stage_time.cf} "$stage/"
 inc=(-I "$stage" -I "$jit/src" -I "$root/ld/src" -I "$root/driver/src"
      -I "$root/own/src" -I "$root/types/src" -I "$root/sema/src"
      -I "$root/parser/src" -I "$root/lexer/src")
@@ -52,7 +52,7 @@ for target in "$@"; do
             cp "$win/"{kernel32.cfc,image_host.cf} "$stage/"
             ;;
     esac
-    "$cc" "$stage/threaded.cf" "${extra[@]}" "${inc[@]}" --target="$target" -j 1 --verify --emit-obj \
+    "$cc" "$stage/threaded.cf" --features=cfjit.source "${extra[@]}" "${inc[@]}" --target="$target" -j 1 --verify --emit-obj \
         -o "$stage/cfjit.$target.o"
     mv "$stage/cfjit.$target.o" "$out/"
     for fixture in first second; do

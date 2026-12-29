@@ -437,8 +437,8 @@ static void check_async_jobs(cfjit_ctx ctx) {
 static DWORD WINAPI run_tests(void *arg) {
     char **argv = arg;
     HMODULE dll = open_jit(argv[1]);
-    /* Verify unified capability bitmask (127: all 7 capabilities enabled). */
-    EXPECT(jit_caps(), CFJIT_CAP_THREADED | CFJIT_CAP_OWNER | CFJIT_CAP_SWAP |
+    /* The source front end is optional. Verify all seven execution capabilities. */
+    EXPECT(jit_caps() & ~CFJIT_CAP_SOURCE, CFJIT_CAP_THREADED | CFJIT_CAP_OWNER | CFJIT_CAP_SWAP |
                        CFJIT_CAP_WORKER | CFJIT_CAP_SANDBOX |
                        CFJIT_CAP_FORK_ISOLATED | CFJIT_CAP_ASYNC_JOBS);
     struct artifact first = read_cflib(argv[2]), second = read_cflib(argv[3]);

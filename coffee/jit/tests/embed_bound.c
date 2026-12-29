@@ -53,7 +53,9 @@ static void check_plans(cfjit_ctx ctx) {
     char err[128];
     cfjit_bound_i64 key;
     const char *names[] = {"two", "difference", "reversed", "scaled_product",
-                           "mask_pair", "union_pair", "xor_pair", "repeated"};
+                           "mask_pair", "union_pair", "xor_pair", "repeated",
+                           "offset_pair", "offset_mask", "offset_sub", "reverse_offset",
+                           "shared_offset", "offset_tail"};
     const int64_t values[] = {INT64_MIN, INT64_MAX, -1, 0, 1, -8589934597LL};
     const size_t count = sizeof values / sizeof *values;
     for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {

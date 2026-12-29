@@ -273,6 +273,36 @@ file. Verify that the DLL actually exports those names before deployment.
 Check `cfld --help` first if using an older SDK. Version 0.13.1 shipped the
 import library but predates the command.
 
+## Static embedding
+
+For trusted in-process calls, link one copy of the threaded JIT into your
+x64 host. The development SDK ships a MinGW archive and a C example.
+From the extracted SDK directory, run
+
+```sh
+gcc -std=c11 -O2 -static static_host.c libcfjit-static.a -Wl,--stack,33554432 -o static_host.exe
+./static_host.exe
+```
+
+For MSVC, use an x64 Developer PowerShell in the Coffee checkout and a
+matching development SDK. Set `COFFEE_SDK` to its directory. Use a fresh
+output directory and compile the host with the same `/MT` runtime.
+
+```powershell
+./coffee/jit/tools/build-win64.ps1 -Compiler "$env:COFFEE_SDK/coffee2.exe" -Output out/jit -Static
+cl.exe /std:c11 /O2 /MT /Iout/jit coffee/jit/tests/win64/static_host.c out/jit/cfjit-static.lib /Fe:out/jit/host.exe /link /stack:33554432
+./out/jit/host.exe
+```
+
+Both paths use Coffee's `cfld --archive` to index COFF definitions.
+The native thread and process adapters still use the host C toolchain.
+Keep the MinGW and MSVC archives separate. The example compiles a trusted
+unit in memory, checks failed-load rollback, runs a four-worker map and
+rejects a stale binding. It needs no `cfjit.dll` or compiler at runtime.
+Snapshot calls and async jobs still need a matching `cfjit.exe` beside the
+host. Static linking provides no isolation. Do not pass handles between
+separately linked copies of the runtime.
+
 ## Embed Coffee in an application
 
 A plugin that exits or crashes during an in-process call can terminate the

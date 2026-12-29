@@ -289,3 +289,12 @@ Timing changes are diagnostic on shared runners. A failed semantic check,
 wrong result, timeout, missing probe or resource assertion fails the job.
 Application-specific loading, input validation, data layout and callback
 work still need separate end-to-end measurements.
+
+## Inspect compilation work
+
+After the timed samples, `jit_stages.py` records managed load, bind, checked
+call and replacement for pure and mixed units at the 9/10 and 127/128
+thresholds, plus a single pure export and both 512-function cases.
+`phase_report.py` checks all 88 snapshots against cfprof output in
+`work.json`. Inspect decoded and compiled separately. A mixed module
+can decode every body before compiling its first entry.

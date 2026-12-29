@@ -49,6 +49,7 @@ for side in previous candidate; do
     clang "${flags[@]}" "${stack[@]}" "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "${support[@]}" -o "$side/scope"
     if [[ $side == candidate ]]; then
         python3 -B "$perf/../hybrid/check.py" "$side" "$side/libcfjit.dylib"
+        python3 -B "$jit/tests/check_source.py" "$side/libcfjit.dylib"
         python3 -B "$perf/managed.py" "$side" "$side/libcfjit.dylib"
     fi
     shasum -a 256 "$side/"*.dylib "$side/kernels" "$side/lifecycle" >> "$out/native.sha256"

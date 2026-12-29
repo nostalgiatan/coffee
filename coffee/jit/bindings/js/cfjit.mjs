@@ -8,6 +8,7 @@ export const CAP_WORKER = 1n << 3n;
 export const CAP_SANDBOX = 1n << 4n;
 export const CAP_FORK_ISOLATED = 1n << 5n;
 export const CAP_ASYNC_JOBS = 1n << 6n;
+export const CAP_SOURCE = 1n << 7n;
 
 export class JitError extends Error {
   constructor(operation, code, diagnostic) {
@@ -65,6 +66,27 @@ function _errText(buf) {
   return _dec.decode(end >= 0 ? buf.subarray(0, end) : buf);
 }
 
+// A portable library can lack process exports entirely. Keep the native
+// handles alive for as long as the bound functions, including optional ones.
+function _bindExtensions(api, resolve) {
+  const flags = BigInt(api.cfjit_caps());
+  if (flags < 0n) throw new Error("invalid cfjit_caps result");
+  for (const [name, mask] of [["cfjit_run", CAP_WORKER | CAP_SANDBOX], ["cfjit_load_source", CAP_SOURCE]]) {
+    if (flags & mask) api[name] = resolve(name);
+  }
+  return api;
+}
+
+function _withLibraries(open, base, optional) {
+  const primary = open(base);
+  const libraries = [primary];
+  return _bindExtensions({ ...primary.symbols, _libraries: libraries }, name => {
+    const lib = open({ [name]: optional[name] });
+    libraries.push(lib);
+    return lib.symbols[name];
+  });
+}
+
 let _apiPromise = null;
 
 async function _loadApi() {
@@ -73,7 +95,7 @@ async function _loadApi() {
     const path = _libPath();
     if (typeof Bun !== "undefined") {
       const { dlopen, FFIType, JSCallback } = await import("bun:ffi");
-      const { symbols } = dlopen(path, {
+      const symbols = _withLibraries(spec => dlopen(path, spec), {
         cfjit_caps: { args: [], returns: FFIType.i64 },
         cfjit_new: { args: [], returns: FFIType.i64 },
         cfjit_owner_new: { args: [], returns: FFIType.i64 },
@@ -88,6 +110,8 @@ async function _loadApi() {
         cfjit_call_i64v: { args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_call_void: { args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_map_i64: { args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
+      }, {
+        cfjit_load_source: { args: [FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
         cfjit_run: { args: [FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.i64, FFIType.ptr, FFIType.i64, FFIType.i64, FFIType.i64, FFIType.ptr, FFIType.i64], returns: FFIType.i64 },
       });
       return {
@@ -102,7 +126,7 @@ async function _loadApi() {
       };
     }
     if (typeof Deno !== "undefined") {
-      const { symbols } = Deno.dlopen(path, {
+      const symbols = _withLibraries(spec => Deno.dlopen(path, spec), {
         cfjit_caps: { parameters: [], result: "i64" },
         cfjit_new: { parameters: [], result: "i64" },
         cfjit_owner_new: { parameters: [], result: "i64" },
@@ -117,6 +141,8 @@ async function _loadApi() {
         cfjit_call_i64v: { parameters: ["i64", "buffer", "buffer", "i64", "buffer", "buffer", "i64"], result: "i64" },
         cfjit_call_void: { parameters: ["i64", "buffer", "buffer", "i64", "buffer", "i64"], result: "i64" },
         cfjit_map_i64: { parameters: ["i64", "buffer", "buffer", "i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
+      }, {
+        cfjit_load_source: { parameters: ["i64", "buffer", "i64", "buffer", "i64"], result: "i64" },
         cfjit_run: { parameters: ["buffer", "buffer", "i64", "buffer", "buffer", "i64", "buffer", "i64", "i64", "i64", "buffer", "i64"], result: "i64" },
       });
       return {
@@ -132,7 +158,7 @@ async function _loadApi() {
     }
     const koffi = (await import("koffi")).default;
     const lib = koffi.load(path);
-    return {
+    const api = {
       cfjit_caps: lib.func("int64_t cfjit_caps()"),
       cfjit_new: lib.func("int64_t cfjit_new()"),
       cfjit_owner_new: lib.func("int64_t cfjit_owner_new()"),
@@ -147,7 +173,6 @@ async function _loadApi() {
       cfjit_call_i64v: lib.func("int64_t cfjit_call_i64v(int64_t, void*, void*, int64_t, void*, void*, int64_t)"),
       cfjit_call_void: lib.func("int64_t cfjit_call_void(int64_t, void*, void*, int64_t, void*, int64_t)"),
       cfjit_map_i64: lib.func("int64_t cfjit_map_i64(int64_t, void*, void*, int64_t, void*, int64_t, void*, int64_t)"),
-      cfjit_run: lib.func("int64_t cfjit_run(void*, void*, int64_t, void*, void*, int64_t, void*, int64_t, int64_t, int64_t, void*, int64_t)"),
       _makeCallback: (() => {
         const protos = new Map();
         return (fn, arity) => {
@@ -162,6 +187,9 @@ async function _loadApi() {
         };
       })(),
     };
+    return _bindExtensions(api, name => name === "cfjit_load_source"
+      ? lib.func("int64_t cfjit_load_source(int64_t, void*, int64_t, void*, int64_t)")
+      : lib.func("int64_t cfjit_run(void*, void*, int64_t, void*, void*, int64_t, void*, int64_t, int64_t, int64_t, void*, int64_t)"));
   })();
   return _apiPromise;
 }
@@ -242,6 +270,15 @@ export class Context {
       this.#api.cfjit_load(h, data, BigInt(data.byteLength), err, n));
   }
 
+  loadSource(source) {
+    const h = this.#open();
+    if (!this.#api.cfjit_load_source) throw new JitError("cfjit_load_source", -8, "source unavailable");
+    const data = typeof source === "string" ? _enc.encode(source) : source;
+    if (!(data instanceof Uint8Array)) throw new TypeError("expected string or Uint8Array");
+    return this.#checked("cfjit_load_source", (err, n) =>
+      this.#api.cfjit_load_source(h, data, BigInt(data.byteLength), err, n));
+  }
+
   replace(mod, data) {
     const h = this.#open();
     return this.#checked("cfjit_replace", (err, n) =>
@@ -308,6 +345,10 @@ async function _invoke(data, name, args, out, options) {
     throw new TypeError("options.mode must be 'worker' or 'sandbox'");
   }
   const api = await _loadApi();
+  const flag = options.mode === "sandbox" ? CAP_SANDBOX : CAP_WORKER;
+  if (!api.cfjit_run || !(BigInt(api.cfjit_caps()) & flag)) {
+    throw new JitError("cfjit_run", -8, "execution mode unavailable");
+  }
   const exe = options.exe ?? _env("CFJIT_BIN");
   if (!exe) throw new Error("CFJIT_BIN or options.exe is required");
   const mode = options.mode === "sandbox" ? 1n : 0n;

@@ -1,4 +1,4 @@
-# Embedding Coffee on Linux
+# Embedding Coffee
 
 On Linux, the [C header](../include/cfjit.h), [Rust crate](rust/README.md)
 and [Python module](python/README.md) all use the same POSIX library.
@@ -7,8 +7,9 @@ You can bootstrap the compiler without building any bindings.
 The full Linux library and Windows x64 DLL provide `cfjit_run`. The
 [portable objects](../../../docs/reference/portable-targets.md) for macOS
 and Windows ARM64 expose `cfjit_portable_run` with a different signature.
-They cannot replace the full library in the Python or JS/TS bindings or
-the Rust broker.
+Use in-process APIs on these targets. Bindings check for the worker
+before starting a child. They never reinterpret a portable entry point
+as a full worker.
 
 ## Prepare a local application
 
@@ -30,6 +31,8 @@ built with `--emit-lib` and selects the kind from the CFL2 header.
 
 | Operation | C | Rust | Python |
 |---|---|---|---|
+| Trusted source | `cfjit_load_source` | `load_source` with the `source` feature | `load_source` if `has_source()` |
+| Reusable indexed input | `cfjit_prepare`, `cfjit_load_prepared`, `cfjit_prepared_release` | `Prepared` with the `prepared` feature | `Prepared` if `has_prepared()` |
 | Fresh process | `cfjit_run` | `run_i64`, `run_void` | `run_i64`, `run_void` |
 | Native mode | `CFJIT_WORKER` | `Mode::Worker` | `mode="worker"` |
 | Checked sandbox | `CFJIT_SANDBOX` | `Mode::Sandbox { heap_mb: 8 }` | `mode="sandbox", heap_mb=8` |

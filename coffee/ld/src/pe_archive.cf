@@ -1,0 +1,100 @@
+# Deterministic archives of ordinary AMD64 COFF objects. Like LLVM's
+# isArchiveSymbol, index external definitions, never undefined references,
+# auxiliary records or section-local labels. The host linker handles
+# relocations and COMDAT selection when it extracts the objects.
+from ar_writer import *
+from pe import *
+from names import new_names
+from files import read_file, write_output
+
+def archive_error(message: &str) -> int:
+    pe_fail(message)
+    return 1
+
+def archive_index(obj: &Txt, index: &mut Txt) -> int:
+    if obj.n < 20 or rd16(obj, 0) != 0x8664 or rd16(obj, 16) != 0:
+        return -1
+    let sections = rd16(obj, 2)
+    let tab = rd32(obj, 8)
+    let count = rd32(obj, 12)
+    let strings = tab + 18 * count
+    if sections == 0 or sections > 0xfeff or tab < 20 + sections * 40 or strings + 4 > obj.n:
+        return -1
+    let size = rd32(obj, strings)
+    if size < 4 or strings + size > obj.n:
+        return -1
+    let added = 0
+    let pos = tab
+    while pos < strings:
+        let section = rd16(obj, pos + 12)
+        let kind = obj.b[pos + 16]
+        let next = pos + 18 * (1 + obj.b[pos + 17])
+        if next > strings or (section > sections and section < 0xfffe):
+            return -1
+        if kind == 2 and section != 0 and section != 0xfffe:
+            let lo = pos
+            let end = pos + 8
+            let long_name = rd32(obj, pos) == 0
+            if long_name:
+                let offset = rd32(obj, pos + 4)
+                if offset < 4 or offset >= size:
+                    return -1
+                lo = strings + offset
+                end = strings + size
+            let hi = lo
+            while hi < end and obj.b[hi] != 0:
+                hi += 1
+            if hi == lo or (long_name and hi == end):
+                return -1
+            pe_copy(index, obj, lo, hi - lo)
+            index.put_byte(0)
+            added += 1
+        pos = next
+    return added
+
+def archive_member(path: &Txt) -> Txt:
+    let first = 0
+    for i in 0..path.n:
+        if path.b[i] == '/' or path.b[i] == 92:
+            first = i + 1
+    let name = new_txt()
+    if first == path.n or path.n - first > 15:
+        return name
+    for i in first..path.n:
+        if path.b[i] <= 32 or path.b[i] >= 127 or path.b[i] == ':':
+            return new_txt()
+        name.put_byte(path.b[i])
+    name.put_byte('/')
+    return name
+
+def write_archive(paths: &buf<Txt>, output: &Txt) -> int:
+    let n = len(paths)
+    if n == 0 or output.n == 0 or output.b[0] == '-':
+        return 2
+    let objects = new_buf(Txt, n)
+    let members = new_buf(Txt, n)
+    let counts = new_buf(int, n)
+    let names = new_names()
+    let index = new_txt()
+    let total = 0
+    for i in 0..n:
+        if paths[i].n == 0 or paths[i].b[0] == '-' or paths[i].same(output):
+            return 2
+        members[i] = archive_member(&paths[i])
+        if members[i].n == 0 or names.find(&members[i]) >= 0:
+            return archive_error("expected unique COFF basenames of 1-15 visible ASCII bytes")
+        names.add_bytes(&members[i])
+        objects[i] = read_file(&paths[i])
+        counts[i] = archive_index(&objects[i], &mut index)
+        if counts[i] < 0:
+            return archive_error("expected an AMD64 COFF object with a valid symbol table")
+        total += counts[i]
+    if total == 0:
+        return archive_error("no COFF external definitions")
+    let ar = ar_begin(total, &index)
+    for i in 0..n:
+        if not ar.member(&members[i], &objects[i], counts[i]):
+            return archive_error("archive exceeds 32-bit offsets")
+    if ar.next != ar.end:
+        return archive_error("incomplete COFF archive index")
+    return write_output(output, &ar.data)

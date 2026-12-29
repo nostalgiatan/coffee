@@ -1,4 +1,6 @@
 c def cfjit_caps() -> int:
+# Optional trusted source front end. Check bit 7 and link a supporting library.
+c def cfjit_load_source(h: int, source: object, size: int, err: object, errn: int) -> int:
 c def cfjit_new() -> int:
 # Managed contexts require the threaded library. Standalone cfjit.o returns 0.
 c def cfjit_owner_new() -> int:

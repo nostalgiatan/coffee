@@ -2,10 +2,17 @@
 param(
     [Parameter(Mandatory)][string] $Compiler,
     [Parameter(Mandatory)][string] $Output,
-    [switch] $WithHost
+    [switch] $WithHost,
+    [switch] $Static,
+    [string] $Archiver
 )
 $ErrorActionPreference = 'Stop'
 $cc = (Resolve-Path -LiteralPath $Compiler).Path
+if ($Static) {
+    if ($WithHost) { throw 'The dynamic Rust host requires a DLL build' }
+    if (!$Archiver) { $Archiver = Join-Path (Split-Path $cc) 'cfld.exe' }
+    $Archiver = (Resolve-Path -LiteralPath $Archiver).Path
+}
 $jit = (Resolve-Path "$PSScriptRoot/..").Path
 $src = Split-Path $jit
 $platform = "$src/platform/windows"
@@ -32,15 +39,30 @@ $saved = $env:CFJIT_LIB_DIR_X86_64_PC_WINDOWS_MSVC
 Push-Location $out
 try {
     # Keep related functions on nearby pages when LINK sorts COFF suffixes.
-    & $cc "$stage/library.cf" @inc @flags --coff-order=source -o core.obj
-    if ($LASTEXITCODE) { throw 'DLL object compilation failed' }
+    $frontend = (New-Item -ItemType Directory -Path "$stage/frontend").FullName
+    Copy-Item -LiteralPath "$jit/native/say.cf", "$jit/native/source_diag.cfc", "$jit/native/stage_time.cf", "$src/ir/src/drive.cf" -Destination $frontend
+    & $cc "$stage/library.cf" -I $frontend --features=cfjit.source @inc @flags --coff-order=source -o core.obj
+    if ($LASTEXITCODE) { throw 'JIT object compilation failed' }
+    Copy-Item -LiteralPath "$jit/include/cfjit.h" -Destination $out
+    if ($Static) {
+        # Match the host's /MT runtime. Keep these objects out of the DLL
+        # build and avoid creating an import library for static-only hosts.
+        $objects = @('core.obj')
+        foreach ($unit in 'gates', 'worker_client', 'jobs_win', 'snapshot') {
+            $member = if ($unit -eq 'worker_client') { 'worker.obj' } else { "$unit.obj" }
+            cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS /c "$jit/windows/$unit.c" "/Fo$member"
+            if ($LASTEXITCODE) { throw "Static object compilation failed for $unit" }
+            $objects += $member
+        }
+        & $Archiver --archive -o cfjit-static.lib @objects
+        if ($LASTEXITCODE) { throw 'Static archive failed. Use cfld with --archive support.' }
+        return
+    }
     $native = foreach ($unit in 'gates', 'worker_client', 'jobs_win', 'snapshot') {
         "$jit/windows/$unit.c"
     }
     cl.exe @cflags /LD @native core.obj /link "/def:$jit/windows/cfjit.def" /out:cfjit.dll /implib:cfjit.lib /Brepro
     if ($LASTEXITCODE) { throw 'DLL link failed' }
-    Copy-Item -LiteralPath "$jit/include/cfjit.h" -Destination $out
-
     & $cc "$jit/windows/main.cf" @inc @flags -o main.obj
     if ($LASTEXITCODE) { throw 'Worker object compilation failed' }
     # Bind the UTF-8 adapters directly in place of GNU ld --wrap.

@@ -32,7 +32,22 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
 
     println!("cargo:rustc-link-search=native={}", dir.display());
-    if target_os == "windows" {
+    println!("cargo:rerun-if-env-changed=CFJIT_STATIC");
+    if target_os == "windows" && env::var_os("CFJIT_STATIC").is_some_and(|v| v == "1") {
+        let archive = if target_env == "gnu" {
+            dir.join("libcfjit-static.a")
+        } else {
+            let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+            assert!(
+                features.split(',').any(|f| f == "crt-static"),
+                "MSVC cfjit-static.lib requires -C target-feature=+crt-static"
+            );
+            dir.join("cfjit-static.lib")
+        };
+        assert!(archive.is_file(), "missing {}", archive.display());
+        println!("cargo:rerun-if-changed={}", archive.display());
+        println!("cargo:rustc-link-lib=static=cfjit-static");
+    } else if target_os == "windows" {
         let lib_file = if target_env == "gnu" {
             dir.join("libcfjit.dll.a")
         } else {

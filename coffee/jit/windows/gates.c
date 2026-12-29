@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <stdint.h>
 #include "../native/lazy_dispatch.h"
+#include "../native/source_diag.h"
 #include "../native/f64_dispatch.h"
 #include "../native/scope_dispatch.h"
 

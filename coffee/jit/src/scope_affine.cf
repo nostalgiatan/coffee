@@ -26,6 +26,53 @@ def save_scope_plan(m: &mut LoadedModule, off: int, tag: int, mul: int, add: int
     m.affine[off + 1] = mul
     m.affine[off + 2] = add
 
+# A shifted pair is a straight-line binary operation on two independent
+# arguments, each optionally offset by i64 constants. Tags 9..14 store
+# the operand offsets instead of a post-operation multiplier and bias.
+# Scope callbacks deliberately use the normal guest address for these tags.
+def shifted_pair(m: &mut LoadedModule, off: int, lib: &Lib, base: int, size: int, block: int, first: int) -> void:
+    let left = first
+    let right = lib.nx[base + first]
+    let x = 0
+    let y = 0
+    let i = lib.bfirst[block]
+    for step in 0..16:
+        if i < 0 or i >= size:
+            return
+        let at = base + i
+        let tag = binary_scope_tag(lib.op[at])
+        if tag == 0 or lib.rep[at] != int(Rp.I64):
+            return
+        let a = lib.a[at]
+        let b = lib.b[at]
+        let next = lib.nx[at]
+        if (a == left and b == right) or (a == right and b == left and tag != 4):
+            if next < 0 or next >= size or next != lib.blast[block]:
+                return
+            let ret = base + next
+            if lib.op[ret] == int(Op.Ret) and lib.a[ret] == i and lib.nx[ret] == -1:
+                save_scope_plan(m, off, tag + 6, x, y)
+            return
+        if tag != 3 and tag != 4:
+            return
+        if tag == 3 and (b == left or b == right):
+            b = a
+            a = lib.b[at]
+        if b < 0 or b >= size or lib.op[base + b] != int(Op.Const) or lib.rep[base + b] != int(Rp.I64):
+            return
+        let delta = lib.aux[base + b]
+        if tag == 4:
+            delta = 0 - delta
+        if a == left:
+            x += delta
+            left = i
+        elif a == right:
+            y += delta
+            right = i
+        else:
+            return
+        i = next
+
 # A proof is local to this export and this publication.
 # Scan the complete live block, so even an unused call forces fallback.
 # Evaluate in Coffee int arithmetic, i.e. the same ring as the guest.
@@ -75,6 +122,7 @@ def scope_plan(m: &mut LoadedModule, row: int, lib: &Lib, fn: int) -> void:
             if tag == 4:
                 mul = -1
         elif left != value or right != second:
+            shifted_pair(m, off, lib, base, size, block, value)
             return
         value = i
         i = lib.nx[base + i]

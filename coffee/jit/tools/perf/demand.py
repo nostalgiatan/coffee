@@ -324,6 +324,8 @@ def main():
             compile_image(source, library, count, args.prepare)
         compile_image(source, library, 7, args.prepare, callback=True)
         prepare_scales(source, library, args.prepare)
+        from jit_stages import build_images
+        build_images(source, library, args.prepare)
         return
     if not args.output:
         parser.error("expected COFFEE2_OR_DIRECTORY JITLIB OUTPUT.json")
@@ -372,6 +374,13 @@ def main():
             if not source.is_dir():
                 prepare_scales(source, dest)
             report["scales"] = measure_scales(lib, image_path(dest, "scales").read_bytes())
+    if hasattr(lib, "cfjit_owner_metrics"):
+        from jit_stages import collect, build_images
+        with tempfile.TemporaryDirectory() as temp:
+            dest = source if source.is_dir() else Path(temp).resolve()
+            if not source.is_dir():
+                build_images(source, dest)
+            report["jit_stages"] = collect(lib, dest, args.output.stem.split("-")[0])
     args.output.write_text(json.dumps(report) + "\n", encoding="utf-8")
 
 

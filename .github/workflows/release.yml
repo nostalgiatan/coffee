@@ -197,6 +197,12 @@ jobs:
           if (!$vs) { throw 'MSVC x64 tools not found' }
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          python -B coffee/jit/tests/win64/check_static.py "$kit" --msvc
+          if ($LASTEXITCODE) { throw 'MSVC static embedding failed' }
+          python -B coffee/jit/tests/win64/check_static.py "$kit" --mingw
+          if ($LASTEXITCODE) { throw 'MinGW static embedding failed' }
+          python -B coffee/jit/tools/check_cfjit.py "$kit/cfjit.dll" --require executor --require prepared --smoke-source
+          if ($LASTEXITCODE) { throw 'Threaded source execution failed' }
           python -B coffee/ld/tests/check_implib.py "$kit/cfld.exe" --msvc
           if ($LASTEXITCODE) { throw 'Import library check failed' }
           python -B coffee/jit/tests/win64/check_abi.py $kit

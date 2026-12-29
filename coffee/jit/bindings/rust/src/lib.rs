@@ -48,6 +48,7 @@ pub const CAP_WORKER: i64 = 1 << 3;
 pub const CAP_SANDBOX: i64 = 1 << 4;
 pub const CAP_FORK_ISOLATED: i64 = 1 << 5;
 pub const CAP_ASYNC_JOBS: i64 = 1 << 6;
+pub const CAP_SOURCE: i64 = 1 << 7;
 
 /// Returns the capability bitmask reported by the linked `cfjit` library.
 pub fn caps() -> i64 {
@@ -110,6 +111,38 @@ unsafe fn invoke_checked(invoke: impl FnOnce(*mut c_char, i64) -> i64) -> Result
 /// A module belongs to its loading context. Copies do not extend its lifetime.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Module(i64);
+
+/// An indexed runtime image. Share by reference or via `Arc`. Dropping
+/// the last reference does not invalidate already loaded instances.
+#[cfg(feature = "prepared")]
+#[derive(Debug)]
+pub struct Prepared(i64);
+
+#[cfg(feature = "prepared")]
+impl Prepared {
+    /// Copy a trusted indexed runtime module into this library.
+    ///
+    /// # Safety
+    /// Meet [`Context::load`]'s trust requirements for the module.
+    pub unsafe fn new(data: &[u8]) -> Result<Self> {
+        if caps() & CAP_OWNER == 0 {
+            return Err(Error::new(-8, "managed owners unavailable"));
+        }
+        checked(|err, n| unsafe {
+            ffi::cfjit_prepare(data.as_ptr().cast(), data.len() as i64, err, n)
+        })
+        .map(Self)
+    }
+}
+
+#[cfg(feature = "prepared")]
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        // Each successful prepare creates a unique token. No public raw handle.
+        let rc = unsafe { ffi::cfjit_prepared_release(self.0) };
+        debug_assert_eq!(rc, 0);
+    }
+}
 
 /// Share by reference or via `Arc`. Native reservations protect active calls.
 /// The library never recycles handles, so even a racing close cannot redirect
@@ -277,6 +310,37 @@ impl Context {
             )
         })
         .map(Module)
+    }
+
+    /// Compile a trusted, self-contained unit. No filesystem imports or isolation.
+    ///
+    /// # Safety
+    /// Trust the source as native code and meet [`Self::load`]'s requirements.
+    #[cfg(feature = "source")]
+    pub unsafe fn load_source(&self, source: &str) -> Result<Module> {
+        if caps() & CAP_SOURCE == 0 {
+            return Err(Error::new(-8, "source front end unavailable"));
+        }
+        checked(|err, n| unsafe {
+            ffi::cfjit_load_source(
+                self.handle(),
+                source.as_ptr().cast(),
+                source.len() as i64,
+                err,
+                n,
+            )
+        })
+        .map(Module)
+    }
+
+    /// Load an independent instance into this managed owner.
+    ///
+    /// # Safety
+    /// Meet [`Self::load`]'s requirements for the module and this context.
+    #[cfg(feature = "prepared")]
+    pub unsafe fn load_prepared(&self, prepared: &Prepared) -> Result<Module> {
+        checked(|err, n| unsafe { ffi::cfjit_load_prepared(self.handle(), prepared.0, err, n) })
+            .map(Module)
     }
 
     /// Retire `old` on success. Unload it separately to release its mapping.
@@ -495,7 +559,10 @@ fn run(
     _timeout_ms: i64,
     _out: Option<&mut i64>,
 ) -> Result<()> {
-    Err(Error::new(-8, "macOS binding: fresh-process execution unavailable"))
+    Err(Error::new(
+        -8,
+        "macOS binding: fresh-process execution unavailable",
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]

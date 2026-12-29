@@ -2,17 +2,17 @@
 
 Use the full runtime for [managed compilation](#managed-jit-startup)
 and [scoped FFI calls](../../docs/reference/managed-runtime.md#calling-from-a-host).
+The threaded Linux, macOS and Windows builds in this checkout can also
+[load a trusted source unit](windows/source.md) with `cfjit_load_source`.
 The [Win64 serial build](#building-and-checking-the-win64-jit-locally)
-in this checkout targets trusted, synchronous hosts. It can optionally
-compile one trusted, self-contained unit in memory. The v0.13.1 SDK ships
-the threaded Win64 DLL. Neither that DLL nor the Linux or macOS shared
-libraries in that release export `cfjit_load_source`.
+requires `--source` to enable this entry. The v0.13.1 release lacks it
+in all three platforms' packaged libraries.
 
 Use [check_cfjit.py](tools/check_cfjit.py) on a trusted library built for
 the current host. Check the exact library your application loads. For example,
 
 ```sh
-python3 -B coffee/jit/tools/check_cfjit.py ./lib/libcfjit.so --require executor
+python3 -B coffee/jit/tools/check_cfjit.py ./lib/libcfjit.so --require executor --smoke-source
 python -B coffee/jit/tools/check_cfjit.py ./cfjit-serial.dll --smoke-source
 ```
 

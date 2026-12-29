@@ -36,7 +36,7 @@ enum {
     CFJIT_CAP_SANDBOX       = 1 << 4, /* cfjit_run (CFJIT_SANDBOX) */
     CFJIT_CAP_FORK_ISOLATED = 1 << 5, /* cfjit_*_isolated */
     CFJIT_CAP_ASYNC_JOBS    = 1 << 6, /* cfjit_submit_* / wait / cancel / cancel_all */
-    CFJIT_CAP_SOURCE        = 1 << 7, /* optional cfjit_load_source in cfjit_source.h */
+    CFJIT_CAP_SOURCE        = 1 << 7, /* optional in-process source front end */
 };
 
 /* Returns a bitmask of CFJIT_CAP_* supported by this linked library. */
@@ -120,6 +120,15 @@ int64_t cfjit_register_parallel(cfjit_ctx, const char *name, void *fn);
  * Use cfjit_owner_progress for background completion and failures.
  * Ordinary contexts finish native code generation before returning. */
 int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t errn);
+
+/* Optional trusted, self-contained Coffee unit (1..1048576 bytes, no NUL).
+ * Check CFJIT_CAP_SOURCE before resolving this symbol dynamically. Serial
+ * builds require a single coordinator for all contexts. No sandbox, timeout,
+ * imports or filesystem search. Source bytes are borrowed during this call.
+ * Use a separate error buffer or NULL and zero. Returns a module handle,
+ * -101 on front-end failure, or a negative load status. */
+int64_t cfjit_load_source(cfjit_ctx ctx, const void *source, int64_t len,
+                          char *err, int64_t errn);
 
 /* Optional indexed-runtime API. Resolve all three names dynamically when
  * supporting older libraries, and require CFJIT_CAP_OWNER. Prepare copies

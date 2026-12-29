@@ -39,6 +39,15 @@ def main(binary, *real_logs):
         run(status=2)
         run(path, status=2)
         run(path, "--json", "extra", status=2)
+        snapshot = b"CFJIT\t1\towner.load\t10\t0\t0\t4096\t-1\t0\t0\t0\t10\t0\t0\t0\n"
+        path.write_bytes(snapshot + snapshot.replace(b"\n", b"\r\n"))
+        first, second = json.loads(run(path, "--jit-json"))["snapshots"]
+        assert first == second and first["background_cpu_ns"] == -1 and first["groups"] == 10
+        for bad in (b"", snapshot[:-1], snapshot.replace(b"-1", b"-2"), snapshot + b"x",
+                    snapshot.replace(b"owner.load", b"bad/name"), snapshot.replace(b"4096", b"9223372036854775808"),
+                    snapshot.replace(b"10\t0\t0\t0\n", b"10\t11\t0\t0\n")):
+            path.write_bytes(bad)
+            run(path, "--jit-json", status=2)
         good = record(0, 10, "build")
         child = record(1, 6, "step")
         maximum = record(0, 2**63 - 1, "build")

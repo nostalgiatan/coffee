@@ -219,3 +219,13 @@ A miss uses the same binary search as an uncached lookup. The profiler follows
 the initial child only. Other threads and descendants are excluded. Only
 the explicit Linux perf option `cfjit --perf-map` uses a fixed system path
 outside `TMPDIR`.
+
+## JIT compilation counters
+
+Use `cfprof --trace work.cftrace --jit-json` to read snapshots from the
+runtime performance suite. Each tab-separated line contains `CFJIT`,
+version `1`, a phase name, the eight integers from `cfjit_owner_metrics`
+and the four from `cfjit_owner_progress`, in API order. End every record
+with LF or CRLF. An unavailable background CPU clock is recorded as -1.
+Counters accumulate within a generation. Replacement starts a new one.
+Treat these as observations of work, separate from elapsed CFTRACE times.

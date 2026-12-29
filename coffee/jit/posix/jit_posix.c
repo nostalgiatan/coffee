@@ -2,6 +2,7 @@
 #include <pthread.h>
 #ifndef CFJIT_LEGACY_OBJECT
 #include "../native/lazy_dispatch.h"
+#include "../native/source_diag.h"
 #ifdef CFJIT_UNIT_CACHE_TOOL
 #include "unit_cache.h"
 #endif

@@ -78,8 +78,15 @@ jobs:
           import cfjit
           caps = cfjit.caps()
           print("linux python caps:", caps)
-          assert caps == 127, f"expected 127, got {caps}"
+          assert caps == 255, f"expected 255, got {caps}"
           EOF
+      - name: Check composed native SDK profiles and bindings
+        run: |
+          export CFJIT_LIB_DIR="$RUNNER_TEMP/linux-jit"
+          python3 -B coffee/jit/tests/test_sdk_profiles.py
+          python3 -B coffee/jit/tools/check_cfjit.py "$CFJIT_LIB_DIR/libcfjit.so" --require executor --require prepared --smoke-source
+          python3 -B coffee/jit/bindings/python/test_optional.py --require-source --require-prepared
+          cargo test --offline --locked --manifest-path coffee/jit/bindings/rust/Cargo.toml --features source,prepared --test optional
       - name: Compile Linux .cflib fixtures for binding tests
         run: |
           C="$RUNNER_TEMP/bin/coffee2"
@@ -181,7 +188,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CFJIT_LIB_DIR = (Resolve-Path win64-jit).Path
-          python -B -c "import sys; sys.path.insert(0, 'coffee/jit/bindings/python'); import cfjit; c = cfjit.caps(); print('windows python caps:', c); assert c == 127"
+          python -B -c "import sys; sys.path.insert(0, 'coffee/jit/bindings/python'); import cfjit; c = cfjit.caps(); print('windows python caps:', c); assert c == 255"
           if ($LASTEXITCODE -ne 0) { throw "python binding check failed with exit code $LASTEXITCODE" }
 
   macos-build:

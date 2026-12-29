@@ -37,6 +37,7 @@ CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));
 CHECK_ABI(cfjit_close, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_register, int64_t (*)(cfjit_ctx, const char *, void *));
 CHECK_ABI(cfjit_register_parallel, int64_t (*)(cfjit_ctx, const char *, void *));
+CHECK_ABI(cfjit_load_source, int64_t (*)(cfjit_ctx, const void *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_load, int64_t (*)(cfjit_ctx, const void *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_unsafe_sym, void *(*)(cfjit_ctx, const char *));
 CHECK_ABI(cfjit_unload, int64_t (*)(cfjit_ctx, int64_t));

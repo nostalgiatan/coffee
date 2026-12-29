@@ -33,7 +33,29 @@ def report(binary, trace, dest):
     return parsed
 
 
+def verify_stages(binary, results):
+    from jit_stages import FIELDS, WIDTHS
+    records = []
+    for side in ("previous", "candidate"):
+        rows = json.loads((results / f"{side}-demand.json").read_text())["jit_stages"]
+        expected = [f"{side}.{kind}.{width}.{stage}" for kind in ("pure", "mixed")
+                    for width in WIDTHS if kind == "pure" or width != 1
+                    for stage in ("load", "bind", "call", "replace")]
+        if [row["phase"] for row in rows] != expected:
+            raise ValueError("incomplete JIT stage coverage")
+        records.extend(rows)
+    trace = results / "work.cftrace"
+    with trace.open("w", encoding="ascii", newline="\n") as stream:
+        for row in records:
+            print("CFJIT", 1, row["phase"], *(row[k] for k in FIELDS), sep="\t", file=stream)
+    raw = subprocess.check_output([binary, "--trace", trace, "--jit-json"], timeout=60)
+    if json.loads(raw) != {"schema": 1, "snapshots": records}:
+        raise ValueError("JIT stage replay mismatch")
+    (results / "work.json").write_bytes(raw)
+
+
 def replay(binary, results):
+    verify_stages(binary, results)
     compiler_trace = binary.with_suffix(".cftrace")
     (results / "compiler.cftrace").write_bytes(compiler_trace.read_bytes())
     report(binary, compiler_trace, results / "compiler-phases.json")

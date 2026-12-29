@@ -14,6 +14,42 @@ cfjit = { path = "/path/to/coffee/coffee/jit/bindings/rust" }
 
 The macOS SDK links the static archive for trusted in-process calls. Its portable library has no fresh-process API. The safe process helpers return an error without running the plugin.
 
+## Selecting the linked API
+
+On Windows the default is still the import library and matching DLL.
+Set `CFJIT_STATIC=1` to link a threaded static archive. MinGW expects
+`libcfjit-static.a`. MSVC expects `cfjit-static.lib` and a static CRT.
+For an MSVC application set `RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/STACK:33554432`.
+Keep `cfjit.exe` available for worker requests. The serial DLL lacks
+required symbols and cannot be substituted for the threaded library.
+
+Opt in to the Cargo features `source` and `prepared` only when linking a
+library that exports their functions. The 0.13.1 release lacks these
+symbols. A runtime flag cannot repair a missing link dependency.
+
+```rust
+use cfjit::{Context, Result};
+
+#[cfg(feature = "source")]
+fn example() -> Result<()> {
+    let ctx = Context::owner_new()?;
+    // This source is trusted and has no imports.
+    unsafe {
+        ctx.load_source("c def twice(x: int) -> int: return x * 2\n")?;
+        assert_eq!(ctx.call_i64("twice", &[21])?, 42);
+    }
+    ctx.close()
+}
+```
+
+`load_source` accepts one self-contained unit of at most 1 MiB without
+embedded NUL bytes and runs inside the host. With `prepared`, create
+`Prepared::new(bytes)` from a trusted, eligible indexed runtime CFLIB
+and pass `&image` to `ctx.load_prepared` in each managed context. Both
+operations are unsafe under the same trust requirements as `Context::load`.
+Dropping the preparation releases its storage after active loads finish.
+Modules already loaded remain valid.
+
 ## Run in a fresh process
 
 Pass the path of a trusted `cfjit` from the same build as the archive.

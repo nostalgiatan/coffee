@@ -55,6 +55,21 @@ index, malformed definitions and repeatability. Add `--msvc` in an x64
 developer shell to link and run a client, or `--mingw` on Linux to check
 the imports of a cross-linked executable.
 
+### Windows x64 static archives
+
+Run `cfld --archive -o engine.lib core.obj gates.obj` on Linux or Windows
+to package ordinary AMD64 COFF objects. The [COFF indexer](src/pe_archive.cf)
+collects external definitions and skips undefined symbols, auxiliary
+records and local labels. The output preserves the input order and bytes.
+Two builds with identical object bytes and basenames give identical archives.
+Use unique basenames of up to 15 printable ASCII bytes without spaces or
+colons. Give the output a separate path. BigObj, import objects and LTO
+bitcode are unsupported.
+
+This command writes a library for the final host linker. MSVC and MinGW
+objects still need their matching runtime and toolchain. For the threaded
+JIT, see the [Windows static host](../platform/windows/README.md#static-embedding).
+
 ## Linux shared libraries
 
 The [shared linker](src/shared_elf.cf) behind `coffee2 --shared` takes one

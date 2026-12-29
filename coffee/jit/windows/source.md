@@ -1,7 +1,31 @@
-# Load Coffee source from memory on Win64
+# Load Coffee source from memory
+
+The threaded builds in this checkout include `cfjit_load_source` on Linux,
+macOS and Windows. The v0.13.1 release packages lack the symbol. When
+loading a library dynamically, check both `CFJIT_CAP_SOURCE` and the export.
+The standalone Linux `cfjit.o` lacks this feature.
+
+Use `cfjit_owner_new` for managed compilation. A load parses, checks and
+lowers the whole unit. The normal [managed loader](../../../docs/reference/managed-runtime.md#entry-driven-compilation)
+then selects which bodies to decode and compile to machine code. Ordinary
+contexts created by `cfjit_new` compile everything before returning.
+
+Each threaded loader reserves its context for the edit. Front-end work
+uses the compiler lock outside the registry, and each calling thread has
+its own diagnostic buffer. The loader releases the compiler lock before
+scheduling native code. Other contexts can continue executing. A failed
+compilation leaves the previous modules and their bindings intact.
+
+To exercise concurrent managed owners, pass the shared library to
+[check_source.py](../tests/check_source.py).
+
+```sh
+python3 -B coffee/jit/tests/check_source.py ./lib/libcfjit.so
+```
+
+## Optional Win64 serial DLL
 
 Build from the repository root with a compiler built from this checkout.
-The v0.13.0 SDK lacks this optional serial DLL.
 
 ```powershell
 python -B coffee/jit/tools/build-serial.py --compiler ./coffee2.exe --output out/source --source --smoke
@@ -13,13 +37,18 @@ default serial build omits the front end. Use separate output directories
 when building both. The smoke test clears PATH before loading the DLL.
 The host needs neither a compiler executable nor temporary source files.
 
-Only compile **trusted** code. Serialize calls across **all** contexts in
-the DLL. Do not reenter it from a callback. There is no worker process,
-timeout or sandbox. For process supervision, build a runtime CFLIB first
-and use the [Windows worker](../README.md#windows-x86-64-preview).
-The CLI worker inherits the host's OS permissions.
+Serialize calls across **all** contexts in the serial DLL and avoid
+reentering it from callbacks.
 
-The [C declaration](../include/cfjit_source.h) accepts a single Coffee unit
+## Host contract
+
+Compile **trusted** code only. Source compilation runs in the host, with
+no timeout or sandbox, even on a threaded build. If compilation needs
+supervision, use a separate process to produce a runtime CFLIB first.
+For example, use the [Windows worker](../README.md#windows-x86-64-preview)
+to execute that module. The CLI worker inherits the host's OS permissions.
+
+The [C declaration](../include/cfjit.h) accepts a single Coffee unit
 of 1 to 1,048,576 bytes. Exclude the string terminator from the length.
 An embedded NUL fails compilation. Use self-contained
 functions. For imports, C declarations and projects with several files,
@@ -27,7 +56,7 @@ compile a CFLIB ahead of time and use `cfjit_load`. Check `CFJIT_CAP_SOURCE`
 before looking up the optional symbol dynamically.
 
 ```c
-#include "cfjit_source.h"
+#include "cfjit.h"
 #include <stdio.h>
 
 int run(void) {
@@ -49,7 +78,7 @@ The source buffer can be released as soon as the call returns. Use a
 separate writable buffer for diagnostics or pass `NULL, 0`. Diagnostics may
 be truncated to leave room for a NUL. A positive result is a module handle
 owned by the context. Unload it with `cfjit_unload` or close the context
-before unloading the DLL. A failed compilation returns `-101` and leaves
+before unloading the library. A failed compilation returns `-101` and leaves
 the context usable. Invalid arguments and loader failures use the regular
 load error codes.
 

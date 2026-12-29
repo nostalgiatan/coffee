@@ -97,7 +97,70 @@ def trace_folded(src: &str) -> Txt raises Error:
             out.put_byte(10)
     return out
 
+# Owner snapshots have their own units and never contribute to CFTRACE
+# wall times. Keep the order of cfjit_owner_metrics followed by progress.
+def jit_snapshots(src: &str) -> Txt raises Error:
+    let out = new_txt()
+    out.put("{\"schema\":1,\"snapshots\":[")
+    let pos = 0
+    let records = 0
+    let marker = "CFJIT\t1\t"
+    while pos < len(src):
+        let start = pos
+        for j in 0..len(marker):
+            if pos >= len(src) or src[pos] != marker[j]:
+                raise Error(2, f"invalid CFJIT header at byte {start}")
+            pos += 1
+        let lo = pos
+        while pos < len(src) and src[pos] != 9:
+            pos += 1
+        if not trace_phase(src, lo, pos):
+            raise Error(2, f"invalid CFJIT label at byte {lo}")
+        if records > 0:
+            out.put_byte(44)
+        out.put("{\"phase\":\"")
+        for k in lo..pos:
+            out.put_byte(int(src[k]))
+        out.put_byte(34)
+        let fields = new_buf(int, 12)
+        for col in 0..12:
+            if pos >= len(src) or src[pos] != 9:
+                raise Error(2, f"missing CFJIT column at byte {pos}")
+            pos += 1
+            let begin = pos
+            while pos < len(src) and src[pos] != 9 and src[pos] != 10 and src[pos] != 13:
+                pos += 1
+            let v = trace_number(src, begin, pos)
+            if v < 0 and not (col == 4 and pos == begin + 2 and src[begin] == '-' and src[begin + 1] == '1'):
+                raise Error(2, f"invalid CFJIT counter at byte {begin}")
+            fields[col] = v
+        if pos < len(src) and src[pos] == 13:
+            pos += 1
+        if pos >= len(src) or src[pos] != 10 or fields[9] > fields[8]:
+            raise Error(2, f"invalid CFJIT snapshot at byte {start}")
+        pos += 1
+        trace_metric(&mut out, True, "logical", fields[0])
+        trace_metric(&mut out, True, "decoded", fields[1])
+        trace_metric(&mut out, True, "compiled", fields[2])
+        trace_metric(&mut out, True, "mapped_bytes", fields[3])
+        trace_metric(&mut out, True, "background_cpu_ns", fields[4])
+        trace_metric(&mut out, True, "demands", fields[5])
+        trace_metric(&mut out, True, "hot", fields[6])
+        trace_metric(&mut out, True, "speculative", fields[7])
+        trace_metric(&mut out, True, "groups", fields[8])
+        trace_metric(&mut out, True, "ready", fields[9])
+        trace_metric(&mut out, True, "upgrades", fields[10])
+        trace_metric(&mut out, True, "failed", fields[11])
+        out.put_byte(125)
+        records += 1
+    if records == 0:
+        raise Error(2, "empty CFJIT input")
+    out.put("]}\n")
+    return out
+
 def trace_render(src: &str, mode: str) -> Txt raises Error:
+    if mode == "--jit-json":
+        return jit_snapshots(src)?
     if mode == "--self-json":
         return trace_distribution(src, True, True)?
     if mode == "--events":

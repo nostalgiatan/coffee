@@ -6,7 +6,10 @@ does not own an address or extend the module's lifetime between calls.
 
 The [scope analysis](../src/scope_affine.cf) can prove that a pure scalar
 export is a constant, a unary affine expression or one binary operation
-followed by an affine expression. The [bound dispatcher](../src/bound.cf)
+followed by an affine expression. A checked two-argument binding can also
+fold constant offsets on either input before one binary operation. The
+proof rejects shared input chains, trailing instructions and reversed
+subtraction. Scope callbacks keep using guest code for these new plans. The [bound dispatcher](../src/bound.cf)
 uses that generation's proof while holding the registry lock. It reserves
 the entry, reads all inputs before writing the result, and releases the
 reservation before unlocking. This saves one lock acquisition and one

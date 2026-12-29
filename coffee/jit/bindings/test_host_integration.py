@@ -57,7 +57,7 @@ def main():
 
         with CfjitClient(socket_path=sock_path) as c:
             assert c.ping() is True
-            assert c.caps() == 127
+            assert c.caps() & 127 == 127
             assert c.list_modules() == []
 
             assert c.register("host_scale", lambda x: 3 * x, arity=1) == 0

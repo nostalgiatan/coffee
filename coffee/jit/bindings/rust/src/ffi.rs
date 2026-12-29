@@ -42,6 +42,20 @@ unsafe extern "C" {
         out: *mut f64,
     ) -> i64;
     pub fn cfjit_caps() -> i64;
+    #[cfg(feature = "source")]
+    pub fn cfjit_load_source(
+        ctx: i64,
+        source: *const c_void,
+        len: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    #[cfg(feature = "prepared")]
+    pub fn cfjit_prepare(data: *const c_void, len: i64, err: *mut c_char, errn: i64) -> i64;
+    #[cfg(feature = "prepared")]
+    pub fn cfjit_load_prepared(ctx: i64, key: i64, err: *mut c_char, errn: i64) -> i64;
+    #[cfg(feature = "prepared")]
+    pub fn cfjit_prepared_release(key: i64) -> i64;
     pub fn cfjit_new() -> i64;
     pub fn cfjit_owner_new() -> i64;
     pub fn cfjit_owner_replace(
