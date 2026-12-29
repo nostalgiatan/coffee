@@ -101,6 +101,20 @@ The peer checks accepted socket identities on loopback. Negative sample
 indices mark four warmups before the 100 timed requests in each mode.
 Round 2 reverses mode order. This excludes TLS and external networks.
 
+The same five paths also run with a scaled product in
+`callable-scaled.csv` and independent adjustments to both operands in
+`callable-shifted.csv`. The latter exercises ordinary JIT code outside
+the binary dispatch plan. Each case uses a separate process.
+
+`web.csv` records a candidate-only loopback check. Two DNS names and
+one numeric endpoint share an IP address. Check the TCP identities and
+repeat after clearing the client. Every host must reject an untrusted
+test certificate. Linux and macOS then compare fresh and reused HTTPS
+sessions with a temporary CA file supplied to the client. Clearing happens
+before the fresh timer. Windows keeps its system trust store unchanged.
+The HTTPS comparison uses the candidate on both sides because the release
+baseline lacks this API. No trust settings or public services are required.
+
 Round 1 runs sparse and demand probes on v0.13.0 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to
 v0.13.0, the report merger checks that matching inputs on a given host have

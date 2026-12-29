@@ -39,6 +39,7 @@ build() {
         (cd "$src" && "$bin/coffee2" pool-probe.cf -I library -j 1 --verify --no-cc --target="$target" -o "$dir/pool-client")
         "$bin/coffee2" "$perf/contention.cf" --target="$target" -j 1 -O1 --verify --emit-lib=runtime -o "$dir/contention.cflib"
         if [[ $name == candidate ]]; then
+            "$bin/coffee2" library/std/tools/web_probe.cf -I library -I library/std/src/platform/macos --target="$target" -j 1 --verify --emit-obj -o "$dir/web.o"
             python3 -B "$perf/../hybrid/check.py" "$bin/coffee2" "$dir" --prepare "$target"
             python3 -B "$perf/managed.py" "$bin/coffee2" "$dir" --prepare "$target"
         fi

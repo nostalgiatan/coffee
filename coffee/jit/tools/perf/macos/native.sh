@@ -71,3 +71,5 @@ python3 -B "$perf/churn.py" "$out/churn.csv" "$round"
 chmod +x candidate/pool-client previous/pool-client
 python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/pool-client \
     --baseline previous/pool-client --round "$round" --output "$out/http-pool.csv"
+clang -arch "$arch" "${stack[@]}" candidate/web.o -lcurl -o candidate/web
+python3 -B "$perf/../../../../library/std/tools/web_peer.py" candidate/web "$out/web.csv" "$round"

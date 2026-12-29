@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-def compare(out, round_id):
+def compare(out, round_id, mode="--paired"):
     binary = "scope.exe" if sys.platform == "win32" else "scope"
     sides = [Path("previous"), Path("candidate")]
     images = [(d / "contention.cflib").read_bytes() for d in sides]
@@ -21,7 +21,7 @@ def compare(out, round_id):
         for pair in range(6):
             for d in (sides if (round_id + pair) % 2 else sides[::-1]):
                 raw = subprocess.check_output(
-                    [str((d / binary).resolve()), "contention.cflib", "--paired"],
+                    [str((d / binary).resolve()), "contention.cflib", mode],
                     cwd=d, text=True, timeout=90)
                 expected = {(sample, method) for sample in range(100)
                             for method in ("native", "vector", "callable", "bound", "direct")}
@@ -42,3 +42,5 @@ if __name__ == "__main__":
     parser.add_argument("round", type=int, choices=(1, 2))
     args = parser.parse_args()
     compare(args.output, args.round)
+    for kind in ("scaled", "shifted"):
+        compare(args.output.with_name(f"callable-{kind}.csv"), args.round, f"--paired-{kind}")

@@ -132,3 +132,6 @@ try {
     Pop-Location
 }
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../../../library/std/tools/http_pool_peer.py" "$Root/candidate/pool-client.exe" --baseline "$Root/previous/pool-client.exe" --round $Round --output "$reports/http-pool.csv"
+$web = (Resolve-Path "$PSScriptRoot/../../../../../library/std").Path
+Invoke-CheckedProgram $compiler "$web/tools/web_probe.cf" -I "$web/.." -I "$web/src/platform/windows" -j 1 --verify --no-cc -o "$Root/candidate/web.exe"
+Invoke-CheckedProgram python.exe -B "$web/tools/web_peer.py" "$Root/candidate/web.exe" "$reports/web.csv" $Round

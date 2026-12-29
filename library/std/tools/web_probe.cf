@@ -1,0 +1,70 @@
+# This probe only contacts the loopback peer started by web_peer.py.
+from std import println, eprintln
+from std.web import WebClient
+from std.io import read_stdin
+from std.strings import split, bytes_equal
+from std.numbers import parse_int
+from std.dns import dns_a
+from std.time import monotonic_ns
+
+def check_name(mut client: WebClient, name: str, port: int, dns: int) -> void raises Error:
+    let reply = client.get_name(name, port, "/named", dns_a, "127.0.0.1", dns, 5000)?
+    if reply.status != 200 or not bytes_equal(&reply.body, "ok"):
+        raise Error(20, "invalid named response")
+
+def named(port: int, dns: int) -> void raises Error:
+    let client = WebClient.new(4, 30000, 64)?
+    check_name(&mut client, "first.test", port, dns)?
+    check_name(&mut client, "first.test", port, dns)?
+    check_name(&mut client, "other.test", port, dns)?
+    let reply = client.get("127.0.0.1", port, "/numeric", 5000)?
+    if reply.status != 200 or not bytes_equal(&reply.body, "ok"):
+        raise Error(21, "invalid numeric response")
+    client.clear()
+    check_name(&mut client, "first.test", port, dns)?
+
+when target.os != "windows":
+    def measure(mode: str, url: str, path: &str) -> int raises Error:
+        let client = WebClient.with_ca(1, 30000, 8, path)?
+        let times = new_buf(int, 104)
+        for i in 0..len(times):
+            if mode == "fresh":
+                client.clear()
+            let start = monotonic_ns()?
+            let body = client.download(&url, 2)?
+            times[i] = monotonic_ns()? - start
+            if not bytes_equal(&body, "ok"):
+                return 23
+        client.clear()
+        for i in 0..len(times):
+            println(f"{times[i]}")
+        return 0
+
+def failed(err: Error) -> int:
+    eprintln(f"{err.code} {err.note}")
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let input = read_stdin()
+    let args = split(&input, "\n")
+    let port = 0
+    let dns = 0
+    if args.length() != 4 or not parse_int(&args.get(0), &mut port) or not parse_int(&args.get(1), &mut dns):
+        return 64
+    let mode = args.get(2)
+    if mode == "named":
+        named(port, dns)
+        return 0
+    let url = f"https://127.0.0.1:{port}/body"
+    if mode == "untrusted":
+        let plain = WebClient.new(1, 30000, 8)
+        try:
+            let invalid = plain.download(&url, 2)
+            return 22
+        except Error as err:
+            return 0
+    when target.os != "windows":
+        return measure(mode, url, &args.get(3))
+    else:
+        return 64

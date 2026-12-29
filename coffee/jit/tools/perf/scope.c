@@ -111,6 +111,14 @@ static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n) {
 typedef int64_t (*product_fn)(int64_t, int64_t);
 static int64_t product(int64_t a, int64_t b) { return a * b; }
 static product_fn volatile native_product = product;
+static int64_t scaled_product(int64_t a, int64_t b) { return (a * b) * 7 + 5; }
+static int64_t shifted_product(int64_t a, int64_t b) { return (a + 1) * (b - 2); }
+
+struct fixture {
+    cfjit_ctx ctx;
+    const char *name;
+    product_fn volatile reference;
+};
 
 static void product_scalar(cfjit_scope token, void *user) {
     int rows = *(const int *)user;
@@ -186,20 +194,21 @@ static int64_t cpu_time(void) {
 static void paired_cost(cfjit_scope token, void *user) {
     const cfjit_i64_binary fn = cfjit_i64_binary_from_scope(token);
     const char *methods[] = {"native", "vector", "callable", "bound", "direct"};
-    const cfjit_ctx ctx = *(const cfjit_ctx *)user;
+    const struct fixture *f = user;
+    const cfjit_ctx ctx = f->ctx;
     cfjit_bound_i64 key;
-    CHECK(!cfjit_bind_i64(ctx, "product", 2, &key, NULL, 0));
+    CHECK(!cfjit_bind_i64(ctx, f->name, 2, &key, NULL, 0));
     puts("sample,path,calls,wall_ns,cpu_ns");
     for (int sample = -4; sample < SAMPLES; ++sample) {
         for (int i = 0; i < CALLS; i++) {
             inputs[2*i] = (sample + 1) * 53 - i;
             inputs[2*i+1] = i * 3 + 11;
-            expected[i] = inputs[2*i] * inputs[2*i+1];
+            expected[i] = f->reference(inputs[2*i], inputs[2*i+1]);
         }
         for (int k = 0; k < 5; ++k) {
             int variant = (sample + k + 5) % 5;
             memset(outputs, 0x80, sizeof outputs);
-            product_fn ref = native_product;
+            product_fn ref = f->reference;
             int64_t cpu = cpu_time();
             int64_t start = now();
             if (variant == 0) {
@@ -253,9 +262,16 @@ int main(int argc, char **argv) {
     int64_t module = cfjit_load(ctx, data, n, NULL, 0);
     free(data);
     CHECK(module > 0);
-    if (argc == 3 && !strcmp(argv[2], "--paired")) {
-        CHECK(!cfjit_with_scope(ctx, module, "product", cfjit_scope_i64(2),
-                                paired_cost, &ctx, NULL, 0));
+    if (argc == 3 && !strncmp(argv[2], "--paired", 8)) {
+        struct fixture fixtures[] = {
+            {ctx, "product", product},
+            {ctx, "scaled_product", scaled_product},
+            {ctx, "shifted_product", shifted_product}
+        };
+        int which = !strcmp(argv[2], "--paired-scaled") ? 1 :
+                    !strcmp(argv[2], "--paired-shifted") ? 2 : 0;
+        CHECK(!cfjit_with_scope(ctx, module, fixtures[which].name, cfjit_scope_i64(2),
+                                paired_cost, &fixtures[which], NULL, 0));
         CHECK(!cfjit_close(ctx));
         return fflush(stdout) || ferror(stdout);
     }

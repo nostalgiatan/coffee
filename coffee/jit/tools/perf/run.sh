@@ -143,3 +143,6 @@ sha256sum */branches.o > "$out/branches.sha256"
 sha256sum --check "$out/modules.sha256"
 python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/pool-client \
     --baseline previous/pool-client --round "$round" --output "$out/http-pool.csv"
+web="$perf/../../../../library/std"
+candidate/coffee2 "$web/tools/web_probe.cf" -I "$web/.." -I "$web/src/platform/linux" -j 1 --verify --no-cc -o candidate/web
+python3 -B "$web/tools/web_peer.py" candidate/web "$out/web.csv" "$round"
