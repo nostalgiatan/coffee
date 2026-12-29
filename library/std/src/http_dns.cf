@@ -1,3 +1,4 @@
+from std.dns_cache import DnsCache
 from std.dns import DnsAnswer, dns_hostname, dns_resolve
 from std.http_client import HttpHeaders, HttpResponse, build_request, http_post_headers
 from std.http_client import http_deadline, http_connect, http_send_request
@@ -49,9 +50,29 @@ def http_dns_request(method: str, name: str, port: int, target: str, headers: Ht
     let host = http_dns_host(name, port)?
     let request = build_request(method, host, target, headers, body)?
     let answer = http_dns_lookup(name, qtype, server, server_port, deadline)?
+    return http_dns_send(answer, port, &request, deadline)?
+
+def http_dns_send(answer: DnsAnswer, port: int, request: &str, deadline: int) -> HttpResponse raises Error:
     let reactor = Reactor.new(1)?
     let stream = http_dns_connect(&mut reactor, answer, port, deadline)?
-    return http_send_request(&mut reactor, stream, &request, deadline)?
+    return http_send_request(&mut reactor, stream, request, deadline)?
+
+# Cache only resolution. Keep the caller's Host spelling and use the
+# same absolute deadline throughout DNS, address fallback and I/O.
+def http_cached_get(mut cache: DnsCache, name: str, port: int, target: str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
+    let deadline = http_deadline(timeout_ms)?
+    let host = http_dns_host(name, port)?
+    let request = build_request("GET", host, target, HttpHeaders.new(), "")?
+    let left = deadline - monotonic_ns()?
+    if left <= 0:
+        raise Error(408, "HTTP request timed out")
+    try:
+        let answer = cache.resolve(name, qtype, server, server_port, (left - 1) // 1000000 + 1)
+        return http_dns_send(answer, port, &request, deadline)
+    except Error as err:
+        if err.code == 25:
+            raise Error(408, "HTTP request timed out")
+        raise err
 
 def http_dns_get(name: str, port: int, target: str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
     return http_dns_request("GET", name, port, target, HttpHeaders.new(), "", qtype, server, server_port, timeout_ms)?

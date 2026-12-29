@@ -1,11 +1,11 @@
-from libc import dlopen, dlsym, dlclose of c
+from std.dynlib import Library
 from std.curl_buffer import coffee_https_write, finish_https_body
 from std.strings import starts_with
 
 # Keep TLS and certificate discovery in the host's libcurl. Open the ABI
 # version at runtime so a target libcurl SDK is unnecessary for cross builds.
 class LinuxCurl:
-    library: object
+    library: Library
     global_cleanup: int
     easy: int
     cleanup: int
@@ -18,18 +18,15 @@ class LinuxCurl:
             call_addr(self.cleanup, self.easy)
         if self.global_cleanup != 0:
             call_addr(self.global_cleanup)
-        if int(self.library) != 0:
-            dlclose(self.library)
+        # Coffee drops the Library field after the two cleanup calls.
 
     def resolve(self, name: &str) -> int raises Error:
-        let addr = int(dlsym(self.library, name))
-        if addr == 0:
+        try:
+            return self.library.symbol(name)
+        except Error as err:
             raise Error(1, f"libcurl.so.4 lacks {name}")
-        return addr
 
     def connect(mut self) -> void raises Error:
-        if int(self.library) == 0:
-            raise Error(1, "HTTPS requires system libcurl.so.4")
         let start = self.resolve("curl_global_init")?
         let finish = self.resolve("curl_global_cleanup")?
         let init = self.resolve("curl_easy_init")?
@@ -68,9 +65,15 @@ class LinuxCurl:
             return False
         return status >= 200 and status < 300
 
+def open_curl() -> Library raises Error:
+    try:
+        return Library.system("libcurl.so.4")
+    except Error as err:
+        raise Error(1, "HTTPS requires system libcurl.so.4")
+
 # Drop the easy handle before releasing any of its borrowed storage.
 def linux_transfer(url: &str, state: object) -> bool raises Error:
-    let client = LinuxCurl(library=dlopen("libcurl.so.4", 2), global_cleanup=0, easy=0, cleanup=0, options=0, perform=0, info=0)
+    let client = LinuxCurl(library=open_curl()?, global_cleanup=0, easy=0, cleanup=0, options=0, perform=0, info=0)
     client.connect()?
     return client.transfer(url, state)
 

@@ -1,0 +1,55 @@
+from std.dns_cache import DnsCache, DnsSlot
+from std.dns import DnsAnswer
+from std.mem import StrBuf
+from std.time import monotonic_ns
+from std.udp import UdpSocket
+
+def miss(mut cache: DnsCache, host: str, port: int, qtype: int) -> bool:
+    try:
+        let answer = cache.resolve(host, qtype, "127.0.0.1", port, 30)
+        return False
+    except Error as err:
+        return err.code == 25
+
+def failure(err: Error) -> int:
+    print(err.note)
+    return 99
+
+@catch(failure)
+def main() -> int:
+    try:
+        let invalid = DnsCache.new(0)
+        return 1
+    except Error as err:
+        if err.code != 1:
+            return 2
+    let peer = UdpSocket.bind("127.0.0.1", 0)
+    let port = peer.port()
+    let cache = DnsCache.new(1)
+    let addresses = StrBuf.new()
+    addresses.push("192.0.2.1")
+    let data = DnsAnswer(canonical="host.test", addresses=addresses, ttl=30)
+    cache.slots[0] = DnsSlot(host="host.test", server="127.0.0.1", port=port, qtype=1, started=monotonic_ns() - 2000000000, answer=data)
+    cache.occupied[0] = 1
+    let hit = cache.resolve("Host.TEST.", 1, "127.0.0.1", port, 2000)
+    if hit.ttl > 28 or hit.addresses.pop() != "192.0.2.1":
+        return 3
+    if cache.resolve("host.test", 1, "127.0.0.1", port, 2000).addresses.len != 1:
+        return 4
+    if not miss(&mut cache, "other.test", port, 1) or not miss(&mut cache, "host.test", port, 28):
+        return 5
+    cache.slots[0].port = 0
+    if not miss(&mut cache, "host.test", port, 1):
+        return 6
+    cache.slots[0].port = port
+    cache.slots[0].server = "::1"
+    if not miss(&mut cache, "host.test", port, 1):
+        return 7
+    cache.slots[0].server = "127.0.0.1"
+    cache.slots[0].answer.ttl = 1
+    if not miss(&mut cache, "host.test", port, 1):
+        return 8
+    cache.clear()
+    if not miss(&mut cache, "host.test", port, 1):
+        return 9
+    return 0

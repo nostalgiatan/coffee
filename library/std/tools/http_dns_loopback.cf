@@ -3,7 +3,8 @@ from libc import fork, waitpid, _exit of c
 from std import eprintln, println
 from std.dns import dns_a, dns_aaaa, dns_build_query, dns_word
 from std.http_client import HttpHeaders
-from std.http_dns import http_dns_get, http_dns_post, http_dns_request
+from std.dns_cache import DnsCache
+from std.http_dns import http_cached_get, http_dns_get, http_dns_post, http_dns_request
 from std.net import TcpListener, TcpStream
 from std.reactor import Reactor
 from std.strings import bytes_equal, str_matches_at, str_slice
@@ -54,6 +55,12 @@ def serve(server: UdpSocket, listener: TcpListener, scenario: str) -> void raise
     answer_query(server, scenario)?
     if scenario == "NXDOMAIN":
         return
+    serve_http(listener, scenario)?
+    if scenario == "cached":
+        # Answer exactly one query, then serve two distinct connections.
+        serve_http(listener, scenario)?
+
+def serve_http(listener: TcpListener, scenario: str) -> void raises Error:
     let reactor = Reactor.new(1)?
     reactor.arm(0, listener.fd, 1, 0)?
     if reactor.wait(2500)? != 1:
@@ -90,6 +97,13 @@ def child(server: UdpSocket, listener: TcpListener, scenario: str) -> int:
 
 def client(server: str, dns_port: int, port: int, scenario: str) -> bool raises Error:
     let name = "MiXeD.test."
+    if scenario == "cached":
+        let cache = DnsCache.new(16)?
+        for i in 0..2:
+            let response = http_cached_get(&mut cache, name, port, "/echo", dns_a, server, dns_port, 2000)?
+            if response.status != 201 or not bytes_equal(&response.body, "x\0\xff"):
+                return False
+        return True
     if scenario == "fallback":
         let h = HttpHeaders.new()
         h.add("X-Test", "ok")?
@@ -153,10 +167,10 @@ def unexpected(err: Error) -> int:
 
 @catch(unexpected)
 def main() -> int:
-    let cases = ["fallback", "AAAA", "no replay", "deadline", "NXDOMAIN"]
+    let cases = ["cached", "fallback", "AAAA", "no replay", "deadline", "NXDOMAIN"]
     for i in 0..len(cases):
         if not exchange(cases[i]):
             eprintln(f"HTTP DNS loopback failed for {cases[i]}")
             return i + 1
-    println("HTTP DNS loopback passed for all five scenarios")
+    println("HTTP DNS loopback passed for all six scenarios")
     return 0

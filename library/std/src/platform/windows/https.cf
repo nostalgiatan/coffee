@@ -1,4 +1,5 @@
-from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary, GetLastError of c
+from kernel32 import GetLastError of c
+from std.dynlib import Library
 from wide import wide_text
 from std.strings import starts_with
 from std.time import monotonic_ns
@@ -7,7 +8,7 @@ from libc import memcpy of c
 # Resolve WinHTTP from System32 to support SDKs with a fixed PE import list.
 # Close child handles before their parents, including partially opened requests.
 class HttpsRequest:
-    dll: int
+    dll: Library
     finish: int
     session: int
     connection: int
@@ -20,14 +21,13 @@ class HttpsRequest:
             call_addr(self.finish, self.connection)
         if self.session != 0:
             call_addr(self.finish, self.session)
-        if self.dll != 0:
-            FreeLibrary(self.dll)
+        # The Library field is dropped after the request hierarchy.
 
     def api(self, name: &str) -> int raises Error:
-        let address = GetProcAddress(self.dll, name)
-        if address == 0:
+        try:
+            return self.dll.symbol(name)
+        except Error as err:
             raise Error(1, f"WinHTTP missing {name}")
-        return address
 
     def connect(mut self, url: &str) -> void raises Error:
         let input = wide_text(url)
@@ -133,9 +133,7 @@ def https_get(url: &str, limit: int) -> str raises Error:
     for i in 0..len(url):
         if url[i] <= 32 or url[i] == 127 or url[i] == '#' or url[i] == '\\':
             raise Error(1, "invalid HTTPS URL")
-    let client = HttpsRequest(dll=LoadLibraryExA("winhttp.dll", 0, 2048), finish=0, session=0, connection=0, request=0)
-    if client.dll == 0:
-        raise Error(2, "cannot open winhttp.dll")
+    let client = HttpsRequest(dll=Library.system("winhttp.dll")?, finish=0, session=0, connection=0, request=0)
     client.finish = client.api("WinHttpCloseHandle")?
     let started = monotonic_ns()?
     client.connect(url)?

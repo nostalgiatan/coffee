@@ -1,0 +1,118 @@
+# The owner must stay live for every call, callback and dependency that
+# uses one of its symbols. The integer returned by symbol is borrowed.
+from std.sys import sys_path_has_nul
+when target.os == "windows":
+    from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary, GetLastError of c
+    from std.platform.wide import wide_text
+else:
+    from libc import dlopen, dlsym, dlclose, dlerror of c
+
+def library_basename(name: &str) -> bool:
+    if len(name) == 0 or name[0] == '.':
+        return False
+    for i in 0..len(name):
+        let c = name[i]
+        if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9'):
+            continue
+        if c != '.' and c != '-' and c != '_' and c != '+':
+            return False
+    return True
+
+def library_absolute(path: &str) -> bool:
+    if len(path) == 0 or sys_path_has_nul(path):
+        return False
+    when target.os == "windows":
+        let c = path[0]
+        let drive = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+        return drive and len(path) > 3 and path[1] == ':' and (path[2] == '\\' or path[2] == '/')
+    else:
+        return path[0] == '/'
+
+def library_load(path: &str, by_name: bool) -> int raises Error:
+    when target.os == "windows":
+        # Basenames have already been checked for ASCII. Keep the common
+        # system DLL path to a single restricted loader call.
+        if by_name:
+            let system_handle = LoadLibraryExA(path, 0, 2048)
+            if system_handle == 0:
+                let error = GetLastError()
+                raise Error(2, f"cannot load {path} (Windows {error})")
+            return system_handle
+        # Resolve LoadLibraryExW dynamically to keep the fixed PE imports.
+        # Dependencies may come from System32 or the explicit DLL's directory.
+        let wide = wide_text(path)
+        if len(wide) == 0:
+            raise Error(1, "invalid UTF-8 library path")
+        let kernel = LoadLibraryExA("kernel32.dll", 0, 2048)
+        if kernel == 0:
+            raise Error(2, "cannot load kernel32.dll")
+        let load = GetProcAddress(kernel, "LoadLibraryExW")
+        if load == 0:
+            FreeLibrary(kernel)
+            raise Error(2, "LoadLibraryExW unavailable")
+        let handle = call_addr(load, buf_ptr(wide), 0, 2048 + 256)
+        let code = GetLastError()
+        FreeLibrary(kernel)
+        if handle == 0:
+            raise Error(2, f"cannot load {path} (Windows {code})")
+        return handle
+    else:
+        # RTLD_NOW | RTLD_LOCAL. Darwin defines RTLD_LOCAL as 4.
+        when target.os == "macos":
+            let handle = int(dlopen(path, 6))
+        else:
+            let handle = int(dlopen(path, 2))
+        if handle == 0:
+            raise Error(2, f"cannot load {path}")
+        return handle
+
+def library_release(handle: int) -> bool:
+    when target.os == "windows":
+        return FreeLibrary(handle) != 0
+    else:
+        return dlclose(handle as object) == 0
+
+class Library:
+    handle: int
+
+    def open(path: &str) -> Library raises Error:
+        if not library_absolute(path):
+            raise Error(1, "expected an absolute library path")
+        return Library(handle=library_load(path, False)?)
+
+    def system(name: &str) -> Library raises Error:
+        if not library_basename(name):
+            raise Error(1, "expected a library basename")
+        when target.os == "macos":
+            return Library.open(&("/usr/lib/" + name))?
+        else:
+            return Library(handle=library_load(name, True)?)
+
+    def symbol(self, name: &str) -> int raises Error:
+        if self.handle == 0:
+            raise Error(4, "library is closed")
+        if len(name) == 0 or sys_path_has_nul(name):
+            raise Error(1, "invalid symbol name")
+        when target.os == "windows":
+            let addr = GetProcAddress(self.handle, name)
+            if addr == 0:
+                let code = GetLastError()
+                raise Error(3, f"cannot resolve {name} (Windows {code})")
+        else:
+            # Clear stale loader errors. Even a valid null symbol is not
+            # usable as a call target.
+            dlerror()
+            let addr = int(dlsym(self.handle as object, name))
+            if int(dlerror()) != 0 or addr == 0:
+                raise Error(3, f"cannot resolve {name}")
+        return addr
+
+    def close(mut self) -> void raises Error:
+        let handle = self.handle
+        self.handle = 0
+        if handle != 0 and not library_release(handle):
+            raise Error(5, "cannot release library")
+
+    def __drop__(self) -> void:
+        if self.handle != 0:
+            library_release(self.handle)

@@ -1,0 +1,50 @@
+# An opt-in positive cache owned by the caller. One slot per hash bucket
+# bounds storage and lookup time. A collision is a miss, never a match.
+from std.dns import DnsAnswer, dns_hostname, dns_check_question, dns_resolve
+from std.time import monotonic_ns
+from std.maps import str_hash
+
+class DnsSlot:
+    host: str
+    server: str
+    port: int
+    qtype: int
+    started: int
+    answer: DnsAnswer
+
+class DnsCache:
+    slots: buf<DnsSlot>
+    occupied: buf<u8>
+
+    def new(capacity: int) -> DnsCache raises Error:
+        if capacity < 1 or capacity > 4096:
+            raise Error(1, "expected 1 to 4096 DNS cache slots")
+        return DnsCache(slots=new_buf(DnsSlot, capacity), occupied=new_buf(u8, capacity))
+
+    def clear(mut self) -> void:
+        let n = len(self.slots)
+        self.slots = new_buf(DnsSlot, n)
+        self.occupied = new_buf(u8, n)
+
+    def resolve(mut self, name: str, qtype: int, server: str, port: int, timeout_ms: int) -> DnsAnswer raises Error:
+        dns_check_question(qtype, 0)?
+        if port < 1 or port > 65535 or timeout_ms < 1 or timeout_ms > 2147483647:
+            raise Error(1, "invalid DNS server port or timeout")
+        let host = dns_hostname(&name)?
+        let i = (str_hash(&host) + qtype) % len(self.slots)
+        let started = monotonic_ns()?
+        if self.occupied[i] != 0:
+            let slot = &self.slots[i]
+            if slot.qtype == qtype and slot.port == port and slot.server == server and slot.host == host:
+                let remaining = slot.answer.ttl * 1000000000 - (started - slot.started)
+                if started >= slot.started and remaining > 0:
+                    let copy = clone slot.answer
+                    copy.ttl = remaining // 1000000000
+                    return copy
+        # Start aging at the first query, not after the last CNAME response.
+        # Keep callers' mutable results independent of future cache hits.
+        let answer = dns_resolve(name, qtype, server, port, timeout_ms)?
+        if answer.ttl > 0:
+            self.slots[i] = DnsSlot(host=host, server=clone server, port=port, qtype=qtype, started=started, answer=clone answer)
+            self.occupied[i] = 1
+        return answer

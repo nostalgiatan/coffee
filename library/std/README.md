@@ -97,7 +97,25 @@ links within one `timeout_ms` (1–2,147,483,647 ms, error 25 on expiry).
 The resolver waits for UDP readiness with a monotonic deadline. An early
 wake or a would-block result leaves the deadline unchanged. HTTP maps an
 expired DNS lookup to error 408. The resolver rejects truncated replies
-and packets over 4,096 bytes. There is no TCP fallback, EDNS, cache or search list.
+and packets over 4,096 bytes. The resolver has no TCP fallback, EDNS or search list.
+
+### Reusing DNS answers
+
+[DnsCache](src/dns_cache.cf) is opt-in. Create a cache with `DnsCache.new(64)?`
+and use `cache.resolve(name, dns_a, server, 53, 2000)?` or
+`http_cached_get(&mut cache, name, 80, "/", dns_a, server, 53, 2000)?`
+from `std.http_dns`. Existing calls still perform fresh queries.
+The cache holds 1 to 4096 slots. A hit requires the same normalized name,
+record type, server and port. Positive answers expire using the shortest
+TTL in the chain. A hit returns an independent copy with the remaining
+seconds rounded down. Collisions replace entries. Errors and zero TTL
+answers are never stored. Use `cache.clear()` after changing networks.
+HTTP still opens a new connection and keeps the original Host header.
+
+### Dynamic libraries
+
+[std.dynlib](dynlib.md) opens native libraries by absolute path or by
+system filename. Keep the library alive while using its symbols.
 
 For [offline packets](tests/test_dns.cf), use `dns_build_query(name, qtype, id)?`
 and `dns_parse_response(&data, name, qtype, id)?`. The parser needs a matching

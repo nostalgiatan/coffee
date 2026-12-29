@@ -1,4 +1,5 @@
 from std import eprintln
+from std.dns_cache import DnsCache
 from std.dns import DnsChain, dns_exchange, dns_a, dns_server_ip, dns_source, dns_build_query, resolve_a, resolve_aaaa
 from std.udp import UdpSocket, Datagram
 from std.strings import bytes_equal
@@ -82,8 +83,22 @@ when target.os == "linux":
         let third = receive_query(peer, ip, "www.test", 28)?
         reply(peer, third, "\xc0\x0c\0\x1c\0\x01\0\0\0\0\0\x10\x20\x01\x0d\xb8\0\0\0\0\0\0\0\0\0\0\0\x01", False)?
 
+    def cached_client(ip: str, port: int) -> bool raises Error:
+        let cache = DnsCache.new(8)?
+        let a = cache.resolve("www.test.", 1, ip, port, 2000)?
+        if a.canonical != "cdn.test" or a.ttl != 9 or a.addresses.get(0) != "192.0.2.1":
+            return False
+        a.addresses.pop()
+        # The peer now expects AAAA. Another A query would fail the test.
+        let hit = cache.resolve("WWW.TEST", 1, ip, port, 2000)?
+        if hit.addresses.get(0) != "192.0.2.1" or hit.ttl > 9:
+            return False
+        let v6 = cache.resolve("www.test", 28, ip, port, 2000)?
+        return v6.ttl == 0 and v6.addresses.get(0) == "2001:db8::1"
+
     def child(peer: UdpSocket, ip: str) -> int:
         try:
+            serve(peer, ip)
             serve(peer, ip)
             return 0
         except Error as err:
@@ -109,7 +124,7 @@ when target.os == "linux":
         peer.close()
         let ok = False
         try:
-            ok = client(ip, port)
+            ok = client(ip, port) and cached_client(ip, port)
         except Error as err:
             eprintln(err.note)
         let status = new_buf(int, 1)

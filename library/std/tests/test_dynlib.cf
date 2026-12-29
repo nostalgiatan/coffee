@@ -1,0 +1,99 @@
+from std.dynlib import Library
+when target.os == "windows":
+    from std.env import env_or
+
+def rejected_library(name: &str, by_name: bool, code: int) -> bool:
+    try:
+        if by_name:
+            let loaded = Library.system(name)
+        else:
+            let opened = Library.open(name)
+        return False
+    except Error as err:
+        return err.code == code
+
+def rejected_symbol(lib: &Library, name: &str, code: int) -> bool:
+    try:
+        let addr = lib.symbol(name)
+        return False
+    except Error as err:
+        return err.code == code
+
+def lookup_failure(name: &str) -> void raises Error:
+    let loaded = Library.system(name)?
+    let addr = loaded.symbol("coffee_missing_export_704613")?
+
+when target.os == "windows":
+    # Verify the final reference actually disappears if this process did
+    # not already load WinHTTP. GetModuleHandleA never adds a reference.
+    def check_unload(kernel: &Library) -> bool raises Error:
+        let probe = kernel.symbol("GetModuleHandleA")?
+        let name = "winhttp.dll"
+        let initial = call_addr(probe, name as object)
+        let first = Library.system(&name)?
+        let second = Library.system(&name)?
+        first.close()?
+        if call_addr(probe, name as object) == 0:
+            return False
+        del second
+        if call_addr(probe, name as object) != initial:
+            return False
+        try:
+            lookup_failure(&name)
+            return False
+        except Error as err:
+            return err.code == 3 and call_addr(probe, name as object) == initial
+
+def fail_library(err: Error) -> int:
+    print(err.note)
+    return 100 + err.code
+
+@catch(fail_library)
+def main() -> int:
+    when target.os == "windows":
+        let name = "kernel32.dll"
+        let symbol = "GetCurrentProcessId"
+        let path = env_or("SystemRoot", "C:\\Windows") + "\\System32\\kernel32.dll"
+    else:
+        when target.os == "macos":
+            let name = "libSystem.B.dylib"
+        else:
+            let name = "libc.so.6"
+        let symbol = "getpid"
+    if not rejected_library("", True, 1) or not rejected_library("../bad", True, 1):
+        return 1
+    if not rejected_library(&(name + "\0x"), True, 1) or not rejected_library(name, False, 1):
+        return 2
+    if not rejected_library("coffee_missing_lib_704613.so", True, 2):
+        return 3
+    let survivor = Library.system(&name)
+    let pid = i32(call_addr(survivor.symbol(&symbol)))
+    if pid <= 0:
+        return 4
+    for i in 0..32:
+        try:
+            lookup_failure(&name)
+            return 5
+        except Error as err:
+            if err.code != 3:
+                return 6
+        let other = Library.system(&name)
+        if not rejected_symbol(&other, "", 1) or not rejected_symbol(&other, &(symbol + "\0junk"), 1):
+            return 7
+        if not rejected_symbol(&other, "coffee_missing_export_704613", 3):
+            return 8
+        if i32(call_addr(other.symbol(&symbol))) != pid:
+            return 9
+        other.close()
+        other.close()
+        if not rejected_symbol(&other, &symbol, 4):
+            return 10
+        if i32(call_addr(survivor.symbol(&symbol))) != pid:
+            return 11
+    when target.os == "windows":
+        let absolute = Library.open(&path)
+        if i32(call_addr(absolute.symbol(&symbol))) != pid:
+            return 12
+        if not check_unload(&survivor):
+            return 13
+    return 0

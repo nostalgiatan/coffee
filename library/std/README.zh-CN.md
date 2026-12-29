@@ -37,7 +37,17 @@ Windows 使用 WinHTTP，macOS 链接系统 libcurl。Linux 用 `--no-cc` 构建
 
 解析器按单调时钟的截止时间等待 UDP 就绪。提前唤醒或套接字暂不可读写时，继续使用原截止时间。HTTP 将 DNS 超时转换为错误 408。接收 DNS 应答时，`%0` 表示默认作用域，映射地址与对应的 IPv4 地址等价。非零作用域编号必须一致。
 
-[std.dns](src/dns.cf) 提供 `dns_resolve(name, qtype, server, port, timeout_ms)?`。`qtype` 选 `dns_a` 或 `dns_aaaa`，也可调用 `resolve_a` 或 `resolve_aaaa` 省略该参数。传入 ASCII 主机名并显式指定 DNS 服务器的 IPv4 或 IPv6 地址。`DnsAnswer` 包含规范名 `canonical`、按应答顺序去重的 `addresses`，以及别名链和匹配记录中的最小 `ttl`（秒）。[UDP 解析器](tests/test_dns_loopback.cf)核对来源、事务 ID 和查询内容，最多跟随 8 跳 CNAME，所有查询共用一个 `timeout_ms`（1 至 2,147,483,647 毫秒，超时抛出错误 25）。拒绝截断或超过 4,096 字节的应答，不支持 TCP 回退、EDNS、缓存或搜索域列表。
+[std.dns](src/dns.cf) 提供 `dns_resolve(name, qtype, server, port, timeout_ms)?`。`qtype` 选 `dns_a` 或 `dns_aaaa`，也可调用 `resolve_a` 或 `resolve_aaaa` 省略该参数。传入 ASCII 主机名并显式指定 DNS 服务器的 IPv4 或 IPv6 地址。`DnsAnswer` 包含规范名 `canonical`、按应答顺序去重的 `addresses`，以及别名链和匹配记录中的最小 `ttl`（秒）。[UDP 解析器](tests/test_dns_loopback.cf)核对来源、事务 ID 和查询内容，最多跟随 8 跳 CNAME，所有查询共用一个 `timeout_ms`（1 至 2,147,483,647 毫秒，超时抛出错误 25）。拒绝截断或超过 4,096 字节的应答，不支持 TCP 回退、EDNS 或搜索域列表。
+
+### 复用 DNS 应答
+
+从 `std.dns_cache` 导入 [DnsCache](src/dns_cache.cf)，调用 `DnsCache.new(64)?` 创建缓存，再用 `cache.resolve(name, dns_a, server, 53, 2000)?` 查询。也可以从 `std.http_dns` 导入 `http_cached_get`，调用 `http_cached_get(&mut cache, name, 80, "/", dns_a, server, 53, 2000)?`。原有接口仍会发起新查询。
+
+缓存容量为 1 到 4096 个槽位。规范化主机名、记录类型、服务器和端口全部一致才会命中。有效期取别名链最短 TTL，命中时返回独立副本，剩余秒数向下取整。发生冲突时替换旧记录，错误和零 TTL 应答不缓存。切换网络后可用 `cache.clear()` 清空缓存。HTTP 仍然建立新连接，保留原始 Host。
+
+### 动态库
+
+[std.dynlib](dynlib.md) 支持按绝对路径或系统库文件名加载。使用符号时必须保持库句柄有效。
 
 [离线处理报文](tests/test_dns.cf)可用 `dns_build_query(name, qtype, id)?` 和 `dns_parse_response(&data, name, qtype, id)?`，当前应答须含匹配地址。`dns_nameserver(&config)?` 选择首个有效的 IP 格式 `nameserver`。[`system_nameserver()?`](tests/test_dns_host.cf) 在 Linux 和 macOS 上读取 `/etc/resolv.conf`，在 Windows 上检查 `GetNetworkParams` 返回的首个 IPv4 DNS 条目。可按需调用，不会回退到公共 DNS。
 
