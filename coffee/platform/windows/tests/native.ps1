@@ -19,6 +19,10 @@ function Invoke-TeaCheck {
 
 Push-Location $kitPath
 try {
+    # Test the compiler that actually shipped in the ZIP. A separate CI
+    # bootstrap artifact could pass even if packaging selected another PE.
+    & "$PSScriptRoot/../builtin/build.ps1" -Compiler "$kitPath/coffee2.exe" -Cpu x86_64 `
+        -Output "$kitPath/rebuilt-driver" -VerifyBootstrap
     .\smoke.cmd
     if ($LASTEXITCODE) { throw 'SDK smoke failed' }
     $readme = Get-Content -Raw -LiteralPath "$PSScriptRoot/../../../../README.md"

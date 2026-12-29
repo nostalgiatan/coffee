@@ -35,8 +35,8 @@ The smoke test rebuilds two example executables and four CFL2 modules, exercises
 both embedding hosts and prints `Win64 smoke passed` on success. Save your
 changes to the examples separately before running it.
 
-`coffee2.exe` writes `a.exe` by default. Its built-in PE linker takes one Coffee
-COFF object and imports functions from MSVCRT, Kernel32, Shell32, Winsock 2
+`coffee2.exe` writes `a.exe` by default. Its built-in PE linker accepts Coffee
+COFF objects and imports functions from MSVCRT, Kernel32, Shell32, Winsock 2
 and `cfjit.dll` as needed. You can build these programs without MinGW-w64.
 The linked programs use binary standard streams, so writing LF does not add CR.
 
@@ -288,7 +288,7 @@ debugger stack traces remain unverified.
 
 ## Build just the compiler without a C compiler
 
-From a dev3 checkout with a matching Linux or Windows compiler, run
+From a source checkout with a matching Linux or Windows compiler, run
 the following in PowerShell 7. On Linux, unpack the committed seed and
 give it execute permission first. Set `$compiler` to that file or the
 path to a matching Windows compiler. Choose `aarch64` for Windows ARM64.
@@ -303,4 +303,10 @@ uses UTF-16 paths, binary I/O and non-inheritable descriptors. On a
 matching Windows host, pass `-Compiler target/driver/coffee2.exe`,
 `-Output target/rebuilt` and `-VerifyBootstrap` to compare two native
 rebuilds against the original. Use a separate output directory.
-This builds only coffee2. The full SDK still uses C host adapters.
+
+On Linux, the x64 SDK build uses the same two objects and PE linker.
+To build only the compiler from the repository root, run
+`bash coffee/platform/windows/builtin/build.sh /path/to/coffee2 target/driver`.
+Windows CI rebuilds the compiler from the extracted ZIP twice and checks
+both digests against the shipped executable. Packaging the whole SDK
+still needs MinGW-w64 for Tea, the language server and JIT tools.

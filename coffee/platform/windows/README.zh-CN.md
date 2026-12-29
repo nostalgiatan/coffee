@@ -24,7 +24,7 @@
 
 前两组命令分别执行 EXE 和 Windows CFL2，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CFL2，测试两种嵌入宿主，成功后打印 `Win64 smoke passed`。如果修改过示例，请在运行脚本前另存一份。
 
-`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。
+`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器可以链接多个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。
 
 还可选择 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。
 
@@ -150,10 +150,12 @@ C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可�
 
 ## 不用 C 编译器构建 coffee2
 
-在 dev3 源码目录用 PowerShell 7 执行下面的命令。`$compiler` 指向同一提交的 Windows 编译器，或解压并赋予执行权限的 Linux 种子。构建 Windows ARM64 时把 `x86_64` 换成 `aarch64`。
+在源码目录用 PowerShell 7 执行下面的命令。`$compiler` 指向同一提交的 Windows 编译器，或解压并赋予执行权限的 Linux 种子。构建 Windows ARM64 时把 `x86_64` 换成 `aarch64`。
 
 ```powershell
 ./coffee/platform/windows/builtin/build.ps1 -Compiler $compiler -Cpu x86_64 -Output target/driver
 ```
 
-构建时脚本清空 PATH，用内置 PE 链接器组装两个 Coffee 对象。文件适配层处理 UTF-16 路径、二进制读写和文件描述符继承。在对应架构的 Windows 上，改用 `-Compiler target/driver/coffee2.exe` 和另一个输出目录 `-Output target/rebuilt`，加上 `-VerifyBootstrap` 即可连续自举两次并与输入逐字节核对。这个入口只构建 coffee2，完整 SDK 仍使用部分 C 适配代码。
+构建时脚本清空 PATH，用内置 PE 链接器组装两个 Coffee 对象。文件适配层处理 UTF-16 路径、二进制读写和文件描述符继承。在对应架构的 Windows 上，改用 `-Compiler target/driver/coffee2.exe` 和另一个输出目录 `-Output target/rebuilt`，加上 `-VerifyBootstrap` 即可连续自举两次并与输入逐字节核对。
+
+Linux 上的 x64 SDK 打包流程采用同样的两个对象和内置 PE 链接器。只构建编译器时，在仓库根目录执行 `bash coffee/platform/windows/builtin/build.sh /path/to/coffee2 target/driver`。Windows CI 直接用 ZIP 内的编译器连续自举两次，核对每次输出与包内程序的哈希。打包完整 SDK 时，Tea、语言服务器和 JIT 工具仍需 MinGW-w64。

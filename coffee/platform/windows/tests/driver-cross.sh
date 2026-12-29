@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux, after coffee/driver/tools/build-win64.sh OUT. No Wine required.
+# Linux, after bash coffee/platform/windows/builtin/build.sh OUT. No Wine required.
 set -euo pipefail
 if (( $# != 1 )); then echo "usage: $0 OUT" >&2; exit 2; fi
 out=$(cd -- "$1" && pwd)
@@ -10,18 +10,20 @@ trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 source "$root/platform/host-sources.sh"
 
-# Inspect the input COFF as well as the PE. Static winpthreads would be
-# invisible to a check of the DLL import table alone.
-x86_64-w64-mingw32-nm "$out/coffee2.obj" > "$work/object"
+# The built-in PE has no COFF symbol table. Inspect both input objects
+# for static references and the linked image for imported DLLs.
+x86_64-w64-mingw32-nm "$out/coffee2.obj" "$out/files.obj" > "$work/object"
 grep -Eq ' T clock_gettime$' "$work/object" || { echo "compiler object lacks the Coffee clock" >&2; exit 1; }
 grep -Eq ' U QueryPerformanceCounter$' "$work/object"
 grep -Eq ' U QueryPerformanceFrequency$' "$work/object"
-x86_64-w64-mingw32-nm "$out/coffee2.exe" > "$work/image"
-grep -Eq ' T clock_gettime$' "$work/image"
-if grep -Eiq 'pthread_' "$work/image"; then
+grep -Eq ' T cf_host_image$' "$work/object"
+x86_64-w64-mingw32-objdump -p "$out/coffee2.exe" > "$work/image"
+if grep -Eiq 'pthread' "$work/object" "$work/image"; then
     echo 'unexpected pthread symbols in coffee2.exe' >&2
     exit 1
 fi
+awk '/DLL Name:/ {print tolower($3)}' "$work/image" | LC_ALL=C sort > "$work/imports"
+printf '%s\n' kernel32.dll msvcrt.dll shell32.dll | diff -u - "$work/imports"
 
 # Exercise the shared module layout and fail before a missing adapter can
 # fall back to the Linux file of the same name.

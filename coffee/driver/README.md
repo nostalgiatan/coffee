@@ -138,7 +138,7 @@ information, verification and output names. The Linux driver reads arguments fro
 ## Windows x86-64 preview
 
 The [Win64 build](tools/build-win64.sh) uses the same compiler entry point and
-a [Windows host adapter](../platform/windows/driver_host.cf). `coffee2.exe`
+[Coffee host adapters](../platform/windows/builtin/driver_host.cf). The driver and file adapter link with Coffee’s built-in PE linker. `coffee2.exe`
 defaults to a Win64 console executable (`a.exe`). Use `--emit-obj`,
 `--emit-lib=runtime` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
 accepts several same-target Coffee objects with `--link-objects --no-cc`.
