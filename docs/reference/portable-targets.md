@@ -125,8 +125,18 @@ coffee2 "$src/binary.cf" -I host.cflib --target=x86_64-windows --no-cc -o app.ex
 ```
 
 On Windows ARM64 the built-in linker emits a console executable. Use
-`--emit-obj` for a COFF object instead. ARM64 macOS and Windows limit
-C calls to eight fixed arguments. On macOS the backend also supports
+`--emit-obj` for a COFF object instead.
+
+On ARM64 macOS and Windows, a public C entry or direct C call can have
+9–12 fixed arguments when each is a 64-bit integer or pointer and the result
+is a 64-bit integer, pointer or void. Arguments 1–8 use x0–x7. Each remaining
+word occupies eight bytes on the stack, starting at the incoming stack pointer.
+The caller keeps the stack 16-byte aligned. This extension does not apply to
+indirect calls, the sandbox, variadic calls or the JIT vector API.
+The [native C caller](../../coffee/driver/tests/portable/wide_entry.c) exercises
+both stack layouts against [Coffee entries](../../coffee/driver/tests/portable/wide_entry.cf).
+
+On macOS the backend also supports
 [scalar variadic arguments](../../coffee/ir/tests/darwin_varargs.md) on the stack. Windows ARM64 rejects frames of 4096 bytes
 or more and supplies no SEH unwind records. The [target system](../../coffee/ir/src/target_system.cf)
 selects `std.platform.*` imports. Missing adapters are errors. These ports

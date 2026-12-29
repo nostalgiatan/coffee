@@ -34,6 +34,11 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
     args=(--target="$target" -I library --emit-obj -j 1 --verify)
+    case "$target" in
+        *-macos|aarch64-windows)
+            "$cc" "$src/wide_entry.cf" "${args[@]}" -o "$out/wide.$target.o"
+            ;;
+    esac
     "$cc" "$src/score.cf" "${args[@]}" -O0 -o "$out/score.$target.o"
     "$cc" "$out/host.cflib" "${args[@]}" -o "$out/host.$target.o"
     pair=("$out/score.$target.o" "$out/host.$target.o")

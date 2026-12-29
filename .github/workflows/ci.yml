@@ -345,6 +345,8 @@ jobs:
           test "$(uname -m)" = "${{ matrix.host }}"
           cc coffee/driver/tests/portable/check.c objects/combined.${{ matrix.cpu }}-macos.o objects/check.${{ matrix.cpu }}-macos.o -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
+          cc -std=c11 -Wall -Wextra -Werror coffee/driver/tests/portable/wide_entry.c objects/wide.${{ matrix.cpu }}-macos.o -o "$RUNNER_TEMP/wide"
+          "$RUNNER_TEMP/wide"
       - name: Link and run the native compiler and language server
         run: |
           for app in objects/{direct,binary,boxes,parcels,switches,octets,signed,unsigned,release,calls,callback}.${{ matrix.cpu }}-macos; do
@@ -483,6 +485,10 @@ jobs:
         shell: pwsh
         run: |
           ./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE
+          cl.exe /nologo /std:c11 /W4 /WX coffee/driver/tests/portable/wide_entry.c /Fewide.exe /link objects/wide.aarch64-windows.o
+          if ($LASTEXITCODE) { throw 'ARM64 wide host link failed' }
+          ./wide.exe
+          if ($LASTEXITCODE) { throw "ARM64 wide entry failed ($LASTEXITCODE)" }
           ./coffee/jit/portable/test-windows.cmd objects/cfjit.aarch64-windows.o objects/first.aarch64-windows.cflib objects/second.aarch64-windows.cflib
           if ($LASTEXITCODE) { throw 'ARM64 JIT failed' }
 

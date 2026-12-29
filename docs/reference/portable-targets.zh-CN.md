@@ -67,7 +67,9 @@ coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combi
 coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o hello.exe
 ```
 
-ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持通过栈传递[标量变参](../../coffee/ir/tests/darwin_varargs.md)。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、ELF 布局回放、调试映像和沙盒。Windows 和 macOS 双架构可用[模块清单](../architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭程序，支持校验与复用对象和镜像，库变化后重新布局。
+在 ARM64 macOS 和 Windows 上，公开的 C 入口和直接 C 调用可使用 9 到 12 个固定参数。此时每个参数必须是 64 位整数或指针，返回值限 64 位整数、指针或 void。前八个参数放在 x0 到 x7，剩余参数从入口栈指针开始依次占用 8 字节，调用方保持栈的 16 字节对齐。间接调用、沙盒、变参和 JIT 向量接口不在扩展范围内。可对照[原生 C 调用方](../../coffee/driver/tests/portable/wide_entry.c)和 [Coffee 入口](../../coffee/driver/tests/portable/wide_entry.cf)检查两种栈布局。
+
+macOS 还支持通过栈传递[标量变参](../../coffee/ir/tests/darwin_varargs.md)。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、ELF 布局回放、调试映像和沙盒。Windows 和 macOS 双架构可用[模块清单](../architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭程序，支持校验与复用对象和镜像，库变化后重新布局。
 
 ## 使用 macOS SDK
 
