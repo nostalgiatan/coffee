@@ -33,6 +33,10 @@ jobs:
           cmp seed coffee2
           cmp committed-aarch64 seed-aarch64
           sha256sum seed gen1 gen2 coffee2 seed-aarch64
+      - name: Validate profiler JSON and exit status
+        run: python3 -B coffee/prof/tests/check_json.py "$RUNNER_TEMP/w/cfprof"
+      - name: Check machine-readable CFL2 metadata
+        run: python3 -B coffee/driver/tests/test_library_json.py "$RUNNER_TEMP/w/coffee2"
       - name: Test the extracted SDK outside the checkout
         run: |
           dist="$RUNNER_TEMP/dist"
@@ -322,7 +326,7 @@ jobs:
             host: x86_64
             cpu: x86_64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -375,6 +379,24 @@ jobs:
         run: |
           target=${{ matrix.cpu }}-macos
           coffee/jit/portable/test-macos.sh objects/cfjit.$target.o objects/first.$target.cflib objects/second.$target.cflib
+
+      - name: Pack and exercise the native macOS SDK outside the checkout
+        run: |
+          bash coffee/platform/macos/package.sh objects auto "$RUNNER_TEMP/mac-dist"
+          cd "$RUNNER_TEMP/mac-dist"
+          shasum -a 256 -c *.sha256
+          mkdir extracted
+          tar -xzf *.tar.gz -C extracted
+          python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/installed.py" extracted/coffee-*
+          python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/editor.py" extracted/coffee-*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-macos-${{ matrix.cpu }}
+          path: |
+            ${{ runner.temp }}/mac-dist/*.tar.gz
+            ${{ runner.temp }}/mac-dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
 
   windows-arm64:
     needs: portable

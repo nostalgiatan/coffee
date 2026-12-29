@@ -1,0 +1,99 @@
+"""Test the files in a freshly extracted SDK from an unrelated working directory."""
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sdk = Path(sys.argv[1]).resolve(strict=True)
+fixture = Path(__file__).resolve().parent
+windows = os.name == "nt"
+mac = sys.platform == "darwin"
+binary = sdk if windows else sdk / "bin"
+lib = sdk if windows else sdk / "lib"
+include = sdk if windows else sdk / "include"
+ext = ".exe" if windows else ""
+shared = "price.dll" if windows else "libprice.dylib" if mac else "libprice.so"
+
+
+def run(*args, code=0, env=None):
+    p = subprocess.run(args, cwd=work, env=env, text=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, timeout=120)
+    if p.returncode != code:
+        raise RuntimeError(f"{args} returned {p.returncode}, expected {code}\n{p.stdout}")
+    return p.stdout.strip()
+
+
+with tempfile.TemporaryDirectory(prefix="Coffee SDK ") as tmp:
+    work = Path(tmp)
+    clean = dict(os.environ, PATH=str(binary), TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+    for key in ("CC", "CXX", "COFFEE_HOME", "COFFEE2", "CFJIT_LIB_DIR", "CFJIT_BIN",
+                "CFLAGS", "CPATH", "LIBRARY_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+        clean.pop(key, None)
+    compiler = binary / ("coffee2" + ext)
+    version = run(compiler, "--version", env=clean).split()[-1]
+    for tool in ("coffee2", "cfjit", "cfld", "cfprof", "cflsp", "tea"):
+        if run(binary / (tool + ext), "--version", env=clean) != f"{tool} {version}":
+            raise RuntimeError(f"{tool} version differs from compiler {version}")
+    (work / "price.cf").write_text("c def price(quantity: int, cents: int) -> int:\n    return quantity * cents\n")
+    (work / "main.cf").write_text("def main() -> int:\n    return 42\n")
+    run(compiler, "main.cf", "--no-cc" if mac or windows else "--static", "-o", "main" + ext, env=clean)
+    run(work / ("main" + ext), code=42, env=clean)
+    for name in ("main", "price"):
+        run(compiler, name + ".cf", "--emit-lib=runtime", "-o", name + ".cflib", env=clean)
+    run(binary / ("cfjit" + ext), "main.cflib", code=42, env=clean)
+    run(compiler, "--check-lib", "price.cflib", "--entry=price", "--signature=(i64,i64)->i64", env=clean)
+    run(compiler, "price.cf", "--shared", "-o", shared, env=clean)
+    if not windows and not mac:
+        run(compiler, "price.cf", "--pic", "--emit-obj", "-o", "price.o", env=clean)
+        linker = binary / "cfld"
+        run(linker, "--shared", "price.o", "-o", "relinked.so", env=clean)
+        run(linker, "--shared", "main.cf", "-o", "bad.so", code=1, env=clean)
+        run(linker, "--shared", "price.o", "-o", "missing/out.so", code=1, env=clean)
+        run(linker, "--shared", "price.o", "price.o", code=2, env=clean)
+        if (work/"bad.so").exists() or (work/"relinked.so").read_bytes() != (work/shared).read_bytes():
+            raise RuntimeError("cfld output mismatch or partial output")
+    # Load the native library in a child so Windows releases its mapping before cleanup.
+    run(sys.executable, "-I", "-c", """import ctypes, sys
+fn = ctypes.CDLL(sys.argv[1]).price
+fn.argtypes = [ctypes.c_int64, ctypes.c_int64]
+fn.restype = ctypes.c_int64
+assert fn(3, 250) == 750
+""", work / shared, env=clean)
+    env = dict(os.environ, CFJIT_LIB_DIR=str(lib), PATH=str(lib) + os.pathsep + os.environ["PATH"])
+    run(sys.executable, "-I", "-B", "-c", """import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import cfjit
+data = pathlib.Path("price.cflib").read_bytes()
+for i in range(32):
+    with cfjit.Context() as ctx:
+        ctx.load(data)
+        assert ctx.call_i64("price", 3, 250) == 750
+        try:
+            ctx.call_i64("price", 3)
+        except cfjit.JitError:
+            pass
+        else:
+            raise AssertionError("wrong arity accepted")
+""", sdk / "bindings/python", env=env)
+    print("PASS compiler, JIT, shared library and Python with no C tools on the SDK path")
+    # The following checks compile host code. These tools belong to the host, not the SDK.
+    c = ["gcc" if windows else "cc", "-I", include, fixture / "host.c"]
+    flags = ["-Wl,-stack_size,0x2000000"] if mac else ["-Wl,--stack,33554432"] if windows else []
+    if windows:
+        run(*c, lib/"libcfjit.dll.a", *flags, "-o", "host.exe")
+        run(work/"host.exe", "price.cflib", env=env)
+    else:
+        for suffix in ("a", "dylib" if mac else "so"):
+            run(*c, lib/f"libcfjit.{suffix}", "-pthread", *flags, "-Wl,-rpath," + str(lib), "-o", "host")
+            run(work/"host", "price.cflib", env=env)
+    (work/"Cargo.toml").write_text('[package]\nname="sdk-host"\nversion="0.1.0"\nedition="2024"\n'
+        + '[dependencies]\ncfjit={path="' + (sdk/"bindings/rust").as_posix() + '"}\n')
+    (work/"src").mkdir()
+    (work/"src/main.rs").write_bytes((fixture/"host.rs").read_bytes())
+    target = ["--target", "x86_64-pc-windows-gnu"] if windows else []
+    if flags:
+        env["RUSTFLAGS"] = "-C link-arg=" + flags[0]
+    run("cargo", "run", "--offline", "--quiet", *target, "--", "price.cflib", env=env)
+    print("PASS C and Rust SDK hosts", version)

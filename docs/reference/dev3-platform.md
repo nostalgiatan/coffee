@@ -134,3 +134,27 @@ fraction of the candidate cycle spent loading was 85.4% and 85.5%
 (dev2 measured 89.7% and 88.2%). The load P99 went from 536 to 841 µs
 and from 366 to 1,240 µs. Profile loading first on a dedicated host.
 These fractions use individual cycles, not the ratio of two percentiles.
+
+
+## Apple silicon install-name control
+
+The [follow-up run](https://github.com/nostalgiatan/coffee/actions/runs/52430925236)
+recreated both inputs from dev2 and 7924f1b. It reproduced the distinct
+library hashes when the linker used the output paths as install names.
+With the same `@rpath/libcfjit.dylib` install name, both libraries hashed
+to `9a1a948470a50fb782203af4a8bfc404fa767e5dcce9c7fc04b84ce4e747652f`.
+
+Each row uses six pairs of fresh processes with alternating launch order.
+The percentages are medians of within-pair changes, measured on 512
+functions. Each process supplies a 100-cycle distribution.
+
+| Link mode in execution order | Cycle P50 change | Cycle P99 change |
+| --- | ---: | ---: |
+| Original, round 1 | +4.18% | +9.94% |
+| Common name, round 1 | −10.57% | +0.80% |
+| Common name, round 2 | +1.05% | −11.83% |
+| Original, round 2 | +6.25% | +35.23% |
+
+The public Mac harness now verifies the install names before timing.
+The identical libraries still had different latency distributions.
+This controls a build difference and does not establish a runtime speedup.

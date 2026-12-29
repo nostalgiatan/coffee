@@ -12,8 +12,44 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  linux-sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: x86_64
+            runner: ubuntu-24.04
+          - cpu: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the native compiler, embedding libraries and archive
+        run: |
+          version=${GITHUB_REF_NAME#perf/release/}
+          test "$(uname -m)" = "${{ matrix.cpu }}"
+          coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
+          cmp "$RUNNER_TEMP/w/seed" "$RUNNER_TEMP/w/coffee2"
+          bash coffee/jit/tools/build-lib.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/embed"
+          coffee/driver/tools/package.sh "$RUNNER_TEMP/w" "$version" "$(uname -m)-linux" dist "$RUNNER_TEMP/embed"
+      - name: Use only installed files in C, Rust, Python and standalone hosts
+        run: |
+          (cd dist && sha256sum -c *.sha256)
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          python3 -B coffee/driver/tests/sdk/installed.py "$RUNNER_TEMP"/coffee-v*-linux-*
+          python3 -B coffee/driver/tests/sdk/editor.py "$RUNNER_TEMP"/coffee-v*-linux-*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-linux-${{ matrix.cpu }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   package:
-    needs: ci
+    needs: linux-sdk
     env:
       RELEASE_REF: ${{ github.ref_name }}
     runs-on: ubuntu-24.04
@@ -38,13 +74,24 @@ jobs:
           sha256sum seed gen1 gen2 coffee2 seed-aarch64
           ./coffee2 --version | grep -Fx "coffee2 ${VERSION#v}"
           ./tea --version | grep -Fx "tea ${VERSION#v}"
-      - name: Package Linux and Windows
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sdk-linux-*
+          merge-multiple: true
+          path: dist
+      - name: Package RISC-V and Windows and verify the full delivery set
         run: |
           export PATH="$RUNNER_TEMP/w:$PATH"
-          for t in x86_64-linux riscv64-linux riscv64-linux-rva23 aarch64-linux; do
+          for t in riscv64-linux riscv64-linux-rva23; do
             coffee/driver/tools/package.sh "$RUNNER_TEMP/w" "$VERSION" "$t" dist
           done
           coffee/platform/windows/package.sh "$VERSION" dist
+          for target in linux-x86_64 linux-aarch64 linux-riscv64 linux-riscv64-rva23 windows-x86_64; do
+            suffix=tar.gz
+            if [[ $target == windows-* ]]; then suffix=zip; fi
+            test -s "dist/coffee-$VERSION-$target.$suffix"
+            test -s "dist/coffee-$VERSION-$target.$suffix.sha256"
+          done
           (cd dist && sha256sum -c *.sha256)
       - name: Smoke test extracted Linux archives
         run: |
@@ -103,13 +150,55 @@ jobs:
             }
           }
           ./coffee/platform/windows/tests/native.ps1 -Kit $name -Waves 128
+      - name: Test Rust, C and Python against the extracted Win64 SDK
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          if ($LASTEXITCODE) { throw 'Windows GNU Rust target required' }
+          $version = $env:GITHUB_REF_NAME -creplace '^perf/release/', ''
+          python -B coffee/driver/tests/sdk/installed.py "coffee-$version-windows-x86_64"
+          if ($LASTEXITCODE) { throw 'Host embedding test failed' }
+          python -B coffee/driver/tests/sdk/editor.py "coffee-$version-windows-x86_64"
       - name: Relink modules in the shipping SDK
         shell: bash
         run: PE_MACHINE=8664 bash coffee/driver/tools/host-module-checks.sh "coffee-${GITHUB_REF_NAME#perf/release/}-windows-x86_64/coffee2.exe" target/release-modules --native
 
+  delivery:
+    needs: [ci, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sdk-macos-*
+          merge-multiple: true
+          path: dist
+      - name: Require exactly seven archives, each with its own matching digest
+        run: |
+          version=${GITHUB_REF_NAME#perf/release/}
+          cd dist
+          files=(*)
+          test "${#files[@]}" = 14
+          for target in linux-x86_64 linux-aarch64 linux-riscv64 linux-riscv64-rva23 macos-aarch64 macos-x86_64 windows-x86_64; do
+            suffix=tar.gz
+            if [[ $target == windows-* ]]; then suffix=zip; fi
+            f="coffee-$version-$target.$suffix"
+            test -s "$f"
+            sha256sum "$f" | cmp - "$f.sha256"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: delivery
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     if: github.ref_type == 'tag'
-    needs: windows
+    needs: delivery
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -118,7 +207,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: packages
+          name: delivery
           path: dist
       - name: Publish the checked packages
         env:
