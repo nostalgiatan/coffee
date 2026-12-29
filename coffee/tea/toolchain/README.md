@@ -10,6 +10,10 @@ It resolves the same version as `which`, verifies the installed files against
 the local receipt and lists recognized relative paths in `artifacts`. Schema 1
 covers the six tools, the manager, JIT libraries, C headers, Python and Rust
 binding entry points, JS modules and their TypeScript declarations when present.
+The inventory includes `TARGET` and `VERSION` where available. Before running
+the first tool during installation, Tea checks each supplied label against
+the host and selected version. Older SDKs without these files still go
+through archive verification and the normal executable checks.
 The command neither launches the tools nor loads their libraries. Check the
 runtime ABI and optional exports separately before use.
 The manager home must be trusted and writable for the installation lock.

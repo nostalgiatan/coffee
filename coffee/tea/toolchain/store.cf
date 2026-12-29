@@ -35,7 +35,24 @@ def tool_path(root: &str, tool: &str) -> str raises Error:
                 return path
     raise Error(1, "tool unavailable: " + tool)
 
+# Old SDKs may omit the labels. Check each supplied value before executing
+# any tool from a newly extracted archive. The digest remains mandatory.
+def check_label(root: &str, field: &str, expected: &str) -> void raises Error:
+    let path = *root + "/" + field
+    let kind = entry_kind(&path)?
+    if kind == 0:
+        return
+    if kind == 1:
+        let value = read_file_limited(&path, 256)?
+        if value == *expected or value == *expected + "\n" or value == *expected + "\r\n":
+            return
+    raise Error(1, "wrong SDK " + field)
+
 def smoke(home: &str, root: &str, number: &str) -> void raises Error:
+    let parts = split(&host_name(), "-")
+    let target = parts.items[1] + "-" + parts.items[0]
+    check_label(root, "TARGET", &target)?
+    check_label(root, "VERSION", number)?
     if not is_file(&(*root + "/library/std/src/std.cf")):
         raise Error(1, "missing standard library")
     probe_tool(home, &tool_path(root, "coffee2")?, &("coffee2 " + number))?

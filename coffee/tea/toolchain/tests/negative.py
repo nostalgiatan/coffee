@@ -50,6 +50,8 @@ def check_invalid_inputs(run, cmd, root, archive, current, pin, moved):
                             (["bin/App", "Bin/tool"], "ambiguous archive path"),
                             ([".tea-toolchain.json"], "reserved SDK metadata path"),
                             (["bin", "bin/tool"], "archive path conflict"),
+                            (["TARGET"], "wrong SDK TARGET"),
+                            (["VERSION"], "wrong SDK VERSION"),
                             (["link"], "unsupported")):
         fixture(test, [prefix + "/" + m for m in members], link=members == ["link"])
         sha = hashlib.sha256(test.read_bytes()).hexdigest()

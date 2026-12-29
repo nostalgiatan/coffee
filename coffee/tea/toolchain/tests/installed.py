@@ -103,6 +103,9 @@ def check(archive, previous=None, manager=None):
         inventory = json.loads(run(*cmd, "inspect", "--json"))
         kit = Path(report["root"])
         files = inventory["artifacts"]
+        for label in ("TARGET", "VERSION"):
+            if (label in files) != (kit / label).is_file():
+                raise AssertionError(inventory)
         client = "bindings/python/cfjit_client.py"
         if (client in files) != (kit / client).is_file():
             raise AssertionError(inventory)
