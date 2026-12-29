@@ -160,3 +160,8 @@ try {
 }
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../phase_report.py" "$Root/phase-report.exe" --compiler $compiler --reports $reports
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/trace_serial.py" $Root $Round $gcc
+# Run after timed work, using the same verified candidate as the reader.
+$coffee = (Resolve-Path "$PSScriptRoot/../../../..").Path
+Invoke-CheckedProgram python.exe -B "$coffee/driver/tests/test_module_receipts.py" $compiler
+Invoke-CheckedProgram $compiler "$coffee/prof/tests/test_trace.cf" -I "$coffee/prof/src" -I "$coffee/ir/src" --verify -j 1 -o "$Root/test-trace.exe"
+Invoke-CheckedProgram "$Root/test-trace.exe"
