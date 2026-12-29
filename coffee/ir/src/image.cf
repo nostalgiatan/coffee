@@ -43,14 +43,7 @@ class Image:
 
     # The place in the image of the symbol spelled `w`, -1 when it is not defined.
     def find(self, w: &Txt) -> int:
-        for k in 0..self.nsym:
-            let at = self.sym_name[k]
-            let q = 0
-            while q < w.n and self.names.b[at + q] == w.b[q]:
-                q = q + 1
-            if q == w.n and self.names.b[at + w.n] == 0:
-                return self.sym_at[k]
-        return -1
+        return image_find_symbol(&self.names, &self.sym_name, &self.sym_at, self.nsym, w)
 
     # The index of the external function spelled `w`, -1 when the image does not call it.
     def import_of(self, w: &Txt) -> int:
@@ -62,6 +55,18 @@ class Image:
             if q == w.n and self.names.b[at + w.n] == 0:
                 return k
         return -1
+
+# A text-only JIT unit can use the same lookup on its assembler's
+# borrowed symbol columns without cloning them into a temporary image.
+def image_find_symbol(names: &Txt, sym_name: &buf<int>, sym_at: &buf<int>, nsym: int, w: &Txt) -> int:
+    for k in 0..nsym:
+        let at = sym_name[k]
+        let q = 0
+        while q < w.n and names.b[at + q] == w.b[q]:
+            q = q + 1
+        if q == w.n and names.b[at + w.n] == 0:
+            return sym_at[k]
+    return -1
 
 # Does the name that starts at `at` in `names` spell `w`?
 def name_is(names: &Txt, at: int, w: &str) -> bool:

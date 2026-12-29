@@ -1,0 +1,35 @@
+from gen import *
+
+# The function address arrives in RAX. Move it before setting the SysV
+# vector-argument count in AL, including zero for a raw integer call_addr.
+def indirect_case(vector: bool) -> int:
+    let f = new_fun("indirect", int(Rp.Void))
+    f.set_block(f.new_block())
+    let addr = f.param(0, int(Rp.Ptr), -1)
+    let arg = f.param(0, int(Rp.F64), -1)
+    if vector:
+        f.arg(arg)
+    let inst = f.calli(int(Rp.I64), -1, addr)
+    let g = new_gen()
+    let rs = new_reps()
+    let sy = new_names()
+    g_count_uses(&mut g, &f)
+    g.home[addr] = 0
+    g.xhome[addr] = -1
+    g.home[arg] = -1
+    g.xhome[arg] = 1
+    g_gen_inst(&mut g, &f, &rs, &sy, inst, -1)
+    let want = new_asm()
+    want.mov_rr(11, 0)
+    if vector:
+        want.movaps(0, 1)
+        want.mov_ri(0, 1)
+    else:
+        want.mov_ri(0, 0)
+    want.call_reg(11)
+    if g.err != 0 or not g.a.c.same(&want.c):
+        return 1
+    return 0
+
+def main() -> int:
+    return indirect_case(False) + indirect_case(True)

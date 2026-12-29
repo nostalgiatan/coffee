@@ -104,7 +104,10 @@ def g_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool)
                 if win and variadic:
                     # a variadic callee reads the first four arguments from the integer registers
                     g.a.movq_r(int_reg(at), at, r == int(Rp.F32))
-    if variadic and not win:
+    # SysV indirect targets, including call_addr, may be variadic C
+    # functions. AL is the number of vector argument registers used.
+    # R11 holds the target and RAX is not an argument register.
+    if not win and (variadic or sym < 0):
         g.a.mov_ri(0, nxr)
     if sym < 0:
         g.a.call_reg(11)
