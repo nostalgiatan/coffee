@@ -1,0 +1,68 @@
+# Diagnostic DLL only. One host coordinator times a managed indexed load.
+# Keep formatting and allocations outside the measured interval.
+from kernel32 import QueryPerformanceCounter, QueryPerformanceFrequency of c
+from phase_trace import phase_record
+
+let load_ticks: buf<int> = new_buf(int, 0)
+let load_step = 0
+
+def load_trace_mark(index: int) -> void:
+    if load_step == index:
+        let tick = 0
+        if QueryPerformanceCounter(&mut tick) == 0:
+            load_step = -1
+            return
+        load_ticks[index] = tick
+        load_step += 1
+
+def load_trace_begin() -> void:
+    if len(load_ticks) == 0:
+        load_ticks = new_buf(int, 12)
+    load_step = 0
+    load_trace_mark(0)
+
+def load_trace_end(result: int) -> void:
+    if result > 0 and load_step == 11:
+        load_trace_mark(11)
+    elif load_step != -1:
+        # Failed loads, non-managed and eager paths have no complete sample.
+        load_step = 0
+
+c def cfjit_trace_read(out: object, capacity: int) -> int:
+    if load_step == -1:
+        return -1
+    if load_step != 12:
+        return 0
+    let hz = 0
+    if QueryPerformanceFrequency(&mut hz) == 0 or hz <= 0 or hz > 9223372036:
+        return -1
+    # Round shared endpoints once. Child durations sum to the root.
+    let dt = new_buf(int, 12)
+    let previous = 0
+    for i in 1..12:
+        if load_ticks[i] < load_ticks[i - 1]:
+            return -1
+        let ticks = load_ticks[i] - load_ticks[0]
+        if ticks // hz > 9223372035:
+            return -1
+        let now = ticks // hz * 1000000000 + (ticks % hz) * 1000000000 // hz
+        dt[i] = now - previous
+        previous = now
+    let text = phase_record("jit.load.prepare", dt[1], 1)
+    text += phase_record("jit.load.copy", dt[2], 1)
+    text += phase_record("jit.load.checksum", dt[3], 1)
+    text += phase_record("jit.load.directory", dt[4], 1)
+    text += phase_record("jit.load.schedule", dt[5], 1)
+    text += phase_record("jit.load.image", dt[6], 1)
+    text += phase_record("jit.load.reserve", dt[7], 1)
+    text += phase_record("jit.load.publish", dt[8], 1)
+    text += phase_record("jit.load.exports", dt[9], 1)
+    text += phase_record("jit.load.snapshot", dt[10], 1)
+    text += phase_record("jit.load.cleanup", dt[11], 1)
+    text += phase_record("jit.load", previous, 0)
+    let size = len(text)
+    if int(out) != 0 and capacity > size:
+        for i in 0..size:
+            poke8((int(out) + i) as object, text[i])
+        poke8((int(out) + size) as object, 0)
+    return size

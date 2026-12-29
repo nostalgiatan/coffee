@@ -6,6 +6,17 @@ same kernels in C and Coffee and measure load, first call and close for
 portable and runtime CFL2 images built from `cold.cf` at `-O1`. The two sets
 of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
+## In-process source compilation
+
+`source-owners.json` covers 1, 32 and 512 functions with one or four
+independent managed contexts at a time. Each configuration has 128 samples
+after two warmups per lane. The three monotonic nanosecond timestamps in
+each row mark entry to source loading, return from loading and return from
+the first checked call. The interval includes Python dispatch and contention.
+Process CPU also includes warmup, context management and thread startup.
+This is a candidate-only diagnostic. The packaged 0.13.1 libraries have no
+source entry, so these rows cannot measure a speedup over that release.
+
 ## Prepared module control
 
 Each job writes `reuse-128.json` and `reuse-512.json`. This control uses

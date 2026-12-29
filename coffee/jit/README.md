@@ -26,6 +26,13 @@ v0.13.1 the header declares worker and job APIs that the dylib omits.
 In this checkout portable threaded builds provide those symbols and
 return -8 without modifying the result when the capability is absent.
 
+Use `--require threaded --require source` for a concurrent host that loads
+source. Add `--require isolated` only if the application needs the isolated
+call family. A portable stub can resolve at link time and still lack that
+capability. The [extracted SDK test](../driver/tests/sdk/installed.py)
+checks public symbols against the header, links them through both library
+forms and runs the source and rollback tests without a worker on PATH.
+
 Ordinary loading, binding, lazy compilation and calls stay in the host
 process. Compiler and batch workers are threads. The library only starts
 a child on an explicit process request such as `cfjit_run`, an isolated

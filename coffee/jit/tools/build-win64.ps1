@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string] $Compiler,
     [Parameter(Mandatory)][string] $Output,
     [switch] $WithHost,
+    [switch] $TraceLoad,
     [switch] $Static,
     [string] $Archiver
 )
@@ -14,6 +15,7 @@ if ($Static) {
     $Archiver = (Resolve-Path -LiteralPath $Archiver).Path
 }
 $jit = (Resolve-Path "$PSScriptRoot/..").Path
+if ($TraceLoad -and ($Static -or $WithHost)) { throw 'Load tracing requires a dedicated DLL and a single host coordinator' }
 $src = Split-Path $jit
 $platform = "$src/platform/windows"
 if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'Use an x64 MSVC developer shell' }
@@ -28,6 +30,16 @@ foreach ($file in 'library.cf', 'windows_entry.cf', 'embed_gate.cf', 'batch_gate
     Copy-Item -LiteralPath "$jit/windows/$file" -Destination $stage
 }
 Copy-Item -LiteralPath "$platform/image_host.cf", "$platform/kernel32.cfc" -Destination $stage
+$features = 'cfjit.source'
+$traceExports = @()
+if ($TraceLoad) {
+    $features += ',cfjit.loadtrace'
+    Copy-Item -LiteralPath "$jit/windows/load_trace.cf" -Destination $stage
+    Get-Content "$src/../library/std/src/platform/windows/kernel32.cfc" |
+        Where-Object { $_.StartsWith('c def QueryPerformance') } |
+        Add-Content "$stage/kernel32.cfc" -Encoding Ascii
+    $traceExports += '/export:cfjit_trace_read,@55'
+}
 Copy-Item -LiteralPath "$jit/native/lazy_gate.cf", "$jit/native/lazy_dispatch.cfc" -Destination $stage
 $inc = @('-I', $stage, '-I', $platform)
 foreach ($part in 'jit', 'ld', 'driver', 'ir', 'own', 'types', 'sema', 'parser', 'lexer') {
@@ -41,7 +53,7 @@ try {
     # Keep related functions on nearby pages when LINK sorts COFF suffixes.
     $frontend = (New-Item -ItemType Directory -Path "$stage/frontend").FullName
     Copy-Item -LiteralPath "$jit/native/say.cf", "$jit/native/source_diag.cfc", "$jit/native/stage_time.cf", "$src/ir/src/drive.cf" -Destination $frontend
-    & $cc "$stage/library.cf" -I $frontend --features=cfjit.source @inc @flags --coff-order=source -o core.obj
+    & $cc "$stage/library.cf" -I $frontend "--features=$features" @inc @flags --coff-order=source -o core.obj
     if ($LASTEXITCODE) { throw 'JIT object compilation failed' }
     Copy-Item -LiteralPath "$jit/include/cfjit.h" -Destination $out
     if ($Static) {
@@ -61,7 +73,7 @@ try {
     $native = foreach ($unit in 'gates', 'worker_client', 'jobs_win', 'snapshot') {
         "$jit/windows/$unit.c"
     }
-    cl.exe @cflags /LD @native core.obj /link "/def:$jit/windows/cfjit.def" /out:cfjit.dll /implib:cfjit.lib /Brepro
+    cl.exe @cflags /LD @native core.obj /link "/def:$jit/windows/cfjit.def" @traceExports /out:cfjit.dll /implib:cfjit.lib /Brepro
     if ($LASTEXITCODE) { throw 'DLL link failed' }
     & $cc "$jit/windows/main.cf" @inc @flags -o main.obj
     if ($LASTEXITCODE) { throw 'Worker object compilation failed' }

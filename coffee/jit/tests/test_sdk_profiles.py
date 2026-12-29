@@ -16,6 +16,23 @@ def inspect(mask, *names):
 
 
 class Profiles(unittest.TestCase):
+    def test_portable_stubs_are_not_isolation(self):
+        names = [f"{op}_{kind}_isolated" for op in ("call", "run")
+                 for kind in ("i64", "i64v", "void")]
+        stub = inspect(135, *names)["isolated"]
+        self.assertFalse(stub["ok"])
+        self.assertEqual(stub["missing_symbols"], [])
+        self.assertEqual(stub["missing_caps"], "0x20")
+        self.assertFalse(inspect(255, *names[:-1])["isolated"]["ok"])
+        self.assertTrue(inspect(255, *names)["isolated"]["ok"])
+
+    def test_threading_is_independent_of_swap(self):
+        names = ("new", "load", "call_i64v", "close", "register_parallel", "map_i64")
+        self.assertFalse(inspect(4, *names, "swap")["threaded"]["ok"])
+        self.assertTrue(inspect(1, *names)["threaded"]["ok"])
+        self.assertFalse(inspect(1, *names, "swap")["swap"]["ok"])
+        self.assertTrue(inspect(4, "swap")["swap"]["ok"])
+
     def test_owner_does_not_imply_prepared(self):
         result = inspect(127, "owner_new", "close", "prepare", "load_prepared")
         self.assertFalse(result["prepared"]["ok"])

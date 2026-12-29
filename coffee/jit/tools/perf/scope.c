@@ -11,6 +11,9 @@
 #include <windows.h>
 #else
 #include <time.h>
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#endif
 #endif
 
 #define CHECK(c) do { if (!(c)) { \
@@ -25,6 +28,9 @@ static int64_t now(void) {
     LARGE_INTEGER value;
     CHECK(QueryPerformanceCounter(&value));
     return value.QuadPart;
+#elif defined(__APPLE__)
+    /* CLOCK_MONOTONIC can quantize a complete zero-argument batch to 0. */
+    return (int64_t)mach_absolute_time();
 #else
     struct timespec t;
     CHECK(!clock_gettime(CLOCK_MONOTONIC, &t));
@@ -249,6 +255,10 @@ int main(int argc, char **argv) {
     LARGE_INTEGER frequency;
     CHECK(QueryPerformanceFrequency(&frequency));
     scale = 1e9 / frequency.QuadPart;
+#elif defined(__APPLE__)
+    mach_timebase_info_data_t timebase;
+    CHECK(mach_timebase_info(&timebase) == KERN_SUCCESS && timebase.denom);
+    scale = (double)timebase.numer / timebase.denom;
 #endif
     FILE *f = fopen(argv[1], "rb");
     CHECK(f && !fseek(f, 0, SEEK_END));

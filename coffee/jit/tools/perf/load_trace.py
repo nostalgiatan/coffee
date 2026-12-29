@@ -1,0 +1,70 @@
+"""Exercise one diagnostic Win64 DLL and save complete indexed load samples."""
+import argparse
+import ctypes as ct
+from pathlib import Path
+import tempfile
+
+from demand import I64, PTR, compile_image, image_path, open_library
+from interleaved import WIDTH, cycle
+from phase_report import report
+
+
+def collect(lib, image, small, count, output):
+    read = lib.cfjit_trace_read
+    read.argtypes, read.restype = (PTR, I64), I64
+    phases = "prepare copy checksum directory schedule image reserve publish exports snapshot cleanup".split()
+    buf = ct.create_string_buffer(2048)
+    with output.open("wb") as stream:
+        for index in range(count):
+            cycle(lib, image, len(image), index % WIDTH, index - 101)
+            size = read(None, 0)
+            assert 0 < size < len(buf)
+            if not index:
+                buf.value = b"untouched"
+                assert read(buf, size) == size and buf.value == b"untouched"
+            assert read(buf, len(buf)) == size and len(buf.value) == size
+            records = [line.split("\t") for line in buf.value.decode("ascii").splitlines()]
+            assert all(row[:2] == ["CFTRACE", "1"] and int(row[3]) >= 0 for row in records)
+            assert [(row[2], row[4]) for row in records] == [
+                *(("1", "jit.load." + phase) for phase in phases), ("0", "jit.load")]
+            assert sum(int(row[3]) for row in records[:-1]) == int(records[-1][3])
+            stream.write(buf.value)
+
+    # The previous result must not leak into rejected or eager samples.
+    corrupt = bytearray(image)
+    corrupt[4] ^= 1  # Stored checksum only, leaving the entire body valid.
+    h = lib.create()
+    assert h > 0
+    try:
+        err = ct.create_string_buffer(512)
+        assert lib.load(h, bytes(corrupt), len(corrupt), err, len(err)) < 0 and err.value
+        assert read(None, 0) == 0
+        assert lib.load(h, small, len(small), err, len(err)) > 0
+        assert read(None, 0) == 0
+    finally:
+        assert lib.close(h) == 0
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("load trace validation requires assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("dll", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--count", type=int, default=1200)
+    parser.add_argument("--reader", type=Path, help="write a sibling JSON report using the cfprof trace reader")
+    args = parser.parse_args()
+    if args.count < 1:
+        parser.error("--count must be positive")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        for width in (1, WIDTH):
+            compile_image(args.compiler.resolve(), work, width)
+        collect(open_library(args.dll.resolve()), image_path(work, WIDTH).read_bytes(),
+                image_path(work, 1).read_bytes(), args.count, args.output)
+    if args.reader:
+        rows = report(args.reader.resolve(), args.output, args.output.with_suffix(".json"))["rows"]
+        assert len(rows) == 12 and all(row["count"] == args.count for row in rows)
+        root, = (row for row in rows if row["path"] == "jit.load")
+        assert root["self_ns"] == 0

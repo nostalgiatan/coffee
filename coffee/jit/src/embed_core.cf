@@ -19,6 +19,8 @@ from embed_config import *
 from embed_gate import *
 from lazy import *
 from prepared import *
+when build.feature("cfjit.loadtrace"):
+    from load_trace import *
 when build.feature("cfjit.trace"):
     from serial_trace import *
 
@@ -998,6 +1000,11 @@ enum ModuleEdit:
     Deferred
 
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
+    when build.feature("cfjit.loadtrace"):
+        load_trace_begin()
+        let loaded = edit_module(h, ModuleEdit.Load, 0, data, n, err, errn)
+        load_trace_end(loaded)
+        return loaded
     when build.feature("cfjit.trace"):
         trace_load_begin(False)
         let result = edit_module(h, ModuleEdit.Load, 0, data, n, err, errn)
@@ -1159,6 +1166,8 @@ def finish_reserved_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: i
     if demand:
         owner = ctxs[s][0].handle
     let status = prepare_image(data, len_, &mut lw, &mut images, &mut why, owner, &mut work, prepared)
+    when build.feature("cfjit.loadtrace"):
+        load_trace_mark(6)
     when build.feature("cfjit.trace"):
         trace_codegen_end()
     if serialize:
@@ -1186,6 +1195,8 @@ def finish_reserved_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: i
         return status
     if edit == ModuleEdit.Load:
         let first_page = reserve_first_page(&work, &images[0])
+        when build.feature("cfjit.loadtrace"):
+            load_trace_mark(7)
         let added = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle, first_page)
         if added < 0:
             if work.handle > 0:
@@ -1193,9 +1204,15 @@ def finish_reserved_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: i
             put_err(err, errn, &why)
             return added
         let mh = ctxs[s][0].mods[added][0].handle
+        when build.feature("cfjit.loadtrace"):
+            load_trace_mark(8)
         if len(work.plans) > 0:
             install_lazy(s, added, lw, work, first_page)
+        when build.feature("cfjit.loadtrace"):
+            load_trace_mark(9)
         record_snapshot(ctxs[s][0].handle, mh, data, len_, ctxs[s][0].mods[added][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
+        when build.feature("cfjit.loadtrace"):
+            load_trace_mark(10)
         return mh
     let c = &ctxs[s][0]
     let old = c.index_of(n)

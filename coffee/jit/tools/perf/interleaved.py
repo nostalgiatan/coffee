@@ -1,9 +1,10 @@
-"""Same-process control for macOS runner drift, separate from fresh-process churn."""
+"""Same-process control for runner drift, separate from fresh-process churn."""
 import argparse
 import csv
 import ctypes as ct
 import hashlib
 import json
+import sys
 from pathlib import Path
 from time import thread_time_ns
 
@@ -41,15 +42,19 @@ def cycle(lib, image, size, index, value):
                 close=end - returned, cycle=end - start, thread_cpu=cpu)
 
 
-def compare(dest, round_id):
+def compare(dest, round_id, shared_image=None):
     order = ("previous", "candidate")
     if round_id == 2:
         order = order[::-1]
-    data = image_path(Path(order[0]), WIDTH).read_bytes()
-    if data != image_path(Path(order[1]), WIDTH).read_bytes():
-        raise ValueError("interleaved inputs differ")
+    if shared_image is None:
+        data = image_path(Path(order[0]), WIDTH).read_bytes()
+        if data != image_path(Path(order[1]), WIDTH).read_bytes():
+            raise ValueError("interleaved inputs differ")
+    else:
+        data = shared_image.read_bytes()
     image = ct.create_string_buffer(data)
-    libs = {side: open_library((Path(side) / "libcfjit.dylib").resolve()) for side in order}
+    library = {"win32": "cfjit.dll", "darwin": "libcfjit.dylib"}.get(sys.platform, "libcfjit.so")
+    libs = {side: open_library((Path(side) / library).resolve()) for side in order}
     for fn in ("create", "load", "named", "close"):
         if len({ct.cast(getattr(lib, fn), ct.c_void_p).value for lib in libs.values()}) != 2:
             raise RuntimeError(f"both runtimes resolve to the same {fn} entry")
@@ -83,5 +88,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("round", type=int, choices=(1, 2))
+    parser.add_argument("--image", type=Path, help="one prebuilt demand image used for both libraries")
     args = parser.parse_args()
-    compare(args.output, args.round)
+    compare(args.output, args.round, args.image)

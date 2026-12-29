@@ -6,6 +6,10 @@ from pathlib import Path
 
 FLAGS = ("threaded", "owner", "swap", "worker", "sandbox", "fork_isolated", "async_jobs", "source")
 PROFILES = {
+    "threaded": (1, "new load call_i64v close register_parallel map_i64"),
+    "swap": (4, "swap"),
+    "isolated": (32, "call_i64_isolated run_i64_isolated call_i64v_isolated "
+                     "run_i64v_isolated call_void_isolated run_void_isolated"),
     "executor": (2, "owner_new free load load_constant_i64 call_i64v"),
     "source": (128, "new load_source call_i64v free"),
     "worker": (8, "run"),

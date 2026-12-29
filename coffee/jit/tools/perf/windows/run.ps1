@@ -156,11 +156,16 @@ Push-Location $Root
 try {
     Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/linkers.c" /Fe:linkers.exe
     Invoke-CheckedProgram python.exe -B "$PSScriptRoot/linkers.py" $Root $Round $gcc
+    Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../interleaved.py" $reports $Round --image "$Root/linkers-512/image.cflib"
 } finally {
     Pop-Location
 }
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../phase_report.py" "$Root/phase-report.exe" --compiler $compiler --reports $reports
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/trace_serial.py" $Root $Round $gcc
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../source_owners.py" "$Root/candidate/cfjit.dll" "$reports/source-owners.json"
+# Run one coordinator against a separate threaded, indexed-load diagnostic DLL.
+& "$PSScriptRoot/../../build-win64.ps1" -Compiler $compiler -Output "$Root/load-trace" -TraceLoad
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../load_trace.py" $compiler "$Root/load-trace/cfjit.dll" "$reports/indexed-load.cftrace" --reader "$Root/phase-report.exe"
 # Run after timed work, using the same verified candidate as the reader.
 $coffee = (Resolve-Path "$PSScriptRoot/../../../..").Path
 Invoke-CheckedProgram python.exe -B "$coffee/driver/tests/test_module_receipts.py" $compiler

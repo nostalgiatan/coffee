@@ -85,10 +85,16 @@ fn.restype = ctypes.c_int64
 assert fn(3, 250) == 750
 """, work / shared, env=clean)
     env = dict(os.environ, CFJIT_LIB_DIR=str(lib), PATH=str(lib) + os.pathsep + os.environ["PATH"])
+    probe = work / "exports.c"
+    print(run(sys.executable, "-I", "-B", fixture / "embedding.py", sdk, probe, env=clean))
     run(sys.executable, "-I", "-B", "-c", """import sys, pathlib
 sys.path.insert(0, sys.argv[1])
 import cfjit
 data = pathlib.Path("price.cflib").read_bytes()
+with cfjit.Context.owner_new() as ctx:
+    assert cfjit.caps() & cfjit.CAP_SOURCE
+    ctx.load_source(pathlib.Path("price.cf").read_bytes())
+    assert ctx.call_i64("price", 3, 250) == 750
 for i in range(32):
     with cfjit.Context() as ctx:
         ctx.load(data)
@@ -119,11 +125,13 @@ assert cfjit.run_i64(data, "price", 3, 250, mode="worker", timeout_ms=5000, exe=
     env.pop("TEA_TOOLCHAIN", None)
     run(binary / ("tea" + ext), "toolchain", "list", env=env)
     # The following checks compile host code. These tools belong to the host, not the SDK.
-    c = ["gcc" if windows else "cc", "-I", include, fixture / "host.c"]
+    c = ["gcc" if windows else "cc", "-I", include, fixture / "host.c", probe]
     flags = ["-Wl,-stack_size,0x2000000"] if mac else ["-Wl,--stack,33554432"] if windows else []
     if windows:
         run(*c, lib/"libcfjit.dll.a", *flags, "-o", "host.exe")
         run(work/"host.exe", "price.cflib", env=env)
+        run(*c, lib/"libcfjit-static.a", "-static", *flags, "-o", "static.exe")
+        run(work/"static.exe", "price.cflib", env=dict(clean, PATH=""))
     else:
         for suffix in ("a", "dylib" if mac else "so"):
             run(*c, lib/f"libcfjit.{suffix}", "-pthread", *flags, "-Wl,-rpath," + str(lib), "-o", "host")

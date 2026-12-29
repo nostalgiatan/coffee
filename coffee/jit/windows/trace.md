@@ -54,3 +54,26 @@ The compiler destroys fields in declaration order. Three trace-only
 markers around the export registry and module slots observe that order.
 The measured intervals include marker overhead. The original fields still
 own and release their resources, including on early returns.
+
+## Managed loads
+
+To examine an indexed module in the threaded JIT, run the following in
+an x64 MSVC Developer PowerShell with a fresh output directory.
+
+```powershell
+./coffee/jit/tools/build-win64.ps1 -Compiler ./coffee2.exe -Output out/load -TraceLoad
+python -B coffee/jit/tools/perf/load_trace.py ./coffee2.exe out/load/cfjit.dll out/load/sample.cftrace --reader ./cfprof.exe
+```
+
+This diagnostic DLL also exports `cfjit_trace_read` at ordinal 55. Use one
+host thread, one owner at a time and no concurrent calls. Never distribute
+this build. Only a successful indexed `cfjit_load` records a sample.
+The next `cfjit_load` clears the sample, including on eager or failed loads.
+There are no call or close records in this mode.
+
+The eleven children of `jit.load` measure setup, input allocation and copy,
+header and checksum, directory decoding and validation, demand scheduling,
+image construction, import analysis and registry reservation, publication
+of the primary image, installation of deferred exports, worker snapshot
+recording and cleanup. Snapshot recording stores data for explicit worker
+calls. It does not start a process.

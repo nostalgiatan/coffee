@@ -68,3 +68,20 @@ reader checks 3,600 cycles per job. A separate calculation verifies counts,
 inclusive time, self time and nearest-rank percentiles. With even sample
 counts this P50 can differ from an interpolated median. The compiler trace
 measures the reader build. For macOS this runs on the Linux cross-build host.
+
+## Locating a slow managed load
+
+After the timing comparisons, the Windows job builds a separate threaded
+DLL with [`-TraceLoad`](../../../windows/trace.md#managed-loads). The
+[probe](../load_trace.py) writes `indexed-load.cftrace` and
+`indexed-load.json` for 1,200 fresh owners. Compare the individual
+children of slow `jit.load` records in the raw trace. This sample
+includes extra clock reads and uses a single coordinator. Use `churn.jsonl`
+for the uninstrumented comparison against the previous release.
+
+The [interleaved control](../interleaved.py) loads both production DLLs
+in a separate process and verifies that their function addresses differ.
+It uses the same `linkers-512` input for both sides. It warms up 512 pairs
+and records 10,000 pairs with alternating order in `interleaved.csv` and
+`interleaved.json`. Compare wall-clock values. Windows thread CPU time
+often has insufficient resolution for individual load or call samples.

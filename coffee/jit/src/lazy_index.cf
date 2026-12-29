@@ -1,6 +1,8 @@
 # The packed image is a private snapshot. Do not reread the host buffer
 # on fallback, on a cold call, or during a hot recompile.
 from libc import memcpy of c
+when build.feature("cfjit.loadtrace"):
+    from load_trace import *
 
 # The primary image can export globals before any deferred functions.
 # Keep their IDs only if the entire registry is this module's dense prefix.
@@ -111,20 +113,32 @@ def packed_plan(bytes: &buf<u8>, lw: &mut Lower, idx: &mut RuntimeIndex, minimum
         h = (h ^ int(bytes[i])) * 16777619
     if (h & 4294967295) != rd_word(bytes, 4):
         return cfl_bad_sum()
+    when build.feature("cfjit.loadtrace"):
+        load_trace_mark(3)
     return rd_runtime_body(bytes, n, lw, idx, True, minimum)
 
 def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if int(data) == 0 or n < 12 or n >= 9223372036854775807 // sizeof(int):
         return cfl_bad_magic()
+    when build.feature("cfjit.loadtrace"):
+        load_trace_mark(1)
     let bytes = new_buf(u8, n)
     memcpy(buf_ptr(bytes), data, n)
+    when build.feature("cfjit.loadtrace"):
+        load_trace_mark(2)
     if rd_word(&bytes, 8) != 0:
         return read_cflib_entry(&bytes_txt(buf_ptr(bytes), n), lw, &new_txt())
     let idx = new_runtime_index()
     let rc = packed_plan(&bytes, lw, &mut idx, 10)
     if rc != 0 or not idx.deferred:
         return rc
-    return schedule_indexed(bytes, idx, lw, work, owner)
+    when build.feature("cfjit.loadtrace"):
+        load_trace_mark(4)
+        let scheduled = schedule_indexed(bytes, idx, lw, work, owner)
+        load_trace_mark(5)
+        return scheduled
+    else:
+        return schedule_indexed(bytes, idx, lw, work, owner)
 
 # The scheduler and all mutable compilation state belong to the instance.
 def schedule_indexed(take bytes: buf<u8>, take idx: RuntimeIndex, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
