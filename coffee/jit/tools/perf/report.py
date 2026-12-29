@@ -46,8 +46,13 @@ def scope_matrix(path):
 
 
 def summary(root, out, baseline, candidate):
+    # Keep old archives readable without pairing different OS generations.
+    arm = {prefix for prefix in ("runtime-macos-15", "runtime-macos-26")
+           if any((root / f"{prefix}-{n}").is_dir() for n in (1, 2))}
+    if len(arm) != 1:
+        raise ValueError("expected results from exactly one macOS ARM runner image")
     targets = {"runtime": "linux-x86_64", "windows-runtime": "windows-x86_64",
-               "runtime-macos-15": "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
+               arm.pop(): "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
     measurements, resources, sparse, scopes = [], [], [], []
     traversals = []
     histories, periodic = [], []

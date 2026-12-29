@@ -4,10 +4,12 @@ set -euo pipefail
 objects=${1:?objects}
 out=${2:?fresh output directory}
 case "$3:$(uname -sm)" in
-    "macos-15:Darwin arm64") cpu=aarch64 ;;
+    "macos-26:Darwin arm64") cpu=aarch64 ;;
     "macos-15-intel:Darwin x86_64") cpu=x86_64 ;;
     *) echo "unexpected runner or architecture" >&2; exit 1 ;;
 esac
+os_major=$(sw_vers -productVersion | cut -d. -f1)
+[[ "$3" == "macos-$os_major" || "$3" == "macos-$os_major-intel" ]] || { echo "runner label and OS disagree" >&2; exit 1; }
 round=${4:?round}
 [[ $round == 1 || $round == 2 ]]
 mkdir "$out"

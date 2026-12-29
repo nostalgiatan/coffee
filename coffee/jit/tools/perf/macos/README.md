@@ -2,7 +2,8 @@
 
 The [CI workflow](../../../../../.github/workflows/perf-macos.yml) bootstraps
 `9b7a0b5` (dev2) and HEAD independently on x86-64 Linux. Both builds use the same
-checkout for the Coffee and C test programs. Each compiler produces verified
+checkout for the Coffee and C test programs. Release branches also compare
+against dev1 in separate jobs. Each compiler produces verified
 Mach-O objects and runtime modules for both macOS architectures. The portable
 JIT suite tests both implementations before timing, including failures,
 timeouts and recovery. Its worker runs in a separate process without a sandbox.
@@ -16,11 +17,13 @@ bash coffee/jit/tools/perf/macos/build.sh /tmp/coffee-objects
 ```
 
 Use separate native runners for rounds 1 and 2. On Apple Silicon select
-`macos-15`, and on Intel use `macos-15-intel`. Each run requires a fresh
-output directory, Python 3 and Xcode command line tools.
+`macos-26`, and on Intel use `macos-15-intel`. Each run requires a fresh
+output directory, Python 3 and Xcode command line tools. Compare both builds
+on the same OS image within each round. The report reader accepts historical
+macOS 15 Arm results in a separate directory and rejects mixed Arm images.
 
 ```sh
-bash coffee/jit/tools/perf/macos/native.sh /tmp/coffee-objects /tmp/results-1 macos-15 1
+bash coffee/jit/tools/perf/macos/native.sh /tmp/coffee-objects /tmp/results-1 macos-26 1
 ```
 
 Each runner alternates ten pairs, with opposite initial order in round 2.
