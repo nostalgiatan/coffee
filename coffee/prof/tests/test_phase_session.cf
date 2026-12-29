@@ -1,0 +1,43 @@
+from phase_session import *
+
+def main() -> int:
+    let s = phase_session(3)
+    s.begin(1, 10)
+    s.begin(2, 11)
+    s.finish(2, 16)
+    if s.complete() or len(s.record(0, "x")) != 0:
+        return 1
+    s.begin(1, 16)
+    s.finish(1, 16)
+    s.finish(1, 20)
+    if not s.complete() or s.count != 3 or s.ids[0] != 2 or s.ids[2] != 1:
+        return 2
+    if s.record(0, "step") != "CFTRACE\t1\t1\t5\tstep\n" or s.record(1, "loop") != "CFTRACE\t1\t1\t0\tloop\n" or s.record(2, "loop") != "CFTRACE\t1\t0\t10\tloop\n":
+        return 3
+    s.begin(1, 21)
+    if not s.failed or s.complete() or len(s.record(0, "x")) != 0:
+        return 4
+    s.reset()
+    s.finish(1, 0)
+    if not s.failed:
+        return 5
+    s.reset()
+    s.begin(1, 20)
+    s.finish(2, 22)
+    if not s.failed:
+        return 6
+    s.reset()
+    s.begin(1, 20)
+    s.finish(1, 19)
+    if not s.failed:
+        return 7
+    s.reset()
+    s.begin(0, 1)
+    s.finish(0, 2)
+    if not s.complete() or s.count != 1 or s.times[0] != 1 or len(s.record(1, "x")) != 0:
+        return 8
+    let empty = phase_session(0)
+    empty.begin(0, 0)
+    if not empty.failed:
+        return 9
+    return 0

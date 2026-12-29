@@ -1,0 +1,41 @@
+# Collect first, then write. Keep console output outside the measured work.
+from phase_session import phase_session
+from std.time import monotonic_ns
+from std.io import write_all_fd
+
+def label(id: int) -> str:
+    if id == 0:
+        return "price_batch"
+    if id == 1:
+        return "prepare"
+    return "total"
+
+def main() -> int:
+    try:
+        let trace = phase_session(30)
+        for batch in 0..10:
+            trace.begin(0, monotonic_ns()?)
+            trace.begin(1, monotonic_ns()?)
+            let prices = new_buf(int, 4096)
+            for i in 0..len(prices):
+                prices[i] = i + batch
+            trace.finish(1, monotonic_ns()?)
+            trace.begin(2, monotonic_ns()?)
+            let total = 0
+            for i in 0..len(prices):
+                total += prices[i] * 3
+            trace.finish(2, monotonic_ns()?)
+            if total != 3 * 2048 * (4095 + 2 * batch):
+                return 1
+            trace.finish(0, monotonic_ns()?)
+        if not trace.complete():
+            return 2
+        for i in 0..trace.count:
+            let name = label(trace.ids[i])
+            let line = trace.record(i, &name)
+            if len(line) == 0 or not write_all_fd(1, &line):
+                return 3
+        return 0
+    except Error as err:
+        write_all_fd(2, &f"clock: {err.message}\n")
+    return 4

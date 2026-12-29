@@ -1,0 +1,61 @@
+# Bounded postorder recording for one serial execution path. The caller
+# supplies monotonic timestamps and stable numeric phase IDs. No label,
+# clock, formatting or I/O is needed while a phase is open.
+from phase_trace import phase_record
+
+class PhaseSession:
+    ids: buf<int>
+    times: buf<int>
+    depths: buf<int>
+    active: int
+    count: int
+    last: int
+    failed: bool
+
+    def reset(mut self) -> void:
+        self.active = 0
+        self.count = 0
+        self.last = 0
+        self.failed = False
+
+    # Completed records grow from the front. The open stack grows from
+    # the back. Each successful begin reserves its own eventual record.
+    def begin(mut self, id: int, now: int) -> void:
+        let slot = len(self.ids) - self.active - 1
+        if self.failed or id < 0 or now < self.last or slot < self.count:
+            self.failed = True
+            return
+        self.ids[slot] = id
+        self.times[slot] = now
+        self.active += 1
+        self.last = now
+
+    def finish(mut self, id: int, now: int) -> void:
+        if self.failed or self.active == 0 or now < self.last:
+            self.failed = True
+            return
+        let slot = len(self.ids) - self.active
+        if self.ids[slot] != id:
+            self.failed = True
+            return
+        self.active -= 1
+        self.ids[self.count] = id
+        self.times[self.count] = now - self.times[slot]
+        self.depths[self.count] = self.active
+        self.count += 1
+        self.last = now
+
+    def complete(self) -> bool:
+        return not self.failed and self.active == 0 and self.count > 0
+
+    def record(self, i: int, label: &str) -> str:
+        if not self.complete() or i < 0 or i >= self.count:
+            return ""
+        return phase_record(label, self.times[i], self.depths[i])
+
+def phase_session(capacity: int) -> PhaseSession:
+    let n = capacity
+    if n < 0 or n > 9223372036854775807 // sizeof(int):
+        n = 0
+    return PhaseSession(ids=new_buf(int, n), times=new_buf(int, n), depths=new_buf(int, n),
+        active=0, count=0, last=0, failed=False)

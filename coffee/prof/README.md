@@ -8,6 +8,11 @@ the child with `ptrace`. See the [command reference](../../docs/reference/cfprof
 for the options and the [profiling guide](../../docs/how-to/find-hot-spots.md)
 for the Tea workflow.
 
+## Measure application phases
+
+The [Coffee example](examples/README.md) records nested work in a fixed
+buffer and emits the same records as the compiler and serial JIT.
+
 ## Analyze compiler phases offline
 
 The Linux `cfprof` executable accepts `--trace FILE [--json]`. Build the
