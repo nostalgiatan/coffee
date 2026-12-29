@@ -414,25 +414,24 @@ def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork, first_pag
         if indexed:
             plans[0].row = new_buf(int, nf)
         extend_lazy_exports(s, id, &lw, plans, cap)
-    if indexed:
+    # A dense view takes no spelling or hash columns from the reader.
+    # park_reader replaces its complete table, including its hash chains.
+    let dense = indexed and len(ctxs[s][0].mods[id][0].packed_exports) > 0 and plans[0].directory[0].deps_at[nf] == 0
+    if indexed and not dense:
         # The deferred reader only dereferences name IDs (off + b).
         # Lookup uses the directory and the registry's independently
         # owned chains. Release the reader's temporary hash index now.
         lw.names.nh = new_buf(int, 0)
         lw.names.nn = new_buf(int, 0)
         lw.names.hs = new_buf(int, 0)
-    else:
+    elif not indexed:
         plans[0].group = new_buf(int, 0)
     # A dense pool without imports or call edges already owns all
     # deferred spellings. Other plans need the original name table.
-    let dense = indexed and len(ctxs[s][0].mods[id][0].packed_exports) > 0 and plans[0].directory[0].deps_at[nf] == 0
     if dense or (indexed and len(lw.names.b) + len(lw.names.off) <= 16384):
         plans[0].view = new_buf(UnitInputView, 1)
         if dense:
-            let names = new_names()
-            names.off = new_buf(int, lw.names.cnt + 1)
-            names.cnt = lw.names.cnt
-            plans[0].view[0] = UnitInputView(names=names, reps=lw.rs.n, opt=lw.opt, dense=True, order=new_buf(int, 1))
+            plans[0].view[0] = dense_input_view(lw.names.cnt, lw.rs.n, lw.opt)
         else:
             plans[0].view[0] = UnitInputView(names=clone lw.names, reps=lw.rs.n, opt=lw.opt, dense=False, order=new_buf(int, 0))
         if plans[0].directory[0].deps_at[nf] == 0:

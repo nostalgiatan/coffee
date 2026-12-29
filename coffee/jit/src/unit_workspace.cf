@@ -107,6 +107,13 @@ class UnitInputView:
             self.names.off[id + 1] = end
         return True
 
+# Only ordinal reads are valid on the spelling view. The unit compiler
+# interns into its own full Names. Never build a second hash table here.
+def dense_input_view(count: int, reps: int, opt: int) -> UnitInputView:
+    let names = Names(b=new_buf(int, 64), n=0, off=new_buf(int, count + 1), cnt=count,
+        nh=new_buf(int, 0), nn=new_buf(int, 0), hs=new_buf(int, 0))
+    return UnitInputView(names=names, reps=reps, opt=opt, dense=True, order=new_buf(int, 1))
+
 # Module slots can move while a compiler runs without the registry lock.
 # These slots are stable. Collisions fall back to a private workspace.
 class UnitCell:
@@ -140,7 +147,14 @@ def park_reader(generation: int, take lw: Lower) -> void:
         lw.nstr = 0
     lw.names = new_names()
     lw.gl_n = 0
-    lw.mc.o = new_obj()
+    # A code-free, data-free primary with no symbols can reuse its
+    # untouched object storage. Rebuild the undef aggregate cleared by
+    # trim_indexed_ro. Any existing symbols need a fresh symbol index.
+    if lw.mc.o.ns == 0 and lw.mc.o.data.n == 0 and lw.mc.o.names.n == 1 and lw.mc.o.ro.n == 0 and lw.mc.o.dbg.n == 0 and lw.mc.o.weak_stub == -1:
+        for i in 0..256:
+            lw.mc.o.ro.put_byte(0)
+    else:
+        lw.mc.o = new_obj()
     unit_slots[k] = new_buf(UnitCell, 1)
     unit_slots[k][0] = UnitCell(lw=lw)
     unit_keys[k] = generation

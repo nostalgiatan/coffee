@@ -174,9 +174,18 @@ def check_workspace() -> int:
     return_workspace(slot, key, True)
     if len(unit_slots[slot]) != 0 or lease_workspace(key) >= 0:
         return 26
-    park_reader(other, unit_workspace())
+    let empty = unit_workspace()
+    empty.mc.o.ro.b[255] = 77
+    trim_indexed_ro(&mut empty)
+    park_reader(other, empty)
     if lease_workspace(other) != slot:
         return 27
+    let undef = &unit_slots[slot][0].lw.mc.o.ro
+    if undef.n != 256:
+        return 39
+    for i in 0..undef.n:
+        if undef.b[i] != 0:
+            return 40
     return_workspace(slot, other, False)
     if len(unit_slots[slot]) != 0 or lease_workspace(other) >= 0:
         return 28
@@ -219,8 +228,9 @@ def check_selection(m: &mut LoadedModule) -> bool:
     idx.ids[0] = 2
     idx.ids[1] = 1
     idx.ids[2] = 3
-    let v = UnitInputView(names=new_names(), reps=0, opt=1, dense=True, order=new_buf(int, 1))
-    v.names.cnt = 4
+    let v = dense_input_view(4, 0, 1)
+    if len(v.names.off) != 5 or len(v.names.nh) + len(v.names.nn) + len(v.names.hs) != 0:
+        return False
     if not v.select_names(m, &idx, 0, 3):
         return False
     let check = new_txt()

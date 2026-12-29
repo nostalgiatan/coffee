@@ -18,10 +18,22 @@ def compare_images(n: int, imports: int, with_syscall: bool) -> int:
     if with_syscall:
         o.sym(&txt_of("cf_syscall"))
     o.ro.put("tail")
-    o.data.put("123456789")
+    if n != 0:
+        o.data.put("123456789")
+    o.define_data(o.sym(&txt_of("untouched")), 8193)
     let im = make_image(&o, &a)
     if im.err != 0 or im.nimp != imports:
         return 1
+    let expected = 0
+    if n != 0:
+        expected = 9
+    if initialized_data_size(&im.b, im.data_at, o.data.n) != expected:
+        return 5
+    if imports > 0:
+        # A nonzero final byte in the linked image overrides object data.
+        im.b.b[im.data_at + o.data.n - 1] = 255
+        if initialized_data_size(&im.b, im.data_at, o.data.n) != o.data.n:
+            return 6
     let missing = new_txt()
     let full = link_image(&im, &syms, 0, &mut missing)
     if full == 0:
@@ -36,11 +48,19 @@ def compare_images(n: int, imports: int, with_syscall: bool) -> int:
             if peek8((full + k) as object) != peek8((fresh + k) as object):
                 status = 4
                 break
+        # The untouched tail remains separate writable storage.
+        let last = im.data_at + o.data.n - 1
+        poke8(fresh + last, 17)
+        if peek8((fresh + last) as object) != 17 or peek8((full + last) as object) == 17:
+            status = 7
         image_release(fresh, size)
     image_release(full, size)
     return status
 
 def main() -> int:
     let status = compare_images(1, 0, False) + compare_images(4095, 3, False) + compare_images(4096, 0, False)
+    status += compare_images(0, 0, False)
+    for n in 8..16:
+        status += compare_images(n, 0, False)
     # Raw syscall stubs are only supported by Linux images.
     return status + compare_images(16385, 1, target_os == os_linux())
