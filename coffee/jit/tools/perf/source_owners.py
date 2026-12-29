@@ -1,13 +1,54 @@
 """Candidate-only trusted source measurements. v0.13.1 lacks this entry."""
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
+import csv
 import json
 from pathlib import Path
 import sys
 import threading
 from time import perf_counter_ns as now, process_time_ns as cpu
 
-from demand import I64, PTR, open_library
+from demand import I64, PTR, open_library, summary
+
+
+def summarize(report):
+    """Count a concurrent interval once for throughput, once per request for latency."""
+    expected = {(width, owners) for width in (1, 32, 512) for owners in (1, 4)}
+    result = []
+    for case in report:
+        width, owners = case["width"], case["owners"]
+        if (width, owners) not in expected:
+            raise ValueError("unknown or duplicate source configuration")
+        expected.remove((width, owners))
+        lanes = case["samples_by_lane"]
+        if len(lanes) != owners or any(len(lane) != 128 // owners for lane in lanes):
+            raise ValueError("incomplete owner lanes")
+        phases = dict(load=[], first=[], request=[], batch_per_owner=[])
+        previous_end = 0
+        for group in zip(*lanes):
+            for start, loaded, end in group:
+                if not previous_end <= start < loaded < end:
+                    raise ValueError("unordered source timestamps or overlapping batches")
+                phases["load"].append(loaded - start)
+                phases["first"].append(end - loaded)
+                phases["request"].append(end - start)
+            previous_end = max(row[2] for row in group)
+            phases["batch_per_owner"].append((previous_end - min(row[0] for row in group)) / owners)
+        for phase, values in phases.items():
+            result.append(dict(width=width, owners=owners, phase=phase, **summary(values)))
+    if expected:
+        raise ValueError("incomplete source matrix")
+    return result
+
+
+def write_summary(path):
+    if path.suffix != ".json":
+        raise ValueError("expected a .json source report")
+    rows = summarize(json.loads(path.read_text(encoding="utf-8")))
+    with path.with_suffix(".csv").open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def measure(lib, owners, width):
@@ -53,4 +94,8 @@ if __name__ == "__main__":
     lib.cfjit_load_source.argtypes = (I64, PTR, I64, PTR, I64)
     lib.cfjit_load_source.restype = I64
     report = [measure(lib, owners, width) for width in (1, 32, 512) for owners in (1, 4)]
-    Path(sys.argv[2]).write_text(json.dumps(report), encoding="utf-8")
+    path = Path(sys.argv[2])
+    if path.suffix != ".json":
+        raise SystemExit("expected a .json output")
+    path.write_text(json.dumps(report), encoding="utf-8")
+    write_summary(path)

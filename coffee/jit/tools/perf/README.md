@@ -17,6 +17,21 @@ Process CPU also includes warmup, context management and thread startup.
 This is a candidate-only diagnostic. The packaged 0.13.1 libraries have no
 source entry, so these rows cannot measure a speedup over that release.
 
+The sibling `source-owners.csv` reports nanoseconds. `request` measures
+one load through its first checked result. `batch_per_owner` divides the
+span from the earliest start to the last result in a synchronized group
+by its owner count. It measures amortized wall time, not individual latency.
+For four owners there are 32 such groups and 128 request samples. The
+P99 of 32 groups is the observed maximum. Run
+`python3 -B coffee/jit/tools/perf/test_source_owners.py` to check the
+aggregation without a native library.
+
+After unpacking the ten performance artifacts into separate directories
+named after the artifacts, use `python3 -B coffee/jit/tools/perf/report.py
+ROOT OUT BASE_SHA CANDIDATE_SHA --source`. The command checks both revision
+IDs and the paired demand order for each job, then writes the candidate
+summary to `OUT/source-owners-ns.csv`. It fails if a host or round is absent.
+
 ## Prepared module control
 
 Each job writes `reuse-128.json` and `reuse-512.json`. This control uses

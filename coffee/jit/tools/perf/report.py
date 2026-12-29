@@ -9,6 +9,7 @@ import statistics
 from demand import CYCLE_SIZES, SCALES, summary as percentiles
 import packing
 from sparse import MATRIX
+from source_owners import summarize as source_summary
 
 DEV1 = "62bea9b0232b7f66817975ff95d998b8f27cfd1d"
 DEV2 = "9b7a0b5fb26803946fed255b824eaa62f986ad14"
@@ -54,14 +55,42 @@ def scope_matrix(path, *, groups=False):
     return values, result
 
 
-def summary(root, out, baseline, candidate):
+def native_targets(root):
     # Keep old archives readable without pairing different OS generations.
     arm = {prefix for prefix in ("runtime-macos-15", "runtime-macos-26")
            if any((root / f"{prefix}-{n}").is_dir() for n in (1, 2))}
     if len(arm) != 1:
         raise ValueError("expected results from exactly one macOS ARM runner image")
-    targets = {"runtime": "linux-x86_64", "windows-runtime": "windows-x86_64",
-               arm.pop(): "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
+    return {"runtime": "linux-x86_64", "windows-runtime": "windows-x86_64",
+            arm.pop(): "macos-aarch64", "runtime-macos-15-intel": "macos-x86_64"}
+
+
+def source_matrix(root, baseline, candidate):
+    targets = native_targets(root)
+    targets["runtime-arm64"] = "linux-aarch64"
+    records = []
+    for prefix, platform in targets.items():
+        for number in (1, 2):
+            folder = root / f"{prefix}-{number}"
+            for side, rev in (("previous", baseline), ("candidate", candidate)):
+                if (folder / f"{side}.rev").read_text(encoding="utf-8-sig").strip() != rev:
+                    raise ValueError(f"{folder} {side} revision mismatch")
+            order = ["previous", "candidate"] if number == 1 else ["candidate", "previous"]
+            if (folder / "demand-order.txt").read_text(encoding="utf-8-sig").splitlines()[:2] != order:
+                raise ValueError(f"{folder} unexpected demand order")
+            samples = json.loads((folder / "source-owners.json").read_bytes())
+            for row in source_summary(samples):
+                records.append(dict(platform=platform, round=number, candidate=candidate, **row))
+    return records
+
+
+def summary(root, out, baseline, candidate, *, source=False):
+    if source:
+        records = source_matrix(root, baseline, candidate)
+        out.mkdir(parents=True, exist_ok=True)
+        write(out / "source-owners-ns.csv", records)
+        return
+    targets = native_targets(root)
     measurements, resources, sparse, scopes = [], [], [], []
     traversals = []
     histories, periodic = [], []
@@ -247,4 +276,6 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("baseline")
     parser.add_argument("candidate")
+    parser.add_argument("--source", action="store_true",
+                        help="validate both rounds on all five hosts and summarize candidate source calls")
     summary(**vars(parser.parse_args()))
