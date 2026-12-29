@@ -262,7 +262,7 @@ minimal runtime and does not support `syscall`.
 
 ## Link from an MSVC host
 
-The SDK built from this branch includes `cfjit.lib` alongside `cfjit.dll`.
+The 0.13.1 SDK includes `cfjit.lib` alongside `cfjit.dll`.
 Link the import library and keep the DLL available at runtime. The Linux
 packaging host needs `llvm-dlltool` to generate the import library.
 

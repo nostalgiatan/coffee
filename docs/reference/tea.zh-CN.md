@@ -6,13 +6,13 @@ Tea 从 `.cflib` 文件名取得二进制依赖的模块名，区分大小写。
 
 ## 检查安装
 
-用 `tea --version` 和 `coffee2 --version` 核对版本。这个分支的开发版本是 `0.13.0`。Linux SDK 中的 `cfjit`、`cfld`、`cflsp` 和 `cfprof` 也支持 `--version`。`tea --help` 列出本机可用命令。用 `tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
+用 `tea --version` 和 `coffee2 --version` 核对版本。本版两个工具都应显示 `0.13.1`。Linux SDK 中的 `cfjit`、`cfld`、`cflsp` 和 `cfprof` 也支持 `--version`。`tea --help` 列出本机可用命令。用 `tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
 
 Linux 和 macOS 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录或实际 `coffee2` 所在 SDK 的标准库入口 `std.cf` 是否可读。Linux 会解析编译器符号链接。Windows 在 `tea.exe` 同目录查找编译器，再检查项目或 SDK 的标准库。缺少编译器或标准库时返回 1，其他工具可选。检查过程不会启动编译器或读取 `coffee.toml`。项目依赖和 `-I` 可以另选标准库。
 
 `tea build --lib` 先暂存并验证新 `.cflib` 的索引，再替换上次成功的产物。即使自定义编译器返回 0，输出缺失、为空或索引无效时构建也会失败。
 
-已发布的 v0.13.0 SDK 没有 `tea toolchain` 和 `tea build --native-lib`。如需并排安装多个版本，使用当前分支打包的[原生管理器](../../coffee/tea/toolchain/README.md)。即使选中了旧 SDK，启动器仍会处理 `tea toolchain`。用 `tea toolchain which tea` 定位负责项目命令的 Tea。构建 [libtea](../../coffee/tea/lib/README.md) 前，先用 `tea help build` 确认它支持 `--native-lib`。
+已发布的 v0.13.0 SDK 没有 `tea toolchain` 和 `tea build --native-lib`。如需并排安装多个版本，使用0.13.1 SDK 中的[原生管理器](../../coffee/tea/toolchain/README.md)。即使选中了旧 SDK，启动器仍会处理 `tea toolchain`。用 `tea toolchain which tea` 定位负责项目命令的 Tea。构建 [libtea](../../coffee/tea/lib/README.md) 前，先用 `tea help build` 确认它支持 `--native-lib`。
 
 ## 结构化测试结果
 

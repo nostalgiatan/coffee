@@ -2,14 +2,14 @@
 
 # Coffee
 
-[Download v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [Security](SECURITY.md) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.13.1](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.1) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [Security](SECURITY.md) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee is a statically typed language with indentation for blocks and compile-time ownership checks. The compiler and JIT are written in Coffee and share a native code generator. On Linux, the seed in this repository builds the toolchain without a C compiler, Rust or LLVM.
 
 > [!WARNING]
 > Coffee is unstable. Any update can change interfaces or module formats. Pin a version you have tested and upgrade when you need to. [Moving to v0.13.0](docs/releases/v0.13.0.md) requires rebuilding unversioned and v1 runtime plugins from source.
 
-The published SDK and this checkout both report `0.13.0`. Before using `tea toolchain`, libtea or `cfprof --trace`, check the [build and platform requirements](GUIDE.md#features-available-from-this-checkout).
+See the [0.13.1 release notes](docs/releases/v0.13.1.md) and [platform requirements for Tea, libtea and cfprof](GUIDE.md#tools-and-platforms).
 
 For a standalone program, start with [the first example](#第一个程序). To call Coffee from an existing application, try either approach below with the same function.
 
@@ -112,7 +112,7 @@ The one-function example above compiles at load time. Modules with at least 10 f
 
 If you create a context per request, shutdown contributes to latency. [Compared with v0.13.0](docs/reference/managed-runtime.md#short-lived-contexts-and-direct-calls), creating a context, loading a 512-function module, calling one entry and closing took 272 µs instead of 362 µs at the median on Windows x64. The second run went from 380 to 282 µs. On Intel Macs the median also fell, but P99 rose by 16.2% and 5.8%.
 
-For repeated calls, keep one generation pinned inside a `cfjit_with_scope` callback. This checkout adds [direct calls for fixed signatures](docs/reference/managed-runtime.md#calling-from-a-host). In both Windows x64 runs, the median cost per call to a two-argument integer function fell from 9.50 to 4.08 ns. The native host timed batches inside an active scope, excluding initial compilation and Python overhead.
+For repeated calls, keep one generation pinned inside a `cfjit_with_scope` callback. Coffee 0.13.1 adds [direct calls for fixed signatures](docs/reference/managed-runtime.md#calling-from-a-host). In both Windows x64 runs, the median cost per call to a two-argument integer function fell from 9.50 to 4.08 ns. The native host timed batches inside an active scope, excluding initial compilation and Python overhead.
 
 ### Earlier comparison of on-demand compilation
 
@@ -161,7 +161,7 @@ Try adding `show(job)` after `run(job)`. The compiler flags the transfer with **
 
 ### Run a prebuilt release
 
-Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
+Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.1), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
 
 **Linux** · x86-64, AArch64, RV64 or RV64 with RVA23
 
@@ -186,7 +186,7 @@ queued draft
 running index
 ```
 
-### Start a project with the 0.13.0 SDK
+### Start a project with the 0.13.1 SDK
 
 On Linux, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory.
 
@@ -219,7 +219,7 @@ Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(m
 
 ## Manage SDKs with Tea
 
-On this branch, run `tea toolchain setup stable`. The manager is a native Coffee executable.
+With the 0.13.1 SDK, run `tea toolchain setup stable`. The manager is a native Coffee executable.
 Online installs use WinHTTP on Windows and system libcurl on macOS and Linux. Linux needs an executable SDK store, glibc 2.34 or later, HTTPS-enabled `libcurl.so.4` and trusted CA certificates. Offline installs with `--archive` skip the HTTPS client.
 Put the printed directory first on PATH. Use `tea toolchain doctor` to see
 which SDK a project selects. The published v0.13.0 Tea predates this command.

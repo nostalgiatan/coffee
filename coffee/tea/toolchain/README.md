@@ -5,7 +5,7 @@ Coffee executables. No Python installation or C compiler is needed to use them.
 
 ## First installation
 
-From an SDK built on this branch, run `tea toolchain setup stable`.
+From the 0.13.1 SDK, run `tea toolchain setup stable`.
 If Tea is not installed yet, run the verified `tea-toolchain` executable
 directly. The published v0.13.0 SDK predates the manager.
 

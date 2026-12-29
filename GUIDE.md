@@ -20,28 +20,28 @@ or use `c def` to export Coffee functions to C.
 
 ## Download and verify
 
-Choose the [v0.13.0 SDK](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) for the machine that runs Coffee. The [archive list](docs/releases/v0.13.0.md#downloads) covers Linux x86-64, AArch64, RV64 and RV64 with RVA23, Windows x86-64, and macOS on Intel and Apple silicon. Keep each SDK together. When upgrading, note that Coffee can change interfaces and module formats.
+Choose the [v0.13.1 SDK](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.1) for the machine that runs Coffee. The [archive list](docs/releases/v0.13.1.md#downloads) covers Linux x86-64, AArch64, RV64 and RV64 with RVA23, Windows x86-64, and macOS on Intel and Apple silicon. Keep each SDK together. When upgrading, note that Coffee can change interfaces and module formats.
 
 Download the matching `.sha256` file and verify the checksum before extraction. On Linux x86-64, run
 
 ```bash
-sha256sum -c coffee-v0.13.0-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.13.0-linux-x86_64.tar.gz
-cd coffee-v0.13.0-linux-x86_64
+sha256sum -c coffee-v0.13.1-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.13.1-linux-x86_64.tar.gz
+cd coffee-v0.13.1-linux-x86_64
 export PATH="$PWD/bin:$PATH"
 ```
 
 On a Mac, use `macos-aarch64` for Apple silicon or `macos-x86_64` for Intel. The binaries have ad hoc signatures and no Apple notarization. For Apple silicon, run
 
 ```bash
-shasum -a 256 -c coffee-v0.13.0-macos-aarch64.tar.gz.sha256
-tar -xzf coffee-v0.13.0-macos-aarch64.tar.gz
-cd coffee-v0.13.0-macos-aarch64
+shasum -a 256 -c coffee-v0.13.1-macos-aarch64.tar.gz.sha256
+tar -xzf coffee-v0.13.1-macos-aarch64.tar.gz
+cd coffee-v0.13.1-macos-aarch64
 ./smoke.sh
 export PATH="$PWD/bin:$PATH"
 ```
 
-On Windows, compare `Get-FileHash .\coffee-v0.13.0-windows-x86_64.zip`
+On Windows, compare `Get-FileHash .\coffee-v0.13.1-windows-x86_64.zip`
 with the digest, extract the entire ZIP and run `.\smoke.cmd` in the SDK
 directory. See [how to reproduce the bootstrap and timings](docs/explanation/performance.md#reproduce-the-bootstrap)
 or [report a result](https://github.com/nostalgiatan/coffee/issues/new/choose).
@@ -265,14 +265,13 @@ the whole function. See [Error handling](SYNTAX.md#异常处理).
 
 ## Building and using the toolchain
 
-### Features available from this checkout
+### Tools and platforms
 
-Both the published SDK and this branch report `0.13.0`. The following features
-require a build from this branch.
+Coffee 0.13.1 includes the toolchain manager. Some libraries and platform-specific tools require a source build.
 
 | Goal | What to use |
 | --- | --- |
-| Switch SDK versions or pin one per project | Use [Tea's toolchain manager](coffee/tea/toolchain/README.md) from a packaged build. Selecting the released SDK still gives you its original compiler and build commands. |
+| Switch SDK versions or pin one per project | Use [Tea's toolchain manager](coffee/tea/toolchain/README.md) from a packaged build. The selected SDK supplies the compiler and project commands. |
 | Read tokens and syntax trees in an editor | Build [libtea](coffee/tea/lib/README.md) with the `frontend` feature group. It parses source without running it. |
 | Run trusted source in a Win64 host | Build the [serial DLL with `--source`](coffee/jit/windows/source.md). Serialize calls across all contexts. For imports or multiple files, build a CFLIB first. |
 | Inspect compiler timings | Capture `coffee2 --time=trace` output and [read the trace offline](coffee/prof/README.md#analyze-compiler-phases-offline). Linux includes the reader in `cfprof`. On Windows and macOS build it separately. |

@@ -2,7 +2,7 @@
 
 English | [简体中文](portable-targets.zh-CN.md)
 
-Use a [prebuilt SDK](../releases/v0.13.0.md#downloads) or build the compiler
+Use a [prebuilt SDK](../releases/v0.13.1.md#downloads) or build the compiler
 from source. Select the output format for the destination host. You can run
 the resulting program without installing Coffee.
 

@@ -2,14 +2,14 @@
 
 # Coffee
 
-[下载 v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [安全报告](SECURITY.md) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[下载 v0.13.1](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.1) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [安全报告](SECURITY.md) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee 是一门静态类型语言，用缩进划分代码块，在编译时检查所有权。编译器和 JIT 都用 Coffee 编写，共用原生代码生成后端。在 Linux 上，从仓库里的种子构建工具链，无需安装 C 编译器、Rust 或 LLVM。
 
 > [!WARNING]
 > Coffee 尚未稳定。每次更新都可能改动接口和模块格式。项目可以固定在已验证的版本，按需迁移。[升级到 v0.13.0](docs/releases/v0.13.0.zh-CN.md) 时，请从源码重建无版本号和 v1 格式的 runtime 插件。
 
-发行包和当前源码都显示 `0.13.0`。使用 `tea toolchain`、libtea 或 `cfprof --trace` 前，先核对[构建方式和平台限制](GUIDE.zh-CN.md#当前分支新增的功能)。
+查看 [0.13.1 发行说明](docs/releases/v0.13.1.zh-CN.md)和 [Tea、libtea、cfprof 的平台要求](GUIDE.zh-CN.md#工具与平台)。
 
 想先写个独立程序，可以从[第一个程序](#第一个程序)开始。要在已有应用中调用 Coffee，下面用同一个函数演示两种做法。
 
@@ -112,7 +112,7 @@ PYTHONPATH=coffee/jit/bindings/python CFJIT_LIB_DIR="$W/embed" python3 -B host.p
 
 如果宿主每次请求都新建上下文，关闭耗时也会影响响应时间。[与 v0.13.0 的对照测试](docs/reference/managed-runtime.md#short-lived-contexts-and-direct-calls)覆盖创建上下文、加载 512 个函数、调用一个入口和关闭。Windows x64 两轮中位耗时分别从 362 降到 272 µs、从 380 降到 282 µs。macOS Intel 的中位耗时也下降了，但 P99 分别增加 16.2% 和 5.8%。
 
-如果宿主重复调用同一函数，可以在 `cfjit_with_scope` 回调内复用固定版本。当前源码提供[按签名直接调用的接口](docs/reference/managed-runtime.md#calling-from-a-host)。Windows x64 原生宿主在作用域内连续调用双参数整数函数，两轮每次调用的平均耗时中位数均从 9.50 降到 4.08 ns。这个数字不含首次编译和 Python 开销。
+如果宿主重复调用同一函数，可以在 `cfjit_with_scope` 回调内复用固定版本。0.13.1 提供[按签名直接调用的接口](docs/reference/managed-runtime.md#calling-from-a-host)。Windows x64 原生宿主在作用域内连续调用双参数整数函数，两轮每次调用的平均耗时中位数均从 9.50 降到 4.08 ns。这个数字不含首次编译和 Python 开销。
 
 ### 按需编译的历史对照
 
@@ -159,7 +159,7 @@ def main() -> int:
 
 ### 使用预编译发行包
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
+从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.1)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
 
 **Linux** · x86-64、AArch64、RV64 或支持 RVA23 的 RV64
 
@@ -184,7 +184,7 @@ queued draft
 running index
 ```
 
-### 用 0.13.0 SDK 新建项目
+### 用 0.13.1 SDK 新建项目
 
 使用 Linux 压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`，即可在任意目录执行 `coffee2 job.cf -o job`，或在空目录里初始化项目。
 
@@ -217,7 +217,7 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 
 ## 用 Tea 管理编译器版本
 
-在本分支构建的 SDK 中，运行 `tea toolchain setup stable`，把输出的目录放到 PATH 最前面。
+在 0.13.1 SDK 中，运行 `tea toolchain setup stable`，把输出的目录放到 PATH 最前面。
 进入项目后，用 `tea toolchain doctor` 查看实际选中的版本。工具链管理器由 Coffee 编写，不需要 Python。
 在线安装时，Windows 使用 WinHTTP，macOS 和 Linux 使用系统 libcurl。Linux 需要允许执行文件的 SDK 目录、glibc 2.34 或更高版本、支持 HTTPS 的 `libcurl.so.4` 和受信任的 CA 证书。用 `--archive` 离线安装时无需启动 HTTPS 客户端。
 已发布的 v0.13.0 尚无该子命令，首次安装请看[工具链指南](coffee/tea/toolchain/README.md)。

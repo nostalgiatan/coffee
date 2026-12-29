@@ -95,6 +95,15 @@ thread between adjacent wall-clock boundaries. These samples include
 timer overhead. Keep them separate from the original two batches. A gap
 between elapsed and CPU time alone cannot identify the cause of a stall.
 
+On macOS, `interleaved.csv` is a separate control for short-term changes
+in runner speed. Both libraries share a process. Each round checks identical
+512-function inputs and distinct entry addresses, warms up 512 pairs, then
+times 10,000 pairs with fresh owners. The first side alternates within each
+512-entry pass and flips for the next pass. Round two reverses library load
+order. Wall phases and whole-cycle caller CPU time are in nanoseconds.
+`interleaved.json` records the input hash, load order and percentiles.
+Keep these results separate from `churn.jsonl` and its fresh-process tails.
+
 `http-pool.csv` compares a v0.13.0 client opening a socket per request,
 the equivalent candidate client and an explicit candidate HTTP/1.1 pool.
 The peer checks accepted socket identities on loopback. Negative sample

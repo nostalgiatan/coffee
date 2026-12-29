@@ -47,7 +47,7 @@ and Simplified Chinese. Some backend notes and historical reports are in Chinese
 
 ## Reference
 
-- [v0.13.0 release notes and upgrade instructions](releases/v0.13.0.md)
+- [v0.13.1 release notes and upgrade instructions](releases/v0.13.1.md)
 - [dev3 platform checks and performance](reference/dev3-platform.md)
 - [CFL2 profiles, target names and validation](reference/ir-object.md) · [JSON inventory](reference/ir-object.md#read-a-machine-readable-inventory)
 - [Managed JIT, runtime v2 migration and first-call costs (0.13 development)](reference/managed-runtime.md)

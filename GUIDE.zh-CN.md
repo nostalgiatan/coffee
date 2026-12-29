@@ -18,28 +18,28 @@
 
 ## 下载与验证
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0)下载运行 Coffee 的宿主对应的 SDK 和同名 `.sha256` 文件。[七种发行包](docs/releases/v0.13.0.zh-CN.md#下载)覆盖 Linux x86-64、AArch64、RV64、支持 RVA23 的 RV64，Windows x86-64，以及 Intel Mac 和 Apple Silicon。移动时请保留完整的 SDK 目录。Coffee 尚未稳定，升级前请核对接口和模块格式。
+从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.1)下载运行 Coffee 的宿主对应的 SDK 和同名 `.sha256` 文件。[七种发行包](docs/releases/v0.13.1.zh-CN.md#下载)覆盖 Linux x86-64、AArch64、RV64、支持 RVA23 的 RV64，Windows x86-64，以及 Intel Mac 和 Apple Silicon。移动时请保留完整的 SDK 目录。Coffee 尚未稳定，升级前请核对接口和模块格式。
 
 在 Linux x86-64 上，先核对摘要，再解压。
 
 ```bash
-sha256sum -c coffee-v0.13.0-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.13.0-linux-x86_64.tar.gz
-cd coffee-v0.13.0-linux-x86_64
+sha256sum -c coffee-v0.13.1-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.13.1-linux-x86_64.tar.gz
+cd coffee-v0.13.1-linux-x86_64
 export PATH="$PWD/bin:$PATH"
 ```
 
 Apple Silicon 选择 `macos-aarch64`，Intel Mac 选择 `macos-x86_64`。Mac 二进制文件使用临时签名，未通过 Apple 公证。以 Apple Silicon 为例，执行以下命令。
 
 ```bash
-shasum -a 256 -c coffee-v0.13.0-macos-aarch64.tar.gz.sha256
-tar -xzf coffee-v0.13.0-macos-aarch64.tar.gz
-cd coffee-v0.13.0-macos-aarch64
+shasum -a 256 -c coffee-v0.13.1-macos-aarch64.tar.gz.sha256
+tar -xzf coffee-v0.13.1-macos-aarch64.tar.gz
+cd coffee-v0.13.1-macos-aarch64
 ./smoke.sh
 export PATH="$PWD/bin:$PATH"
 ```
 
-在 Windows 上用 `Get-FileHash .\coffee-v0.13.0-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
+在 Windows 上用 `Get-FileHash .\coffee-v0.13.1-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
 
 ## 第一个程序
 
@@ -182,13 +182,13 @@ def main() -> int:
 
 ## 构建与工具
 
-### 当前分支新增的功能
+### 工具与平台
 
-发行包和当前分支都显示 `0.13.0`。下列功能需要从当前分支构建。
+0.13.1 SDK 已包含工具链管理器。部分库和平台工具需要从源码构建。
 
 | 需求 | 用法 |
 | --- | --- |
-| 切换 SDK 或为项目固定版本 | 使用本分支打包的 [Tea 工具链管理器](coffee/tea/toolchain/README.md)。切换到发行版后，编译器和构建命令仍以该发行版为准。 |
+| 切换 SDK 或为项目固定版本 | 使用 0.13.1 SDK 自带的 [Tea 工具链管理器](coffee/tea/toolchain/README.md)。编译器和项目命令由选中的 SDK 提供。 |
 | 在编辑器里读取词法单元和语法树 | 选用 `frontend` 功能组构建 [libtea](coffee/tea/lib/README.md)。解析源码时不会执行程序。 |
 | 在 Windows x64 宿主中运行可信源码 | 用 [`--source` 构建串行 DLL](coffee/jit/windows/source.md)。所有上下文的调用都要串行执行。涉及导入或多个文件时，先构建 CFLIB。 |
 | 分析编译各阶段的耗时 | 保存 `coffee2 --time=trace` 的输出，再[离线读取记录](coffee/prof/README.md#analyze-compiler-phases-offline)。Linux 的 `cfprof` 内置了读取功能，Windows 和 macOS 需要单独构建读取工具。 |

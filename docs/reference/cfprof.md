@@ -22,7 +22,7 @@ unit tests that run without tracing and a native profiling example.
 
 ## Phase timing
 
-Use a compiler and reader built from this branch. The v0.13.0 release
+Use the 0.13.1 compiler and trace reader. The v0.13.0 release
 predates `--time=trace`. Capture the output from one compiler at a time.
 Run JSON diagnostics separately because `--diagnostics=json` conflicts
 with `--time=trace`. The Linux profiler reads

@@ -8,7 +8,7 @@
 
 ## 阶段计时
 
-请用本分支源码构建编译器和读取器。已发布的 v0.13.0 尚未提供 `--time=trace`。每次编译单独保存一份日志。`--diagnostics=json` 和 `--time=trace` 不能同时使用，需要 JSON 诊断时请另跑一次编译。
+请使用 0.13.1 的编译器和读取器。已发布的 v0.13.0 尚未提供 `--time=trace`。每次编译单独保存一份日志。`--diagnostics=json` 和 `--time=trace` 不能同时使用，需要 JSON 诊断时请另跑一次编译。
 
 Linux 的 `cfprof` 可离线读取编译日志，无需启动或跟踪子进程。Windows 和 macOS 可按[模块说明](../../coffee/prof/README.md#analyze-compiler-phases-offline)构建独立读取器，把下方的 `cfprof` 换成 `cfprof-trace`。
 

@@ -2,7 +2,7 @@
 
 [English](portable-targets.md) | 简体中文
 
-可以使用[预编译 SDK](../releases/v0.13.0.zh-CN.md#下载)或从源码构建编译器，再选择适合宿主的输出格式。运行生成的程序时无需安装 Coffee。
+可以使用[预编译 SDK](../releases/v0.13.1.zh-CN.md#下载)或从源码构建编译器，再选择适合宿主的输出格式。运行生成的程序时无需安装 Coffee。
 
 ## 从 JavaScript 调用
 

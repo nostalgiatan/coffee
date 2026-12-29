@@ -123,13 +123,29 @@ jobs:
             cmp LICENSE "$name/LICENSE"
             cmp NOTICE "$name/NOTICE"
             for tool in coffee2 tea tea-toolchain cflsp cfjit cfld cfprof; do test -x "$name/bin/$tool"; done
-            for tool in coffee2 tea; do
+            for tool in coffee2 tea cflsp cfjit cfld cfprof; do
               "${runner[@]}" "$name/bin/$tool" --version | grep -Fx "$tool ${VERSION#v}"
             done
+            "${runner[@]}" "$name/bin/tea-toolchain" --help | grep -F 'tea toolchain setup'
             "${runner[@]}" "$name/bin/coffee2" smoke.cf "--target=$target" --static -o "smoke.$a"
             rc=0
             "${runner[@]}" "./smoke.$a" || rc=$?
             [ "$rc" = 42 ] || { echo "::error::$a smoke returned $rc"; exit 1; }
+            # The RVA23 SDK runs the baseline RV64 JIT. Ask the installed
+            # CLI which runtime profile it accepts before building a plugin.
+            jit_target=$("${runner[@]}" "$name/bin/cfjit" --print-target)
+            test "$jit_target" = "$cpu-linux"
+            "${runner[@]}" "$name/bin/coffee2" smoke.cf "--target=$jit_target" --verify --emit-lib=runtime -o "smoke.$a.cflib"
+            rc=0
+            "${runner[@]}" "$name/bin/cfjit" "smoke.$a.cflib" || rc=$?
+            [ "$rc" = 42 ] || { echo "::error::$a JIT returned $rc"; exit 1; }
+            if [[ $a == riscv64-rva23 ]]; then
+              "${runner[@]}" "$name/bin/coffee2" smoke.cf "--target=$target" --verify --emit-lib=runtime -o profile.cflib
+              rc=0
+              "${runner[@]}" "$name/bin/cfjit" profile.cflib > profile.log || rc=$?
+              test "$rc" = 2
+              grep -F 'incompatible CFL2 runtime target' profile.log
+            fi
           done
       - uses: actions/upload-artifact@v7
         with:

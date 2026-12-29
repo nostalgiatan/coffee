@@ -11,15 +11,14 @@ See [Tea's example](../../coffee/tea/README.md).
 
 ## Check an installation
 
-Use `tea --version` and `coffee2 --version` to compare tools. Development
-builds on this branch report `0.13.0`. The Linux SDK's `cfjit`, `cfld`, `cflsp` and
+Use `tea --version` and `coffee2 --version` to compare tools. Both should report `0.13.1` for this release. The Linux SDK's `cfjit`, `cfld`, `cflsp` and
 `cfprof` also print their name and version with `--version`. For a list of commands on this host,
 run `tea --help`. Both `tea help build` and `tea build --help` describe one
 command. Options after `tea run --` belong to the program.
 
 The published v0.13.0 SDK lacks `tea toolchain` and `tea build --native-lib`.
 For side-by-side installs, use the [native manager](../../coffee/tea/toolchain/README.md)
-from a package built on this branch. Its launcher handles `tea toolchain`
+from the 0.13.1 SDK. Its launcher handles `tea toolchain`
 even when the selected SDK is older. Run `tea toolchain which tea` to locate
 the Tea executable that handles project commands. Check `tea help build`
 for `--native-lib` before building [libtea](../../coffee/tea/lib/README.md).

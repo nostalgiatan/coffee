@@ -78,3 +78,5 @@ for mask in {1..127}; do
 done
 clang -arch "$arch" "${stack[@]}" candidate/phase-report.o -o candidate/phase-report
 python3 -B "$perf/phase_report.py" candidate/phase-report --reports "$out"
+# Run last so a shared allocator cannot affect the fresh-process measurements.
+python3 -B "$perf/interleaved.py" "$out" "$round"
