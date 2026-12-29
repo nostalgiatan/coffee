@@ -148,5 +148,5 @@ candidate/coffee2 "$web/tools/web_probe.cf" -I "$web/.." -I "$web/src/platform/l
 python3 -B "$web/tools/web_peer.py" candidate/web "$out/web.csv" "$round"
 python3 -B "$perf/../../../tea/tools/check_libtea.py" candidate/coffee2 --matrix
 python3 -B "$perf/phase_report.py" candidate/phase-report --compiler candidate/coffee2 --reports "$out"
-python3 -B "$perf/source_owners.py" candidate/libcfjit.so "$out/source-owners.json"
+python3 -B "$perf/source_owners.py" candidate/libcfjit.so "$out/source-owners.json" --reader candidate/phase-report
 python3 -B "$perf/../../../prof/tests/check_trace.py" candidate/cfprof "$out/compiler.cftrace" "$out/lifecycle.cftrace"

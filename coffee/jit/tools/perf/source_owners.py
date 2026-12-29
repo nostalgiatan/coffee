@@ -1,10 +1,10 @@
 """Candidate-only trusted source measurements. v0.13.1 lacks this entry."""
 from concurrent.futures import ThreadPoolExecutor
+import argparse
 import ctypes as ct
 import csv
 import json
 from pathlib import Path
-import sys
 import threading
 from time import perf_counter_ns as now, process_time_ns as cpu
 
@@ -41,14 +41,44 @@ def summarize(report):
     return result
 
 
-def write_summary(path):
-    if path.suffix != ".json":
-        raise ValueError("expected a .json source report")
-    rows = summarize(json.loads(path.read_text(encoding="utf-8")))
+def write_summary(path, rows):
     with path.with_suffix(".csv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+
+
+def trace_requests(path, cases, reader):
+    """Independent requests can overlap. Never treat one lane as another's child."""
+    from phase_report import report
+    trace = path.with_suffix(".cftrace")
+    expected = {}
+    with trace.open("w", encoding="ascii", newline="") as stream:
+        for case in cases:
+            root = f"source.{case['width']}.owners{case['owners']}"
+            for lane in case["samples_by_lane"]:
+                for start, loaded, end in lane:
+                    for name, ns in (("load", loaded - start), ("first", end - loaded),
+                                     (root, end - start)):
+                        depth = int(name != root)
+                        key = root + "/" + name if depth else root
+                        expected.setdefault(key, []).append(ns)
+                        stream.write(f"CFTRACE\t1\t{depth}\t{ns}\t{name}\n")
+    result = report(reader, trace, path.with_suffix(".phases.json"))
+    if result["roots"] != 6 * 128:
+        raise ValueError("missing source requests")
+    for row in result["rows"]:
+        key = row["path"]
+        times = sorted(expected.pop(key))
+        total = sum(times)
+        if (row["count"] != len(times) or row["inclusive_ns"] != total
+                or row["self_ns"] != (total if "/" in key else 0)):
+            raise ValueError(f"bad cfprof accounting for {key}")
+        for q in (50, 95, 99):
+            if row[f"p{q}_ns"] != times[(len(times) * q - 1) // 100]:
+                raise ValueError(f"bad cfprof percentile for {key}")
+    if expected:
+        raise ValueError("missing source phases")
 
 
 def measure(lib, owners, width):
@@ -90,12 +120,20 @@ def measure(lib, owners, width):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("enable assertions")
-    lib = open_library(Path(sys.argv[1]).resolve(strict=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("library", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--reader", type=Path)
+    args = parser.parse_args()
+    path = args.output
+    if path.suffix != ".json":
+        parser.error("expected a .json output")
+    lib = open_library(args.library.resolve(strict=True))
     lib.cfjit_load_source.argtypes = (I64, PTR, I64, PTR, I64)
     lib.cfjit_load_source.restype = I64
     report = [measure(lib, owners, width) for width in (1, 32, 512) for owners in (1, 4)]
-    path = Path(sys.argv[2])
-    if path.suffix != ".json":
-        raise SystemExit("expected a .json output")
+    rows = summarize(report)
     path.write_text(json.dumps(report), encoding="utf-8")
-    write_summary(path)
+    write_summary(path, rows)
+    if args.reader:
+        trace_requests(path, report, args.reader.resolve(strict=True))

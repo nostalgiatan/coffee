@@ -162,7 +162,7 @@ try {
 }
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../phase_report.py" "$Root/phase-report.exe" --compiler $compiler --reports $reports
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/trace_serial.py" $Root $Round $gcc
-Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../source_owners.py" "$Root/candidate/cfjit.dll" "$reports/source-owners.json"
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../source_owners.py" "$Root/candidate/cfjit.dll" "$reports/source-owners.json" --reader "$Root/phase-report.exe"
 # Run one coordinator against a separate threaded, indexed-load diagnostic DLL.
 & "$PSScriptRoot/../../build-win64.ps1" -Compiler $compiler -Output "$Root/load-trace" -TraceLoad
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../load_trace.py" $compiler "$Root/load-trace/cfjit.dll" "$reports/indexed-load.cftrace" --reader "$Root/phase-report.exe"

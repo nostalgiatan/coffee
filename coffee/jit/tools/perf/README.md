@@ -32,6 +32,13 @@ ROOT OUT BASE_SHA CANDIDATE_SHA --source`. The command checks both revision
 IDs and the paired demand order for each job, then writes the candidate
 summary to `OUT/source-owners-ns.csv`. It fails if a host or round is absent.
 
+Open `source-owners.cftrace` with `cfprof --trace source-owners.cftrace --json`.
+The harness verifies the 768 request roots, load and first-call totals,
+exclusive times and nearest-rank percentiles in `source-owners.phases.json`.
+Each request is an independent root. Concurrent requests overlap, so
+summing roots does not give elapsed wall time. For even sample counts the
+CSV median averages both central values while cfprof reports the lower one.
+
 ## Prepared module control
 
 Each job writes `reuse-128.json` and `reuse-512.json`. This control uses
