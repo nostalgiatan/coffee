@@ -228,6 +228,11 @@ def pe_arm64_reloc(code: &mut Txt, at: int, ty: int, target: int) -> bool:
         return False
     return True
 
+# Reserved for the DLL linker's validated CRT selection. An import
+# library flag alone never selects UCRT for a program or an object.
+def pe_ucrt_group() -> int:
+    return 5
+
 # Emit IMAGE_IMPORT_DESCRIPTORs, IAT, lookup tables, then DLL and hint/name
 # strings. Each imported function gets a PC-relative tail jump in .text.
 class PeImports:
@@ -256,7 +261,7 @@ class PeImports:
 
     def build(mut self, at: int, code: &mut Txt) -> Txt:
         let out = new_txt()
-        let present = new_buf(int, 5)
+        let present = new_buf(int, pe_ucrt_group() + 1)
         let ndll = 0
         for i in 0..self.dll.n:
             let d = self.dll.b[i]
@@ -279,7 +284,9 @@ class PeImports:
             wr32(&mut out, desc + 12, dll_name)
             wr32(&mut out, desc + 16, at + pos)
             desc += 20
-            if d == 0:
+            if d == pe_ucrt_group():
+                out.put("ucrtbase.dll")
+            elif d == 0:
                 out.put("msvcrt.dll")
             elif d == 1:
                 out.put("cfjit.dll")

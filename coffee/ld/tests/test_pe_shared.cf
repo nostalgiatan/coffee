@@ -68,10 +68,46 @@ def check_dll(e: &Txt, machine: int, imported: bool) -> int:
         return 13
     return 0
 
+# Every supported CRT symbol occurs exactly once. Check the actual IAT
+# rather than merely looking for DLL names in the string pool.
+def check_heap(e: &Txt) -> bool:
+    if e.n < 1024 or rd32(e, 276) != 60:
+        return False
+    let desc = dll_file(e, rd32(e, 272), 60)
+    if desc < 0:
+        return False
+    let names = ["malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp", "exit", "_write", "fflush", "strcmp"]
+    let seen = new_buf(int, 12)
+    for i in 0..2:
+        let at = desc + 20 * i
+        let lo = 4
+        let hi = 12
+        if dll_string(e, rd32(e, at + 12), "ucrtbase.dll"):
+            lo = 0
+            hi = 4
+        elif not dll_string(e, rd32(e, at + 12), "msvcrt.dll"):
+            return False
+        let iat = dll_file(e, rd32(e, at + 16), (hi - lo + 1) * 8)
+        if iat < 0 or rd64(e, iat + 8 * (hi - lo)) != 0:
+            return False
+        for k in lo..hi:
+            let rva = rd64(e, iat + (k - lo) * 8)
+            for j in lo..hi:
+                if dll_string(e, rva + 2, &names[j]):
+                    seen[j] += 1
+    for j in 0..12:
+        if seen[j] != 1:
+            return False
+    return True
+
 def dll_target(cpu: str, machine: int) -> int:
     let cc = f"coffee2 --target={cpu}-windows --emit-obj --pic -O0 --verify -j 1"
     if system(f"{cc} probe.cf -o {cpu}.obj") != 0 or system(f"{cc} imported.cf -o {cpu}-import.obj") != 0:
         return 14
+    if system(f"coffee2 crt.cf --target={cpu}-windows --shared --dll-crt=ucrt-heap -O0 --verify -j 1 -o {cpu}-crt.dll") != 0:
+        return 29
+    if not check_heap(&read_file(&txt_of(&f"{cpu}-crt.dll"))):
+        return 30
     let obj = read_file(&txt_of(&f"{cpu}.obj"))
     let name = txt_of("probe.dll")
     let image = link_shared_pe(&obj, &name, 1)
@@ -141,6 +177,13 @@ def main() -> int:
     let imp = txt_of("from libc import getpid of c\nc def get_id() -> int: return int(getpid())\n")
     if not write_complete(&txt_of("probe.cf"), &src) or not write_complete(&txt_of("imported.cf"), &imp):
         return 21
+    let crt = txt_of("from libc import malloc, calloc, realloc, free, memcpy, memmove, memset, memcmp, exit, write, fflush, strcmp of c\n")
+    crt.put("c def verify_crt(n: int) -> int:\n    let a = malloc(16)\n    let b = calloc(1, 16)\n    a = realloc(a, 32)\n")
+    crt.put("    memset(a, n, 32)\n    memcpy(b, a, 16)\n    memmove(a, b, 16)\n    let result = int(memcmp(a, b, 16))\n")
+    crt.put("    if n < 0:\n        write(1, b, 16)\n        fflush(0)\n        exit(1)\n")
+    crt.put("    free(a)\n    free(b)\n    return result + int(strcmp(\"a\", \"a\"))\n")
+    if not write_complete(&txt_of("crt.cf"), &crt):
+        return 31
     let x = dll_target("x86_64", 0x8664)
     let a = dll_target("aarch64", 0xaa64)
     say(f"PE shared AMD64={x} ARM64={a}\n")

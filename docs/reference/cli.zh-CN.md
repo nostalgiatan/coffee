@@ -68,6 +68,7 @@ coffee2 -c header.h [-o output.cfc]
 | `--verify` | 常规后端在翻译每个函数前运行 IR 验证器，默认关闭，`tea test` 会开启。实验标量目标始终验证保留的每个函数。 |
 | `--align` | 每个函数从 16 字节边界开始(`tea` 的发布构建加这个)。不给时函数紧挨着放,文件更小。 |
 | `--dll-entry=NAME`, `--dll-def=FILE` | 仅用于 Windows `--shared`。前者指定私有加载入口，后者按名称选择公开函数并指定序号，见 [DLL 示例](../../coffee/ld/tests/pe-shared.md#select-a-loader-callback-and-public-abi)。 |
+| `--dll-crt=NAME` | 仅用于 Windows `--shared`。指定 DLL 直接导入的 C 运行库，可选 `msvcrt`（默认）、`ucrtbase` 或 `ucrt-heap`（只将堆分配、调整和释放交给 UCRT），详见[支持的符号](../../coffee/ld/tests/pe-shared.md#choose-the-windows-c-runtime)。 |
 | `--coff-order=source` | 在 Windows COFF 函数节名中加入发射序号，适用于非增量的 `--emit-obj` 或 `--shared` 构建。详见 [Windows 后端](windows-backend.zh-CN.md)。 |
 | `--static` | 实验标量目标默认直接写静态 ELF，`--static` 不能与 `--emit-obj` 同用。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。显式静态链接也支持有限的 `printf`，可格式化整数、字符和字符串。没有可用静态定义的符号（如 libm 的 `sqrt`）会报 `undefined symbol`。 |
 | `--time` | 按阶段报告墙钟毫秒。原生整编中缩进的七行细分 `object`，统计总耗时只加外层。增量构建报告复用量，单进程时按阶段汇总各文件耗时，多进程时用 `units` 显示总耗时。 |

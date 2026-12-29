@@ -23,8 +23,38 @@ one=("$src/lifecycle.cf" -I "$src" "${args[@]}" --shared --dll-def="$out/one.def
 if [[ $target == x86_64-windows ]]; then
     grep -Eq 'DLL codegen: skipped [1-9][0-9]* of ' "$out/one.log"
 fi
-"$cc" "${one[@]}" --stats -o "$out/full/one.dll" > "$out/full/one.log"
+"$cc" "${one[@]}" --stats --dll-crt=msvcrt -o "$out/full/one.dll" > "$out/full/one.log"
 cmp "$out/one.dll" "$out/full/one.dll"
+
+# The full modes each use a single CRT. The host
+# will invoke answer(), including its allocation, copy and destruction.
+"$cc" "${one[@]}" --dll-crt=ucrtbase -o "$out/selected.dll"
+grep -aFq 'msvcrt.dll' "$out/one.dll"
+grep -aFq 'ucrtbase.dll' "$out/selected.dll"
+if grep -aFq 'msvcrt.dll' "$out/selected.dll" || grep -aFq 'ucrtbase.dll' "$out/one.dll"; then
+    echo 'both CRTs imported by a DLL' >&2
+    exit 1
+fi
+
+"$cc" "${one[@]}" --dll-crt=ucrt-heap -o "$out/split.dll"
+grep -aFq 'msvcrt.dll' "$out/split.dll"
+grep -aFq 'ucrtbase.dll' "$out/split.dll"
+
+# A duplicated string would be allocated by the wrong CRT. Ensure both
+# opt-in modes reject the resolved name, including its leading underscore.
+printf 'from libc import strdup, free of c\nc def duplicate() -> void: free(strdup("test"))\n' > "$out/crt.cf"
+"$cc" "$out/crt.cf" "${args[@]}" --shared -o "$out/default.dll"
+for mode in ucrtbase ucrt-heap; do
+    if "$cc" "$out/crt.cf" "${args[@]}" --shared --dll-crt="$mode" -o "$out/reject.dll" > "$out/reject.log"; then
+        echo "$mode silently accepted an unsupported CRT import" >&2
+        exit 1
+    fi
+    grep -Fq "unsupported --dll-crt=$mode import '_strdup'" "$out/reject.log"
+done
+if "$cc" "$src/provider.cf" "${args[@]}" --emit-obj --dll-crt=msvcrt -o "$out/reject.obj"; then
+    echo 'DLL CRT selection accepted outside a shared build' >&2
+    exit 1
+fi
 
 reject_dll() {
     if "$cc" "$src/lifecycle.cf" -I "$src" "${args[@]}" --shared "$@" -o "$out/invalid.dll"; then
@@ -32,6 +62,10 @@ reject_dll() {
         exit 1
     fi
 }
+reject_dll --dll-crt=
+reject_dll --dll-crt=ucrt
+reject_dll --dll-crt=msvcrt --dll-crt=ucrtbase
+reject_dll --dll-crt=ucrtbase --dll-crt=ucrtbase
 reject_dll --dll-entry=answer
 reject_dll --dll-entry=missing
 reject_dll --dll-entry=DllMain --dll-entry=DllMain

@@ -48,6 +48,34 @@ or forwarders, or add unwind metadata. Use host name lookup for the
 exported C functions. [The loader check](pe/client.cf) passed under Wine on x64. Native Windows
 runs are separate CI checks.
 
+## Choose the Windows C runtime
+
+Windows `--shared` builds use `msvcrt.dll` by default. Passing
+`--dll-crt=msvcrt` produces the same image. To select the Universal CRT,
+use the following command on either Windows target.
+
+```bash
+coffee2 api.cf --target=x86_64-windows --shared --dll-crt=ucrtbase -o api.dll
+```
+
+The built-in linker directs all reachable CRT imports to `ucrtbase.dll`.
+The current list is `malloc`, `calloc`, `realloc`, `free`, `memcpy`,
+`memmove`, `memset`, `memcmp`, `strcmp`, `exit`, `fflush` and `_write`
+(including Coffee's `write` spelling).
+
+With `--dll-crt=ucrt-heap`, only `malloc`, `calloc`, `realloc` and
+`free` resolve to `ucrtbase.dll`. The remaining eight functions use
+`msvcrt.dll`. This keeps allocation, resizing and release together
+while retaining the existing memory copy, comparison and I/O routines.
+
+Both opt-in modes reject other reachable CRT imports, including
+`strdup` (resolved as `_strdup`), which would introduce another source of
+owned allocations. The linker adds no CRT descriptor for an unused group.
+
+This flag applies only to direct imports of this DLL. The host and other
+libraries can use different allocators. Keep allocation and release in
+the same module and avoid passing CRT file handles across that boundary.
+
 ## Select a loader callback and public ABI
 
 ```bash
@@ -104,10 +132,11 @@ coffee2 coffee/ld/tests/test_pe_shared.cf -I coffee/driver/src -I coffee/ir/src 
 (cd work/test && ./test_pe_shared)
 ```
 
-The [test](test_pe_shared.cf) compiles two real Coffee sources per
+The [test](test_pe_shared.cf) compiles three Coffee sources per
 target. It parses the PE headers and directories by RVA, checks name and
 ordinal ordering, local state, deterministic output and the `_getpid`
-import from MSVCRT. It rejects missing directives, repeated or unknown
+import from MSVCRT. It verifies the twelve symbols across both import
+tables in `ucrt-heap` mode. It rejects missing directives, repeated or unknown
 exports, unsupported directives, a path in place of a basename, an
 invalid library selection and an unknown import. Expect negative-case
 diagnostics followed by `PE shared AMD64=0 ARM64=0`.

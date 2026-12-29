@@ -221,6 +221,15 @@ def link_shared_pe_config(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spe
 
 # entries and spec are the paired result and input of pe_parse_def.
 def link_shared_pe_plan(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spec: &Txt, entries: &Col) -> Txt:
+    return link_shared_pe_crt(obj, dll, libraries, entry, spec, entries, &new_txt())
+
+def link_shared_pe_crt(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spec: &Txt, entries: &Col, crt: &Txt) -> Txt:
+    if crt.n < 0 or crt.n > len(crt.b):
+        return pe_error("invalid DLL CRT")
+    let ucrt = crt.is("ucrtbase")
+    let heap = crt.is("ucrt-heap")
+    if crt.n > 0 and not ucrt and not heap and not crt.is("msvcrt"):
+        return pe_error("unknown DLL CRT")
     if entry.n < 0 or entry.n > len(entry.b) or spec.n < 0 or spec.n > len(spec.b):
         return pe_error("invalid DLL configuration")
     if entries.n < 0 or entries.n > len(entries.b) or entries.n % 3 != 0 or (entries.n == 0) != (spec.n == 0):
@@ -255,6 +264,16 @@ def link_shared_pe_plan(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spec:
             let lib = pe_import(&name, libraries, &mut spelling)
             if lib < 0:
                 return pe_error(&f"unsupported DLL import '{txt_str(&name)}'")
+            # Check the resolved spelling (write becomes _write). Keep
+            # the allocator family together and reject implicit owners
+            # such as _strdup even when only the heap switches to UCRT.
+            if (ucrt or heap) and lib == 0:
+                if pe_member("malloc calloc realloc free", &spelling):
+                    lib = pe_ucrt_group()
+                elif not pe_member("memcpy memmove memset memcmp exit _write fflush strcmp", &spelling):
+                    return pe_error(&f"unsupported --dll-crt={txt_str(crt)} import '{txt_str(&spelling)}'")
+                elif ucrt:
+                    lib = pe_ucrt_group()
             units[0].used[id] = 4096 + code.n
             imp.add(lib, &spelling, &mut code)
     let pools = PePools(ro=0, data=0)

@@ -30,9 +30,25 @@ def probe_entry() -> int:
         return 33
     return 0
 
+def probe_selected(name: str) -> int:
+    let h = LoadLibraryExA(name, 0, 512)
+    if h == 0:
+        return 40
+    let answer = GetProcAddress(h, "answer")
+    let ok = answer != 0 and call_addr(answer) == 42
+    if FreeLibrary(h) == 0 or not ok:
+        return 41
+    return 0
+
 def main() -> int:
     for i in 0..2:
         let status = probe_entry()
+        if status != 0:
+            return status
+        status = probe_selected("selected.dll")
+        if status != 0:
+            return status
+        status = probe_selected("split.dll")
         if status != 0:
             return status
     let first = probe()
