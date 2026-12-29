@@ -271,7 +271,18 @@ Run `tea test -j 1 tests/test_cim.cf` from `coffee/jit` with `coffee2` on PATH. 
 
 The image is laid out in pages with their own rights: the code and the stubs of the external functions (read, execute), the rodata (read), the data and the slots the stubs jump through (read, write). Nothing is writable and executable at once. A call of a function the module does not define goes through a stub and a slot; the loader fills the slots with addresses from a table of names (`Exports` in `src/loader.cf`), which holds what the modules loaded before define.
 
-`Exports` uses the IR [name table](../ir/src/names.cf) to look up symbols by hash and compare the full name on a match. The first live definition wins. Unloading scans only live bindings and clears addresses in the unloaded range. Rebinding a retained name reuses its ID.
+The [export registry](src/export_names.cf) checks the full name after a hash
+match. The first live definition wins. Dense tables use the row number as
+the name ID. Removing a middle entry or rebinding out of order creates a
+separate list of IDs. Compaction restores dense order and invalidates cached
+IDs through the registry epoch. Unloading removes bindings by address or
+owner, including deferred functions that have no machine code yet.
+
+An eager module without imports keeps its own NUL-terminated export names
+at one byte per character. That copy survives registry rebuilds. Modules
+with imports keep a separate prefix for rebinding until their last pin
+drains. See [the churn test](tests/test_embed_churn.cf) for replacement
+and retirement checks.
 
 On a drop that removes at least one binding, the loader adds the live
 counts just before this drop and the preceding effective drop, then allows
@@ -282,8 +293,9 @@ an already unpublished image does not advance the count history. A rebuild
 resets the history to the surviving count.
 
 The separate capacity limit remains 512 KiB plus four times the estimated
-live data. Either limit can trigger a rebuild. The checks run on removal,
-so a newly loaded image can exceed either limit until a later drop.
+live data. The loader also rebuilds when spelling capacity exceeds
+64 KiB plus four times the surviving name bytes. Checks run on removal,
+so a new image can temporarily exceed these limits.
 Rebuilding can renumber private index entries. Module handles and resolved
 addresses stay unchanged.
 
@@ -688,9 +700,13 @@ It loads trusted runtime CFLIB eagerly. The thirteen entries in
 [`serial.def`](windows/serial.def) use the corresponding declarations and
 ordinals of the full library. These cover context lifetime, host registration,
 loading, replacement, swap, unload, checked void and integer calls, and
-integer bindings. The capability mask advertises only `CFJIT_CAP_SWAP`.
+integer bindings. The default build advertises only `CFJIT_CAP_SWAP`.
 No isolation, async jobs, owner, floating-point calls, raw symbols, or scopes
 are exported. Use the full DLL for those operations.
+
+Add [`--source`](windows/source.md) to compile a trusted, self-contained
+Coffee unit in memory. This build adds `cfjit_load_source` and advertises
+`CFJIT_CAP_SOURCE`.
 
 The same driver accepts `--linker msvc` in an x64 MSVC developer shell or
 `--linker mingw --cc PATH_TO_MINGW_GCC`. Give each build its own output

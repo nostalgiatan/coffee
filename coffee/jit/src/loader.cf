@@ -63,7 +63,7 @@ class Exports:
     # Optional for embedded modules. Host bindings have generation zero.
     generation: buf<int>
     row: buf<int>  # fixed within the generation until retirement
-    live: buf<int>
+    live: buf<int>  # empty means the live IDs are exactly 0..n
     n: int
     previous: int  # live count before the preceding nonempty drop
 
@@ -94,14 +94,12 @@ class Exports:
         if len(self.generation) > 0:
             generation = new_buf(int, len(addr))
             row = new_buf(int, len(addr))
-        let live = new_buf(int, self.n + 16)
         let w = new_txt()
         for k in 0..self.n:
-            let id = self.live[k]
+            let id = self.live_id(k)
             w.clear()
             self.names.put(&mut w, id)
             let next = names.append(&w, self.names.hs[id])
-            live[k] = next
             addr[next] = self.addr[id]
             if len(generation) > 0:
                 generation[next] = self.generation[id]
@@ -115,8 +113,25 @@ class Exports:
         self.addr = addr
         self.generation = generation
         self.row = row
-        self.live = live
+        self.live = new_buf(int, 0)
         self.previous = self.n
+
+    def live_id(self, k: int) -> int:
+        if len(self.live) == 0:
+            return k
+        return self.live[k]
+
+    # Materialize only on the first hole or out-of-order rebind.
+    def set_live(mut self, k: int, id: int) -> void:
+        if len(self.live) == 0:
+            if k == id:
+                return
+            self.live = new_buf(int, len(self.addr))
+            for i in 0..k:
+                self.live[i] = i
+        elif k >= len(self.live):
+            self.live = buf_resize(self.live, len(self.addr))
+        self.live[k] = id
 
     def drop_range(mut self, lo: int, hi: int) -> void:
         self.drop_owner(lo, hi, 0)
@@ -124,8 +139,12 @@ class Exports:
     def drop_owner(mut self, lo: int, hi: int, owner: int) -> void:
         let j = 0
         let chars = 0
+        # A dense scan can become sparse midway. Read in the original order.
+        let dense = len(self.live) == 0
         for k in 0..self.n:
-            let id = self.live[k]
+            let id = k
+            if not dense:
+                id = self.live[k]
             if (self.addr[id] >= lo and self.addr[id] < hi) or (owner > 0 and len(self.generation) > 0 and self.generation[id] == owner):
                 self.addr[id] = 0
                 if len(self.generation) > 0:
@@ -133,7 +152,8 @@ class Exports:
                     self.row[id] = 0
             else:
                 chars += self.names.off[id + 1] - self.names.off[id]
-                self.live[j] = id
+                if j != k:
+                    self.set_live(j, id)
                 j = j + 1
         if j == self.n:
             return
@@ -167,8 +187,6 @@ class Exports:
             self.addr = buf_resize(self.addr, (id + 1) * 2)
         if self.addr[id] != 0:
             return False
-        if self.n >= len(self.live):
-            self.live = buf_resize(self.live, (self.n + 1) * 2)
         self.addr[id] = a
         if generation > 0 or len(self.generation) > 0:
             if len(self.generation) < len(self.addr):
@@ -176,12 +194,12 @@ class Exports:
                 self.row = buf_resize(self.row, len(self.addr))
             self.generation[id] = generation
             self.row[id] = row
-        self.live[self.n] = id
+        self.set_live(self.n, id)
         self.n = self.n + 1
         return True
 
 def new_exports() -> Exports:
-    return Exports(epoch=1, names=new_export_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
+    return Exports(epoch=1, names=new_export_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 0), n=0, previous=0)
 
 def name_end(names: &Txt, at: int) -> int:
     let q = at

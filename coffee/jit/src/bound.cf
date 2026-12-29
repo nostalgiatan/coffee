@@ -56,9 +56,12 @@ def bound_root(c: &Ctx, p: int, argc: int, target: &mut int) -> int:
     let symbol = peek64(p + 24)
     if c.ex.epoch == 0 or peek64(p + 32) != c.ex.epoch:
         if len(m.packed_exports) > 0:
-            let word = new_txt()
-            m.append_export(&mut word, row)
-            symbol = c.ex.names.find(&word)
+            # The registry lock also keeps the module byte pool alive.
+            let start = m.exp_name[row]
+            if start < 0 or start >= len(m.packed_exports):
+                return -1
+            let ptr = int(buf_ptr(m.packed_exports)) + start
+            symbol = find_name_bytes(&c.ex.names, ptr as object, len(m.packed_exports) - start - 1)
         else:
             let lo = m.exp_name[row]
             symbol = c.ex.names.find_span(&m.arena, lo, name_end(&m.arena, lo))

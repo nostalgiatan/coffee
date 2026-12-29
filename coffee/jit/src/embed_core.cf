@@ -72,7 +72,7 @@ class LoadedModule:
     size: int
     executable: int
     arena: Txt
-    packed_exports: buf<u8>  # dense indexed module without imports
+    packed_exports: buf<u8>  # byte pool for import-free modules
     imp_name: buf<int>
     imp_hint: buf<int>
     imp_epoch: int
@@ -798,12 +798,21 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
         offsets += 1
     # Use the image spelling pool as a capacity hint. Repeated imports can
     # still grow it. trim_index releases space for private or shadowed names.
-    let arena = Txt(b=new_buf(int, im.names.n), n=0)
+    # Eager contexts never extend the primary image with a lazy directory.
+    # Without imports the module only needs its own byte copy of the exports.
+    let compress_names = not c.managed and im.nimp == 0
+    let capacity = im.names.n
+    let spelling_bytes = new_buf(u8, 0)
+    let byte_pos = 0
+    if compress_names:
+        spelling_bytes = new_buf(u8, capacity)
+        capacity = 0
+    let arena = Txt(b=new_buf(int, capacity), n=0)
     let generated = 0
     for fn in 0..lw.lib.nf:
         if lw.ext_slot[fn] != 1:
             generated += 1
-    let m = LoadedModule(functions=lw.lib.nf, generated=generated, handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=size, executable=im.rx_end, arena=arena, packed_exports=new_buf(u8, 0),
+    let m = LoadedModule(functions=lw.lib.nf, generated=generated, handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=size, executable=im.rx_end, arena=arena, packed_exports=spelling_bytes,
         imp_name=new_buf(int, offsets), imp_epoch=c.ex.epoch, imp_hint=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
         exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_info=new_buf(u8, im.nsym), affine=new_buf(int, 0), work=LazyWork(plans=new_buf(LazyPlan, 0), handle=0))
     for k in 0..im.nimp:
@@ -834,7 +843,17 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
         let a = base + im.sym_at[k]
         if not c.ex.add_entry(&w, a, handle, m.ne):
             continue
-        m.exp_name[m.ne] = m.keep(&w)
+        if compress_names:
+            if byte_pos + w.n + 1 > len(m.packed_exports):
+                m.packed_exports = buf_resize(m.packed_exports, 2 * (byte_pos + w.n + 1))
+            m.exp_name[m.ne] = byte_pos
+            for i in 0..w.n:
+                m.packed_exports[byte_pos + i] = u8(w.b[i])
+            byte_pos += w.n
+            m.packed_exports[byte_pos] = u8(0)
+            byte_pos += 1
+        else:
+            m.exp_name[m.ne] = m.keep(&w)
         m.exp_addr[m.ne] = a
         if ld_target_offset(im.sym_at[k], im.text_n):
             let fn = lw.lib.find(lw.names.find(&w))
@@ -845,6 +864,8 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
                     let row = m.ne
                     m.record_scope(row, &lw.lib, fn)
         m.ne += 1
+    if compress_names and byte_pos < len(m.packed_exports):
+        m.packed_exports = buf_resize(m.packed_exports, byte_pos)
     if reserve and c.ex.names.n < len(c.ex.names.b) // 2:
         c.ex.names.b = buf_resize(c.ex.names.b, c.ex.names.n + 64)
     m.trim_index()

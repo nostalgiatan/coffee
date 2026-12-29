@@ -41,6 +41,8 @@ def index_bytes(c: &Ctx) -> int:
     return words * sizeof(int) + info_bytes
 
 def exact_export(m: &LoadedModule) -> bool:
+    if len(m.arena.b) != 0 or len(m.packed_exports) == 0:
+        return False
     let word = txt_of("abcomputeXYZ")
     let matches = 0
     for i in 0..m.ne:
@@ -67,7 +69,16 @@ def history(data: &buf<u8>, count: int) -> int:
     let live = cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
     if live <= 0 or not checked(h, 4):
         return 1
-    if not exact_export(&ctxs[s][0].mods[ctxs[s][0].index_of(live)][0]):
+    let key = new_buf(int, 5)
+    let entry = "compute"
+    if cfjit_bind_i64(h, entry as object, 1, buf_ptr(key), 0 as object, 0) != 0:
+        return 11
+    ctxs[s][0].ex.compact()
+    let x = 3
+    let value = 0
+    if cfjit_call_bound_i64v(h, buf_ptr(key), &x, 1, &mut value, 0 as object, 0) != 0 or value != 4:
+        return 12
+    if not checked(h, 4) or not exact_export(&ctxs[s][0].mods[ctxs[s][0].index_of(live)][0]):
         return 10
     let name = "compute"
     let first = int(cfjit_unsafe_sym(h, name as object))

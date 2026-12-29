@@ -9,7 +9,7 @@ def fresh_prefix(old: &Exports, m: &LoadedModule, names: &Names, idx: &RuntimeIn
     if old.names.cnt != m.ne or old.n != m.ne or len(m.imp_slot) != 0 or m.arena.n != old.names.n + m.ne:
         return False
     for i in 0..m.ne:
-        if old.live[i] != i or old.generation[i] != m.handle or old.row[i] != i or old.addr[i] != m.exp_addr[i]:
+        if old.live_id(i) != i or old.generation[i] != m.handle or old.row[i] != i or old.addr[i] != m.exp_addr[i]:
             return False
         let at = m.exp_name[i]
         if idx.lookup(names.find_span(&m.arena, at, name_end(&m.arena, at))) >= 0:
@@ -37,7 +37,6 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
     let addr = new_buf(int, count)
     let generations = new_buf(int, count)
     let rows = new_buf(int, count)
-    let live = new_buf(int, count)
     # fresh_prefix rules out imports. Keep the original NUL offsets for
     # primary exports and store the deferred spellings in the same byte pool.
     m.packed_exports = new_buf(u8, bytes + count)
@@ -63,7 +62,6 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
             addr[i] = old.addr[i]
             generations[i] = m.handle
             rows[i] = i
-            live[i] = i
     m.ne = count
     let pos = old.names.n
     for fn in 0..len(idx.ids):
@@ -86,13 +84,12 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
         addr[row] = -1 - fn
         generations[row] = m.handle
         rows[row] = row
-        live[row] = row
         if plan.eligible > 0 and plan.heat[fn] > 0:
             plan.unit[row] = fn + 1
         m.exp_addr[row] = -1 - fn
         m.exp_info[row] = entry_info(idx.args_at[fn + 1] - idx.args_at[fn], idx.returns[fn], int(AccessMode.Pure))
     return Exports(epoch=old.epoch, names=table, addr=addr, generation=generations,
-        row=rows, live=live, n=count, previous=old.previous)
+        row=rows, live=new_buf(int, 0), n=count, previous=old.previous)
 
 # Same header and checksum as rd_runtime_plan for an exact-size u8 snapshot.
 # XOR and multiplication cannot carry high bits into the low 32 bits.
