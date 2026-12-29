@@ -115,21 +115,45 @@ def darwin_arm_varargs(f: &Fun, i: int) -> bool:
             return False
     return True
 
-# Public entries and indirect calls still use register arguments only.
+# Fixed C arguments 9..12 can use the existing eight-byte stack slots
+# on both Darwin and Windows. Darwin packs narrower fixed arguments.
+def arm_c_word(r: int) -> bool:
+    return r == int(Rp.I64) or r == int(Rp.Ptr)
+
+def wide_arm_entry(f: &Fun) -> bool:
+    if f.npar[0] > 12 or (f.ret != int(Rp.Void) and not arm_c_word(f.ret)):
+        return False
+    let p = f.pfirst[0]
+    for k in 0..f.npar[0]:
+        if p < 0 or not arm_c_word(f.rep[p]):
+            return False
+        p = f.nx[p]
+    return p < 0
+
+def wide_arm_call(f: &Fun, i: int) -> bool:
+    if f.b[i] > 12 or (f.rep[i] != int(Rp.Void) and not arm_c_word(f.rep[i])):
+        return False
+    for k in 0..f.b[i]:
+        if not arm_c_word(f.rep[f.follow(f.val_at(i, k))]):
+            return False
+    return True
+
+# Private Coffee calls retain their own layout. Indirect calls still
+# require register arguments and Darwin variadics have a separate rule.
 def portable_arm_calls(g: &mut Gen, f: &Fun) -> bool:
     if f.npar[0] > 8:
         let name = new_txt()
         for i in 0..len(f.nm):
             name.put_byte(f.nm[i])
         let sym = g.o.sym(&name)
-        if g.o.s_pub[sym - 2] != 0 or name.is("main"):
+        if name.is("main") or (g.o.s_pub[sym - 2] != 0 and (g.a.acc.sbx or not wide_arm_entry(f))):
             return False
     for i in 0..f.ni:
         if f.op[i] == int(Op.CCall):
             if f.c[i] != 0:
                 if target_os != os_macos() or not darwin_arm_varargs(f, i):
                     return False
-            elif f.b[i] > 8:
+            elif f.b[i] > 8 and (g.a.acc.sbx or not wide_arm_call(f, i)):
                 return False
         if f.op[i] == int(Op.CallI) and f.b[i] > 8:
             return False
@@ -144,7 +168,7 @@ def gen_function(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, host_entries: bool
             if target_os == os_macos() or target_os == os_windows():
                 if not portable_arm_calls(g, f):
                     if target_os == os_macos():
-                        say("error: ARM64 macOS requires at most eight fixed arguments and promoted scalar C varargs\n")
+                        say("error: unsupported ARM64 macOS C signature (9-12 fixed arguments require 64-bit integers or pointers, variadic calls require up to eight fixed arguments and promoted scalar varargs)\n")
                     else:
                         say("error: unsupported ARM64 C signature or argument count for this target\n")
                     return False
