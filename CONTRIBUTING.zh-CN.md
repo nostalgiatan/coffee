@@ -2,6 +2,8 @@
 
 [English](CONTRIBUTING.md) · 简体中文
 
+疑似安全漏洞请先[私密报告](SECURITY.md)，避免在公开反馈中披露细节。
+
 先运行[第一个程序](docs/tutorials/first-program.zh-CN.md)，或下载[发行包](https://github.com/nostalgiatan/coffee/releases)试试自己的项目。你可以用中文或英文[反馈实际使用情况或报告问题](https://github.com/nostalgiatan/coffee/issues/new/choose)。如果程序只在某个平台上失败，请附上能复现问题的最小示例。诊断信息难懂、文档漏了步骤，也可以直接反馈。公开日志前请删除凭据、私有路径和未公开的源码。
 
 ## 构建和测试

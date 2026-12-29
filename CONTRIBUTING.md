@@ -2,6 +2,8 @@
 
 English · [简体中文](CONTRIBUTING.zh-CN.md)
 
+For suspected vulnerabilities, [report privately](SECURITY.md) before sharing details.
+
 Run the [first program](docs/tutorials/first-program.md) or try your own project
 with a [release](https://github.com/nostalgiatan/coffee/releases).
 [Report a result or a bug](https://github.com/nostalgiatan/coffee/issues/new/choose)
