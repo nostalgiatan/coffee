@@ -1,5 +1,5 @@
 """Python 3 example for trusted local builds of libtea ABI 1. No callbacks."""
-from ctypes import CDLL, Structure, c_int64 as I, c_void_p as P, create_string_buffer
+from ctypes import CDLL, c_int64 as I, c_void_p as P, create_string_buffer
 from pathlib import Path
 from typing import NamedTuple
 
@@ -10,8 +10,38 @@ class Diagnostic(NamedTuple):
     end: int
 
 
-class _Diagnostic(Structure):
-    _fields_ = [(key, I) for key in Diagnostic._fields]
+class Token(NamedTuple):
+    kind: int
+    start: int
+    end: int
+    line: int
+    column: int
+
+
+class Node(NamedTuple):
+    kind: int
+    start: int
+    end: int
+    child: int
+    next: int
+    link_a: int
+    link_b: int
+    link_c: int
+
+
+def _records(fn, record):
+    row = I * len(record._fields)
+
+    def read(data):
+        args = _span(data)
+        count = _checked(fn(*args, None, 0))
+        if not count:
+            return []
+        records = (row * count)()
+        if fn(*args, records, count) != count:
+            raise RuntimeError("inconsistent record count")
+        return [record(*r) for r in records]
+    return read
 
 
 def _span(data):
@@ -55,18 +85,11 @@ class Tea:
             self.needs_format = lambda data: bool(_checked(check(*_span(data))))
             self.format = lambda data: _result(fmt, *_span(data))
         if self.capabilities & 2:
-            parse = bind("syntax", P, I, P, I)
-
-            def syntax(data):
-                args = _span(data)
-                count = _checked(parse(*args, None, 0))
-                if not count:
-                    return []
-                records = (_Diagnostic * count)()
-                if parse(*args, records, count) != count:
-                    raise RuntimeError("inconsistent diagnostic count")
-                return [Diagnostic(d.code, d.start, d.end) for d in records]
-            self.syntax = syntax
+            self.syntax = _records(bind("syntax", P, I, P, I), Diagnostic)
+        if self.capabilities & 32:
+            self.tokens = _records(bind("tokens", P, I, P, I), Token)
+        if self.capabilities & 64:
+            self.nodes = _records(bind("nodes", P, I, P, I), Node)
         if self.capabilities & 4:
             init = bind("init_file", P, I, I, P, I)
 
@@ -91,6 +114,10 @@ if __name__ == "__main__":
         print(tea.format(b"let x=42\n"))
     if hasattr(tea, "syntax"):
         print(tea.syntax(b"def broken(:\n"))
+    if hasattr(tea, "tokens"):
+        print(tea.tokens(b"let x = 42\n"))
+    if hasattr(tea, "nodes"):
+        print(tea.nodes(b"let x = 42\n"))
     if hasattr(tea, "init_file"):
         print(tea.init_file(b"hello", 1))
     if hasattr(tea, "lock_record"):

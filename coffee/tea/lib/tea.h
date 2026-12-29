@@ -12,6 +12,8 @@ extern "C" {
 #define TEA_INIT 4
 #define TEA_LOCK_RECORD 8
 #define TEA_TEST_FILTER 16
+#define TEA_TOKENS 32
+#define TEA_NODES 64
 #define TEA_INVALID (-1)
 #define TEA_REJECTED (-2)
 #define TEA_SOURCE_MAX 1048576
@@ -38,6 +40,24 @@ typedef struct tea_diagnostic {
 } tea_diagnostic;
 int64_t tea_syntax(const void *source, int64_t size,
                    tea_diagnostic *out, int64_t capacity);
+
+/* Counts and capacities in records, byte spans as above. Token kinds are
+ * Tk values from this compiler, including layout and EOF. Line and column
+ * use the lexer's one-based coordinates. */
+typedef struct tea_token {
+    int64_t kind, start, end, line, column;
+} tea_token;
+int64_t tea_tokens(const void *source, int64_t size,
+                   tea_token *out, int64_t capacity);
+
+/* Row zero is Program. Kinds follow this compiler's Nk. Child, next and
+ * the three kind-specific links are zero-based row indices or -1. Spans
+ * follow parser token anchors, including synthetic and recovered nodes. */
+typedef struct tea_node {
+    int64_t kind, start, end, child, next, link_a, link_b, link_c;
+} tea_node;
+int64_t tea_nodes(const void *source, int64_t size,
+                  tea_node *out, int64_t capacity);
 
 /* 0 = coffee.toml, 1 = src/main.cf, 2 = tests/test_main.cf.
  * Name up to 255 bytes. Templates only, no filesystem changes. */

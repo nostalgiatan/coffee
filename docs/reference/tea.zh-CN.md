@@ -18,6 +18,12 @@ Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文�
 
 `status` 的四个值为 `success`、`exit`、`compile` 和 `missing`。编译失败或没有结果时 `exit_code` 为 `null`。Windows 保留完整的无符号进程退出码。`output` 最多保留日志末尾 16 KiB 中的 30 行，转义回车并将非法 UTF-8 字节替换为 U+FFFD。任一测试失败，命令仍会以非零状态退出。
 
+## 原生动态库
+
+在导出 C ABI 函数的项目里，运行 `tea build --native-lib`。Tea 调用 Coffee 内置链接器，在 `target/build/` 生成当前平台的动态库。Linux 生成 `lib<包名>.so`，macOS 生成 `lib<包名>.dylib`，Windows 生成 `<包名>.dll`。
+
+例如，在 [coffee/tea/lib](../../coffee/tea/lib/README.md) 运行 `tea build --native-lib --no-default-features --features frontend`，宿主就能读取词法单元、语法节点和语法诊断。只做词法分析时，把 `frontend` 换成 `tokens` 即可。宿主应先查询 `tea_capabilities()`，再按需查找导出函数。
+
 ## 可移植库
 
 Linux 可用 [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library) 在 `target/build/` 生成 `<包名>.cflib`，并从同一份库导出 `<包名>.cfc` 和 `lib<包名>.so`。仅支持本机目标和源码依赖。发布失败时尝试回滚，三个文件无法保证断电时原子更新。

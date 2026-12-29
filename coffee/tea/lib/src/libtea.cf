@@ -1,4 +1,4 @@
-# Build with coffee2 --shared --features=fmt,syntax,init,lock-record,test-filter.
+# Build with tea build --native-lib --features all.
 # All public names are listed in tea.h. No CLI, filesystem, or runtime JIT imports.
 from txt_buffer import *
 from std.ffi import ffi_input, ffi_output, ffi_copy
@@ -7,6 +7,11 @@ when build.feature("fmt"):
     from fmt_core import *
 when build.feature("syntax"):
     from parser import *
+when build.feature("tokens"):
+    from lexer import lex_bytes
+when build.feature("nodes"):
+    from parser import parse_bytes_flat
+    from module_nodes import payload_edges
 when build.feature("init"):
     from init_templates import *
     when target.os == "windows":
@@ -31,13 +36,20 @@ c def tea_capabilities() -> int:
         result += 8
     when build.feature("test-filter"):
         result += 16
+    when build.feature("tokens"):
+        result += 32
+    when build.feature("nodes"):
+        result += 64
     return result
 
-def tea_input(p: object, size: int) -> Txt:
+def tea_bytes(p: object, size: int) -> buf<int>:
     let data = new_buf(int, size)
     for i in 0..size:
         data[i] = peek8((int(p) + i) as object)
-    return Txt(b=data, n=size)
+    return data
+
+def tea_input(p: object, size: int) -> Txt:
+    return Txt(b=tea_bytes(p, size), n=size)
 
 def tea_write(t: &Txt, output: object, capacity: int) -> int:
     if not ffi_output(output, capacity, t.n):
@@ -74,10 +86,7 @@ when build.feature("syntax"):
     c def tea_syntax(p: object, size: int, records: object, capacity: int) -> int:
         if not ffi_input(p, size, 1048576) or not ffi_output(records, capacity, 0):
             return -1
-        let bytes = new_buf(int, size)
-        for i in 0..size:
-            bytes[i] = peek8((int(p) + i) as object)
-        let tree = parse_bytes(bytes, size)
+        let tree = parse_bytes(tea_bytes(p, size), size)
         if capacity >= tree.err_count:
             for i in 0..tree.err_count:
                 let k = tree.err_tok[i]
@@ -91,6 +100,60 @@ when build.feature("syntax"):
                 poke64(pos + 8, start)
                 poke64(pos + 16, end)
         return tree.err_count
+
+when build.feature("tokens"):
+    c def tea_tokens(p: object, size: int, records: object, capacity: int) -> int:
+        if not ffi_input(p, size, 1048576) or not ffi_output(records, capacity, 0):
+            return -1
+        let bytes = tea_bytes(p, size)
+        let toks = lex_bytes(&bytes, size)
+        if capacity >= toks.count:
+            for i in 0..toks.count:
+                let pos = int(records) + i * 40
+                poke64(pos, int(toks.kind[i]))
+                poke64(pos + 8, int(toks.start[i]))
+                poke64(pos + 16, int(toks.end[i]))
+                poke64(pos + 24, int(toks.line[i]))
+                poke64(pos + 32, int(toks.col[i]))
+        return toks.count
+
+when build.feature("nodes"):
+    def tea_edge(mask: int, bit: int, value: int) -> int:
+        if (mask & bit) != 0:
+            return value
+        return -1
+
+    c def tea_nodes(p: object, size: int, records: object, capacity: int) -> int:
+        if not ffi_input(p, size, 1048576) or not ffi_output(records, capacity, 0):
+            return -1
+        let tree = parse_bytes_flat(tea_bytes(p, size), size)
+        if capacity >= tree.count:
+            for i in 0..tree.count:
+                let first = tree.tok[i]
+                let stop = tree.end[i]
+                let start = size
+                let end = size
+                if i == tree.root:
+                    start = 0
+                elif first >= 0 and first < tree.toks.count:
+                    start = int(tree.toks.start[first])
+                    end = int(tree.toks.end[first])
+                    if stop > first and stop <= tree.toks.count:
+                        let last = int(tree.toks.end[stop - 1])
+                        if last >= start:
+                            end = last
+                # Use the compiler's relocation map to omit non-node payloads.
+                let edges = payload_edges(tree.kind[i])
+                let pos = int(records) + i * 64
+                poke64(pos, tree.kind[i])
+                poke64(pos + 8, start)
+                poke64(pos + 16, end)
+                poke64(pos + 24, tree.child[i])
+                poke64(pos + 32, tree.next[i])
+                poke64(pos + 40, tea_edge(edges, 1, tree.pa[i]))
+                poke64(pos + 48, tea_edge(edges, 2, tree.pb[i]))
+                poke64(pos + 56, tea_edge(edges, 4, tree.pc[i]))
+        return tree.count
 
 when build.feature("init"):
     c def tea_init_file(p: object, size: int, index: int, output: object, capacity: int) -> int:

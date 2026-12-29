@@ -18,7 +18,10 @@ FEATURES = {
     "init": ("tea_init_file",),
     "lock-record": ("tea_lock_record",),
     "test-filter": ("tea_test_leaf",),
+    "tokens": ("tea_tokens",),
+    "nodes": ("tea_nodes",),
 }
+ALL = (1 << len(FEATURES)) - 1
 I, P = c.c_int64, c.c_void_p
 
 
@@ -97,6 +100,53 @@ def exercise(path, mask):
         assert leaf(b"sample.cf", 9) == 1
         assert leaf(b".x.cf", 5) == leaf(b"x.cfc", 5) == 0
         assert leaf(b"../a.cf", 7) == leaf(b"a\\x.cf", 6) == -2
+    if mask & (32 | 64):
+        sys.path.insert(0, str(LIB / "examples"))
+        from tea_host import Tea
+        host = Tea(path)
+        assert hasattr(host, "tokens") == bool(mask & 32)
+        assert hasattr(host, "nodes") == bool(mask & 64)
+        source = "# café\r\ndef add(x: int) -> int:\r\n    return x+1\r\n".encode()
+
+        def check_table(name, width):
+            table = bind(name, P, I, P, I)
+            assert table(None, 0, None, 0) == 1
+            assert table(None, 1, None, 0) == table(b"", -1, None, 0) == -1
+            assert table(b"", 1048577, None, 0) == -1
+            count = table(source, len(source), None, 0)
+            assert 1 < count < 256
+            assert table(source, len(source), None, count) == -1
+            assert table(source, len(source), None, -1) == -1
+            buf = c.create_string_buffer(b"!" * (count * width + 1))
+            before = buf.raw
+            assert table(source, len(source), buf, count - 1) == count
+            assert buf.raw == before
+            assert table(source, len(source), buf, count) == count
+            assert buf.raw[count * width:] == before[count * width:]
+
+        if mask & 32:
+            check_table("tea_tokens", 40)
+            tokens = host.tokens(source)
+            assert tokens[0] == (12, 9, 12, 2, 1)
+            assert tokens[-1][:3] == (0, len(source), len(source))
+            assert host.tokens(b"a\0b")[1][:3] == (1, 1, 2)
+            assert all(0 <= t.start <= t.end <= len(source) for t in tokens)
+        if mask & 64:
+            check_table("tea_nodes", 64)
+            for data in (b"", b"def broken(:\n", b"a\0b", source):
+                nodes = host.nodes(data)
+                assert nodes[0][:3] == (0, 0, len(data))
+                for node in nodes:
+                    assert 0 <= node.start <= node.end <= len(data)
+                    assert all(-1 <= link < len(nodes) for link in node[3:])
+            fn = nodes[nodes[0].child]
+            assert fn.kind == 2 and fn.link_a == -1
+            block = nodes[fn.link_c]
+            expr = nodes[nodes[block.child].link_a]
+            assert expr.kind == 35 and source[expr.start:expr.end] == b"x+1"
+            assert nodes[expr.link_a].kind == 33 and nodes[expr.link_b].kind == 27
+        if mask & 2:
+            assert not host.syntax(source) and host.syntax(b"def broken(:\n")
     print(f"libtea mask={mask} bytes={path.stat().st_size}")
 
 
@@ -113,7 +163,9 @@ def check_project(tea, compiler, root, filename):
     cmd = [tea, "build", "--native-lib"]
     if sys.platform != "win32" or compiler.parent != tea.parent:
         cmd.extend(["--compiler", compiler])
-    for args, mask in (([], 3), (["--features", "all"], 31),
+    for args, mask in (([], 3), (["--features", "all"], ALL),
+                       (["--no-default-features"], 0),
+                       (["--no-default-features", "--features", "frontend"], 98),
                        (["--no-default-features", "--features", "fmt"], 1)):
         subprocess.run(cmd + args, cwd=project, check=True, timeout=120)
         subprocess.run([sys.executable, "-B", Path(__file__).resolve(), "--probe",
@@ -159,7 +211,7 @@ def main():
     includes = [TEA / "src", ROOT / "coffee/ir/src", ROOT / "coffee/lexer/src",
                 ROOT / "coffee/parser/src", ROOT / "library"]
     with (nullcontext(opts.output.resolve()) if opts.output else tempfile.TemporaryDirectory()) as tmp:
-        for mask in range(1, 32) if opts.matrix else (1, 31):
+        for mask in range(1, ALL + 1) if opts.matrix else (0, 1, 32, 64, ALL):
             folder = Path(tmp) / str(mask)
             folder.mkdir(parents=True)
             target = folder / filename
@@ -169,8 +221,9 @@ def main():
             for path in includes:
                 command.extend(["-I", path])
             features = ",".join(k for i, k in enumerate(FEATURES) if mask & (1 << i))
-            command.extend(["-j", "1", "--verify", "--shared", "--features=" + features,
-                            "-o", target])
+            if features:
+                command.append("--features=" + features)
+            command.extend(["-j", "1", "--verify", "--shared", "-o", target])
             subprocess.run(command, cwd=folder, check=True, timeout=120)
             if opts.target:
                 continue

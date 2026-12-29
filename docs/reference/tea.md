@@ -51,6 +51,18 @@ Each record ends in LF. CR bytes from a test log are escaped and malformed
 UTF-8 bytes are replaced with U+FFFD. Project setup errors can occur
 before any result is available.
 
+## Native libraries
+
+Use `tea build --native-lib` with a project that exports C ABI functions.
+Tea builds a host library in `target/build/` with Coffee's own linker.
+On Linux, macOS and Windows the names are `lib<package>.so`,
+`lib<package>.dylib` and `<package>.dll` respectively.
+
+For example, run `tea build --native-lib --no-default-features --features frontend`
+in [coffee/tea/lib](../../coffee/tea/lib/README.md) to expose tokens, syntax
+nodes and parser diagnostics to a host. Select `tokens` alone for lexical
+analysis. Inspect `tea_capabilities()` before resolving optional functions.
+
 ## Portable libraries
 
 On Linux, [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library)
