@@ -1,0 +1,14 @@
+# Borrow raw byte ranges only for the duration of a call. No pointer validation
+# can establish that a caller actually owns a readable or writable mapping.
+def ffi_input(p: object, size: int, limit: int) -> bool:
+    return size >= 0 and size <= limit and (size == 0 or int(p) != 0)
+
+def ffi_output(p: object, capacity: int, needed: int) -> bool:
+    return capacity >= 0 and needed >= 0 and (capacity == 0 or int(p) != 0)
+
+# Call only after ffi_input. Preserve NULs and non-ASCII bytes verbatim.
+def ffi_copy(p: object, size: int) -> str:
+    let text = str_alloc(size)
+    for i in 0..size:
+        str_put(text, i, peek8((int(p) + i) as object))
+    return text

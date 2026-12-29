@@ -1,0 +1,25 @@
+from package_key import *
+
+# A package name must also work as a bare dependency key and an output file.
+def init_name(name: &Txt) -> bool:
+    if name.n == 0 or name.n > 255 or name.b[0] == '-':
+        return False
+    for i in 0..name.n:
+        if not dep_key(name.b[i]):
+            return False
+    return True
+
+def init_manifest(name: &str) -> str:
+    return f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\nmain = \"src/main.cf\"\ninclude = [\"src\"]\n"
+
+def init_src() -> str:
+    when target.os == "windows":
+        return "from libc import puts of c\n\ndef greeting() -> str:\n    return \"Hello, Coffee!\"\n\ndef main() -> int:\n    puts(greeting())\n    return 0\n"
+    else:
+        return "from libc import write of c\n\ndef greeting() -> str:\n    return \"Hello, Coffee!\\n\"\n\ndef main() -> int:\n    let line = greeting()\n    write(1, line, len(line))\n    return 0\n"
+
+def init_test() -> str:
+    when target.os == "windows":
+        return "from main import greeting\n\ndef main() -> int:\n    if greeting() != \"Hello, Coffee!\":\n        return 1\n    return 0\n"
+    else:
+        return "from main import greeting\n\ndef main() -> int:\n    if greeting() != \"Hello, Coffee!\\n\":\n        return 1\n    return 0\n"

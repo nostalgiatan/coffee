@@ -1,0 +1,136 @@
+# Build with coffee2 --shared --features=fmt,syntax,init,lock-record,test-filter.
+# All public names are listed in tea.h. No CLI, filesystem, or runtime JIT imports.
+from txt_buffer import *
+from std.ffi import ffi_input, ffi_output, ffi_copy
+
+when build.feature("fmt"):
+    from fmt_core import *
+when build.feature("syntax"):
+    from parser import *
+when build.feature("init"):
+    from init_templates import *
+    when target.os == "windows":
+        from output_name import win_name
+when build.feature("lock-record"):
+    from lock_core import lock_record
+when build.feature("test-filter"):
+    from test_leaf import test_leaf
+
+c def tea_abi_version() -> int:
+    return 1
+
+c def tea_capabilities() -> int:
+    let result = 0
+    when build.feature("fmt"):
+        result += 1
+    when build.feature("syntax"):
+        result += 2
+    when build.feature("init"):
+        result += 4
+    when build.feature("lock-record"):
+        result += 8
+    when build.feature("test-filter"):
+        result += 16
+    return result
+
+def tea_input(p: object, size: int) -> Txt:
+    let data = new_buf(int, size)
+    for i in 0..size:
+        data[i] = peek8((int(p) + i) as object)
+    return Txt(b=data, n=size)
+
+def tea_write(t: &Txt, output: object, capacity: int) -> int:
+    if not ffi_output(output, capacity, t.n):
+        return -1
+    if capacity >= t.n:
+        for i in 0..t.n:
+            poke8(int(output) + i, t.b[i])
+    return t.n
+
+when build.feature("fmt"):
+    c def tea_fmt_check(p: object, size: int) -> int:
+        if not ffi_input(p, size, 1048576):
+            return -1
+        let src = tea_input(p, size)
+        try:
+            let out = fmt_source(&src)
+            if out.same(&src):
+                return 0
+            return 1
+        except Error as err:
+            return -2
+
+    c def tea_fmt(p: object, size: int, output: object, capacity: int) -> int:
+        if not ffi_input(p, size, 1048576):
+            return -1
+        let src = tea_input(p, size)
+        try:
+            let out = fmt_source(&src)
+            return tea_write(&out, output, capacity)
+        except Error as err:
+            return -2
+
+when build.feature("syntax"):
+    c def tea_syntax(p: object, size: int, records: object, capacity: int) -> int:
+        if not ffi_input(p, size, 1048576) or not ffi_output(records, capacity, 0):
+            return -1
+        let bytes = new_buf(int, size)
+        for i in 0..size:
+            bytes[i] = peek8((int(p) + i) as object)
+        let tree = parse_bytes(bytes, size)
+        if capacity >= tree.err_count:
+            for i in 0..tree.err_count:
+                let k = tree.err_tok[i]
+                let start = size
+                let end = size
+                if k >= 0 and k < tree.toks.count:
+                    start = tree.toks.start[k]
+                    end = tree.toks.end[k]
+                let pos = int(records) + i * 24
+                poke64(pos, tree.err_code[i])
+                poke64(pos + 8, start)
+                poke64(pos + 16, end)
+        return tree.err_count
+
+when build.feature("init"):
+    c def tea_init_file(p: object, size: int, index: int, output: object, capacity: int) -> int:
+        if not ffi_input(p, size, 255) or index < 0 or index > 2:
+            return -1
+        let t = tea_input(p, size)
+        if not init_name(&t):
+            return -2
+        when target.os == "windows":
+            if not win_name(&t):
+                return -2
+        let out = new_txt()
+        if index == 0:
+            out.put(&init_manifest(&ffi_copy(p, size)))
+        elif index == 1:
+            out.put(&init_src())
+        else:
+            out.put(&init_test())
+        return tea_write(&out, output, capacity)
+
+when build.feature("lock-record"):
+    c def tea_lock_record(path: object, n: int, p: object, size: int, output: object, capacity: int) -> int:
+        if n < 1 or not ffi_input(path, n, 4096) or not ffi_input(p, size, 1048576):
+            return -1
+        let name = ffi_copy(path, n)
+        for i in 0..n:
+            if name[i] < 32 or name[i] > 126:
+                return -2
+        let out = new_txt()
+        lock_record(&mut out, "source", &name, &ffi_copy(p, size))
+        return tea_write(&out, output, capacity)
+
+when build.feature("test-filter"):
+    c def tea_test_leaf(p: object, size: int) -> int:
+        if not ffi_input(p, size, 4096):
+            return -1
+        let name = tea_input(p, size)
+        for i in 0..size:
+            if name.b[i] < 32 or name.b[i] > 126 or name.b[i] == 47 or name.b[i] == 92:
+                return -2
+        if test_leaf(&name):
+            return 1
+        return 0
