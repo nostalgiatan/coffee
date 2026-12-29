@@ -171,6 +171,60 @@ static void group_cost(cfjit_ctx ctx, int64_t module, const char *path) {
     CHECK(!fclose(csv));
 }
 
+/* Separate from the historical group matrix. Compare identical inputs in
+ * fresh processes, with just one live reservation across the hot calls. */
+static int64_t cpu_time(void) {
+#ifdef _WIN32
+    return -1; /* GetThreadTimes is too coarse for these short batches. */
+#else
+    struct timespec t;
+    CHECK(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t));
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
+}
+
+static void paired_cost(cfjit_scope token, void *user) {
+    const cfjit_i64_binary fn = cfjit_i64_binary_from_scope(token);
+    const char *methods[] = {"native", "vector", "callable", "bound"};
+    const cfjit_ctx ctx = *(const cfjit_ctx *)user;
+    cfjit_bound_i64 key;
+    CHECK(!cfjit_bind_i64(ctx, "product", 2, &key, NULL, 0));
+    puts("sample,path,calls,wall_ns,cpu_ns");
+    for (int sample = -4; sample < SAMPLES; ++sample) {
+        for (int i = 0; i < CALLS; i++) {
+            inputs[2*i] = (sample + 1) * 53 - i;
+            inputs[2*i+1] = i * 3 + 11;
+            expected[i] = inputs[2*i] * inputs[2*i+1];
+        }
+        for (int k = 0; k < 4; ++k) {
+            int variant = (sample + k + 4) % 4;
+            memset(outputs, 0x80, sizeof outputs);
+            product_fn ref = native_product;
+            int64_t cpu = cpu_time();
+            int64_t start = now();
+            if (variant == 0) {
+                for (int i = 0; i < CALLS; ++i)
+                    outputs[i] = ref(inputs[2*i], inputs[2*i+1]);
+            } else if (variant == 1) {
+                for (int i = 0; i < CALLS; ++i)
+                    CHECK(!cfjit_scope_i64v(token, inputs + 2*i, 2, outputs + i));
+            } else if (variant == 2) {
+                for (int i = 0; i < CALLS; ++i)
+                    CHECK(!cfjit_i64_binary_call(fn, inputs[2*i], inputs[2*i+1], outputs + i));
+            } else {
+                for (int i = 0; i < CALLS; ++i)
+                    CHECK(!cfjit_call_bound_i64v(ctx, &key, inputs + 2*i, 2, outputs + i, NULL, 0));
+            }
+            int64_t elapsed = now() - start;
+            if (cpu >= 0) cpu = cpu_time() - cpu;
+            CHECK(!memcmp(expected, outputs, sizeof expected));
+            if (sample >= 0)
+                printf("%d,%s,%d,%.3f,%lld\n", sample, methods[variant], CALLS,
+                       elapsed * scale, (long long)cpu);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2 || argc == 3);
 #ifdef _WIN32
@@ -189,6 +243,12 @@ int main(int argc, char **argv) {
     int64_t module = cfjit_load(ctx, data, n, NULL, 0);
     free(data);
     CHECK(module > 0);
+    if (argc == 3 && !strcmp(argv[2], "--paired")) {
+        CHECK(!cfjit_with_scope(ctx, module, "product", cfjit_scope_i64(2),
+                                paired_cost, &ctx, NULL, 0));
+        CHECK(!cfjit_close(ctx));
+        return fflush(stdout) || ferror(stdout);
+    }
     puts("path,arity,samples,calls_per_sample,ns_p50,ns_p95,ns_p99");
     measure(ctx, module, "sum_zero", 0);
     measure(ctx, module, "sum_one", 1);

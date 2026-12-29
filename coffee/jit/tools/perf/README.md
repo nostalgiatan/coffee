@@ -77,6 +77,15 @@ pair. For 512 functions a second 100-sample batch follows the timed
 batch, giving 1,200 observations per side per round. Only the first
 batch contributes to the historical CSV and CPU/fault counters. Fault counts are unavailable on Windows (NA).
 
+`callable.csv` records six fresh-process pairs per round. Both sides
+compile the same C caller against the current header. Its callable values
+use the existing scalar ABI, so the baseline also runs the new syntax.
+Each process records 100 samples of 4096 checked results for each path.
+The C function pointer, vector interface, binary callable and prebound
+call rotate order. Scope setup is outside the timer. Wall and thread CPU
+times are for the whole sample. CPU is -1 on Windows. Divide by 4096 to
+obtain a sample mean, not the latency of an individual call.
+
 Round 1 runs sparse and demand probes on v0.13.0 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to
 v0.13.0, the report merger checks that matching inputs on a given host have

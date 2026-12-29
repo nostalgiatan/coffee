@@ -107,8 +107,8 @@ printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do
     # Local comparisons can include revisions older than the scope API.
     if [[ $side == candidate ]] || grep -q 'cfjit_scope_batch_i64(' "$side/src/coffee/jit/include/cfjit.h"; then
-        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o scope
-        ./scope "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
+        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o "$side/scope"
+        "$side/scope" "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     fi
     options=()
     if [[ $side != candidate ]]; then options+=(--baseline); fi
@@ -116,6 +116,9 @@ for side in "${order[@]}"; do
     python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
 done
 sha256sum */*.cflib > "$out/modules.sha256"
+if [[ -x previous/scope ]]; then
+    taskset -c "$cpu" python3 -B "$perf/callable.py" "$out/callable.csv" "$round"
+fi
 taskset -c "$cpu" python3 -B "$perf/churn.py" "$out/churn.csv" "$round"
 cc -std=c11 -O2 -Wall -Wextra -Werror "$jit/tools/bench-lifecycle.c" -pthread -ldl -o lifecycle
 cc -std=c11 -O2 -Wall -Wextra -Werror -DTRACE_HEAP "$jit/tools/bench-lifecycle.c" -pthread -ldl -o heap

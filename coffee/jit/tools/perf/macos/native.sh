@@ -64,4 +64,5 @@ for side in "${order[@]}"; do
     python3 -B "$perf/demand.py" "$side" "$side/libcfjit.dylib" "$out/$side-demand.json"
 done
 python3 -B "$here/measure.py" "$out" "$target" "$round"
+python3 -B "$perf/callable.py" "$out/callable.csv" "$round"
 python3 -B "$perf/churn.py" "$out/churn.csv" "$round"

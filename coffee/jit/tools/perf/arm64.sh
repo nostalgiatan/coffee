@@ -36,5 +36,6 @@ for side in "${order[@]}"; do
     "$side/scope" "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
 done
+python3 -B "$perf/callable.py" "$out/callable.csv" "$round"
 python3 -B "$perf/churn.py" "$out/churn.csv" "$round" --compiler candidate/coffee2
 python3 -B "$perf/arm-report.py" "$out" "$round"
