@@ -121,6 +121,19 @@ int64_t cfjit_register_parallel(cfjit_ctx, const char *name, void *fn);
  * Ordinary contexts finish native code generation before returning. */
 int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t errn);
 
+/* Optional indexed-runtime API. Resolve all three names dynamically when
+ * supporting older libraries, and require CFJIT_CAP_OWNER. Prepare copies
+ * the input, checks its header, checksum, target and directory, and returns
+ * a positive process-local handle. As for cfjit_load, deferred bodies are
+ * verified on demand. Returns -1 on invalid input, -8 for unsupported
+ * modules or runtimes, -6 when all 64 prepared slots are occupied.
+ * A prepared handle can instantiate independent managed owners concurrently.
+ * Release it exactly once before unloading the library. Existing instances
+ * and loads that acquired the handle before release remain valid. */
+int64_t cfjit_prepare(const void *data, int64_t n, char *err, int64_t errn);
+int64_t cfjit_load_prepared(cfjit_ctx ctx, int64_t prepared, char *err, int64_t errn);
+int64_t cfjit_prepared_release(int64_t prepared);
+
 /* Threaded managed owner. Load a closed scalar runtime entry and its
  * dependencies, folding its last i64 argument into a fresh optimized
  * module. The original arity is 1..8. The new entry takes argc - 1 i64

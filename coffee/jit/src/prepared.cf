@@ -1,0 +1,138 @@
+# A prepared handle owns the same checked reader state as the indexed
+# load path, before code generation or binding to a particular context.
+# No executable addresses, compiler scratch or scheduler state are shared.
+from libc import memcpy of c
+
+class PreparedInput:
+    handle: int
+    readers: int
+    bytes: buf<u8>
+    index: RuntimeIndex
+    names: Names
+    reps: Reps
+    opt: int
+    literals: Txt
+    offsets: buf<int>
+    strings: int
+    gl_name: buf<int>
+    gl_size: buf<int>
+    globals: int
+
+# Keep the outer array stable while a loader reads a leased slot without
+# the registry lock. Allocate it only for hosts using prepared modules.
+type PreparedSlot: buf<PreparedInput>
+let prepared_slots: buf<PreparedSlot> = new_buf(PreparedSlot, 0)
+
+def publish_prepared(take input: PreparedInput) -> int:
+    let guard = lock_registry()
+    if len(prepared_slots) == 0:
+        prepared_slots = new_buf(PreparedSlot, 64)
+    for i in 0..len(prepared_slots):
+        if len(prepared_slots[i]) == 0:
+            let key = fresh_handle()
+            if key == 0:
+                return -6
+            prepared_slots[i] = new_buf(PreparedInput, 1)
+            prepared_slots[i][0] = input
+            prepared_slots[i][0].handle = key
+            return key
+    return -6
+
+def boot_prepared() -> void:
+    let guard = lock_registry()
+    boot()
+
+c def cfjit_prepare(data: object, n: int, err: object, errn: int) -> int:
+    if not threaded_embed() or not lazy_supported():
+        return -8
+    if int(data) == 0 or n < 12 or n >= 9223372036854775807 // sizeof(int):
+        put_err_lit(err, errn, "invalid prepared input")
+        return -1
+    boot_prepared()
+    let bytes = new_buf(u8, n)
+    memcpy(buf_ptr(bytes), data, n)
+    let lw = unit_workspace()
+    let idx = new_runtime_index()
+    let status = packed_plan(&bytes, &mut lw, &mut idx, 10)
+    if status != 0:
+        put_err_lit(err, errn, "invalid or incompatible runtime module")
+        return -1
+    if not idx.deferred:
+        put_err_lit(err, errn, "module cannot be indexed, use cfjit_load")
+        return -8
+    # Keep only reader metadata. The full compiler scratch is released
+    # here instead of remaining pinned until the host releases the input.
+    let input = PreparedInput(handle=0, readers=0, bytes=bytes, index=idx,
+        names=clone lw.names, reps=clone lw.rs, opt=lw.opt, literals=clone lw.sbytes,
+        offsets=clone lw.mc.soff, strings=lw.mc.nstr, gl_name=clone lw.gl_name,
+        gl_size=clone lw.gl_size, globals=lw.gl_n)
+    let key = publish_prepared(input)
+    if key < 0:
+        put_err_lit(err, errn, "prepared module limit reached")
+    return key
+
+# Release invalidates the handle immediately. In-flight loads own a lease
+# through publication, including the platform's record_snapshot call.
+def acquire_prepared(h: int, key: int) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if key <= 0 or s < 0 or not ctxs[s][0].managed:
+        return -1
+    for i in 0..len(prepared_slots):
+        if len(prepared_slots[i]) > 0 and prepared_slots[i][0].handle == key:
+            prepared_slots[i][0].readers += 1
+            return i
+    return -1
+
+def drop_prepared_reader(i: int) -> void:
+    let guard = lock_registry()
+    prepared_slots[i][0].readers -= 1
+    if prepared_slots[i][0].readers == 0 and prepared_slots[i][0].handle == 0:
+        prepared_slots[i] = new_buf(PreparedInput, 0)
+
+c def cfjit_prepared_release(key: int) -> int:
+    if not threaded_embed() or not lazy_supported():
+        return -8
+    let guard = lock_registry()
+    if booted == 0 or key <= 0:
+        return -1
+    for i in 0..len(prepared_slots):
+        if len(prepared_slots[i]) > 0 and prepared_slots[i][0].handle == key:
+            prepared_slots[i][0].handle = 0
+            if prepared_slots[i][0].readers == 0:
+                prepared_slots[i] = new_buf(PreparedInput, 0)
+            return 0
+    return -1
+
+c def cfjit_load_prepared(h: int, key: int, err: object, errn: int) -> int:
+    if not threaded_embed() or not lazy_supported():
+        return -8
+    let i = acquire_prepared(h, key)
+    if i < 0:
+        put_err_lit(err, errn, "invalid prepared module or managed owner")
+        return -1
+    let data = buf_ptr(prepared_slots[i][0].bytes)
+    let n = len(prepared_slots[i][0].bytes)
+    let result = reserve_edit(h, ModuleEdit.Load, 0, data, n, err, errn)
+    if result >= 0:
+        result = finish_reserved_edit(result, ModuleEdit.Load, 0, data, n, err, errn, True, i)
+    drop_prepared_reader(i)
+    return result
+
+# Restore only columns populated by rd_runtime_body on the deferred path.
+# The destination is a fresh workspace. Preserve literal offsets and globals
+# even on the scheduler-full fallback, which finishes decoding immediately.
+def instantiate_prepared(i: int, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
+    let p = &prepared_slots[i][0]
+    if not cfl_matches_target(p.index.flags) or p.index.abi != cfl_abi() or p.index.extensions != rv_ext:
+        return cfl_bad_target()
+    lw.opt = p.opt
+    lw.names = clone p.names
+    lw.rs = clone p.reps
+    lw.sbytes = clone p.literals
+    lw.mc.soff = clone p.offsets
+    lw.mc.nstr = p.strings
+    lw.gl_name = clone p.gl_name
+    lw.gl_size = clone p.gl_size
+    lw.gl_n = p.globals
+    return schedule_indexed(clone p.bytes, clone p.index, lw, work, owner)

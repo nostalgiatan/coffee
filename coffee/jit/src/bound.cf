@@ -102,6 +102,40 @@ def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object,
     describe_entry(&ctxs[slot][0].mods[root][0], row, pin)
     return reserve_entry(slot, root, pin, pure, err, errn)
 
+# A scope_plan proof contains only bounded i64 arithmetic. Complete it
+# under the reservation lock without invoking guest code, a callback or
+# the scheduler. Read both arguments before any potentially aliased store.
+def apply_bound_plan(plan: &buf<int>, row: int, args: int, argc: int, out: int) -> bool:
+    let off = row * 3
+    if off + 2 >= len(plan):
+        return False
+    let tag = plan[off]
+    if argc == 0 and tag == 2:
+        poke64(out, plan[off + 2])
+        return True
+    let value = 0
+    if argc == 1 and tag == 1:
+        value = peek64(args)
+    elif argc == 2 and tag >= 3 and tag <= 8:
+        let x = peek64(args)
+        let y = peek64(args + 8)
+        if tag == 3:
+            value = x + y
+        elif tag == 4:
+            value = x - y
+        elif tag == 5:
+            value = x * y
+        elif tag == 6:
+            value = x & y
+        elif tag == 7:
+            value = x | y
+        else:
+            value = x ^ y
+    else:
+        return False
+    poke64(out, value * plan[off + 1] + plan[off + 2])
+    return True
+
 c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
     when build.feature("cfjit.trace"):
         trace_call_begin()
@@ -126,6 +160,15 @@ c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out:
     let promote = ctxs[slot][0].reserve_direct(root, row, mode, err, errn)
     if promote < 0:
         return promote
+    # Heat accounting still runs on every call. Keep tier transitions,
+    # tracing and every unproven entry on the ordinary unlocked path.
+    when not build.feature("cfjit.trace"):
+        if argc <= 2 and mode == int(AccessMode.Pure) and promote == 0:
+            if apply_bound_plan(&ctxs[slot][0].mods[root][0].affine, row, int(args), argc, int(out)):
+                if int(err) != 0 and errn > 0:
+                    poke8(int(err), 0)
+                ctxs[slot][0].release_direct(mode, generation, root)
+                return 0
     guard.held = False
     registry_unlock()
     when build.feature("cfjit.trace"):

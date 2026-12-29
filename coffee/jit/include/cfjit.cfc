@@ -1,7 +1,10 @@
 c def cfjit_caps() -> int:
 c def cfjit_new() -> int:
-# Managed contexts require the Linux pthread library. Standalone cfjit.o returns 0.
+# Managed contexts require the threaded library. Standalone cfjit.o returns 0.
 c def cfjit_owner_new() -> int:
+c def cfjit_prepare(data: object, n: int, err: object, errn: int) -> int:
+c def cfjit_load_prepared(h: int, key: int, err: object, errn: int) -> int:
+c def cfjit_prepared_release(key: int) -> int:
 c def cfjit_owner_replace(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
 # Nonblocking. -6 while publishing or draining older checked invocations.
 c def cfjit_owner_drain(h: int) -> int:

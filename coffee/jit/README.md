@@ -68,6 +68,10 @@ Unrelated entries stay cold unless the host grants a speculative budget with
 compilation, background failures, checked bindings, upgrades and readiness.
 The portable profile keeps its own ABI rules.
 
+If multiple managed contexts load the same indexed module, the
+[prepared input API](prepared.md) lets them reuse its validated directory.
+Resolve the three optional exports before using this path with an older SDK.
+
 ## One Coffee owner per context
 
 [`JitModule`](src/jit_module.cf) wraps the Linux static host for trusted

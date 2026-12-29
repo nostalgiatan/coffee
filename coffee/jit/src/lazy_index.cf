@@ -124,12 +124,16 @@ def plan_module_bytes(data: object, n: int, lw: &mut Lower, work: &mut LazyWork,
     let rc = packed_plan(&bytes, lw, &mut idx, 10)
     if rc != 0 or not idx.deferred:
         return rc
+    return schedule_indexed(bytes, idx, lw, work, owner)
+
+# The scheduler and all mutable compilation state belong to the instance.
+def schedule_indexed(take bytes: buf<u8>, take idx: RuntimeIndex, lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     let count = len(idx.ids)
     work.handle = reserve_lazy(owner, count)
     if work.handle == 0:
         # A full scheduler must not leave a module with no callable bodies.
         return rd_runtime_finish(&bytes, lw, &mut idx)
-    lazy_cache_prepare(owner, work.handle, buf_ptr(bytes), n)
+    lazy_cache_prepare(owner, work.handle, buf_ptr(bytes), len(bytes))
     # An indexed root is its own unit. No membership lists are needed.
     # A descriptor without outgoing calls cannot be eligible for promotion.
     let marks = new_buf(int, 0)

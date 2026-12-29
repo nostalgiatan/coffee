@@ -18,6 +18,7 @@ from parallel import *
 from embed_config import *
 from embed_gate import *
 from lazy import *
+from prepared import *
 when build.feature("cfjit.trace"):
     from serial_trace import *
 
@@ -722,11 +723,13 @@ def trim_indexed_ro(lw: &mut Lower) -> void:
         lw.nstr = 0
 
 # Compile into private buffers. No registry references or user callbacks.
-def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt, owner: int, work: &mut LazyWork) -> int:
+def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt, owner: int, work: &mut LazyWork, prepared: int) -> int:
     when build.feature("cfjit.trace"):
         trace_decode_begin()
     let status = 0
-    if owner > 0:
+    if prepared >= 0:
+        status = instantiate_prepared(prepared, lw, work, owner)
+    elif owner > 0:
         status = plan_module_bytes(data, n, lw, work, owner)
     else:
         status = read_module_bytes(data, n, lw, &new_txt())
@@ -1138,6 +1141,9 @@ def linked_imports(managed: bool, im: &Image) -> buf<Names>:
     return imports
 
 def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int, demand: bool) -> int:
+    return finish_reserved_edit(s, edit, n, data, len_, err, errn, demand, -1)
+
+def finish_reserved_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int, demand: bool, prepared: int) -> int:
     # x86-64 keeps its working state per compilation. Serialize only the
     # remaining backends, independently of registry and execution.
     let serialize = threaded_embed() and embed_machine != 62
@@ -1152,7 +1158,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     let owner = 0
     if demand:
         owner = ctxs[s][0].handle
-    let status = prepare_image(data, len_, &mut lw, &mut images, &mut why, owner, &mut work)
+    let status = prepare_image(data, len_, &mut lw, &mut images, &mut why, owner, &mut work, prepared)
     when build.feature("cfjit.trace"):
         trace_codegen_end()
     if serialize:

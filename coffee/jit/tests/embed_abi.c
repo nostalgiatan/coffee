@@ -10,6 +10,9 @@ _Static_assert(_Generic((int64_t)0, long: 1, default: 0), "legacy LP64 long ABI"
 
 CHECK_ABI(cfjit_new, cfjit_ctx (*)(void));
 CHECK_ABI(cfjit_owner_new, cfjit_ctx (*)(void));
+CHECK_ABI(cfjit_prepare, int64_t (*)(const void *, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_load_prepared, int64_t (*)(cfjit_ctx, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_prepared_release, int64_t (*)(int64_t));
 CHECK_ABI(cfjit_owner_replace, int64_t (*)(cfjit_ctx, int64_t, const void *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_owner_drain, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_owner_progress, int64_t (*)(cfjit_ctx, int64_t, int64_t *));

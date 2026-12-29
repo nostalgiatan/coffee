@@ -47,6 +47,40 @@ static void check_scalar(cfjit_ctx ctx) {
     CHECK(!cfjit_call_void(ctx, "clear", NULL, 0, err, sizeof err));
 }
 
+/* Compare proven expressions and ordinary guest dispatch, including
+ * wrapping arithmetic and both permitted input/output aliases. */
+static void check_plans(cfjit_ctx ctx) {
+    char err[128];
+    cfjit_bound_i64 key;
+    const char *names[] = {"two", "difference", "reversed", "scaled_product",
+                           "mask_pair", "union_pair", "xor_pair", "repeated"};
+    const int64_t values[] = {INT64_MIN, INT64_MAX, -1, 0, 1, -8589934597LL};
+    const size_t count = sizeof values / sizeof *values;
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+        CHECK(!cfjit_bind_i64(ctx, names[i], 2, &key, err, sizeof err));
+        for (size_t j = 0; j < count; ++j) {
+            for (int alias = 0; alias < 2; ++alias) {
+                int64_t pair[] = {values[j], values[count - 1 - j]}, expected;
+                CHECK(!cfjit_call_i64v(ctx, names[i], pair, 2, &expected, err, sizeof err));
+                err[0] = '!';
+                CHECK(!cfjit_call_bound_i64v(ctx, &key, pair, 2, pair + alias, err, sizeof err));
+                CHECK(pair[alias] == expected && !err[0]);
+            }
+        }
+    }
+    /* The same return shapes with side effects must execute guest code. */
+    int64_t pair[] = {3, 4}, value;
+    CHECK(!cfjit_bind_i64(ctx, "count_and_return", 0, &key, err, sizeof err));
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, NULL, 0, &value, err, sizeof err));
+    CHECK(value == -INT64_C(9000000001));
+    CHECK(!cfjit_bind_i64(ctx, "counted_pair", 2, &key, err, sizeof err));
+    CHECK(!cfjit_call_bound_i64v(ctx, &key, pair, 2, &value, err, sizeof err));
+    CHECK(value == 12);
+    CHECK(!cfjit_call_i64v(ctx, "bump", pair, 1, &value, err, sizeof err));
+    CHECK(value == 5);
+    CHECK(!cfjit_call_void(ctx, "clear", NULL, 0, err, sizeof err));
+}
+
 static void check_f64(cfjit_ctx ctx) {
     char err[128];
     const char *names[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
@@ -100,6 +134,8 @@ int main(int argc, char **argv) {
     check_f64(peer);
     check_scalar(ctx);
     check_scalar(peer);
+    check_plans(ctx);
+    check_plans(peer);
     cfjit_bound_i64 key, saved;
     memset(&key, 0x5a, sizeof key);
     saved = key;
