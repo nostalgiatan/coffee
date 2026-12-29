@@ -1,0 +1,28 @@
+# Exercise the producer and consumer together without launching a child.
+from phase_trace import phase_record
+from trace_report import *
+
+def trace_rejected(src: &str) -> bool:
+    try:
+        let result = trace_report(src, True)?
+        return False
+    except Error as err:
+        return err.code == 2
+
+def main() -> int:
+    let step = phase_record("read input", 5, 1)
+    let job = phase_record("build", 13, 0)
+    if not trace_rejected(&step) or not trace_rejected(&(step + step + step + job + job)):
+        return 1
+    if not trace_rejected("CFTRACE\t1\t0\t9223372036854775808\tparse\n"):
+        return 2
+    if not trace_rejected("CFTRACE\t1\t0\t3\tparse"):
+        return 3
+    try:
+        let src = step + step + job + "log\n" + phase_record("build", 7, 0)
+        let result = trace_report(&src, False)?
+        if not result.is("roots=2\npath\tcount\tself_ns\tinclusive_ns\tp50_ns\tp95_ns\tp99_ns\nbuild\t2\t10\t20\t7\t13\t13\nbuild/read_input\t2\t10\t10\t5\t5\t5\n"):
+            return 4
+        return 0
+    except Error as err:
+        return 5

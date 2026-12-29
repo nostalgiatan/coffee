@@ -14,8 +14,44 @@ See the [profiling guide](../how-to/find-hot-spots.md) for a walkthrough.
 The [module README](../../coffee/prof/README.md) covers local builds,
 unit tests that run without tracing and a native profiling example.
 
+## Phase timing
+
+Capture the output from one compiler at a time. The Linux profiler reads
+completed logs without launching or tracing a program. On Windows and
+macOS build the [standalone reader](../../coffee/prof/README.md#analyze-compiler-phases-offline)
+and substitute `cfprof-trace` for `cfprof` below.
+
+```sh
+coffee2 app.cf --time=trace -o app > build.log
+cfprof --trace build.log
+cfprof --trace build.log --json > phases.json
+```
+
+Each `CFTRACE` line contains five tab-separated fields. The marker comes
+first, followed by version `1`, depth, inclusive nanoseconds and a phase
+name matching `[A-Za-z0-9._-]+`. The two numbers are unsigned decimal
+text limited to signed 64-bit range. Children precede their parent.
+Depth zero starts a separate timing total. Concatenate complete logs
+to compare repeated runs. Keep concurrent writers in separate files.
+
+The table groups calls by full path. For example, two `object/optimize`
+calls lasting 5 and 8 ns have count 2 and inclusive time 13 ns. Self time
+subtracts direct children once. P50, P95 and P99 use the nearest rank
+of individual inclusive durations, so the example has P50 of 5 ns and
+P99 of 8 ns. The JSON flag here writes to stdout. Schema 1 reports
+`roots` (the number of depth-zero records) and `rows` with `path`, `count`,
+`self_ns`, `inclusive_ns`, `p50_ns`, `p95_ns` and `p99_ns`.
+
+The reader ignores other log lines and accepts LF or CRLF. It returns
+status 2 for missing records, malformed or unterminated records, missing
+parents, overflow or a child sum larger than its parent's duration.
+It cannot detect a missing whole tree. Check the compiler's exit status
+before treating a log as a successful build.
+
+## Live sampling
+
 ```text
-cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--jit-map file] [--] program [args...]
+cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--json file] [--syms elf] [--jit-map file] [--] program [args...]
 ```
 
 <a id="参数与退出码"></a>

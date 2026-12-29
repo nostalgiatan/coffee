@@ -4,8 +4,26 @@
 
 [cfprof](../../coffee/prof/src/main.cf) 在 Linux（x86-64、AArch64 或 RV64） 上启动程序，定期暂停程序以采样调用栈。每次暂停时，它读取寄存器，沿帧指针链（`rbp`、`x29` 或 `s0`）回溯。采样需要 procfs 和用 `ptrace` 跟踪子进程的权限，无需安装 `perf` 或 `valgrind`。本地构建、无跟踪单测和原生采样示例见[模块说明](../../coffee/prof/README.md)。
 
+## 阶段计时
+
+Linux 的 `cfprof` 可离线读取编译日志，无需启动或跟踪子进程。Windows 和 macOS 可按[模块说明](../../coffee/prof/README.md#analyze-compiler-phases-offline)构建独立读取器，把下方的 `cfprof` 换成 `cfprof-trace`。
+
+```sh
+coffee2 app.cf --time=trace -o app > build.log
+cfprof --trace build.log
+cfprof --trace build.log --json > phases.json
+```
+
+每条记录有五列，以制表符分隔。依次是 `CFTRACE`、版本 `1`、深度、包含子阶段的耗时（纳秒）和阶段名称。深度和耗时是非负十进制整数，最大值为有符号 64 位整数上限。名称匹配 `[A-Za-z0-9._-]+`。子阶段先于父阶段输出，深度为 0 的每条记录独立计时。多次构建的完整日志可以拼接，并发构建应分开写入。
+
+按完整路径分组统计调用次数、自身耗时和包含耗时。自身耗时从包含耗时中扣除直接子阶段的耗时。P50、P95、P99 对每次调用的包含耗时排序，按最近秩取值。例如两次 `object/optimize` 分别耗时 5 和 8 纳秒，包含耗时共 13 纳秒，P50 为 5，P99 为 8。离线模式的 `--json` 将结果写到标准输出。格式版本 `schema` 为 1，`roots` 表示深度为 0 的记录数。每个 `rows` 条目含 `path`、`count`、`self_ns`、`inclusive_ns`、`p50_ns`、`p95_ns` 和 `p99_ns`。
+
+读取器忽略其他日志行，接受 LF 和 CRLF。没有计时记录、格式错误、缺少行尾换行符、缺少父阶段、数值溢出或子阶段总耗时超过父阶段时返回 2。如果整棵计时树缺失，单凭剩余记录无法发现。请同时检查编译器退出码。
+
+## 实时采样
+
 ```text
-cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--syms elf] [--jit-map 文件] [--] 程序 [参数...]
+cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--json 文件] [--syms elf] [--jit-map 文件] [--] 程序 [参数...]
 ```
 
 ## 参数与退出码

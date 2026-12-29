@@ -1,0 +1,97 @@
+from trace_table import *
+
+# Heap sort each row's contiguous duration slice without recursion.
+def trace_sift(data: &mut buf<int>, base: int, root: int, n: int) -> void:
+    let i = root
+    let value = data[base + i]
+    while 2 * i + 1 < n:
+        let child = 2 * i + 1
+        if child + 1 < n and data[base + child] < data[base + child + 1]:
+            child += 1
+        if value >= data[base + child]:
+            break
+        data[base + i] = data[base + child]
+        i = child
+    data[base + i] = value
+
+def trace_sort(data: &mut buf<int>, base: int, n: int) -> void:
+    let i = n // 2
+    while i > 0:
+        i -= 1
+        trace_sift(data, base, i, n)
+    i = n
+    while i > 1:
+        i -= 1
+        let value = data[base + i]
+        data[base + i] = data[base]
+        data[base] = value
+        trace_sift(data, base, 0, i)
+
+def trace_metric(out: &mut Txt, json: bool, key: &str, value: int) -> void:
+    if json:
+        out.put(",\"")
+        out.put(key)
+        out.put("\":")
+    else:
+        out.put_byte(9)
+    out.put_int(value)
+
+def trace_report(src: &str, json: bool) -> Txt raises Error:
+    let table = trace_parse(src)?
+    let values = new_buf(int, table.samples)
+    let offsets = new_buf(int, table.rows)
+    let base = 0
+    for i in 0..table.rows:
+        offsets[i] = base
+        base += table.count[i]
+    for k in 0..table.samples:
+        let row = table.row[k]
+        values[offsets[row]] = table.duration[k]
+        offsets[row] += 1
+
+    let out = new_txt()
+    if json:
+        out.put("{\"schema\":1,\"roots\":")
+        out.put_int(table.roots)
+        out.put(",\"rows\":[")
+    else:
+        out.put(&f"roots={table.roots}\npath\tcount\tself_ns\tinclusive_ns\tp50_ns\tp95_ns\tp99_ns\n")
+    # Reuse the offset array as a path stack now that samples are grouped.
+    base = 0
+    for i in 0..table.rows:
+        if json:
+            if i != 0:
+                out.put_byte(',')
+            out.put("{\"path\":\"")
+        let j = i
+        let depth = 0
+        while j >= 0:
+            offsets[depth] = j
+            depth += 1
+            j = table.parent[j]
+        while depth > 0:
+            depth -= 1
+            let segment = offsets[depth]
+            for k in table.start[segment]..table.end[segment]:
+                out.put_byte(int(src[k]))
+            if depth > 0:
+                out.put_byte('/')
+        if json:
+            out.put_byte(34)
+        let n = table.count[i]
+        trace_sort(&mut values, base, n)
+        trace_metric(&mut out, json, "count", n)
+        trace_metric(&mut out, json, "self_ns", table.own[i])
+        trace_metric(&mut out, json, "inclusive_ns", table.total[i])
+        # One-based nearest rank, expressed as a zero-based index.
+        trace_metric(&mut out, json, "p50_ns", values[base + (50 * n - 1) // 100])
+        trace_metric(&mut out, json, "p95_ns", values[base + (95 * n - 1) // 100])
+        trace_metric(&mut out, json, "p99_ns", values[base + (99 * n - 1) // 100])
+        base += n
+        if json:
+            out.put_byte('}')
+        else:
+            out.put_byte(10)
+    if json:
+        out.put("]}\n")
+    return out

@@ -8,6 +8,26 @@ the child with `ptrace`. See the [command reference](../../docs/reference/cfprof
 for the options and the [profiling guide](../../docs/how-to/find-hot-spots.md)
 for the Tea workflow.
 
+## Analyze compiler phases offline
+
+The Linux `cfprof` executable accepts `--trace FILE [--json]`. Build the
+same reader separately on Linux, macOS or Windows to analyze logs without
+the Linux sampler. Run from the repository root with tools from this checkout.
+
+```sh
+coffee2 coffee/prof/src/trace_main.cf -I coffee/prof/src -I coffee/ir/src -I library --verify -j 1 -o cfprof-trace
+coffee2 coffee/prof/tests/test_trace.cf -I coffee/prof/src -I coffee/ir/src --verify -j 1 --time=trace -o test-trace > build.log
+./test-trace
+./cfprof-trace --trace build.log
+python3 -B coffee/prof/tests/check_trace.py ./cfprof-trace build.log
+```
+
+Use `.exe` output names on Windows and preserve the compiler's UTF-8 bytes
+when redirecting stdout. The Coffee test checks the writer and reader
+together. The optional Python test checks CLI failures, text and JSON,
+20,001 records, 1,024 distinct paths and any logs passed after the binary.
+See [phase timing](../../docs/reference/cfprof.md#phase-timing) for the format.
+
 ## Build and test without tracing
 
 Run these commands from the repository root. They use the existing `coffee2`

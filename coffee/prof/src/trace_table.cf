@@ -1,0 +1,138 @@
+# Postorder input lets us visit parents first by scanning backwards. Intern
+# (parent row, phase) instead of allocating a full path for every sample.
+from txt_buffer import *
+
+class TraceTable:
+    roots: int
+    rows: int
+    samples: int
+    slots: buf<int>
+    parent: buf<int>
+    start: buf<int>
+    end: buf<int>
+    count: buf<int>
+    total: buf<int>
+    own: buf<int>
+    row: buf<int>
+    duration: buf<int>
+
+    def intern(mut self, src: &str, parent: int, lo: int, hi: int) -> int:
+        let h = parent + 1
+        for k in lo..hi:
+            h = (h * 16777619 + int(src[k])) & 2147483647
+        let slot = h % len(self.slots)
+        while self.slots[slot] != 0:
+            let i = self.slots[slot] - 1
+            if self.parent[i] == parent and self.end[i] - self.start[i] == hi - lo:
+                let j = lo
+                while j < hi and src[j] == src[self.start[i] + (j - lo)]:
+                    j += 1
+                if j == hi:
+                    return i
+            slot = (slot + 1) % len(self.slots)
+        let index = self.rows
+        self.rows += 1
+        self.slots[slot] = index + 1
+        self.parent[index] = parent
+        self.start[index] = lo
+        self.end[index] = hi
+        return index
+
+    def add(mut self, i: int, elapsed: int) -> bool:
+        if self.total[i] > 9223372036854775807 - elapsed:
+            return False
+        self.total[i] += elapsed
+        self.own[i] += elapsed
+        self.count[i] += 1
+        self.row[self.samples] = i
+        self.duration[self.samples] = elapsed
+        self.samples += 1
+        return True
+
+def trace_table(n: int) -> TraceTable:
+    return TraceTable(roots=0, rows=0, samples=0, slots=new_buf(int, n * 2 + 1), parent=new_buf(int, n), start=new_buf(int, n), end=new_buf(int, n), count=new_buf(int, n), total=new_buf(int, n), own=new_buf(int, n), row=new_buf(int, n), duration=new_buf(int, n))
+
+def trace_marker(src: &str, lo: int, hi: int) -> bool:
+    if hi - lo < 7 or src[lo] != 'C':
+        return False
+    let tag = "CFTRACE"
+    for i in 1..7:
+        if src[lo + i] != tag[i]:
+            return False
+    return True
+
+def trace_number(src: &str, lo: int, hi: int) -> int:
+    if lo >= hi:
+        return -1
+    let v = 0
+    for i in lo..hi:
+        let digit = int(src[i]) - '0'
+        if digit < 0 or digit > 9 or v > (9223372036854775807 - digit) // 10:
+            return -1
+        v = v * 10 + digit
+    return v
+
+def trace_phase(src: &str, lo: int, hi: int) -> bool:
+    if lo >= hi:
+        return False
+    for i in lo..hi:
+        let b = src[i]
+        if (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_' or b == '-' or b == '.':
+            continue
+        return False
+    return True
+
+# A child's inclusive time must fit its own parent's remaining budget,
+# even if another invocation of that same path has unused time.
+def trace_parse(src: &str) -> TraceTable raises Error:
+    let n = 0
+    for i in 0..len(src):
+        if (i == 0 or src[i - 1] == 10) and trace_marker(src, i, len(src)):
+            n += 1
+    if n == 0:
+        raise Error(2, "no CFTRACE records")
+    let table = trace_table(n)
+    let stack = new_buf(int, n)
+    let remaining = new_buf(int, n)
+    let active = 0
+    let pos = len(src)
+    while pos > 0:
+        let hi = pos
+        let complete = src[hi - 1] == 10
+        if complete:
+            hi -= 1
+            if hi > 0 and src[hi - 1] == 13:
+                hi -= 1
+        pos = hi
+        while pos > 0 and src[pos - 1] != 10:
+            pos -= 1
+        if not trace_marker(src, pos, hi):
+            continue
+        if not complete or hi - pos < 15 or src[pos + 7] != 9 or src[pos + 8] != '1' or src[pos + 9] != 9:
+            raise Error(2, f"bad CFTRACE header or missing newline at byte {pos}")
+        let a = pos + 10
+        while a < hi and src[a] != 9:
+            a += 1
+        let b = a + 1
+        while b < hi and src[b] != 9:
+            b += 1
+        let depth = trace_number(src, pos + 10, a)
+        let elapsed = trace_number(src, a + 1, b)
+        if depth < 0 or depth > active or elapsed < 0 or not trace_phase(src, b + 1, hi):
+            raise Error(2, f"invalid CFTRACE fields or missing parent at byte {pos}")
+        let parent = -1
+        if depth == 0:
+            table.roots += 1
+        else:
+            parent = stack[depth - 1]
+            if remaining[depth - 1] < elapsed:
+                raise Error(2, f"children exceed parent time at byte {pos}")
+            remaining[depth - 1] -= elapsed
+            table.own[parent] -= elapsed
+        let row = table.intern(src, parent, b + 1, hi)
+        if not table.add(row, elapsed):
+            raise Error(2, f"phase total overflow at byte {pos}")
+        stack[depth] = row
+        remaining[depth] = elapsed
+        active = depth + 1
+    return table
