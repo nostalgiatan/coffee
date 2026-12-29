@@ -7,6 +7,7 @@ if [[ $# != 2 && ( $# != 3 || ${3:-} != --native ) ]] || [[ -z ${2:-} ]]; then
     exit 2
 fi
 compiler=$(command -v -- "$1")
+tools=$(cd "$(dirname "$0")" && pwd)
 compiler="$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")"
 test -x "$compiler"
 mkdir -p -- "$2"
@@ -139,18 +140,22 @@ native_incremental() (
         fi
     }
     if [[ $(uname -s) == Darwin ]]; then
-        other=aarch64-macos
-        if [[ $(uname -m) == arm64 ]]; then other=x86_64-macos; fi
+        native=x86_64-macos
+        if [[ $(uname -m) == arm64 ]]; then native=aarch64-macos; fi
     else
-        other=aarch64-windows
-        if [[ $PE_MACHINE == aa64 ]]; then other=x86_64-windows; fi
+        native=x86_64-windows
+        if [[ $PE_MACHINE == aa64 ]]; then native=aarch64-windows; fi
     fi
+    other=aarch64-${native#*-}
+    if [[ $native == aarch64-* ]]; then other=x86_64-${native#*-}; fi
     for option in --emit-obj --emit-flat --emit-lib --emit-lib=runtime --shared --dynamic --static -g --sandbox --target=x86_64-linux --target="$other"; do
         reject_source 'error: --incremental requires' "$option"
     done
     reject_source '--frozen-imports requires --modules' --frozen-imports
     reject_source 'choose one build directory' --modules units
     reject_source '-j 1' -j 2
+
+    bash "$tools/check-host-incremental.sh" "$compiler" "$work" "$native"
 )
 if [[ ${3:-} == --native ]]; then
     check_image() {
