@@ -6,7 +6,7 @@ Copy `cfjit.py` onto your Python path. Before importing it, point
 `cfjit` executable. The binding uses only the Python standard library.
 Bootstrapping Coffee does not require Python.
 
-The binding resolves `cfjit_run` when Python imports the module. Use the full Linux library or Windows x64 DLL. The macOS and Windows ARM64 portable objects use a separate C API.
+The macOS SDK supports in-process calls through `Context`. Its portable runtime has no `cfjit_run`, so fresh-process helpers raise `NotImplementedError`. Use the full Linux library or Windows x64 DLL for those helpers.
 
 ## Fresh processes
 

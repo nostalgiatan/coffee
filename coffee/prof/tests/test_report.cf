@@ -1,5 +1,6 @@
 # Synthetic PCs, line records and stacks. No child, procfs or map files.
 from report import *
+from json_report import render_json
 
 def check(ok: bool, what: &str) -> int:
     if not ok:
@@ -174,6 +175,28 @@ def cold_pcs() -> int:
             return 1
     return 0
 
+def json_tables() -> int:
+    let s = new_samples()
+    let st = symbols()
+    let blank = report_tables(&s, &mut st, 1)
+    let empty = render_json(&blank, &st, 42, 3, 124, False, False)
+    let m = check(empty.is("{\"samples\":0,\"requested_hz\":42,\"elapsed_ms\":3,\"status\":124,\"jit_map_loaded\":null,\"by_self\":[],\"by_inclusive\":[],\"callers\":[],\"lines\":[]}\n"), "empty JSON report")
+    stack(&mut s, 3, 1104, 1104, 1301, 0)
+    stack(&mut s, 2, 1200, 1301, 0, 0)
+    let rows = report_tables(&s, &mut st, 1)
+    let out = render_json(&rows, &st, 42, 3, 0, True, True)
+    m += check(out.is("{\"samples\":2,\"requested_hz\":42,\"elapsed_ms\":3,\"status\":0,\"jit_map_loaded\":true,\"by_self\":[{\"function\":\"alpha\",\"self\":1,\"inclusive\":1}],\"by_inclusive\":[{\"function\":\"outer\",\"self\":0,\"inclusive\":2}],\"callers\":[{\"function\":\"alpha\",\"caller\":\"outer\",\"samples\":1}],\"lines\":[{\"line\":\"a.cf:1\",\"self\":1}]}\n"), "JSON ties and inclusive counts")
+    let jit = new_symtab()
+    let label = txt_of("雪\"\\\n")
+    label.put_byte(255)
+    jit.add(500, 8, &label)
+    let one = new_samples()
+    stack(&mut one, 1, 501, 0, 0, 0)
+    let one_row = report_tables(&one, &mut jit, 1)
+    let quoted = render_json(&one_row, &jit, 1, 0, 7, True, False)
+    m += check(quoted.is("{\"samples\":1,\"requested_hz\":1,\"elapsed_ms\":0,\"status\":7,\"jit_map_loaded\":false,\"by_self\":[{\"function\":\"雪\\\"\\\\\\n\\ufffd\",\"self\":1,\"inclusive\":1}],\"by_inclusive\":[{\"function\":\"雪\\\"\\\\\\n\\ufffd\",\"self\":1,\"inclusive\":1}],\"callers\":[],\"lines\":[]}\n"), "quoted JSON labels")
+    return m
+
 def main() -> int:
     let m = empty_report()
     m += totals()
@@ -182,6 +205,7 @@ def main() -> int:
     m += one_sample()
     m += colliding_pcs()
     m += cold_pcs()
+    m += json_tables()
     if m == 0:
         say("PASS cfprof counts, ranking, report and folded stacks\n")
     return m

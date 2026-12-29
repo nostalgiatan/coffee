@@ -10,6 +10,7 @@ T=$3
 # release.yml passes a path relative to the caller, before cd into coffee/.
 O=${4:?output directory required}
 case "$O" in /*) ;; *) O="$PWD/$O" ;; esac
+embed=${5:-}
 cd "$(dirname "$0")/../.."
 R=$(cd .. && pwd)
 INC="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
@@ -28,6 +29,17 @@ else
   "$W/coffee2" jit/src/main.cf -I jit/src $INC --target=$T --static -o "$D/bin/cfjit"
   "$W/coffee2" prof/src/main.cf -I prof/src $INC --target=$T --static -o "$D/bin/cfprof"
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --target=$T --static -o "$D/bin/cfld"
+fi
+if [ -n "$embed" ]; then
+  case "$T" in
+    x86_64-linux|aarch64-linux) ;;
+    *) echo "unsupported embedding target $T" >&2; exit 2 ;;
+  esac
+  test "$(uname -m)-linux" = "$T"
+  mkdir "$D/include" "$D/lib"
+  cp "$embed/cfjit.h" "$embed/cfjit.cfc" "$D/include/"
+  cp "$embed/libcfjit.so" "$embed/libcfjit.a" "$embed/cfjit.o" "$D/lib/"
+  bash "$R/coffee/jit/tools/install-bindings.sh" "$D"
 fi
 # A local package may be built immediately after testing the standard
 # library. Do not ship test executables, logs or nested build caches.

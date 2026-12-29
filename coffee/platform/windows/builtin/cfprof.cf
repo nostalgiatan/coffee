@@ -1,0 +1,63 @@
+# Win64 process totals. No shell, debug privilege or sampling thread.
+from std.args import read_args
+from std.mem import StrBuf
+from std.strings import StringBuilder, contains
+from std.platform.child import append_argument
+from std.platform.wide import wide_text
+from kernel32 import CreateProcessW, CloseHandle, WaitForSingleObject, GetExitCodeProcess, GetProcessTimes, K32GetProcessMemoryInfo of c
+from tool_version import tool_version
+from say import say
+
+def profile(args: &StrBuf) -> int:
+    if args.len == 2 and args.items[1] == "--version":
+        say(f"cfprof {tool_version()}\n")
+        return 0
+    if args.len < 3 or args.items[1] != "--" or len(args.items[2]) == 0 or contains(&args.items[2], "\""):
+        say("usage: cfprof -- program [args...]\nMeasures one Windows process (wall time, user and kernel CPU, peak working set).\n")
+        if args.len == 2 and args.items[1] == "--help":
+            return 0
+        return 2
+    let line = StringBuilder.new()
+    for i in 2..args.len:
+        append_argument(&mut line, &args.items[i])
+    let text = line.build()
+    let wide = wide_text(&text)
+    if len(wide) == 0 or len(wide) > 32767:
+        say("cfprof: invalid Windows command line\n")
+        return 2
+    let start = new_buf(int, 13)
+    start[0] = 104
+    let child = new_buf(int, 3)
+    let null = 0 as object
+    if CreateProcessW(null, buf_ptr(wide), null, null, 0, 0, null, null, buf_ptr(start), buf_ptr(child)) == 0:
+        say("cfprof: cannot start program\n")
+        return 127
+    CloseHandle(child[1])
+    let status = new_buf(u32, 1)
+    let created = 0
+    let exited = 0
+    let kernel = 0
+    let user = 0
+    # PROCESS_MEMORY_COUNTERS contains two DWORDs and eight SIZE_Ts.
+    let counters = new_buf(int, 9)
+    counters[0] = 72
+    let ok = WaitForSingleObject(child[0], 4294967295) == 0 and GetExitCodeProcess(child[0], buf_ptr(status)) != 0
+    if ok:
+        ok = GetProcessTimes(child[0], &mut created, &mut exited, &mut kernel, &mut user) != 0
+    if ok:
+        ok = K32GetProcessMemoryInfo(child[0], buf_ptr(counters), 72) != 0
+    CloseHandle(child[0])
+    if not ok:
+        say("cfprof: cannot read child process counters\n")
+        return 1
+    let result = int(status[0])
+    say(f"cfprof: wall_us={(exited - created) // 10} user_us={user // 10} kernel_us={kernel // 10} peak_working_set_bytes={counters[1]} exit={result}\n")
+    return result
+
+def main() -> int:
+    try:
+        let args = read_args()?
+        return profile(&args)
+    except Error as err:
+        say("cfprof: cannot read Windows arguments\n")
+        return 2

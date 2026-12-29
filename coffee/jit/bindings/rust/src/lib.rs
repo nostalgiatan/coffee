@@ -8,7 +8,7 @@ pub use scope::Scope;
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::MaybeUninit;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -485,6 +485,20 @@ pub enum Mode {
     Sandbox { heap_mb: i64 },
 }
 
+#[cfg(target_os = "macos")]
+fn run(
+    _exe: &Path,
+    _data: &[u8],
+    _name: &str,
+    _args: &[i64],
+    _mode: Mode,
+    _timeout_ms: i64,
+    _out: Option<&mut i64>,
+) -> Result<()> {
+    Err(Error::new(-8, "macOS binding: fresh-process execution unavailable"))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn run(
     exe: &Path,
     data: &[u8],

@@ -1,0 +1,73 @@
+# Link Coffee COFF objects with the same linker as coffee2 --link-objects.
+from std.args import read_args
+from std.mem import StrBuf
+from std.strings import starts_with, str_slice
+from tool_version import tool_version
+from files import write_output, txt_of
+from txt import new_txt
+from pe_objects import link_pe_files
+from pe import pe_libraries
+from say import say
+
+def usage() -> int:
+    say("usage: cfld [--target=x86_64-windows|--target=aarch64-windows] [--import-lib=NAME] [-o out.exe] file.obj ...\n")
+    return 2
+
+def link(args: &StrBuf) -> int:
+    if args.len == 2 and args.items[1] == "--version":
+        say(f"cfld {tool_version()}\n")
+        return 0
+    if args.len == 2 and args.items[1] == "--help":
+        usage()
+        return 0
+    let paths = new_txt()
+    let libs = new_txt()
+    let output = txt_of("a.exe")
+    let selected = False
+    let machine = 0
+    let i = 1
+    while i < args.len:
+        let word = args.get(i)
+        i += 1
+        for j in 0..len(word):
+            if word[j] < 32 or word[j] == 127:
+                return usage()
+        if word == "-o":
+            if selected or i >= args.len or len(args.items[i]) == 0 or args.items[i][0] == '-':
+                return usage()
+            output = txt_of(&args.items[i])
+            selected = True
+            i += 1
+        elif word == "--target=x86_64-windows" and machine == 0:
+            machine = 0x8664
+        elif word == "--target=aarch64-windows" and machine == 0:
+            machine = 0xaa64
+        elif starts_with(&word, "--import-lib="):
+            let name = str_slice(&word, 13, len(word))
+            for j in 1..i - 1:
+                if args.items[j] == word:
+                    return usage()
+            libs.put(&name)
+            libs.put_byte(10)
+        elif len(word) == 0 or word[0] == '-':
+            return usage()
+        else:
+            paths.put(&word)
+            paths.put_byte(10)
+    let imports = pe_libraries(&libs)
+    if paths.n == 0 or imports < 0:
+        return usage()
+    if machine == 0:
+        machine = 0x8664
+    let image = link_pe_files(&paths, imports, machine)
+    if image.n == 0:
+        return 1
+    return write_output(&output, &image)
+
+def main() -> int:
+    try:
+        let args = read_args()?
+        return link(&args)
+    except Error as err:
+        say("cfld: cannot read Windows arguments\n")
+        return 2

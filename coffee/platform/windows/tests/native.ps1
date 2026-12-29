@@ -17,8 +17,23 @@ function Invoke-TeaCheck {
     }
 }
 
+$savedPath = $env:PATH
 Push-Location $kitPath
 try {
+    # Exclude installed SDKs and C toolchains for the entire extracted-kit run.
+    $env:PATH = "$kitPath;$env:SystemRoot\System32"
+    $version = & .\coffee2.exe --version
+    if ($LASTEXITCODE -or $version -cnotmatch '^coffee2 (\d+\.\d+\.\d+\S*)$') {
+        throw "Invalid compiler version: $version"
+    }
+    $number = $Matches[1]
+    foreach ($tool in 'cfld','cfprof','tea','cflsp','cfjit') {
+        $version = & ".\$tool.exe" --version
+        if ($LASTEXITCODE -or "$version" -cne "$tool $number") {
+            throw "Expected $tool $number, got $version"
+        }
+    }
+    & "$PSScriptRoot/sdk-tools.ps1" -Kit $kitPath
     # Test the compiler that actually shipped in the ZIP. A separate CI
     # bootstrap artifact could pass even if packaging selected another PE.
     & "$PSScriptRoot/../builtin/build.ps1" -Compiler "$kitPath/coffee2.exe" -Cpu x86_64 `
@@ -248,5 +263,6 @@ try {
         $server.Dispose()
     }
 } finally {
+    $env:PATH = $savedPath
     Pop-Location
 }

@@ -3,7 +3,7 @@
 # keeps frame pointers), and reports where the time went: by function (self and inclusive) and by
 # source line.
 #
-#     cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--jit-map file] [--] program [args...]
+#     cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--json file] [--syms elf] [--jit-map file] [--] program [args...]
 #
 # Functions come from the program's own symbol table (`-g`, else the symbols are not kept) and from
 # `--jit-map file` when running `cfjit prog.cflib --jit-map=file`. Source lines come from a line table
@@ -16,6 +16,7 @@ from cli import *
 from tool_version import tool_version
 from symtab import *
 from report import *
+from json_report import render_json, write_json_report
 from libc import write, close of c
 
 # ---- the child ---------------------------------------------------------------
@@ -207,7 +208,7 @@ def main() -> int:
         return 0
     let p = parse_options(&raw)
     if p.program < 0:
-        let msg = f"cfprof: {txt_str(&p.error)}\nusage: cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--jit-map file] [--] program [args...]\n"
+        let msg = f"cfprof: {txt_str(&p.error)}\nusage: cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--json file] [--syms elf] [--jit-map file] [--] program [args...]\n"
         write(2, msg as object, len(msg))
         return 2
     let env = read_file(&txt_of("/proc/self/environ"))
@@ -236,15 +237,25 @@ def main() -> int:
     let t0 = now_ns()
     let rc = sample_run(pid, p.period_ns(), p.limit_ns(), &mut s, &mut st)
     let secs_ms = (now_ns() - t0) // 1000000
+    let mapped = False
     if map_fd >= 0:
         remove_file(&p.jit_map)
-        if not st.load_jit_map(map_fd):
+        mapped = st.load_jit_map(map_fd)
+        if not mapped:
             let msg = f"cfprof: no complete JIT map at {txt_str(&p.jit_map)}\n"
             write(2, msg as object, len(msg))
     if p.lines_path.n > 0:
         st.load_lines(&p.lines_path)
-    let out = render_report(&s, &mut st, p.top, p.hz, secs_ms)
+    let rows = report_tables(&s, &mut st, p.top)
+    let out = render_text(&rows, &st, p.hz, secs_ms)
     say(txt_str(&out))
     if p.folded_path.n > 0:
         write_file(&p.folded_path, &folded_stacks(&s, &st))
+    if p.json_path.n > 0:
+        let data = render_json(&rows, &st, p.hz, secs_ms, rc, map_fd >= 0, mapped)
+        if not write_json_report(&p.json_path, &data):
+            let msg = f"cfprof: cannot write fresh JSON report {txt_str(&p.json_path)}\n"
+            write(2, msg as object, len(msg))
+            if rc == 0:
+                return 2
     return rc

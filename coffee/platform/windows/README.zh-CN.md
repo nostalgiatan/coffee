@@ -30,6 +30,20 @@
 
 使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP、HTTP 消息和 `std.tasks`。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
 
+### 链接对象并测量单个进程
+
+```powershell
+.\coffee2.exe hello.cf --emit-obj --verify -o hello.obj
+.\cfld.exe hello.obj -o linked.exe
+.\cfprof.exe -- .\linked.exe
+```
+
+Windows 版 `cfld` 把一个或多个 Coffee COFF 对象链接成 x64 PE 程序。输入为 ARM64 对象时，加 `--target=aarch64-windows`。默认允许导入 MSVCRT。其他库按需各指定一次 `--import-lib=kernel32`、`--import-lib=shell32`、`--import-lib=ws2_32` 或 `--import-lib=cfjit`。同样的选项也可配合 `coffee2 --link-objects` 和 `--no-cc` 使用。
+
+Windows 版 `cfprof` 直接启动指定程序，等待它退出后打印经过时间、用户态和内核态 CPU 时间（微秒）、峰值工作集（字节）和退出码。它返回子进程的退出码，启动失败时返回 127。统计仅覆盖直接子进程。Windows 上暂不支持 Linux 版的调用栈采样和符号选项。
+
+向 `coffee2`、`tea`、`cfjit`、`cfld`、`cflsp` 和 `cfprof` 分别传入 `--version`，可以核对六个工具的版本是否一致。
+
 ### 查询日志
 
 包内的 `cfquery.exe` 逐行读取 JSONL。以下命令输出 `2`，字符串 `"2"` 不参与数值匹配。

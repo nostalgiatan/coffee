@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Linux host. Match build.ps1's x64 object set and import allowlist.
 set -euo pipefail
+sdk=false
+if [[ ${1:-} == --sdk ]]; then sdk=true; shift; fi
 case $# in
     1) compiler=coffee2 ;;
     2) compiler=$1; shift ;;
-    *) echo "usage: $0 [COFFEE2] OUT" >&2; exit 2 ;;
+    *) echo "usage: $0 [--sdk] [COFFEE2] OUT" >&2; exit 2 ;;
 esac
 compiler=$(realpath -- "$(command -v -- "$compiler")")
 windows=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -26,6 +28,13 @@ done
 flags=(-j 1 --verify --target=x86_64-windows --emit-obj)
 PATH='' "$compiler" "$stage/main.cf" "${includes[@]}" "${flags[@]}" -o "$stage/coffee2.obj"
 PATH='' "$compiler" "$windows/builtin/files_io.cf" "${includes[@]}" "${flags[@]}" -o "$stage/files.obj"
-PATH='' "$compiler" --target=x86_64-windows --link-objects "$stage/coffee2.obj" "$stage/files.obj" \
-    --no-cc --import-lib=kernel32 --import-lib=shell32 -o "$stage/coffee2.exe"
-mv -- "$stage/"{coffee2.obj,files.obj,coffee2.exe} "$out/"
+tools=(coffee2)
+if $sdk; then tools+=(cfld cfprof); fi
+for tool in "${tools[@]}"; do
+    if [[ $tool != coffee2 ]]; then
+        PATH='' "$compiler" "$windows/builtin/$tool.cf" "${includes[@]}" "${flags[@]}" -o "$stage/$tool.obj"
+    fi
+    PATH='' "$compiler" --target=x86_64-windows --link-objects "$stage/$tool.obj" "$stage/files.obj" \
+        --no-cc --import-lib=kernel32 --import-lib=shell32 -o "$stage/$tool.exe"
+done
+mv -- "$stage/"{coffee2.obj,files.obj} "$stage/"*.exe "$out/"

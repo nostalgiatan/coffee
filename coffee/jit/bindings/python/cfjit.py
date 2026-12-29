@@ -69,7 +69,7 @@ _unload = _bind("unload", _i64, _i64)
 _call_i64 = _bind("call_i64v", _i64, C.c_char_p, _vec, _i64, _vec, *_err)
 _call_void = _bind("call_void", _i64, C.c_char_p, _vec, _i64, *_err)
 _map = _bind("map_i64", _i64, C.c_char_p, _vec, _i64, _vec, _i64, *_err)
-_run = _bind("run", C.c_char_p, C.c_void_p, _i64, C.c_char_p,
+_run = None if sys.platform == "darwin" and not hasattr(_lib, "cfjit_run") else _bind("run", C.c_char_p, C.c_void_p, _i64, C.c_char_p,
              _vec, _i64, _vec, _i64, _i64, _i64, *_err)
 
 
@@ -240,6 +240,8 @@ def _invoke(data, name, args, out, mode, timeout_ms, heap_mb, exe):
     sandbox = mode == "sandbox"
     _integer(timeout_ms, "timeout_ms", 0, 2147483647)
     _integer(heap_mb, "heap_mb", 0, 4096 if sandbox else 0)
+    if _run is None:
+        raise NotImplementedError("this macOS runtime supports in-process calls only via this binding")
     path = os.fsencode(os.environ["CFJIT_BIN"] if exe is None else exe)
     if not path or b"\0" in path:
         raise ValueError("expected a nonempty executable path without NUL")

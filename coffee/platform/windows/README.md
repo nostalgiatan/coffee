@@ -50,6 +50,30 @@ The linked programs use binary standard streams, so writing LF does not add CR.
 
 <a id="查询日志"></a>
 
+### Link objects and measure one process
+
+```powershell
+.\coffee2.exe hello.cf --emit-obj --verify -o hello.obj
+.\cfld.exe hello.obj -o linked.exe
+.\cfprof.exe -- .\linked.exe
+```
+
+Windows `cfld` links one or more Coffee COFF objects into an x64 PE
+executable. For ARM64 inputs, add `--target=aarch64-windows`. MSVCRT
+imports are enabled by default. Pass `--import-lib=kernel32`,
+`--import-lib=shell32`, `--import-lib=ws2_32` or `--import-lib=cfjit`
+once per additional library. The same options work after
+`coffee2 --link-objects` with `--no-cc`.
+
+Windows `cfprof` starts the specified program directly, waits for it,
+then prints elapsed, user CPU and kernel CPU times in microseconds,
+peak working set in bytes and the exit code. It returns the program's
+exit code, or 127 if the program could not start. Counters cover the
+direct child only. Linux stack sampling and symbol options are unavailable.
+
+Run `--version` on `coffee2`, `tea`, `cfjit`, `cfld`, `cflsp` and `cfprof`
+to check that all six tools came from the same release.
+
 ### Query logs
 
 `cfquery.exe` reads JSON Lines. This command prints `2` because the string

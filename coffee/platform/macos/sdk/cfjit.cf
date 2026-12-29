@@ -1,0 +1,87 @@
+# Trusted, native CFL2 main programs. The embedding library has its own
+# explicit host registrations and does not publish a module's main.
+from cflib import *
+from tool_version import tool_version
+from image import *
+from loader import *
+from image_host import image_release, jit_host_machine
+from cstr import *
+from files import *
+from embed_config import configure_embed
+from mach_imports import mach_system_function
+from mac_host import mac_arg of c
+from dyld import dlsym of c
+
+def run_image(im: &Image, is_void: bool) -> int:
+    let at = im.find(&txt_of("main"))
+    if im.err != 0 or at < 0 or at >= im.text_n:
+        say("cfjit: cannot build main\n")
+        return 2
+    let syms = new_exports()
+    for i in 0..im.nimp:
+        let name = name_txt(&im.names, im.imp_name[i])
+        let addr = 0
+        if mach_system_function(&name):
+            # Darwin RTLD_DEFAULT. Never pass arbitrary import names to dyld.
+            addr = int(dlsym((0 - 2) as object, txt_str(&name)))
+        if addr == 0:
+            say(f"cfjit: unresolved import {txt_str(&name)}\n")
+            return 2
+        syms.add(&name, addr)
+    let missing = new_txt()
+    let base = link_image(im, &syms, 0, &mut missing)
+    if base == 0:
+        say("cfjit: cannot load executable image\n")
+        return 2
+    let result = call_addr(base + at)
+    image_release(base, page_round(im.total + 1))
+    if is_void:
+        return 0
+    return result
+
+def run_file(path: &Txt) -> int:
+    let artifact = read_file(path)
+    if artifact.n < 0:
+        say(f"cfjit: cannot read {txt_str(path)}\n")
+        return 2
+    configure_embed(jit_host_machine())
+    let lw = reader_lower()
+    let rc = read_cflib(&artifact, &mut lw)
+    if rc == cfl_bad_target():
+        say("cfjit: incompatible CFL2 runtime target\n")
+        return 2
+    if rc != 0:
+        say(f"cfjit: invalid CFL2 runtime module (code {rc})\n")
+        return 2
+    let fn = lw.lib.find(lw.names.find(&txt_of("main")))
+    if fn < 0 or lw.lib.f_nb[fn] <= 0 or lw.lib.npar[lw.lib.f_b0[fn]] != 0 or (lw.lib.f_ret[fn] != int(Rp.I64) and lw.lib.f_ret[fn] != int(Rp.Void)):
+        say("cfjit: expected main() returning int or void\n")
+        return 2
+    let is_void = lw.lib.f_ret[fn] == int(Rp.Void)
+    prune_unreached(&mut lw)
+    lw.generate_code(False)
+    if lw.ver_err > 0 or lw.mc_err > 0:
+        say("cfjit: code generation failed\n")
+        return 2
+    let im = image_of(&mut lw)
+    return run_image(&im, is_void)
+
+def main() -> int:
+    let arg = mac_arg(1)
+    if int(arg) == 0 or int(mac_arg(2)) != 0:
+        say("usage: cfjit program.cflib\n")
+        return 2
+    let path = txt_of(&(arg as str))
+    if path.is("--version"):
+        say(f"cfjit {tool_version()}\n")
+        return 0
+    if path.is("--print-target"):
+        if jit_host_machine() == 183:
+            say("aarch64-macos\n")
+        else:
+            say("x86_64-macos\n")
+        return 0
+    if path.is("--help") or path.is("-h"):
+        say("usage: cfjit program.cflib\n")
+        return 0
+    return run_file(&path)

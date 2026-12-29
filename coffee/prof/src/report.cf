@@ -169,8 +169,34 @@ def put_num(out: &mut Txt, v: int, w: int) -> void:
         out.put_byte(32)
     out.put_all(&t)
 
-def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> Txt:
+class ProfTables:
+    counts: Counts
+    hot: buf<int>
+    incl: buf<int>
+    lines: buf<int>
+    nhot: int
+    edges: buf<int>
+
+# Count and rank once even when emitting both text and JSON.
+def report_tables(s: &Samples, st: &mut Symtab, top: int) -> ProfTables:
     let c = count_samples(s, st)
+    if c.total == 0:
+        return ProfTables(counts=c, hot=new_buf(int, 0), incl=new_buf(int, 0), lines=new_buf(int, 0), nhot=0, edges=new_buf(int, 0))
+    let hot = top_rows(st, &c.self_c, 0, top, False)
+    let incl = top_rows(st, &c.incl_c, 0, top, False)
+    let lines = top_rows(st, &c.line_c, 0, top, True)
+    let nhot = len(hot)
+    if nhot > 6:
+        nhot = 6
+    let edges = caller_counts(s, st, &hot, nhot)
+    return ProfTables(counts=c, hot=hot, incl=incl, lines=lines, nhot=nhot, edges=edges)
+
+def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> Txt:
+    let rows = report_tables(s, st, top)
+    return render_text(&rows, st, hz, ms)
+
+def render_text(rows: &ProfTables, st: &Symtab, hz: int, ms: int) -> Txt:
+    let c = &rows.counts
     let out = new_txt()
     out.put("cfprof: ")
     out.put_int(c.total)
@@ -185,7 +211,7 @@ def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> T
     if c.total == 0:
         out.put("No samples collected. Try a longer run or a higher --hz.\n")
         return out
-    let hot = top_rows(st, &c.self_c, 0, top, False)
+    let hot = &rows.hot
     out.put("  self%  incl%  samples  function\n")
     for r in 0..len(hot):
         let b = hot[r]
@@ -196,7 +222,7 @@ def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> T
         st.name_to(b, &mut out)
         out.put_byte(10)
     out.put("\n  incl%  samples  function (by inclusive time)\n")
-    let incl = top_rows(st, &c.incl_c, 0, top, False)
+    let incl = &rows.incl
     for r in 0..len(incl):
         let b = incl[r]
         put_pct(&mut out, c.incl_c[b], c.total, 7)
@@ -205,16 +231,12 @@ def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> T
         st.name_to(b, &mut out)
         out.put_byte(10)
     out.put("\n  called from (caller samples, % of all samples)\n")
-    let nhot = len(hot)
-    if nhot > 6:
-        nhot = 6
-    let edges = caller_counts(s, st, &hot, nhot)
-    for h in 0..nhot:
+    for h in 0..rows.nhot:
         out.put("  ")
         st.name_to(hot[h], &mut out)
         out.put(" <-")
         let start = h * (st.n + 1)
-        let callers = top_rows(st, &edges, start, 3, False)
+        let callers = top_rows(st, &rows.edges, start, 3, False)
         if len(callers) == 0:
             out.put(" (none)")
         for r in 0..len(callers):
@@ -222,14 +244,14 @@ def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> T
             out.put_byte(32)
             st.name_to(b, &mut out)
             out.put(" (")
-            out.put_int(edges[start + b])
+            out.put_int(rows.edges[start + b])
             out.put(", ")
-            put_pct(&mut out, edges[start + b], c.total, 0)
+            put_pct(&mut out, rows.edges[start + b], c.total, 0)
             out.put("%)")
         out.put_byte(10)
     if st.lf_n > 0:
         out.put("\n  self%  samples  line\n")
-        let lines = top_rows(st, &c.line_c, 0, top, True)
+        let lines = &rows.lines
         if len(lines) == 0:
             out.put("  (no matching source lines)\n")
         for r in 0..len(lines):

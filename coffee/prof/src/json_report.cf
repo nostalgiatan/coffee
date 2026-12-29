@@ -1,0 +1,96 @@
+# Use the same sample counts, deterministic tie order and limits as the
+# human report. Counts stay integral so consumers can choose their precision.
+from report import *
+from diag_source import put_diag_quote
+from libc import open, write, close of c
+
+def json_symbol(out: &mut Txt, st: &Symtab, id: int) -> void:
+    let name = new_txt()
+    st.name_to(id, &mut name)
+    put_diag_quote(out, &name)
+
+def json_functions(out: &mut Txt, st: &Symtab, rows: &buf<int>, c: &Counts) -> void:
+    out.put_byte('[')
+    for i in 0..len(rows):
+        if i > 0:
+            out.put_byte(',')
+        let id = rows[i]
+        out.put("{\"function\":")
+        json_symbol(out, st, id)
+        out.put(",\"self\":")
+        out.put_int(c.self_c[id])
+        out.put(",\"inclusive\":")
+        out.put_int(c.incl_c[id])
+        out.put_byte('}')
+    out.put_byte(']')
+
+def render_json(rows: &ProfTables, st: &Symtab, hz: int, ms: int, status: int, requested: bool, mapped: bool) -> Txt:
+    let c = &rows.counts
+    let out = new_txt()
+    out.put("{\"samples\":")
+    out.put_int(c.total)
+    out.put(",\"requested_hz\":")
+    out.put_int(hz)
+    out.put(",\"elapsed_ms\":")
+    out.put_int(ms)
+    out.put(",\"status\":")
+    out.put_int(status)
+    out.put(",\"jit_map_loaded\":")
+    if not requested:
+        out.put("null")
+    elif mapped:
+        out.put("true")
+    else:
+        out.put("false")
+    out.put(",\"by_self\":")
+    json_functions(&mut out, st, &rows.hot, c)
+    out.put(",\"by_inclusive\":")
+    json_functions(&mut out, st, &rows.incl, c)
+    out.put(",\"callers\":[")
+    let first = True
+    for h in 0..rows.nhot:
+        let start = h * (st.n + 1)
+        let callers = top_rows(st, &rows.edges, start, 3, False)
+        for i in 0..len(callers):
+            if not first:
+                out.put_byte(',')
+            first = False
+            out.put("{\"function\":")
+            json_symbol(&mut out, st, rows.hot[h])
+            out.put(",\"caller\":")
+            json_symbol(&mut out, st, callers[i])
+            out.put(",\"samples\":")
+            out.put_int(rows.edges[start + callers[i]])
+            out.put_byte('}')
+    out.put("],\"lines\":[")
+    let lines = &rows.lines
+    for i in 0..len(lines):
+        if i > 0:
+            out.put_byte(',')
+        let place = new_txt()
+        st.places.put(&mut place, lines[i])
+        out.put("{\"line\":")
+        put_diag_quote(&mut out, &place)
+        out.put(",\"self\":")
+        out.put_int(c.line_c[lines[i]])
+        out.put_byte('}')
+    out.put("]}\n")
+    return out
+
+# Create after the child exits. Never truncate another report or follow
+# a symlink placed at the output path. O_WRONLY | O_CREAT | O_EXCL, 0600.
+def write_json_report(path: &Txt, data: &Txt) -> bool:
+    let name = txt_str(path)
+    if not path.same(&txt_of(&name)):
+        return False
+    let fd = open(name, 1 | 64 | 128, 384 as object)
+    if fd < 0:
+        return False
+    let payload = txt_str(data)
+    let done = 0
+    while done < len(payload):
+        let n = write(fd, (int(payload as object) + done) as object, len(payload) - done)
+        if n <= 0:
+            break
+        done += n
+    return close(fd) == 0 and done == data.n

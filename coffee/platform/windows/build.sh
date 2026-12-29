@@ -10,7 +10,7 @@ out=$(cd -- "$1" && pwd)
 work=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"
-bash "$P/builtin/build.sh" "$C" "$work"
+bash "$P/builtin/build.sh" --sdk "$C" "$work"
 "$P/tests/driver-cross.sh" "$work"
 "$J/tools/build-win64.sh" "$C" "$work"
 "$R/tea/tools/build-win64.sh" "$C" "$work"
@@ -35,4 +35,5 @@ mkdir -p "$out/library/std/src"
 cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
 cp "$R/../LICENSE" "$R/../NOTICE" "$out/"
+bash "$J/tools/install-bindings.sh" "$out"
 mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cflib,README.md,README.zh-CN.md,smoke.cmd} "$out/"

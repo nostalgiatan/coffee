@@ -12,6 +12,8 @@ to your application's `Cargo.toml`.
 cfjit = { path = "/path/to/coffee/coffee/jit/bindings/rust" }
 ```
 
+The macOS SDK links the static archive for trusted in-process calls. Its portable library has no fresh-process API. The safe process helpers return an error without running the plugin.
+
 ## Run in a fresh process
 
 Pass the path of a trusted `cfjit` from the same build as the archive.

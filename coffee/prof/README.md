@@ -53,6 +53,7 @@ before program lookup or launch.
 | `--seconds` | 1–9223372036 seconds | No time limit |
 | `--lines` | Source line table from the same build | No line table |
 | `--folded` | Output file for folded stacks | No folded output |
+| `--json` | New file for a machine-readable report | No JSON output |
 | `--jit-map` | Fresh local file for the JIT symbol map | No JIT map |
 | `--syms` | ELF containing matching function symbols | Program executable |
 
@@ -61,6 +62,33 @@ name beginning with a dash. The first program word ends option parsing, so
 even `--hz` after that word is a program argument. On normal completion
 cfprof returns the child's exit status. Expiry of `--seconds` kills the child,
 prints the report and returns 124. The time check runs between samples.
+
+## Save a JSON report
+
+On x86-64 Linux, choose a fresh output name for each run.
+
+```bash
+cfprof --json run.json --top 10 -- ./app arg
+python3 -m json.tool run.json
+```
+
+The program and text report keep their usual output. After sampling,
+cfprof creates the JSON file with owner-only permissions. It refuses to
+overwrite an existing file. If writing fails it reports an error on stderr,
+preserves a nonzero program or timeout status and otherwise returns 2.
+
+The report includes `samples`, `requested_hz`, `elapsed_ms` and `status`.
+`jit_map_loaded` is null when no map was requested, true when the
+profiler loaded symbols from the map and false when the requested map
+yielded no usable symbols. The `by_self` and `by_inclusive` arrays contain
+function names and integer self and inclusive sample counts. `callers`
+lists sampled edges and `lines` lists source locations with self counts.
+Zero samples yield four empty arrays. The JSON and text reports share
+the same counts and rankings. Invalid UTF-8 bytes in labels become U+FFFD.
+
+Run `python3 -B coffee/prof/tests/check_json.py "$W/cfprof"` from the
+repository root on Linux to exercise child status, file permissions,
+missing maps and existing output files.
 
 ## JIT symbols
 
@@ -92,7 +120,7 @@ exercise replacement, incomplete writes and symbol lookup without tracing.
   among ties. Identically named symbols retain symbol order. Zero samples
   produce a short diagnostic and empty folded output. Otherwise each sample
   writes one outermost-first stack and weight `1` in observation order.
-  `--top` only limits the text report.
+  `--top` limits the text and JSON rankings. Folded output keeps every stack.
 
 ## Limits
 
