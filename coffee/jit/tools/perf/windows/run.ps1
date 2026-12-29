@@ -156,3 +156,5 @@ try {
 } finally {
     Pop-Location
 }
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../phase_report.py" "$Root/phase-report.exe" --compiler $compiler --reports $reports
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/trace_serial.py" $Root $Round $gcc

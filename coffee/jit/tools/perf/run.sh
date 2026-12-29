@@ -46,7 +46,8 @@ if [[ -n ${4:-} ]]; then
     sides+=(series)
 fi
 export PATH="$work/candidate:$PATH"
-(cd coffee/driver && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_cli_outputs.cf tests/test_parse_reuse.cf)
+(cd coffee/driver && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_cli_outputs.cf tests/test_parse_reuse.cf tests/test_time.cf)
+(cd coffee/prof && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_phase_session.cf tests/test_trace.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_image*.cf tests/test_cflib*.cf tests/test_coff.cf)
 (cd coffee/ir && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_opt_{dom,graph_orders,header_edges,schedule_diff,loops,jam,inline_cache}.cf tests/test_modopt_reentry.cf)
 (cd coffee/jit && tea test --compiler "$work/candidate/coffee2" -j 1 tests/test_embed*.cf tests/test_exports.cf tests/test_image_copy.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_module_bytes.cf tests/test_cim*.cf)
@@ -147,3 +148,5 @@ web="$perf/../../../../library/std"
 candidate/coffee2 "$web/tools/web_probe.cf" -I "$web/.." -I "$web/src/platform/linux" -j 1 --verify --no-cc -o candidate/web
 python3 -B "$web/tools/web_peer.py" candidate/web "$out/web.csv" "$round"
 python3 -B "$perf/../../../tea/tools/check_libtea.py" candidate/coffee2 --matrix
+python3 -B "$perf/phase_report.py" candidate/phase-report --compiler candidate/coffee2 --reports "$out"
+python3 -B "$perf/../../../prof/tests/check_trace.py" candidate/cfprof "$out/compiler.cftrace" "$out/lifecycle.cftrace"
