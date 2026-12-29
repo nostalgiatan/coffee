@@ -17,7 +17,7 @@ $stage = (New-Item -ItemType Directory -Path "$out/stage").FullName
 foreach ($unit in 'embed_core', 'embed_owner', 'embed_config', 'loader', 'batch', 'lazy') {
     Copy-Item -LiteralPath "$jit/src/$unit.cf" -Destination $stage
 }
-foreach ($file in 'library.cf', 'embed_gate.cf', 'batch_gate.cf', 'jit_win.cfc') {
+foreach ($file in 'library.cf', 'windows_entry.cf', 'embed_gate.cf', 'batch_gate.cf', 'jit_win.cfc') {
     Copy-Item -LiteralPath "$jit/windows/$file" -Destination $stage
 }
 Copy-Item -LiteralPath "$platform/image_host.cf", "$platform/kernel32.cfc" -Destination $stage
@@ -34,7 +34,7 @@ try {
     # Keep related functions on nearby pages when LINK sorts COFF suffixes.
     & $cc "$stage/library.cf" @inc @flags --coff-order=source -o core.obj
     if ($LASTEXITCODE) { throw 'DLL object compilation failed' }
-    $native = foreach ($unit in 'unload', 'gates', 'worker_client', 'jobs_win', 'snapshot') {
+    $native = foreach ($unit in 'gates', 'worker_client', 'jobs_win', 'snapshot') {
         "$jit/windows/$unit.c"
     }
     cl.exe @cflags /LD @native core.obj /link "/def:$jit/windows/cfjit.def" /out:cfjit.dll /implib:cfjit.lib /Brepro

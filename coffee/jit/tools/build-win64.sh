@@ -14,7 +14,7 @@ export TMPDIR="$work" TMP="$work" TEMP="$work"
 # Coffee searches beside each importer first. Stage complete source files so
 # the Win32 platform and thread gates replace only their Linux counterparts.
 cp "$D/src/"{embed_core,embed_owner,embed_config,loader,batch,lazy}.cf "$work/"
-cp "$D/windows/"{library.cf,embed_gate.cf,batch_gate.cf,jit_win.cfc} "$work/"
+cp "$D/windows/"{library.cf,windows_entry.cf,embed_gate.cf,batch_gate.cf,jit_win.cfc} "$work/"
 cp "$D/native/"{lazy_gate.cf,lazy_dispatch.cfc} "$work/"
 cp "$P/"{image_host.cf,kernel32.cfc} "$work/"
 inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
@@ -22,7 +22,7 @@ inc=(-I "$work" -I "$P" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" \
     -I "$R/parser/src" -I "$R/lexer/src" --target=x86_64-windows -j 1 --verify --emit-obj)
 "$C" "$work/library.cf" "${inc[@]}" -o "$work/core.obj"
 x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared -static \
-    "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/unload.c" "$D/windows/cfjit.def" \
+    "$work/core.obj" "$D/windows/gates.c" "$D/windows/worker_client.c" "$D/windows/jobs_win.c" "$D/windows/snapshot.c" "$D/windows/cfjit.def" \
     -Wl,--no-insert-timestamp,--out-implib,"$work/libcfjit.dll.a" -o "$work/cfjit.dll"
 # The scope token uses thread-local storage. MinGW can lower TLS to
 # libgcc helpers, which must not require a separate compiler installation.

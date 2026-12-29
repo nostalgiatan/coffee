@@ -672,7 +672,33 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 
 ## Building and checking the Win64 JIT locally
 
-Use an x64 MSVC Developer PowerShell, a matching Windows Coffee SDK and
+For a trusted synchronous embedder on Windows x64, a compiler from this
+checkout can build a smaller DLL using only Coffee and its PE linker.
+The Python build driver clears PATH for compilation. This variant uses
+Windows system DLLs. It requires no MSVC or MinGW installation.
+
+```powershell
+python -B coffee/jit/tools/build-serial.py --compiler ./coffee2.exe --output out/serial --smoke
+```
+
+`cfjit-serial.dll` is a separate single-coordinator library. Serialize all
+access, including callbacks and shutdown, across all contexts in this DLL.
+Use `cfjit_new` to create contexts and `cfjit_close` before FreeLibrary.
+It loads trusted runtime CFLIB eagerly. The thirteen entries in
+[`serial.def`](windows/serial.def) use the corresponding declarations and
+ordinals of the full library. These cover context lifetime, host registration,
+loading, replacement, swap, unload, checked void and integer calls, and
+integer bindings. The capability mask advertises only `CFJIT_CAP_SWAP`.
+No isolation, async jobs, owner, floating-point calls, raw symbols, or scopes
+are exported. Use the full DLL for those operations.
+
+The same driver accepts `--linker msvc` in an x64 MSVC developer shell or
+`--linker mingw --cc PATH_TO_MINGW_GCC`. Give each build its own output
+directory. These options compare final linking and runtime support with
+the same Coffee source and compiler. They do not compare C code generators.
+Omit `--smoke` when cross-building on Linux.
+
+For the full DLL, use an x64 MSVC Developer PowerShell, a matching Windows Coffee SDK and
 an unused output directory. The optional Host requires Rust 2024. Run from
 the repository root. The build leaves the staged sources, objects and import
 library in the output directory for inspection. Use the compiler built
