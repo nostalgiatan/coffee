@@ -703,6 +703,11 @@ def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>,
     # growable buffer for symbol spellings instead of allocating another one.
     let w = Txt(b=new_buf(int, 32), n=0)
     let size = published_image_size(im, &lw.mc.o)
+    when target.os == "macos":
+        # The empty reservation can become the first RX unit. The macOS
+        # JIT uses 16 KiB image boundaries even on Intel's 4 KiB pages.
+        if reserved > 0 and im.total == 0:
+            size = 16384
     let base = link_compiled_sized(im, &c.ex, 0, &mut w, &lw.mc.o, size)
     if base == 0:
         if w.n > 0:
@@ -1058,7 +1063,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
             return added
         let mh = ctxs[s][0].mods[added][0].handle
         if len(work.plans) > 0:
-            install_lazy(s, added, lw, work)
+            install_lazy(s, added, lw, work, &images[0])
         record_snapshot(ctxs[s][0].handle, mh, data, len_, ctxs[s][0].mods[added][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
         return mh
     let c = &ctxs[s][0]

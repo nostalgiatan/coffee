@@ -366,12 +366,19 @@ def extend_lazy_exports(s: int, id: int, lw: &Lower, plans: &mut buf<LazyPlan>, 
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
 
-def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork) -> void:
+def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork, primary: &Image) -> void:
     let plans = &mut work.plans
     let indexed = len(plans[0].directory) > 0
     let nf = len(plans[0].row)
     if indexed:
         nf = plans[0].count
+        # Linking an entirely empty directory reserves one untouched RW
+        # page. Lend it once to an independent leaf. The module remains
+        # its sole owner, even if sealing fails after protection changes.
+        if primary.total == 0 and primary.nsym == 0 and primary.nimp == 0 and plans[0].directory[0].deps_at[nf] == 0:
+            let m = &ctxs[s][0].mods[id][0]
+            plans[0].pool_next = m.base
+            plans[0].pool_end = m.base + m.size
     ctxs[s][0].mods[id][0].functions = nf
     let cap = ctxs[s][0].mods[id][0].ne + nf
     if plans[0].eligible > 0:
@@ -447,6 +454,9 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
                 return -1
         if not ctxs[s][0].mods[id][0].work.plans[0].collect_indexed(index, span, lw):
             return -1
+        # Use the primary page before allocating any additional pages.
+        if p.pool_next == m.base and p.pool_end > p.pool_next:
+            return 1
         # Keep sparse users on individual mappings. Queued neighbours
         # can share a reservation once their code fits in a single slot.
         if p.count - p.left >= 16 and p.directory[0].deps_at[p.count] == 0:
@@ -671,7 +681,8 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
         ctxs[s][0].mods[id][0].work.plans[0].end_slot = segment + 1
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
-    if address == 0:
+    # The primary page has no independent allocation head to compact.
+    if address == 0 and base != m.base:
         let width = 0
         if count == span and im.nsym == span:
             width = span
