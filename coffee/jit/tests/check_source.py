@@ -35,6 +35,31 @@ def windows_process_counter():
     return count
 
 
+def check_unavailable(bind):
+    """The portable Coffee and wide C entries share one error contract."""
+    i, p = ct.c_int64, ct.c_void_p
+    message = b"process API unavailable on this target"
+    out = i(790)
+    err = ct.create_string_buffer(len(message) + 8)
+    for name, signature in (
+        ("call_i64_isolated", "ipiO"), ("run_i64_isolated", "ipipiO"),
+        ("call_i64v_isolated", "ippiO"), ("run_i64v_isolated", "ipippiO"),
+        ("call_void_isolated", "ippi"), ("run_void_isolated", "ipippi"),
+        ("submit_i64v", "ippi"), ("submit_void", "ippi"), ("wait", "iiOi"),
+        ("run", "ppippiOiii"), ("run_i64v_worker", "ppippiOi"),
+        ("run_void_worker", "ppippii"),
+    ):
+        fn = bind(name, *(i if c == "i" else p for c in signature), p, i)
+        args = [0 if c == "i" else ct.byref(out) if c == "O" else None for c in signature]
+        assert fn(*args, None, 1) == -8 and out.value == 790, name
+        for n in (-1, 0, 1, 5, len(message), len(message) + 1, len(err) - 2):
+            err.raw = b"!" * len(err)
+            assert fn(*args, ct.byref(err, 1), n) == -8 and out.value == 790, (name, n)
+            written = message[:n - 1] + b"\0" if n > 0 else b""
+            assert err.raw == (b"!" + written).ljust(len(err), b"!"), (name, n, err.raw)
+    assert bind("cancel", i, i)(0, 0) == bind("cancel_all", i)(0) == -8
+
+
 def check(path):
     lib = ct.CDLL(str(path.resolve(strict=True)))
     i, p = ct.c_int64, ct.c_void_p
@@ -55,21 +80,7 @@ def check(path):
     # Every threaded host exposes the common ABI. Unsupported process
     # modes must leave outputs untouched and never invoke a guest.
     if not caps() & 120:
-        out = i(790)
-        err = ct.create_string_buffer(256)
-        for name, signature in (
-            ("call_i64_isolated", "ipiO"), ("run_i64_isolated", "ipipiO"),
-            ("call_i64v_isolated", "ippiO"), ("run_i64v_isolated", "ipippiO"),
-            ("call_void_isolated", "ippi"), ("run_void_isolated", "ipippi"),
-            ("submit_i64v", "ippi"), ("submit_void", "ippi"), ("wait", "iiOi"),
-            ("run", "ppippiOiii"), ("run_i64v_worker", "ppippiOi"),
-            ("run_void_worker", "ppippii"),
-        ):
-            fn = bind(name, *(i if c == "i" else p for c in signature), p, i)
-            args = [0 if c == "i" else ct.byref(out) if c == "O" else None for c in signature]
-            err.value = b""
-            assert fn(*args, err, len(err)) == -8 and err.value and out.value == 790, name
-        assert bind("cancel", i, i)(0, 0) == bind("cancel_all", i)(0) == -8
+        check_unavailable(bind)
 
     def invoke(h, k, offset):
         arg, out = i(-17), i()

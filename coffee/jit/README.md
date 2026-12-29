@@ -158,9 +158,16 @@ keeps the context mapped.
 ## Portable child calls
 
 Link the [portable object](portable/build.sh) with [host I/O](portable/io.c),
-[portable process status entries](portable/process_abi.c)
+[wide process entries](portable/process_abi.c)
 and the platform gate shown in [test-macos.sh](portable/test-macos.sh),
 [test-windows.cmd](portable/test-windows.cmd) or [test-linux.sh](portable/test-linux.sh).
+Rebuild the threaded object and its C adapter together. The object now
+defines [ten process entries in Coffee](portable/process_abi.cf). Four
+signatures exceed the eight-argument limit for public C entries on ARM64
+macOS and Windows and remain in the adapter. All fourteen return `-8`
+without running a guest or writing a result. The [ABI checks](tests/check_source.py)
+cover null, short and full diagnostic buffers.
+
 Implement `cfjit_worker_setup`. Run child calls in a single-threaded host,
 before starting any threads. The [example](portable/host.c) calls
 `cfjit_portable_run` with `.cflib` bytes, an entry name, integer arguments,

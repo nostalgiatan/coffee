@@ -1,6 +1,6 @@
-/* The portable worker protocol is explicit and separate. Keep unsupported
- * full-runtime entries linkable even on ARM64 targets whose Coffee backend
- * cannot yet emit all of these wide C signatures. Never execute a guest. */
+/* Only signatures wider than eight arguments remain here. The ARM64
+ * Windows and macOS backends reject them at the public C boundary.
+ * Match process_abi.cf without accessing guest inputs or results. */
 #include "../include/cfjit.h"
 #include <string.h>
 
@@ -14,36 +14,6 @@ static int64_t unavailable(char *err, int64_t n) {
     return -8;
 }
 
-int64_t cfjit_call_i64_isolated(cfjit_ctx ctx, const char *name, int64_t arg, int64_t *out,
-                                char *err, int64_t errn) {
-    (void)ctx;
-    (void)name;
-    (void)arg;
-    (void)out;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_run_i64_isolated(cfjit_ctx ctx, const void *data, int64_t n, const char *name,
-                               int64_t arg, int64_t *out, char *err, int64_t errn) {
-    (void)ctx;
-    (void)data;
-    (void)n;
-    (void)name;
-    (void)arg;
-    (void)out;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_call_i64v_isolated(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
-                                 int64_t *out, char *err, int64_t errn) {
-    (void)ctx;
-    (void)name;
-    (void)args;
-    (void)argc;
-    (void)out;
-    return unavailable(err, errn);
-}
-
 int64_t cfjit_run_i64v_isolated(cfjit_ctx ctx, const void *data, int64_t n, const char *name,
                                 const int64_t *args, int64_t argc, int64_t *out, char *err, int64_t errn) {
     (void)ctx;
@@ -54,64 +24,6 @@ int64_t cfjit_run_i64v_isolated(cfjit_ctx ctx, const void *data, int64_t n, cons
     (void)argc;
     (void)out;
     return unavailable(err, errn);
-}
-
-int64_t cfjit_call_void_isolated(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
-                                 char *err, int64_t errn) {
-    (void)ctx;
-    (void)name;
-    (void)args;
-    (void)argc;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_run_void_isolated(cfjit_ctx ctx, const void *data, int64_t n, const char *name,
-                                const int64_t *args, int64_t argc, char *err, int64_t errn) {
-    (void)ctx;
-    (void)data;
-    (void)n;
-    (void)name;
-    (void)args;
-    (void)argc;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_submit_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
-                          char *err, int64_t errn) {
-    (void)ctx;
-    (void)name;
-    (void)args;
-    (void)argc;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
-                          char *err, int64_t errn) {
-    (void)ctx;
-    (void)name;
-    (void)args;
-    (void)argc;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
-                   char *err, int64_t errn) {
-    (void)ctx;
-    (void)job;
-    (void)out;
-    (void)timeout_ms;
-    return unavailable(err, errn);
-}
-
-int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job) {
-    (void)ctx;
-    (void)job;
-    return -8;
-}
-
-int64_t cfjit_cancel_all(cfjit_ctx ctx) {
-    (void)ctx;
-    return -8;
 }
 
 int64_t cfjit_run(const char *exe, const void *data, int64_t n, const char *name,
