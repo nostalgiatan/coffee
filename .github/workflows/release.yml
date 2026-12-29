@@ -53,6 +53,7 @@ jobs:
           python3 -B coffee/driver/tests/sdk/editor.py "$RUNNER_TEMP"/coffee-v*-linux-*
           kits=("$RUNNER_TEMP"/coffee-v*-linux-*)
           test "${#kits[@]}" = 1
+          python3 -B coffee/tea/tools/check_libtea.py --tea "${kits[0]}/bin/tea" "${kits[0]}/bin/coffee2"
           python3 -B coffee/prof/tests/check_native.py "${kits[0]}/bin/cfprof" "${kits[0]}/bin/coffee2"
       - uses: actions/upload-artifact@v7
         with:
@@ -170,6 +171,8 @@ jobs:
         run: |
           $version = $env:GITHUB_REF_NAME -creplace '^perf/[^/]+/', ''
           $kit = "coffee-$version-windows-x86_64"
+          python -B coffee/tea/tools/check_libtea.py --tea "$kit/tea.exe" "$kit/coffee2.exe"
+          if ($LASTEXITCODE) { throw 'Native libtea build failed' }
           python -B coffee/jit/tests/win64/check_abi.py $kit
           if ($LASTEXITCODE) { throw 'ABI check failed' }
           python -B coffee/tea/toolchain/tests/installed.py "$kit.zip"

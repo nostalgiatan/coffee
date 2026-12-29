@@ -68,7 +68,11 @@ def run_build(a: &Args) -> int:
             say("tea: cannot create target/build\n")
             return 1
         let ext = ".exe"
-        if b.lib:
+        if b.native_lib:
+            ext = ".dll"
+            words.push("--verify")
+            words.push("--shared")
+        elif b.lib:
             ext = ".cflib"
             words.push("--emit-lib")
         else:
@@ -83,7 +87,7 @@ def run_build(a: &Args) -> int:
     words.push(clone pending)
     let rc = launch(&words, sibling)
     if not b.check:
-        if rc != 0 or (b.lib and not portable_output(&pending)) or tea_publish_build(pending, out) == 0:
+        if rc != 0 or (b.lib and not portable_output(&pending)) or (b.native_lib and not native_library_output(&pending)) or tea_publish_build(pending, out) == 0:
             tea_clear_result(pending)
             if rc == 0:
                 say(f"tea: cannot publish compiler output {out}\n")

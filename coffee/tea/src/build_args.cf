@@ -8,6 +8,7 @@ class Build:
     whole: bool
     lib: bool
     shared: bool
+    native_lib: bool
     debug: bool
     mode: LockMode
     check: bool
@@ -22,7 +23,7 @@ def build_options(a: &Args, selections: bool) -> Build:
 
 # Linux has already consumed the session switch before project diagnostics.
 def parse_build_options(a: &Args, selections: bool, session_at: int) -> Build:
-    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, shared=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), json=False, bad=0)
+    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, shared=False, native_lib=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), json=False, bad=0)
     let i = 2
     while i < a.n:
         if i == session_at:
@@ -50,6 +51,9 @@ def parse_build_options(a: &Args, selections: bool, session_at: int) -> Build:
             b.debug = True
         elif w.is("--whole") and not b.check:
             b.whole = True
+        elif w.is("--native-lib") and a.get(1).is("build") and not b.native_lib:
+            b.native_lib = True
+            b.whole = True
         elif w.is("--lib") and a.get(1).is("build"):
             b.lib = True
             b.whole = True
@@ -70,6 +74,9 @@ def parse_build_options(a: &Args, selections: bool, session_at: int) -> Build:
                 return b
             i = last
         i += 1
+    if b.native_lib and (b.lib or b.shared or b.debug or b.selection.target.n > 0):
+        say("tea: --native-lib builds a host library without --lib, --shared, --debug or --target\n")
+        b.bad = 1
     if b.shared and (not b.lib or b.debug):
         say("tea: --shared requires build --lib without --debug\n")
         b.bad = 1

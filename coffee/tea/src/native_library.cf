@@ -1,0 +1,29 @@
+# Refuse missing, truncated or wrong-kind compiler output before publication.
+# This checks native headers, not the trustworthiness of a compiler or library.
+def tea_u16(t: &Txt, offset: int) -> int:
+    return t.b[offset] + t.b[offset + 1] * 256
+
+def tea_u32(t: &Txt, offset: int) -> int:
+    return tea_u16(t, offset) + tea_u16(t, offset + 2) * 65536
+
+def native_library_header(t: &Txt) -> bool:
+    if t.n < 64:
+        return False
+    when target.os == "windows":
+        if tea_u16(t, 0) != 23117:
+            return False
+        let off = tea_u32(t, 60)
+        if off < 64 or off > t.n - 136 or tea_u32(t, off) != 17744:
+            return False
+        let machine = 34404
+        when target.arch == "aarch64":
+            machine = 43620
+        let optional = tea_u16(t, off + 20)
+        return tea_u16(t, off + 4) == machine and optional >= 112 and optional <= t.n - off - 24 and tea_u16(t, off + 24) == 523 and (tea_u16(t, off + 22) & 8192) != 0
+    elif target.os == "macos":
+        let cpu = 16777223
+        when target.arch == "aarch64":
+            cpu = 16777228
+        return tea_u32(t, 0) == 4277009103 and tea_u32(t, 4) == cpu and tea_u32(t, 12) == 6 and tea_u32(t, 16) > 0 and tea_u32(t, 20) <= t.n - 32
+    else:
+        return tea_u32(t, 0) == 1179403647 and t.b[4] == 2 and t.b[5] == 1 and tea_u16(t, 16) == 3 and tea_u16(t, 18) == host_machine() and tea_u16(t, 56) > 0 and tea_u16(t, 52) == 64

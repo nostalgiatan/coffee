@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import ctypes as c
 import hashlib
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,34 @@ def exercise(path, mask):
     print(f"libtea mask={mask} bytes={path.stat().st_size}")
 
 
+def check_project(tea, compiler, root, filename):
+    # Preserve the real manifest and relative paths. Never replace a user's
+    # target/build library or use a lockfile from the working tree.
+    for rel in ("coffee/tea/src", "coffee/tea/lib/src", "coffee/ir/src",
+                "coffee/parser/src", "coffee/lexer/src", "library/std/src"):
+        shutil.copytree(ROOT / rel, root / rel)
+    for rel in ("coffee/tea/lib/coffee.toml", "library/std/coffee.toml"):
+        shutil.copyfile(ROOT / rel, root / rel)
+    project = root / "coffee/tea/lib"
+    image = project / "target/build" / filename
+    cmd = [tea, "build", "--native-lib"]
+    if sys.platform != "win32" or compiler.parent != tea.parent:
+        cmd.extend(["--compiler", compiler])
+    for args, mask in (([], 3), (["--features", "all"], 31),
+                       (["--no-default-features", "--features", "fmt"], 1)):
+        subprocess.run(cmd + args, cwd=project, check=True, timeout=120)
+        subprocess.run([sys.executable, "-B", Path(__file__).resolve(), "--probe",
+                        image, str(mask)], cwd=project, check=True, timeout=60)
+    previous = image.read_bytes()
+    for args in (["--features", "missing"], ["--lib"], ["--debug"], ["--shared"]):
+        result = subprocess.run(cmd + args, cwd=project, capture_output=True, timeout=60)
+        assert result.returncode in (1, 2) and image.read_bytes() == previous, args
+    # A compiler failure must never replace the current library.
+    (project / "src/libtea.cf").write_text("def broken(:\n", encoding="ascii")
+    result = subprocess.run(cmd, cwd=project, capture_output=True, timeout=60)
+    assert result.returncode == 1 and image.read_bytes() == previous
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions must be enabled")
@@ -108,9 +137,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--tea", type=Path, help="also exercise tea build --native-lib")
     parser.add_argument("--target", help="cross-build only (requires --output)")
     parser.add_argument("--output", type=Path, help="keep libraries under OUTPUT/MASK")
     opts = parser.parse_args()
+    if opts.tea and opts.target:
+        parser.error("--tea needs a native host build")
     if opts.target and not opts.output:
         parser.error("--target requires --output")
     compiler = opts.compiler.resolve(strict=True)
@@ -121,6 +153,9 @@ def main():
         filename = "libtea.dylib"
     else:
         filename = "libtea.so"
+    if opts.tea:
+        with tempfile.TemporaryDirectory() as tmp:
+            check_project(opts.tea.resolve(strict=True), compiler, Path(tmp), filename)
     includes = [TEA / "src", ROOT / "coffee/ir/src", ROOT / "coffee/lexer/src",
                 ROOT / "coffee/parser/src", ROOT / "library"]
     with (nullcontext(opts.output.resolve()) if opts.output else tempfile.TemporaryDirectory()) as tmp:

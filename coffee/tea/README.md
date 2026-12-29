@@ -8,6 +8,10 @@ macOS and Windows. For machine-readable output, use `tea check --json` for
 source diagnostics and `tea test --json` for individual test results. See the [Tea reference](../../docs/reference/tea.md#check-an-installation)
 and [VS Code commands](../../editors/vscode/README.md).
 
+Use `tea build --native-lib` to produce a host DLL, shared object or dylib
+from a project with C ABI exports. The [libtea example](lib/README.md)
+uses the same `[features]` settings to select tools at compile time.
+
 On Linux, Windows and macOS, `tea build --lib` uses `coffee2 --emit-lib` to write a portable
 `.cflib` library with scalar values, length views, fixed arrays or transferred strings and nested classes.
 [Use a local `.cflib` dependency](../../docs/reference/tea.md#portable-libraries)
