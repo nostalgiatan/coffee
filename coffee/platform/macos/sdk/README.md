@@ -28,6 +28,10 @@ Command Line Tools. Use `--no-cc` to reject unsupported imports.
 * `cfld file.o -o app` links Coffee Mach-O objects directly. This standalone
   executable needs only libSystem. Use `cfld one.o two.o --emit-obj -o part.o`
   for a partial link. The default outputs are `a.out` and `a.o`, respectively.
+  If an output names an input, even through a hard link or symlink, choose
+  a different path with `-o`. For example, use `cfld a.o b.o --emit-obj -o part.o`.
+  A name beginning with a dash is valid after `-o`. Use `--time` for
+  milliseconds or `--time=trace` for CFTRACE records in nanoseconds.
   Select `--target=x86_64-macos` or `--target=aarch64-macos` to link for
   another Mac. Unsupported imports fail at the final link.
 * `cfprof -- ./answer` reports elapsed time, user and system CPU time,

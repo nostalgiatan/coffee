@@ -3,25 +3,56 @@
 from std.args import read_args
 from std.mem import StrBuf
 from tool_version import tool_version
+from timing import phase, time_start
+from stage_time import stage_clock_ns
 from txt_buffer import new_txt
 from cstr import txt_str
 from files import txt_of, write_complete, file_matches
 from mach_link import link_macho_files
 from mach_exe import link_mach_executable
-from libc import chmod of c
+from libc import access, chmod of c
+from System import getattrlist of c
 from say import say
 
 def usage() -> int:
-    say("usage: cfld [--target=x86_64-macos|--target=aarch64-macos] input.o ... [-o output] [--emit-obj]\n")
+    say("usage: cfld [--target=x86_64-macos|--target=aarch64-macos] input.o ... [-o output] [--emit-obj] [--time|--time=trace]\n")
     return 2
 
+# Darwin returns a 32-bit length, device number and 64-bit file ID.
+# Follow symlinks as open does. Different spellings may name one object.
+def file_identity(path: &Txt, id: &mut buf<int>) -> bool:
+    let attrs = new_buf(u32, 6)
+    for i in 0..6:
+        attrs[i] = u32(0)
+    attrs[0] = u32(5)
+    attrs[1] = u32(0x02000002)  # ATTR_CMN_DEVID | ATTR_CMN_FILEID
+    return getattrlist(txt_str(path), buf_ptr(attrs), buf_ptr(*id), 16, 0) == 0 and (id[0] & 0xffffffff) == 16
+
+def separate_output(paths: &Txt, output: &Txt) -> bool:
+    if access(txt_str(output), 0) != 0:
+        return True
+    let dest = new_buf(int, 2)
+    if not file_identity(output, &mut dest):
+        return False
+    let source = new_buf(int, 2)
+    let path = new_txt()
+    for i in 0..paths.n:
+        if paths.b[i] == 10:
+            if not file_identity(&path, &mut source) or (source[0] == dest[0] and source[1] == dest[1]):
+                return False
+            path.clear()
+        else:
+            path.put_byte(paths.b[i])
+    return True
+
 def link(args: &StrBuf) -> int:
-    if args.len == 2 and args.items[1] == "--version":
+    if args.len > 1 and args.items[1] == "--version":
         say(f"cfld {tool_version()}\n")
         return 0
-    if args.len == 2 and (args.items[1] == "--help" or args.items[1] == "-h"):
+    if args.len > 1 and (args.items[1] == "--help" or args.items[1] == "-h"):
         usage()
         return 0
+    let start = stage_clock_ns()
     let arm = False
     when target.arch == "aarch64":
         arm = True
@@ -40,12 +71,12 @@ def link(args: &StrBuf) -> int:
             if (word[j] < 32 and word[j] != 9) or word[j] == 127:
                 return usage()
         if want_out:
-            if word[0] == '-':
-                return usage()
             output = txt_of(&word)
             want_out = False
         elif word == "-o" and output.n == 0:
             want_out = True
+        elif word == "--time" or word == "--time=trace":
+            time_start(start, word == "--time=trace")
         elif word == "--emit-obj" and not partial:
             partial = True
         elif not selected and (word == "--target=x86_64-macos" or word == "--target=aarch64-macos"):
@@ -65,13 +96,18 @@ def link(args: &StrBuf) -> int:
             output.put("a.o")
         else:
             output.put("a.out")
+    phase("cli")
     let image = link_macho_files(&paths, arm)
     if image.n == 0:
         return 1
+    phase("link")
     if not partial:
         image = link_mach_executable(&image, arm)
         if image.n == 0:
             return 1
+    if not separate_output(&paths, &output):
+        say(f"cfld: cannot verify that output '{txt_str(&output)}' is separate from all inputs. Use -o with a different path\n")
+        return 1
     if not write_complete(&output, &image) or (not partial and chmod(txt_str(&output), 493) != 0) or not file_matches(&output, &image):
         say(f"cfld: cannot write '{txt_str(&output)}'\n")
         return 1

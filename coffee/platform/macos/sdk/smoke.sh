@@ -37,9 +37,31 @@ test "$(PATH='' ./standalone --version)" = "cfld $version"
 printf 'c def extra() -> int: return 7\n' > extra.cf
 coffee2 extra.cf --verify -j 1 --emit-obj -o 'extra file.o'
 coffee2 --link-objects first.o 'extra file.o' --emit-obj -o expected.o
-PATH='' ./standalone first.o 'extra file.o' --emit-obj
+# The driver defaults to a.o. Do not truncate it when it is also an input.
+/bin/cp first.o a.o
+expect 1 ./standalone a.o 'extra file.o' --emit-obj
+/bin/ln a.o alias.o
+expect 1 ./standalone ./alias.o 'extra file.o' --emit-obj
+/usr/bin/cmp first.o a.o
+/bin/ln -s first.o alias.out
+expect 1 ./standalone first.o -o alias.out
+/usr/bin/cmp first.o a.o
+PATH='' ./standalone first.o 'extra file.o' --emit-obj --time > times
+/usr/bin/grep -Eq '^  cli +[0-9]+ ms$' times
+/usr/bin/grep -Eq '^  link +[0-9]+ ms$' times
 /usr/bin/cmp expected.o a.o
+PATH='' ./standalone a.o --time=trace -o -result > trace
+/usr/bin/awk -F '\t' '
+    NF != 5 || $1 != "CFTRACE" || $2 != 1 || $3 != 0 || $4 !~ /^[0-9]+$/ { exit 1 }
+    $5 != (NR == 1 ? "cli" : "link") { exit 1 }
+    END { if (NR != 2) exit 1 }
+' trace
+expect 42 ./-result
+PATH='' ./standalone a.o -o --time > quiet
+test ! -s quiet
+/usr/bin/cmp ./-result ./--time
 PATH='' ./standalone --target="$target" a.o
+/usr/bin/cmp ./-result a.out
 expect 42 ./a.out
 other=x86_64-macos
 if [[ $target == x86_64-macos ]]; then other=aarch64-macos; fi
