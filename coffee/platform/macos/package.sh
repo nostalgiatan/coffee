@@ -91,7 +91,7 @@ python3 -B "$repo/coffee/prof/tests/check_trace.py" "$sdk/bin/cfprof"
 
 # Static and dynamic embedders get the same threaded portable core.
 parts=("$objects/cfjit.$target.o")
-for input in "$src/sdk/setup.c" "$jit/portable/io.c" "$jit/portable/process_abi.c" "$jit/posix/jit_posix.c"; do
+for input in "$src/sdk/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c"; do
     obj=$work/$(basename "$input" .c).o
     cc "${flags[@]}" -pthread -I "$jit/include" -I "$jit/portable" -c "$input" -o "$obj"
     parts+=("$obj")
