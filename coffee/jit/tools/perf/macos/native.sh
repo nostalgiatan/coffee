@@ -76,5 +76,5 @@ python3 -B "$perf/../../../../library/std/tools/web_peer.py" candidate/web "$out
 for mask in {1..127}; do
     python3 -B "$perf/../../../tea/tools/check_libtea.py" --probe "candidate/tea/$mask/libtea.dylib" "$mask"
 done
-chmod +x candidate/phase-report
+clang -arch "$arch" "${stack[@]}" candidate/phase-report.o -o candidate/phase-report
 python3 -B "$perf/phase_report.py" candidate/phase-report --reports "$out"

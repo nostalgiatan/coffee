@@ -42,7 +42,10 @@ build() {
             "$bin/coffee2" library/std/tools/web_probe.cf -I library -I library/std/src/platform/macos --target="$target" -j 1 --verify --emit-obj -o "$dir/web.o"
             python3 -B "$perf/../hybrid/check.py" "$bin/coffee2" "$dir" --prepare "$target"
             python3 -B "$perf/managed.py" "$bin/coffee2" "$dir" --prepare "$target"
-            python3 -B "$perf/phase_report.py" "$dir/phase-report" --compiler "$bin/coffee2" --target "$target"
+            # Build the reader like the web probe. Link libSystem on the native runner.
+            "$bin/coffee2" coffee/prof/src/trace_main.cf -I coffee/prof/src -I coffee/ir/src -I library \
+                --target="$target" -j 1 --verify --emit-obj --time=trace -o "$dir/phase-report.o" > "$dir/phase-report.cftrace"
+            grep -q '^CFTRACE' "$dir/phase-report.cftrace"
             python3 -B "$perf/../../../tea/tools/check_libtea.py" "$bin/coffee2" --matrix --target="$target" --output="$dir/tea"
         fi
         local profile_flags=("$perf/cold.cf" --target="$target" -j 1 -O1 --verify)
@@ -50,7 +53,7 @@ build() {
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib=runtime -o "$dir/profile-runtime.cflib"
         (cd "$dir" && sha256sum revision compiler.sha256 pool-client *.o *.cflib native/*.h posix/*.c > SHA256SUMS)
         if [[ $name == candidate ]]; then
-            (cd "$dir" && sha256sum phase-report phase-report.cftrace hybrid_imports.h hybrid_imports.json tea/*/libtea.dylib >> SHA256SUMS)
+            (cd "$dir" && sha256sum phase-report.cftrace hybrid_imports.h hybrid_imports.json tea/*/libtea.dylib >> SHA256SUMS)
             for image in "$dir"/*.cflib; do
                 "$bin/coffee2" --check-lib "$image" --target="$target"
             done
