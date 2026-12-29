@@ -1,0 +1,44 @@
+# Linux keeps the manager and all launchers static. The package appends a
+# dynamically linked Coffee program and a fixed-size footer. Extract only
+# from the running image, never from an adjacent executable or PATH.
+when target.os == "linux":
+    from machine import executable_mode
+    from std.platform.fetch import fetch_with_helper
+    from std.fs import read_file_limited, write_file
+    from std.path import path_join
+    from std.strings import str_slice
+
+    def helper_payload(image: &str) -> str raises Error:
+        let end = len(image) - 16
+        if end <= 0 or str_slice(image, end + 8, len(image)) != "TEAHTTPS":
+            raise Error(1, "missing packaged HTTPS transport, use --archive")
+        let size = 0
+        for i in end..end + 8:
+            let digit = int(image[i]) - '0'
+            if digit < 0 or digit > 9:
+                raise Error(1, "invalid HTTPS transport size")
+            size = size * 10 + digit
+        if size < 64 or size >= end:
+            raise Error(1, "invalid HTTPS transport bounds")
+        let start = end - size
+        if image[start] != 127 or str_slice(image, start + 1, start + 4) != "ELF":
+            raise Error(1, "invalid HTTPS transport image")
+        return str_slice(image, start, end)
+
+    def prepare_download(stage: &str) -> str raises Error:
+        let helper = path_join(stage, "tea-https")
+        let image = read_file_limited("/proc/self/exe", 134217728)?
+        write_file(&helper, &helper_payload(&image)?)?
+        executable_mode(&helper)?
+        return helper
+else:
+    from std.https import download
+
+    def prepare_download(stage: &str) -> str raises Error:
+        return ""
+
+def sdk_fetch(helper: &str, stage: &str, url: &str, limit: int) -> str raises Error:
+    when target.os == "linux":
+        return fetch_with_helper(helper, url, stage, limit)?
+    else:
+        return download(url, limit)?

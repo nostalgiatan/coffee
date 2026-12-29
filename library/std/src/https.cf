@@ -1,0 +1,22 @@
+# Synchronous, bounded downloads. Reject ambiguous URLs before handing the
+# request to a platform parser. Host syntax is shared with the HTTP server.
+from std.http import http_host
+from std.strings import starts_with
+from std.platform.https import https_get
+
+def valid_https_url(url: &str) -> bool:
+    if not starts_with(url, "https://"):
+        return False
+    let end = len(url)
+    for i in 8..len(url):
+        let b = url[i]
+        if b <= 32 or b == 127 or b == '#' or b == '\\':
+            return False
+        if end == len(url) and (b == '/' or b == '?'):
+            end = i
+    return http_host(url, 8, end)
+
+def download(url: &str, limit: int) -> str raises Error:
+    if limit < 0 or not valid_https_url(url):
+        raise Error(1, "expected an HTTPS URL and nonnegative response limit")
+    return https_get(url, limit)?

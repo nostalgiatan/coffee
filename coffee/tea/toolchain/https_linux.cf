@@ -1,0 +1,30 @@
+# Embedded in the static manager for online requests only. The caller
+# creates a private stage. Never overwrite an existing file or follow links.
+from std.args import read_args
+from std.https import download
+from std.io import write_fd, write_all_fd
+from std.numbers import parse_int
+from std.sys import sys_close
+from std.fs import remove_file
+from libc import open of c
+
+def https_error(err: Error) -> int:
+    write_fd(2, "tea HTTPS: " + err.note + "\n")
+    return 1
+
+@catch(https_error)
+def main() -> int:
+    let args = read_args()?
+    let limit = 0
+    if args.len != 4 or not parse_int(&args.items[2], &mut limit) or limit < 0 or limit > 134217728:
+        return 2
+    let body = download(&args.items[1], limit)?
+    let dest = &args.items[3]
+    let fd = open(dest, 193, 384 as object)  # O_WRONLY | O_CREAT | O_EXCL, 0600
+    if fd < 0:
+        raise Error(1, "cannot create temporary response")
+    let ok = write_all_fd(fd, &body)
+    if not sys_close(fd) or not ok:
+        remove_file(dest)
+        raise Error(1, "cannot write temporary response")
+    return 0

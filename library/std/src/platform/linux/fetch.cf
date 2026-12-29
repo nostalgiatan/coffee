@@ -1,0 +1,24 @@
+from std.fs import read_file_limited, remove_file
+from std.path import path_join
+from std.process import Command
+from std.strings import starts_with
+
+# For static Linux callers that ship a dynamic Coffee HTTPS adapter.
+# The caller owns the private staging directory and trusted helper.
+def fetch_with_helper(helper: &str, url: &str, stage: &str, limit: int) -> str raises Error:
+    if not starts_with(helper, "/") or not starts_with(stage, "/") or limit < 0:
+        raise Error(1, "invalid HTTPS helper, stage or limit")
+    let target = path_join(stage, "response.tmp")
+    let cmd = Command.new(clone *helper)
+    cmd.arg(clone *url)
+    cmd.arg(f"{limit}")
+    cmd.arg(clone target)
+    let status = cmd.run()?
+    if status == 127:
+        raise Error(1, "cannot run HTTPS helper; check glibc and staging directory execution permissions or use --archive")
+    if status != 0:
+        raise Error(1, f"HTTPS helper failed ({status})")
+    let data = read_file_limited(&target, limit)?
+    if not remove_file(&target):
+        raise Error(1, "cannot remove temporary download")
+    return data

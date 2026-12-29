@@ -1,0 +1,36 @@
+from libc import memcpy, realloc, free of c
+
+# The synchronous transfer borrows four words: data, length, capacity,
+# and hard limit. libcurl's write callback always supplies size == 1.
+c def coffee_https_write(data: object, size: int, count: int, state: object) -> int:
+    let used_at = (int(state) + 8) as object
+    let cap_at = (int(state) + 16) as object
+    let limit = peek64((int(state) + 24) as object)
+    let used = peek64(used_at)
+    if size != 1 or count <= 0 or count > limit - used:
+        return 0
+    let cap = peek64(cap_at)
+    if used + count > cap:
+        let next = limit
+        if cap <= limit // 2:
+            next = cap * 2
+        if next < used + count:
+            next = used + count
+        let fresh = realloc(peek64(state) as object, next)
+        if int(fresh) == 0:
+            return 0
+        poke64(state, int(fresh))
+        poke64(cap_at, next)
+    memcpy((peek64(state) + used) as object, data, count)
+    poke64(used_at, used + count)
+    return count
+
+def finish_https_body(state: &buf<int>, ok: bool) -> str raises Error:
+    if not ok:
+        free(state[0] as object)
+        raise Error(3, "HTTPS transfer failed or response exceeds limit")
+    let body = str_alloc(state[1])
+    if state[1] > 0:
+        memcpy(body as object, state[0] as object, state[1])
+    free(state[0] as object)
+    return body

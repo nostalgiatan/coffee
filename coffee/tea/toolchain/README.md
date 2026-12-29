@@ -33,9 +33,14 @@ SDKs and handle `tea toolchain` even when the selected Tea predates it.
 Run setup from an external copy when replacing launchers on Windows.
 Keep the manager home and SDK store writable only by trusted users.
 
-Downloads use WinHTTP on Windows, system libcurl on macOS and
-`/usr/bin/curl` or `/bin/curl` on Linux. The static Linux runtime does
-not load shared libraries. Offline installations need none of these tools.
+Downloads use WinHTTP on Windows and system libcurl on macOS and Linux.
+On Linux the static manager carries a Coffee HTTPS client in the same
+executable. For online installation it extracts that client from
+`/proc/self/exe` into a private staging directory in the SDK store and
+runs it directly. The store must allow execution. The client needs glibc
+2.34 or later, `libcurl.so.4` with HTTPS support and trusted CA certificates.
+No curl command is invoked. Offline installation with `--archive` keeps
+the network client inactive and needs none of its shared libraries.
 Coffee's standard library handles SHA-256, ZIP, gzip and tar data.
 
 ## Releases and offline installation
@@ -168,6 +173,10 @@ It does not fetch releases or modify the user's installation.
 ```sh
 python3 -B coffee/tea/toolchain/tests/installed.py /path/to/SDK.tar.gz
 ```
+
+On Linux, run `python3 -B coffee/tea/toolchain/tests/online_linux.py /path/to/tea-toolchain`
+to check the embedded client and reject a damaged trailer. Pass `--online`
+to test a pinned public SDK download and the response size cap with an empty PATH.
 
 Pass `--previous ARCHIVE` to exercise switching and rollback, or
 `--manager PATH` to use an external native manager with an older SDK.

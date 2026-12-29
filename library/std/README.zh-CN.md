@@ -16,6 +16,19 @@ FreeBSD 和 macOS 还提供文件打开模式转换，可用 `std.fs` 读写和�
 
 ## TCP 和 HTTP
 
+### 限制响应大小的 HTTPS 下载
+
+```coffee
+from std.https import download
+
+def read_manifest(url: &str) -> str raises Error:
+    return download(url, 1048576)?
+```
+
+成功时返回完整响应体，大小可以等于上限。客户端校验证书和主机名，只跟随 HTTPS 重定向，最终状态码必须是 2xx。网址不能带用户名、密码或片段，路径中的空格用 `%20` 表示。
+
+Windows 使用 WinHTTP，macOS 链接系统 libcurl。Linux 用 `--no-cc` 构建动态可执行文件，需要 glibc 2.34 及以上版本和 `libcurl.so.4`。[Tea](../../coffee/tea/toolchain/README.md) 演示了如何将动态下载程序打包进静态工具。如果需要指定连接地址和 CA 文件，可用 [TLS 客户端](../tls/README.zh-CN.md)。
+
 [std.net](src/net.cf) 支持阻塞与非阻塞 IPv4 和 [IPv6 TCP](tests/test_tcp_ipv6.cf)。地址与端口分开传入，例如 `127.0.0.1` 或 `::1`。[解析器](tests/test_net_ipv6.cf)接受压缩 IPv6 和点分十进制尾段，拒绝域名、方括号和带前导零的 IPv4 字段。TCP 的两种地址族请分别监听。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
 
 [TCP 绑定和连接](tests/test_tcp_ipv6_scope.cf)以及 UDP 都接受带作用域的 IPv6 地址，例如 `fe80::1%3` 或 `fe80::1%eth0`。`%` 后可写十进制 32 位无符号索引（`%0` 选用默认作用域）或本机接口名。Windows 也接受接口别名。未知名称会报错。[`scoped_ipv6(&host)?`](tests/test_net_ipv6_scope.cf) 返回 16 字节地址，若指定作用域则追加 4 字节本机字节序的索引。`tcp_ipv6(&host)?` 仍拒绝作用域后缀。

@@ -1,0 +1,86 @@
+from libc import dlopen, dlsym, dlclose of c
+from std.curl_buffer import coffee_https_write, finish_https_body
+from std.strings import starts_with
+
+# Keep TLS and certificate discovery in the host's libcurl. Open the ABI
+# version at runtime so a target libcurl SDK is unnecessary for cross builds.
+class LinuxCurl:
+    library: object
+    global_cleanup: int
+    easy: int
+    cleanup: int
+    options: int
+    perform: int
+    info: int
+
+    def __drop__(self) -> void:
+        if self.easy != 0:
+            call_addr(self.cleanup, self.easy)
+        if self.global_cleanup != 0:
+            call_addr(self.global_cleanup)
+        if int(self.library) != 0:
+            dlclose(self.library)
+
+    def resolve(self, name: &str) -> int raises Error:
+        let addr = int(dlsym(self.library, name))
+        if addr == 0:
+            raise Error(1, f"libcurl.so.4 lacks {name}")
+        return addr
+
+    def connect(mut self) -> void raises Error:
+        if int(self.library) == 0:
+            raise Error(1, "HTTPS requires system libcurl.so.4")
+        let start = self.resolve("curl_global_init")?
+        let finish = self.resolve("curl_global_cleanup")?
+        let init = self.resolve("curl_easy_init")?
+        self.cleanup = self.resolve("curl_easy_cleanup")?
+        self.options = self.resolve("curl_easy_setopt")?
+        self.perform = self.resolve("curl_easy_perform")?
+        self.info = self.resolve("curl_easy_getinfo")?
+        # Pair every successful initialization, even on easy-handle failure.
+        if i32(call_addr(start, 3)) != 0:
+            raise Error(1, "cannot initialize libcurl runtime")
+        self.global_cleanup = finish
+        self.easy = call_addr(init)
+        if self.easy == 0:
+            raise Error(1, "cannot initialize libcurl")
+
+    def option(self, key: int, value: int) -> bool:
+        return i32(call_addr(self.options, self.easy, key, value)) == 0
+
+    def transfer(self, url: &str, state: object) -> bool:
+        # PROTOCOLS, REDIR_PROTOCOLS = HTTPS only, VERIFY{PEER,HOST}.
+        if not self.option(181, 2) or not self.option(182, 2) or not self.option(64, 1) or not self.option(81, 2):
+            return False
+        # FOLLOWLOCATION, MAXREDIRS, FAILONERROR; bounded synchronous GET.
+        if not self.option(52, 1) or not self.option(68, 8) or not self.option(45, 1):
+            return False
+        if not self.option(99, 1) or not self.option(78, 10) or not self.option(13, 45):
+            return False
+        if not self.option(10002, int((*url) as object)) or not self.option(10018, int("tea-toolchain" as object)):
+            return False
+        # A C callback is a single native pointer on Linux LP64.
+        let callback = coffee_https_write
+        if not self.option(10001, int(state)) or not self.option(20011, peek64(&callback)):
+            return False
+        let status = 0
+        if i32(call_addr(self.perform, self.easy)) != 0 or i32(call_addr(self.info, self.easy, 0x200002, &mut status)) != 0:
+            return False
+        return status >= 200 and status < 300
+
+# Drop the easy handle before releasing any of its borrowed storage.
+def linux_transfer(url: &str, state: object) -> bool raises Error:
+    let client = LinuxCurl(library=dlopen("libcurl.so.4", 2), global_cleanup=0, easy=0, cleanup=0, options=0, perform=0, info=0)
+    client.connect()?
+    return client.transfer(url, state)
+
+def https_get(url: &str, limit: int) -> str raises Error:
+    if limit < 0 or not starts_with(url, "https://"):
+        raise Error(1, "invalid HTTPS URL or response limit")
+    for i in 0..len(url):
+        if url[i] <= 32 or url[i] == 127:
+            raise Error(1, "invalid byte in HTTPS URL")
+    let state = new_buf(int, 4)
+    state[3] = limit
+    let ok = linux_transfer(url, buf_ptr(state))?
+    return finish_https_body(&state, ok)?

@@ -21,6 +21,16 @@ rm -rf "$D"
 mkdir -p "$D/bin"
 "$W/coffee2" tea/toolchain/main.cf -I ../library -I ../library/std/src/platform/linux -I rt/src \
   --target="$T" --static -j 1 --verify -o "$D/bin/tea-toolchain"
+# Keep the offline manager static. Append the independently linked online
+# client to the verified executable so launchers can copy it as one file.
+# The linker finds cross glibc in /usr/<cpu>-linux-gnu/lib, never in PATH.
+"$W/coffee2" tea/toolchain/https_linux.cf -I ../library -I ../library/std/src/platform/linux \
+  --target="$T" --no-cc -j 1 --verify -o "$D/tea-https"
+bytes=$(wc -c < "$D/tea-https")
+test "$bytes" -gt 0 && test "$bytes" -le 99999999 || exit 1
+cat "$D/tea-https" >> "$D/bin/tea-toolchain"
+printf '%08dTEAHTTPS' "$bytes" >> "$D/bin/tea-toolchain"
+rm "$D/tea-https"
 if [ "$T" = x86_64-linux ]; then
   for t in coffee2 tea cflsp cfjit cfprof; do cp "$W/$t" "$D/bin/"; done
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --static -o "$D/bin/cfld"

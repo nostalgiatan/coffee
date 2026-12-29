@@ -36,6 +36,26 @@ the built-in PE linker. The JIT exposes fewer host functions.
 
 ## TCP and HTTP
 
+### Bounded HTTPS downloads
+
+```coffee
+from std.https import download
+
+def read_manifest(url: &str) -> str raises Error:
+    return download(url, 1048576)?
+```
+
+The result is the complete response body. The byte limit is inclusive.
+The client checks the certificate and hostname, follows only HTTPS
+redirects and requires a final 2xx response. Use an HTTPS URL without
+credentials or a fragment. Encode spaces in the path as `%20`.
+Windows uses WinHTTP. macOS links system libcurl. On Linux build a
+dynamic executable with `--no-cc` and provide glibc 2.34+ and
+`libcurl.so.4`. The [Tea manager](../../coffee/tea/toolchain/README.md)
+shows how a static tool can ship the dynamic client separately within
+its executable. For explicit address selection and a custom CA, see
+[the TLS client](../tls/README.md).
+
 [std.net](src/net.cf) supports blocking and nonblocking TCP over IPv4 and
 [IPv6](tests/test_tcp_ipv6.cf). Supply bare addresses such as `127.0.0.1`
 or `::1` and a separate port number. The [literal parser](tests/test_net_ipv6.cf)
