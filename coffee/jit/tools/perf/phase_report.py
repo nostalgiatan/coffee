@@ -2,6 +2,7 @@
 import argparse
 import collections
 import json
+from io import BytesIO
 from pathlib import Path
 import subprocess
 
@@ -54,6 +55,36 @@ def replay(binary, results):
     result = report(binary, trace, results / "lifecycle-phases.json")
     if result["roots"] != 3600:
         raise ValueError("incomplete short-cycle input")
+    # Check occurrence links and folded stacks independently of aggregate
+    # JSON. These subprocesses run after all timed trials have finished.
+    events = BytesIO(subprocess.check_output([binary, "--trace", trace, "--events"], timeout=120))
+    phases = ("open", "load", "first", "close")
+    index = 0
+    for line in (results / "churn.jsonl").read_text().splitlines():
+        record = json.loads(line)
+        root = f"{record['side']}.{record['width']}"
+        for batch in record["batches"]:
+            for sample in batch:
+                for offset, name in enumerate((*phases, root)):
+                    child = offset < len(phases)
+                    ns = sample[name if child else "cycle"]
+                    if json.loads(events.readline()) != {
+                        "id": index + offset, "parent": index + len(phases) if child else -1,
+                        "name": name, "self_ns": ns if child else 0, "inclusive_ns": ns,
+                    }:
+                        raise ValueError(f"incorrect event at {index + offset}")
+                index += len(phases) + 1
+    if events.read():
+        raise ValueError("unexpected extra lifecycle events")
+    folded = subprocess.check_output([binary, "--trace", trace, "--folded"], timeout=120)
+    stacks = {k.replace("/", ";"): sum(v) for k, v in expected.items() if "/" in k and sum(v)}
+    for line in folded.decode("ascii").splitlines():
+        path, value = line.split()
+        if stacks.pop(path) != int(value):
+            raise ValueError("incorrect exclusive time for " + path)
+    if stacks:
+        raise ValueError("missing stacks")
+    (results / "lifecycle.folded").write_bytes(folded)
     for row in result["rows"]:
         path = row["path"]
         samples = sorted(expected.pop(path))

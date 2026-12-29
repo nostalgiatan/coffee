@@ -7,11 +7,15 @@ from trace_report import *
 def main() -> int:
     try:
         let args = read_args()?
-        if (args.len != 3 and args.len != 4) or args.items[1] != "--trace" or len(args.items[2]) == 0 or (args.len == 4 and args.items[3] != "--json"):
-            write_all_fd(2, "usage: cfprof --trace FILE [--json]\n")
+        if (args.len != 3 and args.len != 4) or args.items[1] != "--trace" or len(args.items[2]) == 0 or (args.len == 4 and args.items[3] != "--json" and args.items[3] != "--events" and args.items[3] != "--folded"):
+            write_all_fd(2, "usage: cfprof --trace FILE [--json|--events|--folded]\n")
             return 2
         let src = read_file(&args.items[2])?
-        let out = trace_report(&src, args.len == 4)?
+        let out = new_txt()
+        if args.len == 4:
+            out = trace_render(&src, args.items[3])?
+        else:
+            out = trace_report(&src, False)?
         let text = str_alloc(out.n)
         for i in 0..out.n:
             str_put(text, i, out.b[i])

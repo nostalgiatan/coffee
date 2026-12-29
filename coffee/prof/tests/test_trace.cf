@@ -23,6 +23,16 @@ def main() -> int:
         let result = trace_report(&src, False)?
         if not result.is("roots=2\npath\tcount\tself_ns\tinclusive_ns\tp50_ns\tp95_ns\tp99_ns\nbuild\t2\t10\t20\t7\t13\t13\nbuild/read_input\t2\t10\t10\t5\t5\t5\n"):
             return 4
+        let folded = trace_render(&src, "--folded")?
+        if not folded.is("build 10\nbuild;read_input 10\n"):
+            return 6
+        let events = trace_render(&src, "--events")?
+        if not events.is("{\"id\":0,\"parent\":2,\"name\":\"read_input\",\"self_ns\":5,\"inclusive_ns\":5}\n{\"id\":1,\"parent\":2,\"name\":\"read_input\",\"self_ns\":5,\"inclusive_ns\":5}\n{\"id\":2,\"parent\":-1,\"name\":\"build\",\"self_ns\":3,\"inclusive_ns\":13}\n{\"id\":3,\"parent\":-1,\"name\":\"build\",\"self_ns\":7,\"inclusive_ns\":7}\n"):
+            return 7
+        let exact = phase_record("leaf", 5, 2) + step + phase_record("build", 5, 0)
+        let leaf = trace_render(&exact, "--folded")?
+        if not leaf.is("build;read_input;leaf 5\n"):
+            return 8
         return 0
     except Error as err:
         return 5

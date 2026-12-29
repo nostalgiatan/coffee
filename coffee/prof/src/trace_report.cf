@@ -36,6 +36,76 @@ def trace_metric(out: &mut Txt, json: bool, key: &str, value: int) -> void:
         out.put_byte(9)
     out.put_int(value)
 
+def trace_path(out: &mut Txt, src: &str, table: &TraceTable, stack: &mut buf<int>, i: int, separator: int) -> void:
+    let j = i
+    let depth = 0
+    while j >= 0:
+        stack[depth] = j
+        depth += 1
+        j = table.parent[j]
+    while depth > 0:
+        depth -= 1
+        let segment = stack[depth]
+        for k in table.start[segment]..table.end[segment]:
+            out.put_byte(int(src[k]))
+        if depth > 0:
+            out.put_byte(separator)
+
+# No timestamps are present in v1. Preserve completion order and link
+# occurrences by index, even when a sibling has the same interned name.
+def trace_events(src: &str) -> Txt raises Error:
+    let table = trace_parse(src)?
+    let n = table.samples
+    # Parsing is complete. Reuse the hash buckets (2*n+1) for parent
+    # indices and exclusive durations, and count for the active occurrence.
+    for k in 0..n:
+        let row = table.row[k]
+        let parent = table.parent[row]
+        table.count[row] = k
+        table.slots[n + k] = table.duration[k]
+        table.slots[k] = -1
+        if parent >= 0:
+            let p = table.count[parent]
+            table.slots[k] = n - 1 - p
+            table.slots[n + p] -= table.duration[k]
+    let out = new_txt()
+    let k = n
+    while k > 0:
+        k -= 1
+        let row = table.row[k]
+        out.put("{\"id\":")
+        out.put_int(n - 1 - k)
+        trace_metric(&mut out, True, "parent", table.slots[k])
+        out.put(",\"name\":\"")
+        for i in table.start[row]..table.end[row]:
+            out.put_byte(int(src[i]))
+        out.put_byte(34)
+        trace_metric(&mut out, True, "self_ns", table.slots[n + k])
+        trace_metric(&mut out, True, "inclusive_ns", table.duration[k])
+        out.put("}\n")
+    return out
+
+def trace_folded(src: &str) -> Txt raises Error:
+    let table = trace_parse(src)?
+    let stack = new_buf(int, table.rows)
+    let out = new_txt()
+    for i in 0..table.rows:
+        if table.own[i] > 0:
+            trace_path(&mut out, src, &table, &mut stack, i, ';')
+            out.put_byte(32)
+            out.put_int(table.own[i])
+            out.put_byte(10)
+    return out
+
+def trace_render(src: &str, mode: str) -> Txt raises Error:
+    if mode == "--events":
+        return trace_events(src)?
+    if mode == "--folded":
+        return trace_folded(src)?
+    if mode == "" or mode == "--json":
+        return trace_report(src, mode == "--json")?
+    raise Error(2, "unknown trace format")
+
 def trace_report(src: &str, json: bool) -> Txt raises Error:
     let table = trace_parse(src)?
     let values = new_buf(int, table.samples)
@@ -63,19 +133,7 @@ def trace_report(src: &str, json: bool) -> Txt raises Error:
             if i != 0:
                 out.put_byte(',')
             out.put("{\"path\":\"")
-        let j = i
-        let depth = 0
-        while j >= 0:
-            offsets[depth] = j
-            depth += 1
-            j = table.parent[j]
-        while depth > 0:
-            depth -= 1
-            let segment = offsets[depth]
-            for k in table.start[segment]..table.end[segment]:
-                out.put_byte(int(src[k]))
-            if depth > 0:
-                out.put_byte('/')
+        trace_path(&mut out, src, &table, &mut offsets, i, '/')
         if json:
             out.put_byte(34)
         let n = table.count[i]

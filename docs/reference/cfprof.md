@@ -25,7 +25,13 @@ and substitute `cfprof-trace` for `cfprof` below.
 coffee2 app.cf --time=trace -o app > build.log
 cfprof --trace build.log
 cfprof --trace build.log --json > phases.json
+cfprof --trace build.log --events > events.jsonl
+cfprof --trace build.log --folded > stages.folded
 ```
+
+Choose one format. `--events` writes one JSON object per occurrence in completion order. Its zero-based `id` and forward `parent` reference (-1 for a root) distinguish repeated calls. The other fields are `name`, `self_ns` and `inclusive_ns`. CFTRACE v1 carries no timestamps or thread IDs.
+
+`--folded` writes semicolon-separated paths weighted by exclusive nanoseconds to stdout. Zero weights are omitted. These weights sum to the total root time. Live sampling uses `--folded FILE` and counts samples.
 
 Each `CFTRACE` line contains five tab-separated fields. The marker comes
 first, followed by version `1`, depth, inclusive nanoseconds and a phase

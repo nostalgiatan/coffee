@@ -15,7 +15,7 @@ buffer and emits the same records as the compiler and serial JIT.
 
 ## Analyze compiler phases offline
 
-The Linux `cfprof` executable accepts `--trace FILE [--json]`. Build the
+The Linux `cfprof` executable accepts `--trace FILE [--json|--events|--folded]`. Build the
 same reader separately on Linux, macOS or Windows to analyze logs without
 the Linux sampler. Run from the repository root with tools from this checkout.
 

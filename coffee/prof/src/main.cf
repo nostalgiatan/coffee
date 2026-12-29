@@ -3,7 +3,7 @@
 # keeps frame pointers), and reports where the time went: by function (self and inclusive) and by
 # source line.
 #
-#     cfprof --trace FILE [--json]
+#     cfprof --trace FILE [--json|--events|--folded]
 #     cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--json file] [--syms elf] [--jit-map file] [--] program [args...]
 #
 # Functions come from the program's own symbol table (`-g`, else the symbols are not kept) and from
@@ -18,7 +18,7 @@ from tool_version import tool_version
 from symtab import *
 from report import *
 from json_report import render_json, write_json_report
-from trace_report import trace_report
+from trace_report import trace_render
 from linux_trace import *
 from libc import write, close, fork, execve, _exit, access, clock_gettime of c
 
@@ -205,8 +205,9 @@ def sample_run(pid: int, period: int, limit: int, s: &mut Samples, st: &mut Symt
 def trace_cli(raw: &Txt) -> int:
     let argc = count_words(raw)
     let path = word_at(raw, 2)
-    if (argc != 3 and argc != 4) or path.n == 0 or (argc == 4 and not word_at(raw, 3).is("--json")):
-        let usage = "usage: cfprof --trace FILE [--json]\n"
+    let mode = word_at(raw, 3)
+    if (argc != 3 and argc != 4) or path.n == 0 or (argc == 4 and not mode.is("--json") and not mode.is("--events") and not mode.is("--folded")):
+        let usage = "usage: cfprof --trace FILE [--json|--events|--folded]\n"
         write(2, usage as object, len(usage))
         return 2
     let bytes = read_file(&path)
@@ -219,7 +220,7 @@ def trace_cli(raw: &Txt) -> int:
     for i in 0..bytes.n:
         str_put(src, i, bytes.b[i])
     try:
-        let out = trace_report(&src, argc == 4)?
+        let out = trace_render(&src, txt_str(&mode))?
         let text = txt_str(&out)
         let sent = 0
         while sent < len(text):

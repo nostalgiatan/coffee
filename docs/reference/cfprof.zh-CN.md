@@ -12,7 +12,13 @@ Linux 的 `cfprof` 可离线读取编译日志，无需启动或跟踪子进程�
 coffee2 app.cf --time=trace -o app > build.log
 cfprof --trace build.log
 cfprof --trace build.log --json > phases.json
+cfprof --trace build.log --events > events.jsonl
+cfprof --trace build.log --folded > stages.folded
 ```
+
+每次选择一种格式。`--events` 按完成顺序为每次调用输出一行 JSON。`id` 从 0 编号，`parent` 指向稍后出现的父记录，根记录为 -1。同名调用各有自己的编号，另有名称 `name`、自身耗时 `self_ns` 和包含耗时 `inclusive_ns`。CFTRACE v1 没有时间戳和线程编号。
+
+`--folded` 在标准输出中用分号分隔路径，权重为自身耗时，单位为纳秒。省略权重为零的路径。所有权重之和等于根记录的总耗时。实时采样使用 `--folded FILE`，权重为采样次数。
 
 每条记录有五列，以制表符分隔。依次是 `CFTRACE`、版本 `1`、深度、包含子阶段的耗时（纳秒）和阶段名称。深度和耗时是非负十进制整数，最大值为有符号 64 位整数上限。名称匹配 `[A-Za-z0-9._-]+`。子阶段先于父阶段输出，深度为 0 的每条记录独立计时。多次构建的完整日志可以拼接，并发构建应分开写入。
 
