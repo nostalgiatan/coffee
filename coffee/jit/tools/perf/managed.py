@@ -349,8 +349,9 @@ def exercise(lib, folder):
         call(b"value_15", -4, 11)
         page = executable(h, mod)
         # The first leaf seals the reserved tail without touching globals.
-        # Linux carries a runtime string page and a data page as well.
-        expected_primary = (3 if sys.platform.startswith("linux") else 1) * page
+        # Linux keeps the writable data page. Neither fixture references
+        # the runtime strings, so retaining a literal page is a regression.
+        expected_primary = (2 if sys.platform.startswith("linux") else 1) * page
         assert primary == expected_primary and metrics(h, mod, work) == 0 and work[3] == primary, (primary, page, list(work))
         assert lib.budget(h, mod, 63) == 0
         deadline = time.monotonic() + 15
