@@ -11,6 +11,17 @@ def source_image(input: object, n: int) -> Txt:
             return new_txt()
         source[i] = b
     let a = parse_bytes(source, n)
+    # The byte copy, lexer and parser have no shared mutable state. Keep
+    # diagnostic formatting (diag_json), lowering and emission behind the
+    # compiler gate. The sink itself is thread-local in threaded builds.
+    if threaded_embed():
+        codegen_lock()
+    let image = lower_source_image(a)
+    if threaded_embed():
+        codegen_unlock()
+    return image
+
+def lower_source_image(take a: Ast) -> Txt:
     if a.err_count > 0:
         report_parse_errors(&a)
         return new_txt()
@@ -42,14 +53,9 @@ def compile_source_unit(input: object, n: int, err: object, errn: int) -> buf<u8
     return data
 
 def finish_source(s: int, input: object, n: int, err: object, errn: int) -> int:
-    # The shared compiler is configured by boot_native. Never reconfigure
-    # it while independent owners are compiling. Keep the front-end gate
-    # outside the registry lock and release it before dispatching IR.
-    if threaded_embed():
-        codegen_lock()
+    # Enter and leave the compiler gate outside the registry lock and
+    # before dispatching IR.
     let data = compile_source_unit(input, n, err, errn)
-    if threaded_embed():
-        codegen_unlock()
     if len(data) == 0:
         let guard = lock_registry()
         ctxs[s][0].exclusive = False

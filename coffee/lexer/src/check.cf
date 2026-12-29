@@ -109,7 +109,6 @@ def invariants(text: &str, t: &Tokens) -> int:
     let bad = 0
     let n = len(text)
     let src = bytes_of_str(text)
-    lexed_len = n
     if t.count == 0 or t.kind[t.count - 1] != int(Tk.Eof):
         return 1
     let depth = 0
@@ -132,13 +131,13 @@ def invariants(text: &str, t: &Tokens) -> int:
         # the gap before this token holds only blanks and comments
         let j = prev_end
         while j < t.start[i]:
-            let c = sbyte(&src, j)
+            let c = sbyte_limit(&src, n, j)
             if c == ' ' or c == '\t' or c == '\r' or c == '\n':
                 j = j + 1
-            elif starts_line_comment(&src, j):
-                j = skip_line_comment(&src, j)
-            elif starts_block_comment(&src, j):
-                let e = skip_block_comment(&src, j)
+            elif c == '#':
+                j = skip_line_comment_limit(&src, n, j)
+            elif starts_block_comment(&src, n, j):
+                let e = skip_block_comment_limit(&src, n, j)
                 if e < 0:
                     e = 0 - e
                 j = e

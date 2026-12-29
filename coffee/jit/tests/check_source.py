@@ -7,6 +7,34 @@ import sys
 import threading
 
 
+def windows_process_counter():
+    """Count even short-lived children of this disposable test process."""
+    from ctypes import wintypes as w
+
+    class Accounting(ct.Structure):
+        _fields_ = [("times", ct.c_int64 * 4), ("faults", w.DWORD),
+                    ("total", w.DWORD), ("active", w.DWORD), ("terminated", w.DWORD)]
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateJobObjectW
+    create.argtypes, create.restype = [w.LPVOID, w.LPCWSTR], w.HANDLE
+    assign = kernel.AssignProcessToJobObject
+    assign.argtypes = [w.HANDLE, w.HANDLE]
+    query = kernel.QueryInformationJobObject
+    query.argtypes = [w.HANDLE, ct.c_int, w.LPVOID, w.DWORD, w.LPVOID]
+    # No limits or kill-on-close. Keep the job until this interpreter exits.
+    job = create(None, None)
+    if not job or not assign(job, -1):
+        raise ct.WinError(ct.get_last_error())
+
+    def count():
+        info = Accounting()
+        if not query(job, 1, ct.byref(info), ct.sizeof(info), None):
+            raise ct.WinError(ct.get_last_error())
+        return info.total
+    return count
+
+
 def check(path):
     lib = ct.CDLL(str(path.resolve(strict=True)))
     i, p = ct.c_int64, ct.c_void_p
@@ -71,6 +99,9 @@ def check(path):
             data = "".join(
                 f"c def unit_{k}(x: int) -> int: return x * 7 + {k + offset}\n\n"
                 for k in range(32)).encode()
+            # Give each concurrent parse a different logical bound and
+            # a distinct marker in the comment at EOF.
+            data += b"#" + bytes([65 + offset]) * (offset * 4096)
             source = ct.create_string_buffer(data)
             gate.wait()
             m = load(h, source, len(data), err, len(err))
@@ -82,13 +113,21 @@ def check(path):
             invoke(h, offset, offset)
             assert metrics(h, m, counts) == 0 and counts[:3] == [32, 1, 1], counts[:]
             for k in range(8):
-                if (offset + k) % 2:
+                case = (offset + k) % 4
+                if case == 0:
                     bad, diagnostic = b"bad\0unit", b"embedded NUL"
-                else:
+                elif case == 1:
                     bad, diagnostic = b"from other import name\n", b"source loading requires"
+                elif case == 2:
+                    bad, diagnostic = b"/* never closed", b"parse error"
+                else:
+                    bad, diagnostic = b"c def bad() -> int: return missing\n", b"scope error"
                 gate.wait()
                 assert load(h, bad, len(bad), err, len(err)) == -101
-                assert err.value.startswith(diagnostic), err.value
+                if case < 2:
+                    assert err.value.startswith(diagnostic), err.value
+                else:
+                    assert diagnostic in err.value, err.value
                 invoke(h, 31 - k, offset)
             invalid = b"c def bad() -> int: return missing\n"
             assert load(h, invalid, len(invalid), err, len(err)) == -101
@@ -111,7 +150,12 @@ if __name__ == "__main__":
     os.environ["CFJIT_BIN"] = str(path.with_name("absent-worker"))
     if os.name == "posix":
         import resource
-        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        def child_usage():
+            return resource.getrusage(resource.RUSAGE_CHILDREN)
+    elif os.name == "nt":
+        child_usage = windows_process_counter()
+    else:
+        raise RuntimeError("missing native child process accounting")
+    before = child_usage()
     check(path)
-    if os.name == "posix":
-        assert resource.getrusage(resource.RUSAGE_CHILDREN) == before, "unexpected child resource use"
+    assert child_usage() == before, "unexpected child resource use"

@@ -94,15 +94,14 @@ def small_span_case() -> int:
 
 # A replacement may still spell an identifier while the surrounding
 # literal no longer closes at the predicted offset. Reject the handoff
-# and leave the lexer's input bound intact on failure.
+# and check the original literal against its own bound.
 def stale_literal() -> int:
     let before = txt_of("f\"{v()}\"")
     let after = txt_of("f\"{value()}!")
     let tk = lex_bytes(&before.b, before.n)
-    let saved = lexed_len
     let moves = new_col()
     binding_move(&mut moves, 3, 4, 8)
-    if move_identifiers(&mut tk, &after, &moves) or lexed_len != saved:
+    if move_identifiers(&mut tk, &after, &moves) or not binding_fstring(&before, 0, before.n):
         return 1
     return 0
 

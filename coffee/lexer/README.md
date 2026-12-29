@@ -26,6 +26,9 @@ EOF line and column fit. Larger lengths produce `Error` and `Eof` before
 scanning. [Column tests](tests/test_compact_tokens.cf) cover growth and unsigned positions.
 
 Use `lex_bytes(&bytes, size)` for a fresh scan of an existing `buf<int>`.
+Pass the same logical byte length to comment and f-string scanners.
+Each scan uses its own bound, so callers can interleave sources without
+saving lexer state. Bytes in spare buffer capacity are ignored.
 To supply a capacity hint, create `new_tokens_with_capacity(slots)` and pass
 it to `lex_into`. Count slots in tokens, including layout and `Eof`. The
 caller chooses the estimate. The table starts empty, accepts a zero hint and

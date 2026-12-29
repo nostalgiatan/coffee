@@ -3,7 +3,7 @@ from completion import PortableHeaders, cursor_tokens
 from hover import native_detail, source_head, function_label
 from conditions import may_have_when, select_suites
 from selection import suite_cursor
-from lexer import skip_line_comment, skip_block_comment
+from lexer import skip_line_comment_limit, skip_block_comment_limit, starts_block_comment
 from col import new_col
 from std.path import dirname
 from std.strings import StringBuilder, starts_with
@@ -15,11 +15,11 @@ def signature_comment(src: &Txt, start: int, at: int) -> bool:
     let i = start
     while i < at:
         if src.b[i] == '#':
-            i = skip_line_comment(&src.b, i)
+            i = skip_line_comment_limit(&src.b, src.n, i)
             if i >= at:
                 return True
-        elif src.b[i] == '/' and i + 1 < src.n and src.b[i + 1] == '*':
-            i = skip_block_comment(&src.b, i)
+        elif starts_block_comment(&src.b, src.n, i):
+            i = skip_block_comment_limit(&src.b, src.n, i)
             if i < 0 or i > at:
                 return True
         else:

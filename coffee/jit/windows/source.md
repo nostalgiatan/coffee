@@ -10,11 +10,13 @@ lowers the whole unit. The normal [managed loader](../../../docs/reference/manag
 then selects which bodies to decode and compile to machine code. Ordinary
 contexts created by `cfjit_new` compile everything before returning.
 
-Each threaded loader reserves its context for the edit. Front-end work
-uses the compiler lock outside the registry, and each calling thread has
-its own diagnostic buffer. The loader releases the compiler lock before
-scheduling native code. Other contexts can continue executing. A failed
-compilation leaves the previous modules and their bindings intact.
+Each threaded loader reserves its context for the edit. Different contexts
+can copy, tokenize and parse their input concurrently. Each calling thread
+has its own diagnostic buffer. Formatting parse errors, checking semantics,
+lowering and writing the runtime module still use the compiler lock outside
+the registry. The loader releases that lock before scheduling native code.
+Other contexts can continue executing. A failed compilation leaves the
+previous modules and their bindings intact.
 
 To exercise concurrent managed owners, pass the shared library to
 [check_source.py](../tests/check_source.py).

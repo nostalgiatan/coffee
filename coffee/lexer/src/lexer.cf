@@ -76,12 +76,7 @@ def byte(src: &str, i: int) -> int:
 
 # The logical size may be smaller than the backing buffer. In particular,
 # lookahead must ignore any unused capacity after the last source byte.
-let lexed_len = 0
-
-# Byte `i` of the source being lexed; 0 outside it.
-def sbyte(src: &buf<int>, i: int) -> int:
-    return sbyte_limit(src, lexed_len, i)
-
+# Every scanner takes the bound of its own source, including nested scans.
 def sbyte_limit(src: &buf<int>, size: int, i: int) -> int:
     if i < 0 or i >= size:
         return 0
@@ -464,9 +459,6 @@ def fpart_starts(b: int) -> bool:
 
 # Scans an f-string whose opening quote is at i: like `scan_string`, but a string inside `{...}`
 # is part of the expression, and `{{` is a brace of the text.
-def scan_fstring(src: &buf<int>, i: int) -> int:
-    return scan_fstring_limit(src, lexed_len, i)
-
 def scan_fstring_limit(src: &buf<int>, size: int, i: int) -> int:
     let n = size
     let j = i + 1
@@ -527,9 +519,6 @@ def scan_char(src: &buf<int>, size: int, i: int) -> int:
 # ---- comments ----------------------------------------------------------
 
 # End of the `# ...` line comment at i (the newline is not consumed).
-def skip_line_comment(src: &buf<int>, i: int) -> int:
-    return skip_line_comment_limit(src, lexed_len, i)
-
 def skip_line_comment_limit(src: &buf<int>, size: int, i: int) -> int:
     let j = i
     while j < size and src[j] != '\n':
@@ -537,15 +526,12 @@ def skip_line_comment_limit(src: &buf<int>, size: int, i: int) -> int:
     return j
 
 # End of the `/* ... */` comment at i; negated when it never closes.
-def skip_block_comment(src: &buf<int>, i: int) -> int:
+def skip_block_comment_limit(src: &buf<int>, size: int, i: int) -> int:
     let line = 0
     let start = 0
-    return scan_block_comment(src, i, &mut line, &mut start)
+    return scan_block_comment_limit(src, size, i, &mut line, &mut start)
 
 # Track LF positions while searching for the terminator, including on error.
-def scan_block_comment(src: &buf<int>, i: int, mut line: int, mut start: int) -> int:
-    return scan_block_comment_limit(src, lexed_len, i, &mut line, &mut start)
-
 def scan_block_comment_limit(src: &buf<int>, size: int, i: int, mut line: int, mut start: int) -> int:
     return block_comment_body(src, size, i + 2, &mut line, &mut start)
 
@@ -562,26 +548,8 @@ def block_comment_body(src: &buf<int>, n: int, offset: int, mut line: int, mut s
         j += 1
     return 0 - n
 
-def starts_line_comment(src: &buf<int>, i: int) -> bool:
-    return sbyte(src, i) == '#'
-
-def starts_block_comment(src: &buf<int>, i: int) -> bool:
-    return sbyte(src, i) == '/' and sbyte(src, i + 1) == '*'
-
-def count_newlines(src: &buf<int>, a: int, b: int) -> int:
-    let k = 0
-    for i in a..b:
-        if sbyte(src, i) == '\n':
-            k = k + 1
-    return k
-
-# Offset just past the last newline in [a, b), or -1 if there is none.
-def after_last_newline(src: &buf<int>, a: int, b: int) -> int:
-    let r = -1
-    for i in a..b:
-        if sbyte(src, i) == '\n':
-            r = i + 1
-    return r
+def starts_block_comment(src: &buf<int>, size: int, i: int) -> bool:
+    return sbyte_limit(src, size, i) == '/' and sbyte_limit(src, size, i + 1) == '*'
 
 # ---- the lexer ---------------------------------------------------------
 
@@ -632,8 +600,6 @@ def reserve_scan(t: &mut Tokens, estimate: int) -> void:
 # starts a line (indentation counts); `line` and `line_start` place it in the file. An
 # f-string's `{expression}` is lexed this way, after the main stream.
 def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bol0: bool, line0: int, line_start0: int) -> void:
-    if size < 4294967295:
-        lexed_len = size
     let state = new_lex_layout()
     state.at_bol = at_bol0
     lex_range(src, size, from, n, t, line0, line_start0, &mut state, True, 0)

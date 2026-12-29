@@ -95,5 +95,22 @@ def indent_limit() -> int:
     bad += row(&t, 510, int(Tk.Dedent), n, n, 129, 1)
     return bad + row(&t, 511, int(Tk.Eof), n, n, 129, 1)
 
+# Interleave a short scan with a longer input that has unused capacity.
+# In each case the delimiter in the spare bytes must stay invisible.
+def independent_bounds() -> int:
+    let line = bytes_of_str("#abc\ntail")
+    let block = bytes_of_str("/*x*/tail")
+    let literal = bytes_of_str("f\"{x}\"tail")
+    let short = lex("x")
+    if skip_line_comment_limit(&line, 3, 0) != 3 or skip_line_comment_limit(&line, 9, 0) != 4:
+        return 1
+    if starts_block_comment(&block, 1, 0) or not starts_block_comment(&block, 2, 0):
+        return 1
+    if skip_block_comment_limit(&block, 4, 0) != -4 or skip_block_comment_limit(&block, 9, 0) != 5:
+        return 1
+    if scan_fstring_limit(&literal, 5, 1) != -5 or scan_fstring_limit(&literal, 10, 1) != 6:
+        return 1
+    return row(&short, 2, int(Tk.Eof), 1, 1, 1, 2)
+
 def main() -> int:
-    return numbers() + layout() + slices() + comment_positions() + indent_limit()
+    return numbers() + layout() + slices() + comment_positions() + indent_limit() + independent_bounds()
