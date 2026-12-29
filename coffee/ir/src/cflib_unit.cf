@@ -69,6 +69,35 @@ def rd_record_headers<T>(t: &buf<T>, lw: &Lower, idx: &RuntimeIndex, ni: int, nb
         left_n -= name
     return left_i == 0 and left_b == 0 and left_e == 0 and left_p == 0 and left_n == 0
 
+# Equivalent to putting the name in a Txt and looking it up again. The
+# reader built these chains and hashes from the snapshot, not its index.
+# A later duplicate spelling wins even if its ID has no descriptor.
+def runtime_name_id(names: &Names, id: int) -> int:
+    let h = names.hs[id]
+    let slot = names.nh[h % len(names.nh)] - 1
+    let lo = names.off[id]
+    let n = names.off[id + 1] - lo
+    while slot >= 0:
+        if slot == id:
+            return id
+        let at = names.off[slot]
+        if names.hs[slot] == h and names.off[slot + 1] - at == n:
+            let k = 0
+            while k < n and names.b[at + k] == names.b[lo + k]:
+                k += 1
+            if k == n:
+                return slot
+        slot = names.nn[slot] - 1
+    return -1
+
+def runtime_name_is(names: &Names, lo: int, n: int, want: &str) -> bool:
+    if n != len(want):
+        return False
+    for k in 0..n:
+        if names.b[lo + k] != ch(want, k):
+            return False
+    return True
+
 # A registry may advertise these scalar signatures before code generation.
 # The records must agree before dispatch. Configuration with any mixed
 # signature, linked import or recursive dependency takes the full path.
@@ -76,21 +105,25 @@ def runtime_can_defer(lw: &Lower, idx: &RuntimeIndex) -> bool:
     let count = len(idx.ids)
     if count == 0 or lw.lib.nf != 0 or lw.names.find(&txt_word("main")) >= 0:
         return False
-    let name = new_txt()
     for g in 0..lw.gl_n:
-        name.clear()
-        lw.names.put(&mut name, lw.gl_name[g])
-        if idx.lookup(lw.names.find(&name)) >= 0:
+        if idx.lookup(runtime_name_id(&lw.names, lw.gl_name[g])) >= 0:
             return False
     for q in 0..count:
         let id = idx.ids[q]
         if id < 0 or idx.scalar[q] == 0:
             return False
-        name.clear()
-        lw.names.put(&mut name, id)
-        if name.n == 0 or name.b[0] == '.' or lw.names.find(&name) != id:
+        let lo = lw.names.off[id]
+        let n = lw.names.off[id + 1] - lo
+        if n == 0 or lw.names.b[lo] == '.' or runtime_name_id(&lw.names, id) != id:
             return False
-        if name.is("malloc") or name.is("free") or name.is("fmod") or name.is("fmodf") or name.is("cf_syscall"):
+        if n == len("free"):
+            if runtime_name_is(&lw.names, lo, n, "free") or runtime_name_is(&lw.names, lo, n, "fmod"):
+                return False
+        elif n == len("fmodf") and runtime_name_is(&lw.names, lo, n, "fmodf"):
+            return False
+        elif n == len("malloc") and runtime_name_is(&lw.names, lo, n, "malloc"):
+            return False
+        elif n == len("cf_syscall") and runtime_name_is(&lw.names, lo, n, "cf_syscall"):
             return False
         let rep = int(Rp.I64)
         let limit = 8

@@ -7,6 +7,13 @@ ownership modes and aligned class fields without decoding any functions.
 [Specialized helpers](tests/portable-generic-helper.md) can
 consume scalar values inside the library.
 
+For [deferred JIT units](src/cflib_unit.cf), the reader resolves each
+descriptor's name through the hash chain built from the snapshot bytes.
+It compares competing spellings in place and rejects a shadowed ID for
+deferred execution. The registry never borrows this scratch table.
+The [unit reader tests](tests/test_cflib_unit.cf) cover duplicate names,
+hash collisions, reserved names and validation of selected bodies.
+
 For the passes needed after escape analysis, see [Optimizer re-entry](OPT_REENTRY.md).
 For library constraints, see [format and limits](../../docs/architecture/cflib.md).
 

@@ -138,8 +138,38 @@ def selection(level: int) -> int:
         return 16
     return 0
 
+def defer_name(word: &str) -> bool:
+    let src = reader_lower()
+    let id = src.names.add(word)
+    let idx = new_runtime_index()
+    idx.reserve(1, src.names.cnt)
+    idx.ids[0] = id
+    idx.by_name[id] = 1
+    idx.scalar[0] = 1
+    idx.returns[0] = int(Rp.I64)
+    return runtime_can_defer(&src, &idx)
+
+def checked_spelling() -> bool:
+    let names = new_names()
+    let a = names.add("same")
+    let b = names.add("same")
+    # Simulate an equal-length full hash collision ahead of both IDs.
+    let c = names.add("sand")
+    names.hs[c] = names.hs[a]
+    names.nn[c] = b + 1
+    names.nh[names.hs[a] % len(names.nh)] = c + 1
+    if runtime_name_id(&names, a) != b or runtime_name_id(&names, b) != b:
+        return False
+    if defer_name("") or defer_name(".local") or defer_name("malloc") or defer_name("free"):
+        return False
+    if defer_name("fmod") or defer_name("fmodf") or defer_name("cf_syscall"):
+        return False
+    return defer_name("freezer") and defer_name("fmox") and defer_name("cf_syscal")
+
 def main() -> int:
     set_target(&txt_word("x86_64-linux"))
+    if not checked_spelling():
+        return 85
     for level in 0..4:
         let rc = selection(level)
         if rc != 0:
