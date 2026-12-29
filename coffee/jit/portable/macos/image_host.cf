@@ -24,6 +24,16 @@ def image_allocate(want: int, size: int) -> int:
 def image_release(base: int, size: int) -> void:
     munmap(base, size)
 
+# Permissions always cover the complete reservation. Only the modified
+# range needs instruction-cache maintenance before the entry is published.
+def darwin_seal_text(base: int, extent: int, used: int) -> bool:
+    if used <= 0 or used > extent or extent % 16384 != 0:
+        return False
+    if mprotect(base, extent, 5) != 0:
+        return False
+    sys_icache_invalidate(base, used)
+    return True
+
 def image_seal(base: int, code: int, ro: int, n: int) -> bool:
     # Require the same 16 KiB image boundaries on Intel and Apple Silicon.
     # Rounding a 4 KiB layout here could make adjacent data executable.
@@ -32,7 +42,5 @@ def image_seal(base: int, code: int, ro: int, n: int) -> bool:
     if n > 0 and mprotect(base + ro, n, 1) != 0:
         return False
     if code > 0:
-        if mprotect(base, code, 5) != 0:
-            return False
-        sys_icache_invalidate(base, code)
+        return darwin_seal_text(base, code, code)
     return True

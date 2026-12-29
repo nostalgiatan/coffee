@@ -8,6 +8,7 @@ let result = 65536
 let want = 0
 let fail_prot = 0
 let code_size = 16384
+let dirty = 16384
 let bad = 0
 
 c def __wrap_mmap(addr: int, size: int, prot: int, flags: int, fd: int, offset: int) -> int:
@@ -37,7 +38,7 @@ c def __wrap_mprotect(addr: int, size: int, prot: int) -> int:
 
 c def __wrap_sys_icache_invalidate(addr: int, size: int) -> void:
     trace = trace * 10 + 5
-    if addr != result or size != 16384:
+    if addr != result or size != dirty:
         bad += 1
 
 def main() -> int:
@@ -76,4 +77,14 @@ def main() -> int:
     code_size = 0
     if not image_seal(result, 0, 0, 16384) or trace != 3:
         return 10
+    trace = 0
+    dirty = 47
+    if darwin_seal_text(result, 4096, dirty) or darwin_seal_text(result, 16384, 16385) or darwin_seal_text(result, 16384, 0) or trace != 0:
+        return 11
+    if not darwin_seal_text(result, 16384, dirty) or trace != 45:
+        return 12
+    trace = 0
+    fail_prot = 5
+    if darwin_seal_text(result, 16384, dirty) or trace != 4:
+        return 13
     return bad

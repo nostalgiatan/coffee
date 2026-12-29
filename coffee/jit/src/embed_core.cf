@@ -678,6 +678,21 @@ def trim_eager_ro(lw: &mut Lower) -> void:
             return
     lw.mc.o.ro.clear()
 
+# An indexed plan has no primary code. Delayed scalar bodies are checked
+# against the immutable CFL2 snapshot and cannot reference primary literals.
+# Globals still need their own writable storage and registered addresses.
+# Dropping the unreachable RO section avoids a separate VMA at load and
+# close, including modules with runtime-provided globals on Linux.
+def trim_indexed_ro(lw: &mut Lower) -> void:
+    if lw.lib.nf != 0 or lw.mc.a.c.n != 0 or lw.mc.a.nrl != 0 or lw.mc.o.ns != 0 or lw.mc.o.data.n != 0 or lw.mc.o.ro.n != 256:
+        return
+    lw.mc.o.ro.clear()
+    if lw.sbytes.n != 0:
+        lw.sbytes = Txt(b=new_buf(int, 0), n=0)
+        lw.mc.soff = new_buf(int, 16)
+        lw.mc.nstr = 0
+        lw.nstr = 0
+
 # Compile into private buffers. No registry references or user callbacks.
 def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt, owner: int, work: &mut LazyWork) -> int:
     let status = 0
@@ -694,12 +709,8 @@ def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>,
     if status != 0:
         why.put("not a usable .cflib")
         return -1
-    # An index-only load has no function bodies yet. A stateless directory
-    # with no symbols or relocations needs only the normal empty image
-    # reservation. Avoid constructing a page of read-only aggregate zeros.
-    if len(work.plans) > 0 and len(work.plans[0].directory) > 0 and lw.lib.nf == 0:
-        if lw.gl_n == 0 and lw.sbytes.n == 0 and lw.mc.a.c.n == 0 and lw.mc.a.nrl == 0 and lw.mc.o.ns == 0 and lw.mc.o.data.n == 0 and lw.mc.o.ro.n == 256:
-            lw.mc.o.ro.clear()
+    if len(work.plans) > 0 and len(work.plans[0].directory) > 0:
+        trim_indexed_ro(lw)
     if lw.lib.nf > 0:
         prune_unreached(lw)
     if owner > 0 and len(work.plans) == 0 and lazy_partition(lw, work, owner) < 0:

@@ -31,6 +31,37 @@ def check_layout() -> int:
         return 5
     return 0
 
+def check_indexed_layout() -> int:
+    let lw = unit_workspace()
+    lw.gl_n = 1
+    lw.gl_name = new_buf(int, 1)
+    lw.gl_name[0] = lw.names.intern(&txt_of("state"))
+    lw.gl_size = new_buf(int, 1)
+    lw.gl_size[0] = 24
+    lw.sbytes.put_byte(42)
+    g_add_str(&mut lw.mc, 0)
+    lw.nstr = 1
+    lw.mc.a.reloc(1, 0, 0)
+    trim_indexed_ro(&mut lw)
+    if lw.mc.o.ro.n != 256 or lw.sbytes.n != 1:
+        return 34
+    lw.mc.a.nrl = 0
+    trim_indexed_ro(&mut lw)
+    if lw.mc.nstr != 0 or lw.nstr != 0 or lw.sbytes.n != 0:
+        return 35
+    let im = image_of(&mut lw)
+    if im.ro_end != 0 or im.total != 24 or im.find(&txt_of("state")) != im.data_at:
+        return 36
+    # Even an empty exported global owns its address.
+    let empty = new_obj()
+    empty.ro.clear()
+    empty.define_data(empty.sym(&txt_of("sentinel")), 0)
+    let only = make_image(&empty, &new_asm())
+    let work = LazyWork(plans=new_buf(LazyPlan, 1), handle=1)
+    if only.total != 0 or only.nsym != 1 or reserve_first_page(&work, &only):
+        return 37
+    return 0
+
 def check_packed_tail(lib: &Txt) -> bool:
     # The final one to three bytes must participate even if the directory
     # itself is malformed. Compare the error with the generic reader.
@@ -205,6 +236,9 @@ def main() -> int:
     let scratch = check_workspace()
     if scratch != 0:
         return scratch
+    let indexed = check_indexed_layout()
+    if indexed != 0:
+        return indexed
     let unit = check_unit_image()
     if unit != 0:
         return unit

@@ -5,6 +5,14 @@ from lazy_cache import *
 from specialize import *
 from libc import memcpy of c
 
+# A closed text unit has no executable stubs or relocated data after
+# the copied bytes. Darwin can invalidate just the written range.
+def seal_unit_text(base: int, extent: int, used: int) -> bool:
+    when target.os == "macos":
+        return darwin_seal_text(base, extent, used)
+    else:
+        return image_seal(base, extent, extent, 0)
+
 # Keep a bounded window of reservations. It owns only relocation metadata.
 # Mapping ownership stays with the first root in the plan's base/size arrays.
 class PoolBlock:
@@ -16,7 +24,7 @@ class PoolBlock:
     folded: bool
     small: bool
 
-    def record(mut self, segment: int, addr: int, size: int, page: int, text_n: int, span: int, syms: &buf<int>, offsets: &buf<int>, last: bool) -> void:
+    def record(mut self, segment: int, addr: int, size: int, page: int, text_n: int, span: int, entries: &buf<int>, last: bool) -> void:
         if size > 0:
             self.base = addr
             self.extent = size
@@ -35,8 +43,8 @@ class PoolBlock:
         self.units[16 + i] = span
         for j in 0..span:
             let at = 32 + 32 * j + 2 * i
-            self.units[at] = syms[j]
-            self.units[at + 1] = offsets[j]
+            self.units[at] = entries[3 * j + 1]
+            self.units[at + 1] = entries[3 * j + 2]
         self.slots += 1
         if text_n > page // 64:
             self.small = False
@@ -107,7 +115,7 @@ class LazyPlan:
             if base == 0:
                 return 0
         copy_span(base, text, 0, text_n)
-        if not image_seal(base, page, page, 0):
+        if not seal_unit_text(base, page, text_n):
             # A flush may fail after protection changed. Skip that slot
             # permanently or release the entire unpublished reservation.
             if bytes > 0:
@@ -137,7 +145,7 @@ class LazyPlan:
         self.blocks[b].folded = True
         self.blocks[b].ready = count == 1 and self.blocks[b].small and self.blocks[b].slots == 16
 
-    def record_block(mut self, segment: int, page: int, text_n: int, span: int, syms: &buf<int>, offsets: &buf<int>) -> bool:
+    def record_block(mut self, segment: int, page: int, text_n: int, span: int, entries: &buf<int>) -> bool:
         if len(self.blocks) == 0:
             self.blocks = new_buf(PoolBlock, 4)
             for b in 0..4:
@@ -148,7 +156,7 @@ class LazyPlan:
             # mapping intact. The original head still owns it until retirement.
             self.cursor = (self.cursor + 1) % 4
         let last = self.left == span
-        self.blocks[self.cursor].record(segment, self.base[segment], self.size[segment], page, text_n, span, syms, offsets, last)
+        self.blocks[self.cursor].record(segment, self.base[segment], self.size[segment], page, text_n, span, entries, last)
         return start or last or self.pool_next == self.pool_end
 
     # Follow outgoing edges only. Another caller of the same helper is not
@@ -374,6 +382,12 @@ def primary_page_size() -> int:
 def reserve_first_page(work: &LazyWork, im: &Image) -> bool:
     if im.rx_end != 0 or im.nimp != 0 or len(work.plans) == 0:
         return False
+    # A zero-sized data symbol at a page boundary must retain an
+    # independent address. It cannot alias a newly sealed entry point.
+    if im.total % primary_page_size() == 0:
+        for k in 0..im.nsym:
+            if im.sym_at[k] >= im.total:
+                return False
     let p = &work.plans[0]
     return len(p.directory) > 0 and p.count > 0 and p.directory[0].deps_at[p.count] == 0
 
@@ -573,11 +587,11 @@ def fold_pool(s: int, id: int, page: int, first: int, count: int) -> void:
     ctxs[s][0].mods[id][0].work.plans[0].mapped += page
     ctxs[s][0].mods[id][0].work.plans[0].executable += page
 
-def compact_pool(s: int, id: int, segment: int, page: int, text_n: int, span: int, syms: &buf<int>, offsets: &buf<int>) -> void:
+def compact_pool(s: int, id: int, segment: int, page: int, text_n: int, span: int, entries: &buf<int>) -> void:
     let c = &ctxs[s][0]
     let m = &c.mods[id][0]
     let p = &m.work.plans[0]
-    if not ctxs[s][0].mods[id][0].work.plans[0].record_block(segment, page, text_n, span, syms, offsets):
+    if not ctxs[s][0].mods[id][0].work.plans[0].record_block(segment, page, text_n, span, entries):
         return
     if not c.managed or c.nm != 1 or c.busy() or c.pending != 0 or len(c.frozen) != 0 or m.pins != 0 or m.linked_readers != 0:
         return
@@ -610,6 +624,11 @@ class UnitLayout:
 def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, text: &Txt, symbols: &Txt, sym_name: &buf<int>, sym_at: &buf<int>, names: &Names, lib: &mut Lib) -> int:
     let index = key & 1048575
     let span = 1 + (key >> 20)
+    # Scratch lifetime encloses the registry guard. Allocate and release
+    # these private buffers without blocking unrelated callers.
+    # Packed triples: export row, registry symbol and text offset.
+    let entries = new_buf(int, 3 * im.nsym)
+    let name = Txt(b=new_buf(int, 32), n=0)
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -630,11 +649,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
         segment += p.count
     if segment >= len(p.base) or p.base[segment] != 0 or (len(p.source) == 0 and len(p.view) == 0):
         return -1
-    let rows = new_buf(int, im.nsym)
-    let syms = new_buf(int, im.nsym)
-    let offsets = new_buf(int, im.nsym)
     let count = 0
-    let name = Txt(b=new_buf(int, 32), n=0)
     let root = index
     # An indexed image publishes only the requested roots. Helpers in
     # their closure remain local. Mixed images publish a component list.
@@ -658,9 +673,9 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
                     return -1
             elif m.exp_addr[row] != -1 - root:
                 return -1
-            rows[count] = row
-            syms[count] = sym
-            offsets[count] = off
+            entries[3 * count] = row
+            entries[3 * count + 1] = sym
+            entries[3 * count + 2] = off
             count += 1
         if indexed:
             root += 1
@@ -679,14 +694,17 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
             return -3
         size = p.size[segment]
     for k in 0..count:
-        let tag = int(m.exp_info[rows[k]]) & 63
+        let row = entries[3 * k]
+        let tag = int(m.exp_info[row]) & 63
         if tag == entry_tag(1, int(Rp.I64)) or tag == entry_tag(0, int(Rp.I64)):
-            name.clear()
-            m.append_export(&mut name, rows[k])
+            if count > 1:
+                name.clear()
+                m.append_export(&mut name, row)
             let fid = lib.find(names.find(&name))
-            ctxs[s][0].mods[id][0].record_scope(rows[k], lib, fid)
-        ctxs[s][0].ex.addr[syms[k]] = base + offsets[k]
-        ctxs[s][0].mods[id][0].exp_addr[rows[k]] = base + offsets[k]
+            ctxs[s][0].mods[id][0].record_scope(row, lib, fid)
+        let addr = base + entries[3 * k + 2]
+        ctxs[s][0].ex.addr[entries[3 * k + 1]] = addr
+        ctxs[s][0].mods[id][0].exp_addr[row] = addr
     if im.cached:
         ctxs[s][0].mods[id][0].work.plans[0].cache_hits += 1
     else:
@@ -706,7 +724,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
         let width = 0
         if count == span and im.nsym == span:
             width = span
-        compact_pool(s, id, segment, im.rx_end, im.text_n, width, &syms, &offsets)
+        compact_pool(s, id, segment, im.rx_end, im.text_n, width, &entries)
     if hot:
         # Readers already holding a pin can still be executing tier one.
         # Keep both mappings until retirement, at most two per unit.
@@ -783,7 +801,7 @@ def map_unit_text(text: &Txt, n: int, extent: int) -> int:
     let base = image_allocate(0, extent)
     if base != 0:
         copy_span(base, text, 0, n)
-        if not image_seal(base, extent, extent, 0):
+        if not seal_unit_text(base, extent, n):
             image_release(base, extent)
             return 0
     return base
