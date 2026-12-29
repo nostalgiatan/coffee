@@ -36,7 +36,7 @@ def windows_process_counter():
 
 
 def check_unavailable(bind):
-    """The portable Coffee and wide C entries share one error contract."""
+    """All portable process entries share one error contract, including stack arguments."""
     i, p = ct.c_int64, ct.c_void_p
     message = b"process API unavailable on this target"
     out = i(790)
@@ -52,7 +52,7 @@ def check_unavailable(bind):
         fn = bind(name, *(i if c == "i" else p for c in signature), p, i)
         args = [0 if c == "i" else ct.byref(out) if c == "O" else None for c in signature]
         assert fn(*args, None, 1) == -8 and out.value == 790, name
-        for n in (-1, 0, 1, 5, len(message), len(message) + 1, len(err) - 2):
+        for n in (1 - (1 << 32), -1, 0, 1, 5, len(message), len(message) + 1, len(err) - 2):
             err.raw = b"!" * len(err)
             assert fn(*args, ct.byref(err, 1), n) == -8 and out.value == 790, (name, n)
             written = message[:n - 1] + b"\0" if n > 0 else b""

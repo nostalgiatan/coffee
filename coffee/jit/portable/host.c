@@ -58,7 +58,9 @@ int64_t cfjit_worker_setup(cfjit_ctx ctx) {
  * reject even invalid arguments before inspecting inputs or writing out. */
 static void check_process_abi(void) {
     static const char message[] = "process API unavailable on this target";
-    static const int64_t sizes[] = {1, -1, 0, 1, 5, sizeof message - 1, sizeof message, sizeof message + 5};
+    /* The large negative length becomes +1 if a stack argument is narrowed. */
+    static const int64_t sizes[] = {1, -INT64_C(4294967295), -1, 0, 1, 5,
+                                   sizeof message - 1, sizeof message, sizeof message + 5};
     char storage[sizeof message + 7], expected[sizeof storage];
     int64_t out = INT64_C(0x123456789abcdef);
     for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
@@ -86,9 +88,9 @@ static void check_process_abi(void) {
         UNAVAILABLE(cfjit_wait(0, 0, &out, 0, err, n));
         /* These four pass at least one diagnostic argument on the ARM64 stack. */
         UNAVAILABLE(cfjit_run_i64v_isolated(0, NULL, 0, NULL, NULL, 0, &out, err, n));
-        UNAVAILABLE(cfjit_run(NULL, NULL, 0, NULL, NULL, 0, &out, 0, 0, 0, err, n));
-        UNAVAILABLE(cfjit_run_i64v_worker(NULL, NULL, 0, NULL, NULL, 0, &out, 0, err, n));
-        UNAVAILABLE(cfjit_run_void_worker(NULL, NULL, 0, NULL, NULL, 0, 0, err, n));
+        UNAVAILABLE(cfjit_run(NULL, NULL, 0, NULL, NULL, 0, &out, 2, 17, 64, err, n));
+        UNAVAILABLE(cfjit_run_i64v_worker(NULL, NULL, 0, NULL, NULL, 0, &out, 17, err, n));
+        UNAVAILABLE(cfjit_run_void_worker(NULL, NULL, 0, NULL, NULL, 0, 17, err, n));
 #undef UNAVAILABLE
     }
     CHECK(cfjit_cancel(0, 0) == -8);

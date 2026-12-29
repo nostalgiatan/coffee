@@ -40,7 +40,6 @@ for side in previous candidate; do
         bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib"
     fi
     support=("$here/setup.c" "$jit/portable/io.c" "$side/posix/jit_posix.c" "$obj" -pthread)
-    if [[ $side == candidate ]]; then support+=("$jit/portable/process_abi.c"); fi
     nm -g "$obj" > "$side/symbols"
     if ! grep -q ' _cfjit_materialize$' "$side/symbols"; then support+=(-DCFJIT_LEGACY_OBJECT); fi
     # Keep LC_ID_DYLIB independent of the checkout side. Each probe opens
