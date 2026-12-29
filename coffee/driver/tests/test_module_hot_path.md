@@ -1,5 +1,21 @@
 # Single-file edit checks
 
+## Native receipts and import replay
+
+Run `python3 -B coffee/driver/tests/test_module_receipts.py path/to/coffee2`
+with a native compiler supporting `--modules`. The test edits an imported
+unit, checks the linked result, and truncates or extends the object, CFLIB
+and three sidecars individually. Each damaged file must force a miss and
+be repaired before the next manifest hit.
+
+Import replay reserves two path offsets per source. It still checks earlier
+search misses. When a module is reused, its verified key and runtime marker
+stay alive until the link manifest is written. PE and Mach-O record the
+digest of each buffer passed to the linker. A later invocation reads the
+files again, including the sidecars and the output image.
+
+## Existing Linux fixtures
+
 Run the tests from the source root with a private scratch directory on disk.
 Put a compiler on PATH and the candidate driver at `work/candidate`.
 The CLI fixtures invoke `coffee2` by name. Fixtures that call `chdir`

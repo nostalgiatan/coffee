@@ -367,6 +367,10 @@ def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void
 # input. Publish the digests of the bytes that actually went into the
 # result. A subsequent manifest hit always re-reads every file.
 def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt, unit_probes: &Txt, receipts: &buf<Txt>) -> void:
+    # ELF relink plans place two digests before the object list.
+    publish_with_digests(fl, output_digest, plain, reused, layout, 64, unit_probes, receipts)
+
+def publish_with_digests(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt, at: int, unit_probes: &Txt, receipts: &buf<Txt>) -> void:
     # Reserve the three path records per object plus probes and fixed fields.
     let capacity = fl.modules.probes.n + unit_probes.n + 3 * plain.n + 104 * (reused + 1) + fl.modules.dir.n + 140
     let data = Txt(b=new_buf(int, capacity), n=0)
@@ -380,7 +384,6 @@ def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, l
         return
     let start = 0
     let unit = -1
-    let at = 64
     for i in 0..plain.n:
         if plain.b[i] == 10:
             let path = slice(plain, start, i)

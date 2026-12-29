@@ -30,7 +30,8 @@ def unit_receipt(dir: &Txt, name: &Txt, key: &Txt) -> Txt:
 
 # A replay candidate can carry the receipt to the final verification pass.
 # The library itself is always checked before deferring the native read.
-def unit_library_digest(dir: &Txt, name: &Txt, key: &Txt, defer_native: bool) -> Txt:
+def unit_library_digest(dir: &Txt, name: &Txt, key: &Txt, defer_native: bool, receipt: &mut Txt) -> Txt:
+    receipt.clear()
     let rec = unit_receipt(dir, name, key)
     if rec.n == 0:
         return new_txt()
@@ -39,12 +40,14 @@ def unit_library_digest(dir: &Txt, name: &Txt, key: &Txt, defer_native: bool) ->
     if not file_digest(&path).same(&digest):
         return new_txt()
     let native_key = cache_digest(&rec)
-    let expected = receipt_digest(dir, name, &native_key)
-    if expected.n == 32:
+    let evidence = unit_evidence(dir, name, &native_key)
+    if evidence.n == 65:
+        let expected = slice(&evidence, 32, 64)
         let obj_path = cache_path(dir, name, ".o")
-        if defer_native and access(txt_str(&obj_path), 4) == 0:
-            return expected
-        if file_digest(&obj_path).same(&expected):
+        if (defer_native and access(txt_str(&obj_path), 4) == 0) or file_digest(&obj_path).same(&expected):
+            # Only a confirmed hit can supply the marker and sidecar bytes
+            # to the link step. A regenerated object needs fresh evidence.
+            receipt.put_all(&evidence)
             return expected
     let data = read_file(&path)
     if data.n <= 0 or not cache_digest(&data).same(&digest):
@@ -82,7 +85,8 @@ def store_unit_library(dir: &Txt, name: &Txt, key: &Txt, lw: &Lower) -> bool:
 
 def ensure_runtime_unit(dir: &Txt, name: &Txt, key: &Txt, src: &str, opt: int, modular: bool) -> int:
     if modular:
-        if unit_library_digest(dir, name, key, False).n == 32:
+        let ignored = new_txt()
+        if unit_library_digest(dir, name, key, False, &mut ignored).n == 32:
             return 0
         let t = new_tys()
         let g = new_globals()

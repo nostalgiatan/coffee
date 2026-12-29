@@ -892,13 +892,17 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # The successful read already verified both files through EOF. Use
     # their exact contents for this link and the next manifest.
     let receipts = new_buf(Txt, 0)
-    if not modular:
+    if modular:
+        receipts = new_buf(Txt, n)
+    else:
         receipts = new_buf(Txt, len(verified))
     for u in 0..n:
         let want = slice(&kk.text, u * 33, u * 33 + 32)
         let current = False
         if modular:
-            let digest = unit_library_digest(dir, &kk.names[u], &want, u < len(verified))
+            let evidence = new_txt()
+            let digest = unit_library_digest(dir, &kk.names[u], &want, u < len(verified), &mut evidence)
+            receipts[u] = evidence
             current = digest.n == 32
             if u < len(verified):
                 verified[u] = digest
@@ -1129,6 +1133,9 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             # Use the very same in-memory linker as source-free builds.
             # No PATH lookup, host SDK, Linux startup object or ELF layout.
             let objects = new_buf(Txt, compiled + reused)
+            # Capture exactly the object bytes supplied to the linker.
+            # Do not certify a later read of a possibly replaced file.
+            let digests = Txt(b=new_buf(int, len(objects) * 32), n=0)
             let k = 0
             let start = 0
             for i in 0..plain.n:
@@ -1138,6 +1145,11 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                     objects[k] = read_file(&slice(&plain, start, i))
                     if objects[k].n <= 0:
                         return 1
+                    let digest = cache_digest(&objects[k])
+                    if k < len(receipts) and receipts[k].n == 65 and not binding_equal(&receipts[k], 32, &digest, 0):
+                        say("modules: object changed before linking\n")
+                        return 1
+                    digests.put_all(&digest)
                     start = i + 1
                     k += 1
             if k != len(objects) or start != plain.n:
@@ -1146,7 +1158,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             rc = write_unit_image(out, &image)
             if rc == 0 and fl.modules.context.n > 0:
                 record_artifact(&mut unit_probes, &path, &cache_digest(&index))
-                publish_manifest(fl, &linked_digest(&image), &plain, compiled + reused, &new_txt(), &unit_probes, &receipts)
+                publish_with_digests(fl, &linked_digest(&image), &plain, compiled + reused, &digests, 0, &unit_probes, &receipts)
         elif cached_link:
             # Publish the file only after linking. If the write fails,
             # the next probe will miss on its expected sealed bytes.
