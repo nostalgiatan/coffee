@@ -174,7 +174,7 @@ under `--no-run`. For a wrapper, supply `--target aarch64-linux` explicitly.
 ## Machine-readable test results
 
 `tea test --json -j 1` prints one JSON object per selected test file on
-Linux, macOS and Windows. Linux also supports `-j 2` and `--cache`. The
+Linux, macOS and Windows. All three accept `--cache`. Linux also supports `-j 2`. The
 [reference](../../docs/reference/tea.md#machine-readable-tests) describes
 the status values and log limits. The command keeps its exit status so
 CI can fail on compile errors as well as failed test programs.
@@ -560,7 +560,7 @@ by default. Tea enumerates files in byte order and forks workers directly.
 Use `--cache` for deterministic tests whose inputs are covered by the
 [cache checks](../../docs/reference/tea.md). An `ok (cached)` result skips
 both compilation and execution. Each worker resolves the test directory,
-Tea and the compiler together from the project directory. The [native scanner](src/cache_scan.cf) uses Linux directory descriptors, statx and /proc/self/fd. An incomplete scan forces a fresh run.
+Tea and the compiler together from the project directory. The [Linux scanner](src/cache_scan.cf) uses directory descriptors, statx and /proc/self/fd. The [serial scanner](windows/serial_cache.cf) on Windows and macOS uses Tea's checked file and directory operations. An incomplete scan forces a fresh run.
 Changing a tool's resolved path invalidates the result even if its bytes
 are unchanged. Tests that depend on external data, environment variables
 or side effects should use the default full run.

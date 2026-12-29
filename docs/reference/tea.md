@@ -38,9 +38,8 @@ makes the build fail even when a custom compiler exits successfully.
 ## Machine-readable tests
 
 Run `tea test --json -j 1` on Linux, macOS or Windows. Select files
-explicitly to control the report order. Linux also supports multiple
-workers and the test cache. The serial Windows and macOS runners always
-report `cached: false`.
+explicitly to control the report order. All three platforms support
+`--cache`. Linux also supports multiple workers.
 Each selected file produces a single JSON line in report order. Example
 from `coffee/sema` with `tea test --json tests/test_module_identity.cf`.
 
@@ -367,7 +366,17 @@ successful result. A cache hit prints `ok (cached)`, counts as a pass,
 skips both compilation and execution, and keeps the original logs.
 Omit `--cache` to force a fresh run.
 
-Each worker independently checks the invocation, inputs and recorded result.
+Windows and macOS share a [serial cache](../../coffee/tea/windows/serial_cache.cf)
+for directory-based projects. Tea checks the compiler command, working
+directory, tool binaries, test and include directories, manifests and
+standard library sources. It verifies the executable, both logs and a zero
+exit status on every hit. A fresh run records success only if inputs and
+compiled outputs still match afterward. File-based includes, unsafe paths
+and unresolved compilers force a fresh run. On Windows use the bundled
+compiler or an absolute path ending in `.exe`. On macOS Tea follows
+`PATH` for a bare compiler name. Keep cache directories local to one host.
+
+On Linux each worker independently checks the invocation, inputs and recorded result.
 
 1. Tea compares the project directory, the test's working directory and
    the test path. It also checks the paths and contents of Tea and the
@@ -402,7 +411,7 @@ programs launched by compiler wrappers, system libraries, external data,
 time, network conditions or service state. A cache hit cannot replay side
 effects such as file writes. Omit `--cache` if any of these matter.
 
-[Tests and JIT share a scanner](../../coffee/tea/src/cache_scan.cf) that
+On Linux [tests and JIT share a scanner](../../coffee/tea/src/cache_scan.cf) that
 uses Linux directory descriptors, `statx` and `/proc/self/fd`. It needs
 neither external tools such as `find` and `realpath` nor temporary file
 lists. A cycle, an unreadable input or a directory deeper than 64 levels

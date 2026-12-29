@@ -1,4 +1,5 @@
 c def tea_arg(index: int) -> object:
+c def _NSGetExecutablePath(path: object, size: object) -> int(4)+:
 c def tea_open(path: str, flags: int, mode: object) -> int:
 c def tea_spawn(argv: object, sibling: int, cwd: str, log: str) -> int:
 c def tea_dir(path: str, create: int) -> int:

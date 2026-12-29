@@ -81,7 +81,7 @@ Set-Location demo
 Set-Location $tools
 ```
 
-预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持测试缓存和增量构建。
+预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。使用 `tea test --cache` 可复用已核验的成功记录。暂不支持增量构建。
 
 用 `tea.exe build --lib -j 1` 发布自包含 `.cflib`。`check`、`build`、`run` 和 `test` 均可直接读取[静态库依赖](../../tea/README.md#static-portable-libraries-on-windows-and-macos)。暂不支持共享库部署。
 

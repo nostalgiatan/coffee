@@ -1,0 +1,202 @@
+# The two serial runners share checked file descriptors, directory discovery
+# and atomic publication with tea lock. Never read paths from a cache record.
+from tea_platform import *
+from win_lock import sorted_names
+from std.mem import StrBuf
+from std.strings import ascii_lower, ends_with, contains
+from std.path import path_join, dirname, basename
+from libc import read, close of c
+
+when target.os == "windows":
+    from host import cf_host_image of c
+    from std.strings import replace
+
+    def serial_image() -> str:
+        let data = new_buf(u8, 98304)
+        if cf_host_image(buf_ptr(data), len(data)) != 0:
+            return ""
+        return replace(&(buf_ptr(data) as str), "\\", "/")
+
+    def serial_compiler(image: &str, name: &str, sibling: bool) -> str:
+        if sibling:
+            return path_join(&dirname(image), name)
+        # CreateProcessW's bare-name search also depends on the parent
+        # executable and system directories. Do not guess its resolution.
+        if dep_absolute(&txt_of(name)) and ends_with(&ascii_lower(name), ".exe"):
+            return clone *name
+        return ""
+else:
+    from tea_host import _NSGetExecutablePath, realpath of c
+    from libc import getenv, access of c
+    from std.strings import split
+
+    def serial_real(path: &str) -> str:
+        let data = new_buf(u8, 4096)
+        if int(realpath(*path, buf_ptr(data))) == 0:
+            return ""
+        return clone (buf_ptr(data) as str)
+
+    def serial_image() -> str:
+        let data = new_buf(u8, 4096)
+        let size = new_buf(int, 1)
+        size[0] = len(data)
+        if _NSGetExecutablePath(buf_ptr(data), buf_ptr(size)) != 0:
+            return ""
+        return serial_real(&(buf_ptr(data) as str))
+
+    def serial_compiler(image: &str, name: &str, sibling: bool) -> str:
+        if contains(name, "/"):
+            if tea_test_path(*name) == 2:
+                return serial_real(name)
+            return ""
+        let env = getenv("PATH")
+        if int(env) == 0:
+            return ""
+        let dirs = split(&(env as str), ":")
+        for i in 0..dirs.len:
+            let path = path_join(&dirs.items[i], name)
+            if access(path, 1) == 0:
+                return serial_real(&path)
+        return ""
+
+# Match the Linux test digest and delimit fields outside the byte range.
+class SerialDigest:
+    a: int
+    b: int
+
+    def add(mut self, c: int) -> void:
+        self.a = wrapping_mul(self.a ^ c, 1099511628211)
+        self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
+
+    def text(mut self, word: &str) -> void:
+        for i in 0..len(word):
+            self.add(int(word[i]))
+        self.add(256)
+
+    def file(mut self, path: &str) -> void raises Error:
+        let fd = tea_lock_open(*path)
+        if fd < 0:
+            raise Error(1, "unavailable cache input")
+        self.text(path)
+        let data = new_buf(u8, 16384)
+        let n = read(fd, buf_ptr(data), len(data))
+        while n > 0:
+            for i in 0..n:
+                self.add(int(data[i]))
+            n = read(fd, buf_ptr(data), len(data))
+        if close(fd) != 0 or n < 0:
+            raise Error(1, "incomplete cache input")
+        self.add(257)
+
+    def manifest(mut self, dir: &str) -> void raises Error:
+        let path = path_join(dir, "coffee.toml")
+        if tea_lock_kind(path) != -2:
+            self.file(&path)?
+
+    def walk(mut self, dir: &str, depth: int) -> void raises Error:
+        let names = StrBuf.new()
+        if depth > 64 or not sorted_names(&mut names, dir, 0):
+            raise Error(1, "cannot enumerate cache input")
+        for i in 0..names.len:
+            let name = names.get(i)
+            let path = path_join(dir, &name)
+            let kind = tea_lock_kind(path)
+            if kind == 2:
+                self.walk(&path, depth + 1)?
+            elif kind != 1:
+                raise Error(1, "unsafe cache input")
+            else:
+                let leaf = ascii_lower(&name)
+                if leaf == "coffee.toml" or ends_with(&leaf, ".cf") or ends_with(&leaf, ".cfc") or ends_with(&leaf, ".cflib") or ends_with(&leaf, ".o") or ends_with(&leaf, ".obj") or ends_with(&leaf, ".lib") or ends_with(&leaf, ".a") or ends_with(&leaf, ".dll") or ends_with(&leaf, ".dylib"):
+                    self.file(&path)?
+
+    def library(mut self, root: &str) -> void raises Error:
+        let path = clone *root
+        let parts = ["library", "std", "src"]
+        for i in 0..len(parts):
+            path = path_join(&path, &parts[i])
+            let kind = tea_lock_kind(path)
+            if kind == -2:
+                return
+            if kind != 2:
+                raise Error(1, "unsafe SDK directory")
+        self.walk(&path, 0)?
+
+    def result(self) -> str:
+        return f"tea serial test v1\n{self.a} {self.b}\n"
+
+def serial_digest() -> SerialDigest:
+    return SerialDigest(a=1469598103934665603, b=7046029254386353131)
+
+def serial_miss(err: Error) -> str:
+    return ""
+
+@catch(serial_miss)
+def serial_inputs(words: &StrBuf, sibling: bool, inc: &Txt) -> str:
+    let cwd = pwd_of()
+    let image = serial_image()
+    if cwd.n == 0 or image == "":
+        return ""
+    let compiler = serial_compiler(&image, &words.items[0], sibling)
+    if compiler == "":
+        return ""
+    let h = serial_digest()
+    h.text(&txt_str(&cwd))
+    for i in 0..words.len:
+        h.text(&words.items[i])
+    h.file(&image)?
+    h.file(&compiler)?
+    h.file(&words.items[1])?
+    h.walk(&dirname(&words.items[1]), 0)?
+    h.manifest(".")?
+    let start = 0
+    for i in 0..inc.n:
+        if inc.b[i] == 10:
+            let path = span_str(inc, start, i)
+            start = i + 1
+            # File includes may have native sidecars outside the scan.
+            if tea_lock_kind(path) != 2:
+                return ""
+            h.walk(&path, 0)?
+            if ascii_lower(&basename(&path)) == "src":
+                h.manifest(&dirname(&path))?
+    h.library(".")?
+    let root = dirname(&compiler)
+    if basename(&root) == "bin":
+        root = dirname(&root)
+    h.library(&root)?
+    return h.result()
+
+@catch(serial_miss)
+def serial_compiled(dir: &str) -> str:
+    let bin = test_binary(dir)
+    if tea_test_path(bin) != 2:
+        return ""
+    let h = serial_digest()
+    h.file(&bin)?
+    h.file(&f"{dir}/compile.log")?
+    return h.result()
+
+# Bound reads even when a damaged stamp claims to be a huge file.
+def serial_matches(path: &str, value: &str) -> bool:
+    let fd = tea_lock_open(*path)
+    if fd < 0:
+        return False
+    let data = new_buf(u8, len(value) + 1)
+    let n = read(fd, buf_ptr(data), len(data))
+    if close(fd) != 0 or n != len(value):
+        return False
+    for i in 0..n:
+        if data[i] != value[i]:
+            return False
+    return True
+
+@catch(serial_miss)
+def serial_record(dir: &str, inputs: &str, compiled: &str) -> str:
+    if len(inputs) == 0 or len(compiled) == 0 or not serial_matches(&f"{dir}/status", "0"):
+        return ""
+    let h = serial_digest()
+    h.text(inputs)
+    h.text(compiled)
+    h.file(&f"{dir}/run.log")?
+    return h.result()

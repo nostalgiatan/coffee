@@ -30,6 +30,33 @@ pass='{"file":"tests/json_pass.cf","status":"success","exit_code":0,"cached":fal
 "$@" test --json -j 1 tests/json_pass.cf > single.jsonl
 printf '%s\n' "$pass" | cmp - single.jsonl
 
+# Reuse only complete successes. Changes in another search input, logs,
+# status or a damaged record must all force a fresh compile and run.
+cache_check() {
+    expected=$1
+    shift
+    "$@" test --json --cache -j 1 tests/json_pass.cf > single.jsonl
+    printf '%s\n' "$pass" | sed "s/\"cached\":false/\"cached\":$expected/" | cmp - single.jsonl
+}
+if [ "${TEA_SERIAL_CACHE:-0}" = 1 ]; then
+    cache_check false "$@"
+    cache_check true "$@"
+    printf '# changed\n' >> tests/json_exit.cf
+    cache_check false "$@"
+    cache_check true "$@"
+    record=target/test/json_pass
+    printf 'stale' > "$record/run.log"
+    cache_check false "$@"
+    printf '0x' > "$record/status"
+    cache_check false "$@"
+    printf 'truncated' > "$record/result.cache"
+    cache_check false "$@"
+    cache_check true "$@"
+    "$@" test --json -j 1 tests/json_pass.cf > single.jsonl
+    printf '%s\n' "$pass" | cmp - single.jsonl
+    test ! -e "$record/result.cache"
+fi
+
 rc=0
 "$@" test -j 1 --json tests/json_pass.cf 'tests/json_exit.cf' tests/json_bad.cf > mixed.jsonl || rc=$?
 test "$rc" = 1

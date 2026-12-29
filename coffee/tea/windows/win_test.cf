@@ -1,6 +1,7 @@
 # Serial test runner. Keep the compiler in the project and give only
 # the test process a private working directory.
 from test_json import *
+from serial_cache import *
 from tea_platform import *
 from host_io import tool_open
 from libc import write, close, read, lseek of c
@@ -64,7 +65,13 @@ def test_record(path: &str, data: &str) -> bool:
 def test_root() -> bool:
     return tea_dir("target", 1) != 0 and tea_dir("target/test", 1) != 0
 
-def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: &Selection, st: &mut Txt, json: bool) -> bool:
+class SerialTest:
+    status: Txt
+    cached: bool
+    cache: bool
+    json: bool
+
+def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: &Selection, test: &mut SerialTest) -> bool:
     let bin = test_binary(dir)
     let compile_log = f"{dir}/compile.log"
     let run_log = f"{dir}/run.log"
@@ -72,10 +79,6 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: 
     if not test_root() or tea_dir(*dir, 1) == 0 or not test_input(file):
         say(f"    {file} ... FAILED (unsafe test path)\n")
         return False
-    if tea_clear_result(status) == 0 or tea_clear_result(bin) == 0 or tea_clear_result(compile_log) == 0 or tea_clear_result(run_log) == 0:
-        say(f"    {file} ... FAILED (cannot clear previous results)\n")
-        return False
-
     let words = StrBuf.new()
     words.push(clone *compiler)
     words.push(clone *file)
@@ -88,9 +91,28 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: 
     includes(&mut words, inc)
     words.push("-o")
     words.push(clone bin)
+    let stamp = f"{dir}/result.cache"
+    let inputs = ""
+    if test.cache:
+        inputs = serial_inputs(&words, sibling, inc)
+        if inputs != "" and tea_lock_kind(stamp) == 1:
+            let record = serial_record(dir, &inputs, &serial_compiled(dir))
+            if record != "" and serial_matches(&stamp, &record):
+                test.cached = True
+                test.status.put("0")
+                if not test.json:
+                    say(f"    {file} ... ok (cached)\n")
+                return True
+    if tea_clear_result(stamp) == 0 or tea_clear_result(status) == 0 or tea_clear_result(bin) == 0 or tea_clear_result(compile_log) == 0 or tea_clear_result(run_log) == 0:
+        say(f"    {file} ... FAILED (cannot clear previous results)\n")
+        return False
+
     let rc = launch_to(&words, sibling, "", &compile_log)
     let result = "compile"
+    let compiled = ""
     if rc == 0 and tea_test_path(bin) == 2:
+        if inputs != "":
+            compiled = serial_compiled(dir)
         let full = test_workdir(dir)
         if len(full) == 0:
             say("tea: cannot resolve test directory\n")
@@ -102,8 +124,12 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: 
     if not test_root() or tea_dir(*dir, 1) == 0 or not test_record(&status, &result):
         say(f"    {file} ... FAILED (cannot record status)\n")
         return False
-    st.put(&result)
-    if json:
+    if result == "0" and compiled != "" and compiled == serial_compiled(dir) and inputs == serial_inputs(&words, sibling, inc):
+        let record = serial_record(dir, &inputs, &compiled)
+        if record != "":
+            tea_replace(stamp, "", -1, record, len(record))
+    test.status.put(&result)
+    if test.json:
         return result == "0"
     if result == "compile":
         say(f"    {file} ... FAILED (compile) see {compile_log}\n")
@@ -116,6 +142,7 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt, s: 
 
 def run_test(a: &Args) -> int:
     let json = test_json_requested(a)
+    let cache = False
     if json:
         tea_output = 2
     let compiler = tool_name("coffee2")
@@ -128,8 +155,8 @@ def run_test(a: &Args) -> int:
     while i < a.n:
         let w = a.get(i)
         if w.is("--cache"):
-            return test_cache_error()
-        if w.is("--json"):
+            cache = True
+        elif w.is("--json"):
             json = True
         elif w.is("--compiler") and i + 1 < a.n and a.get(i + 1).n > 0:
             i += 1
@@ -177,12 +204,12 @@ def run_test(a: &Args) -> int:
         return 1
     let passed = 0
     for k in 0..files.len:
-        let st = new_txt()
-        if run_one(&files.items[k], &dirs.items[k], &compiler, sibling, &inc, &s, &mut st, json):
+        let test = SerialTest(status=new_txt(), cached=False, cache=cache, json=json)
+        if run_one(&files.items[k], &dirs.items[k], &compiler, sibling, &inc, &s, &mut test):
             passed += 1
         if json:
-            let tail = serial_tail(&dirs.items[k], &st)
-            if not write_test_json(1, &files.items[k], &tail, &st, False):
+            let tail = serial_tail(&dirs.items[k], &test.status)
+            if not write_test_json(1, &files.items[k], &tail, &test.status, test.cached):
                 say("tea: cannot write test results\n")
                 return 1
     if passed != files.len:

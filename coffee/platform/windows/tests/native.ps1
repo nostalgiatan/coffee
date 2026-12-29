@@ -101,6 +101,16 @@ try {
         if ($LASTEXITCODE -or "$json" -cne '{"file":"tests/test_main.cf","status":"success","exit_code":0,"cached":false,"output":""}') {
             throw "Unexpected Tea JSON report: $json"
         }
+        foreach ($expected in $false, $true, $false, $true) {
+            $json = & $tea test --locked --json --cache -j 1 tests/test_main.cf
+            if ($LASTEXITCODE -or (ConvertFrom-Json $json).cached -ne $expected) {
+                throw "Unexpected Tea cache result: $json"
+            }
+            if ($expected) {
+                Set-Content -LiteralPath 'target/test/test_main/compile.log' -Value 'stale'
+            }
+        }
+        Invoke-TeaCheck 0 @('test', '--locked', '-j', '1')
         Invoke-TeaCheck 0 @('pack', '--deps', '--to', 'app.pack')
         Invoke-TeaCheck 0 @('unpack', 'app.pack', '--to', 'restored')
         $outside = New-Item -ItemType Directory -Path 'outside'

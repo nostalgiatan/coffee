@@ -138,7 +138,8 @@ with version constraints and builds the entire program in one process.
 - `test` runs `tests/*.cf` or the relative paths you specify, one at a time.
   See `target/test/<name>/` for compile and run logs and exit status. An empty
   selection fails. Each test child has a 600-second timeout. Tea manages only
-  the direct child. Test caching and incremental builds are unavailable.
+  the direct child. Use `tea test --cache` to reuse verified successes.
+  Incremental builds remain unavailable.
 - Use `tea.exe build --lib -j 1` to publish a self-contained `.cflib`.
   Static [binary dependencies](../../tea/README.md#static-portable-libraries-on-windows-and-macos)
   work with `check`, `build`, `run` and `test`. Shared binding is unavailable.

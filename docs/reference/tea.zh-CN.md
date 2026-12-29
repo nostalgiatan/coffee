@@ -16,7 +16,7 @@ Linux 和 macOS 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录
 
 ## 结构化测试结果
 
-Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文件输出一行 [JSON](tea.md#machine-readable-tests)。Linux 还支持并行测试和缓存。macOS 和 Windows 串行执行，`cached` 始终为 `false`。
+Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文件输出一行 [JSON](tea.md#machine-readable-tests)。三个平台都支持 `--cache`。Linux 还支持并行测试，macOS 和 Windows 串行执行。
 
 `status` 的四个值为 `success`、`exit`、`compile` 和 `missing`。编译失败或没有结果时 `exit_code` 为 `null`。Windows 保留完整的无符号进程退出码。`output` 最多保留日志末尾 16 KiB 中的 30 行，转义回车并将非法 UTF-8 字节替换为 U+FFFD。任一测试失败，命令仍会以非零状态退出。
 
@@ -62,7 +62,7 @@ tea deploy --unpack client.cfd --to ../installed --manifest client.manifest
 
 ## 项目命令
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`doctor`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 省略路径时扫描 `src/` 和 `tests/`。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
+[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`doctor`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 省略路径时扫描 `src/` 和 `tests/`。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，可用 `--cache` 复用成功结果。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -148,7 +148,9 @@ tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 
 对输入固定、可以跳过整次执行的测试，连续运行 `tea test --cache -j 1 tests/test_settings.cf`（在 `coffee/tea/examples/local/app` 下）。首次成功后保存记录。再次命中显示 `ok (cached)`，计入通过，跳过编译和运行，保留原有日志。去掉 `--cache` 可强制复验。
 
-每个工作进程独立校验下列内容。
+Windows 和 macOS 共用[串行缓存](../../coffee/tea/windows/serial_cache.cf)。Tea 核对编译命令、工作目录、工具文件、测试与搜索目录、清单和标准库源码。命中前还会检查可执行文件、两份日志及退出状态。只有输入与编译产物复核一致时才保存成功记录。使用文件形式的 `-I`、路径不安全或编译器位置无法确认时，Tea 会重新编译运行。Windows 优先使用同目录的编译器，也可指定以 `.exe` 结尾的绝对路径。macOS 按 `PATH` 查找未带目录的编译器。请在同一台机器上复用结果。
+
+Linux 上每个工作进程独立校验下列内容。
 
 - 项目与运行目录、测试路径、Tea 和编译器的路径与文件内容、有序 `-I`、`-j`。
 - 根项目及解析出的本地依赖清单、入口和入口目录、搜索目录、默认 `library/std/src` 及编译器 SDK 标准库下的 `.cf`、`.cfc`、`coffee.toml` 与本地链接文件（`.o`、`.a`、`.so` 和 `.so.*`）。对文件形式的 `-I name.cfc`，额外检查同目录实际选中的 `name.o` 或 `libname.a`。按路径和内容扫描，新增覆盖、删除和保留时间戳的修改都会失效。未引用的文件或同目录其他测试变化也可能触发重跑。
@@ -156,7 +158,7 @@ tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 
 Linux 上使用[共享库的测试](../../coffee/tea/README.md#cache-a-shared-test-on-linux)须同时加 `--locked --cache` 才能复用。Tea 校验锁文件、静态和共享依赖以及可执行文件中 `DT_NEEDED` 指向的库，写入成功记录前再检查一次。有 `LD_*` 环境变量、库丢失或损坏、部署无法核验时不复用。同目录中无关的旧版本不影响命中。
 
-缓存仅适用于可信的本地目录，要求测试期间输入稳定。它不会跟踪任意环境变量、编译器包装器调用的其他程序、系统库、外部数据、时间、网络或服务状态，也不会重放文件写入等副作用。依赖这些条件或需要每次产生副作用时，省略 `--cache`。[测试与 JIT 共用扫描逻辑](../../coffee/tea/src/cache_scan.cf)，通过 Linux 目录描述符、`statx` 和 `/proc/self/fd` 检查输入。无需 `find`、`realpath` 或临时列表。遇到循环、不可读输入或超过 64 层的目录时，放弃缓存，照常编译运行。
+缓存仅适用于可信的本地目录，要求测试期间输入稳定。它不会跟踪任意环境变量、编译器包装器调用的其他程序、系统库、外部数据、时间、网络或服务状态，也不会重放文件写入等副作用。依赖这些条件或需要每次产生副作用时，省略 `--cache`。Linux 上[测试与 JIT 共用扫描逻辑](../../coffee/tea/src/cache_scan.cf)，通过 Linux 目录描述符、`statx` 和 `/proc/self/fd` 检查输入。无需 `find`、`realpath` 或临时列表。遇到循环、不可读输入或超过 64 层的目录时，放弃缓存，照常编译运行。
 
 ## tea build 和 tea run
 

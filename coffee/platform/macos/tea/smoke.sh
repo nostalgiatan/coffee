@@ -182,8 +182,7 @@ printf '# changed\n' >> local/src/helper.cf
 expect_code 1 tea lock --check
 expect_code 1 tea build --locked
 expect_code 2 tea build --incremental
-expect_code 2 tea test --cache
 expect_code 2 tea build --debug
 expect_code 2 tea jit
-sh "$fixtures/check-json.sh" tea
+TEA_SERIAL_CACHE=1 sh "$fixtures/check-json.sh" tea
 echo 'tea smoke passed'
