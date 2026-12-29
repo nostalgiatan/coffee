@@ -69,10 +69,13 @@ of a signed step pattern. The original constant steps go into
 finish. Each row reports hits and elapsed time for the next four
 calls. Use `open_to_first` to measure actual startup.
 
-On all four targets, `churn.csv` records first-call, close and cycle P95 and P99
+On all five native targets, `churn.csv` records first-call, close and cycle P95 and P99
 for each fresh process. Each side runs six times per width, alternating
 order. Compare these with the main probe, where allocator history
-includes smaller modules. Fault counts are unavailable on Windows (NA).
+includes smaller modules. `churn.jsonl` retains the raw cycles from each
+pair. For 512 functions a second 100-sample batch follows the timed
+batch, giving 1,200 observations per side per round. Only the first
+batch contributes to the historical CSV and CPU/fault counters. Fault counts are unavailable on Windows (NA).
 
 Round 1 runs sparse and demand probes on v0.13.0 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to

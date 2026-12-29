@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+import json
 from pathlib import Path
 import statistics
 import subprocess
@@ -31,11 +32,18 @@ def sample(side, path, count):
     times = [statistics.median(r[k] for r in rows) for k in ("load", "first", "close", "cycle")]
     tails = [summary([r[k] for r in rows])[q] for k in ("first", "close", "cycle")
              for q in ("p95", "p99")]
-    print(*times, cpu, *faults, *tails)
+    # Keep the original batch and its fault/CPU accounting intact. Save
+    # individual observations so a slow block can be distinguished from
+    # a change affecting every fresh process. Never filter outliers.
+    batches = [rows]
+    if count == 512:
+        batches.append(short_cycles(lib, data, count)["samples_ns"])
+    print(json.dumps(dict(summary=[*times, cpu, *faults, *tails], batches=batches)))
 
 
 def compare(out, round_id, compiler):
-    with tempfile.TemporaryDirectory() as tmp, out.open("w", newline="") as f:
+    detail = out.with_suffix(".jsonl")
+    with tempfile.TemporaryDirectory() as tmp, out.open("w", newline="") as f, detail.open("w") as raw:
         writer = csv.writer(f)
         writer.writerow(("width,pair,side,sha256,load_ns,first_ns,close_ns,cycle_ns,cpu_ns,minflt,majflt,"
                          "first_p95,first_p99,close_p95,close_p99,cycle_p95,cycle_p99").split(","))
@@ -54,9 +62,15 @@ def compare(out, round_id, compiler):
                 if (pair + round_id) % 2 == 0:
                     order.reverse()
                 for side in order:
-                    result = subprocess.check_output(
+                    record = json.loads(subprocess.check_output(
                         [sys.executable, "-B", __file__, "--sample", side, str(path), str(count)],
-                        text=True, timeout=60).split()
+                        text=True, timeout=60))
+                    result = record["summary"]
+                    batches = record["batches"]
+                    if len(batches) != (2 if count == 512 else 1) or any(len(b) != 100 for b in batches):
+                        raise ValueError("incomplete short-cycle sample")
+                    raw.write(json.dumps(dict(width=count, pair=pair, side=side,
+                                              sha256=digest, batches=batches)) + "\n")
                     if len(result) != 13:
                         raise ValueError(result)
                     writer.writerow([count, pair, side, digest, *result])
