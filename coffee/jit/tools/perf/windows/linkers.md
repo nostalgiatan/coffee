@@ -36,10 +36,21 @@ creation, load and first call. Compare it alongside the separate phases.
 duration per serial path including staging and Python launch, before smoke
 tests. Do not infer build-time percentiles from these two runs.
 
+## Separate runtime selection from the linker
+
+The default serial build uses the system Universal CRT for heap operations.
+After the main rotation, build the same Coffee DLL again with `--crt msvcrt`
+and `--crt ucrtbase`. Check the import tables for allocation and copying
+and reuse the original image after verifying its digest. The extra rotation
+uses six fresh processes per runtime and width, each with 50 measured
+cycles. See `crt.json`, `crt.csv` and `crt-summary.csv`. Labels in these
+files identify the runtime used by Coffee's linker. The `msvc` label in
+`linkers.csv` identifies Microsoft's linker and its normal startup code.
+
 ## Locating a slow close
 
 After the regular runs, [trace_serial.py](trace_serial.py) rebuilds the
-three DLLs with `--trace`. Each runs in its own process with the same
+three DLLs and the two runtime controls with `--trace`. Each runs in its own process with the same
 512-function image. After eight warmups the host collects 200 new contexts.
 It checks each first call and closes the context before reading timestamps.
 Each DLL produces a `.cftrace` file and a JSON report named for its linker.

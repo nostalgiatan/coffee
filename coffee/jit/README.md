@@ -688,6 +688,13 @@ For a trusted synchronous embedder on Windows x64, a compiler from this
 checkout can build a smaller DLL using only Coffee and its PE linker.
 The Python build driver clears PATH for compilation. This variant uses
 Windows system DLLs. It requires no MSVC or MinGW installation.
+The serial profile uses `--crt ucrt-heap` by default. It resolves all heap
+operations through `ucrtbase.dll` and leaves the other supported C imports
+in `msvcrt.dll`. For a host without UCRT use `--crt msvcrt`. To select
+the Universal CRT for every C import use `--crt ucrtbase`. All profiles own
+their allocations internally. Never free a DLL allocation in the host or
+transfer ownership of host buffers to the DLL. Ordinary Coffee DLL builds
+keep their existing runtime unless the project selects another one.
 
 ```powershell
 python -B coffee/jit/tools/build-serial.py --compiler ./coffee2.exe --output out/serial --smoke
@@ -707,6 +714,9 @@ are exported. Use the full DLL for those operations.
 Add [`--source`](windows/source.md) to compile a trusted, self-contained
 Coffee unit in memory. This build adds `cfjit_load_source` and advertises
 `CFJIT_CAP_SOURCE`.
+
+For a diagnostic DLL, [enable phase timing](windows/trace.md). Record one
+context at a time and read the trace after closing it.
 
 The same driver accepts `--linker msvc` in an x64 MSVC developer shell or
 `--linker mingw --cc PATH_TO_MINGW_GCC`. Give each build its own output

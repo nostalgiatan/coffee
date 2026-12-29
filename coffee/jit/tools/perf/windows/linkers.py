@@ -36,21 +36,25 @@ def measure(probe, dll, width, directory):
                       bound=total*scale/hot, close=close*scale)
 
 
-def bench(root, round_id, dlls):
+def bench(root, round_id, dlls, *, series='linkers'):
     reports = root / "reports"
     order = list(dlls)
     if round_id == 2:
         order.reverse()
     groups = {}
-    with (reports / "linkers.csv").open("w", newline="") as fp:
+    with (reports / f"{series}.csv").open("w", newline="") as fp:
         writer = csv.writer(fp)
         writer.writerow(["width", "block", "position", "build", "sample", "metric", "ns"])
         for width in (1, 512):
             work = root / ("linkers-" + str(width))
-            work.mkdir()
-            compile_image(root / "drivers/previous.exe", work, width)
-            image_path(work, width).rename(work / "image.cflib")
-            (reports / f"linkers-{width}.sha256").write_text(sha(work / "image.cflib"))
+            digest = reports / f"linkers-{width}.sha256"
+            if series == "linkers":
+                work.mkdir()
+                compile_image(root / "drivers/previous.exe", work, width)
+                image_path(work, width).rename(work / "image.cflib")
+                digest.write_text(sha(work / "image.cflib"))
+            elif digest.read_text() != sha(work / "image.cflib"):
+                raise ValueError("runtime comparison needs the original verified image")
             # One complete rotation forward and one backward. Fresh process per DLL.
             for block in range(2 * len(order)):
                 seq = order if block < len(order) else order[::-1]
@@ -61,13 +65,32 @@ def bench(root, round_id, dlls):
                             writer.writerow([width, block, pos, key, sample, metric, ns])
                             if sample > 0:  # process-level and first-ever calls stay in the raw CSV
                                 groups.setdefault((width, key, metric), []).append(ns)
-    with (reports / "linkers-summary.csv").open("w", newline="") as fp:
+    with (reports / f"{series}-summary.csv").open("w", newline="") as fp:
         writer = csv.writer(fp)
         writer.writerow(["width", "build", "metric", "samples", "p50_ns", "p95_ns", "p99_ns"])
         for key, values in sorted(groups.items()):
             values.sort()
             writer.writerow([*key, len(values), statistics.median(values),
                              *[values[math.ceil(len(values)*p/100)-1] for p in (95, 99)]])
+
+
+def check_imports(path, crt):
+    # dumpbin prints a DLL heading followed by its imported symbol rows.
+    current = None
+    seen = {}
+    imports = subprocess.check_output(["dumpbin.exe", "/nologo", "/imports", path])
+    for line in imports.splitlines():
+        fields = line.lower().split()
+        if len(fields) == 1 and fields[0].endswith(b".dll"):
+            current = fields[0]
+        elif fields and fields[-1] in (b"malloc", b"calloc", b"free", b"memcpy"):
+            if fields[-1] in seen:
+                raise ValueError("duplicate CRT import")
+            seen[fields[-1]] = current
+    heap = b"msvcrt.dll" if crt == "msvcrt" else b"ucrtbase.dll"
+    copy = b"ucrtbase.dll" if crt == "ucrtbase" else b"msvcrt.dll"
+    if seen != {b"malloc": heap, b"calloc": heap, b"free": heap, b"memcpy": copy}:
+        raise ValueError(f"unexpected {crt} linkage: {seen}")
 
 
 def main():
@@ -96,6 +119,20 @@ def main():
         metadata.setdefault(key, {}).update(bytes=path.stat().st_size, sha256=sha(path))
     (root / "reports/linkers.json").write_text(json.dumps(metadata, indent=2))
     bench(root, args.round, dlls)
+
+    # Isolate runtime selection without altering the five-way rotation.
+    variants = {"ucrt-heap": dlls["coffee"]}
+    for crt in ("msvcrt", "ucrtbase"):
+        output = root / ("serial-" + crt)
+        subprocess.run([sys.executable, "-B", HERE.parents[1] / "build-serial.py",
+                        "--compiler", compiler, "--output", output,
+                        "--crt", crt, "--smoke"], check=True, timeout=300)
+        variants[crt] = output / "cfjit-serial.dll"
+    for crt, path in variants.items():
+        check_imports(path, crt)
+    (root / "reports/crt.json").write_text(json.dumps(
+        {key: sha(path) for key, path in variants.items()}, indent=2))
+    bench(root, args.round, variants, series="crt")
 
 
 if __name__ == "__main__":

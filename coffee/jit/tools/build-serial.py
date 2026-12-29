@@ -13,7 +13,9 @@ WIN = JIT / "windows"
 PLATFORM = SRC / "platform/windows"
 
 
-def build(compiler, output, linker, cc, source=False, trace=False):
+def build(compiler, output, linker, cc, source=False, trace=False, crt=None):
+    if crt and linker != "coffee":
+        raise ValueError("--crt requires --linker coffee")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as work:
         stage = Path(work)
@@ -60,6 +62,8 @@ def build(compiler, output, linker, cc, source=False, trace=False):
             cmd.extend(["-I", path])
         dll = "cfjit-serial.dll"
         if linker == "coffee":
+            # Keep every allocator and deallocator on the same runtime.
+            cmd.append("--dll-crt=" + (crt or "ucrt-heap"))
             subprocess.run([*cmd, "--shared", "--dll-entry=DllMain", "--dll-def=serial.def",
                             "-o", dll], cwd=stage, env={**os.environ, "PATH": ""}, check=True)
         else:
@@ -79,13 +83,17 @@ def main():
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--linker", choices=("coffee", "msvc", "mingw"), default="coffee")
+    parser.add_argument("--crt", choices=("ucrt-heap", "ucrtbase", "msvcrt"),
+                        help="runtime for the Coffee linker (default: ucrt-heap)")
     parser.add_argument("--cc", help="link.exe or MinGW GCC path")
     parser.add_argument("--source", action="store_true", help="include the single-unit Coffee front end")
     parser.add_argument("--trace", action="store_true", help="record serial JIT phase timings")
     parser.add_argument("--smoke", action="store_true", help="run native tests on Windows x64")
     args = parser.parse_args()
     compiler, output = args.compiler.resolve(), args.output.resolve()
-    build(compiler, output, args.linker, args.cc, args.source, args.trace)
+    if args.crt and args.linker != "coffee":
+        parser.error("--crt requires --linker coffee")
+    build(compiler, output, args.linker, args.cc, args.source, args.trace, args.crt)
     if args.smoke:
         subprocess.run([sys.executable, "-B", JIT / "tests/win64/serial.py", compiler,
                         output / "cfjit-serial.dll", *(["--source"] if args.source else []),

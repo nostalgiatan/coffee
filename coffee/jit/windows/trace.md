@@ -7,6 +7,9 @@ comparisons. Timing calls and three extra context fields affect the sample.
 python -B coffee/jit/tools/build-serial.py --compiler ./coffee2.exe --output out/trace --trace --smoke
 ```
 
+Pass `--crt msvcrt` to compare the same self-linked code under the legacy
+runtime. The default serial profile uses `ucrtbase.dll` for heap operations.
+
 Add [`--source`](source.md) to include the in-memory compiler. Both variants
 use the same tracing interface. Only `--trace` exports ordinal 55.
 

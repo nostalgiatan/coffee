@@ -138,6 +138,8 @@ Invoke-CheckedProgram python.exe -B "$web/tools/web_peer.py" "$Root/candidate/we
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../../tea/tools/check_libtea.py" $compiler --matrix
 
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../build-serial.py" --compiler $compiler --output "$Root/serial-source" --source --smoke
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../build-serial.py" --compiler $compiler --output "$Root/source-trace" --source --trace --smoke
+Invoke-CheckedProgram "$Root/candidate/reclaim.exe" "$Root/source-trace/cfjit-serial.dll" | Tee-Object "$reports/source-trace.heap"
 Invoke-CheckedProgram "$Root/candidate/reclaim.exe" "$Root/serial-source/cfjit-serial.dll" | Tee-Object "$reports/source.heap"
 
 # Keep all linker experiments outside the existing full-runtime timings.

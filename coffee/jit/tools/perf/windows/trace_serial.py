@@ -60,10 +60,14 @@ def measure(path, image, out):
 def run(root, round_id, gcc):
     compiler = root / "drivers/candidate.exe"
     image = root / "linkers-512/image.cflib"
-    for linker in ("msvc", "mingw", "coffee")[::1 if round_id == 1 else -1]:
+    order = ("msvc", "mingw", "coffee")
+    for linker in (*order[::1 if round_id == 1 else -1], "msvcrt", "ucrtbase"):
+        backend = "coffee" if linker in ("msvcrt", "ucrtbase") else linker
         folder = root / ("trace-" + linker)
         cmd = [sys.executable, "-B", HERE.parents[1] / "build-serial.py",
-               "--compiler", compiler, "--output", folder, "--linker", linker, "--trace"]
+               "--compiler", compiler, "--output", folder, "--linker", backend, "--trace"]
+        if linker in ("msvcrt", "ucrtbase"):
+            cmd.extend(["--crt", linker])
         if linker == "mingw":
             cmd.extend(["--cc", gcc])
         subprocess.run(cmd, check=True, timeout=300)
