@@ -194,6 +194,8 @@ def reserve_entry(slot: int, root: int, pin: &mut EntryPin, pure: bool, err: obj
 # locals. Keep only a generation handle and a checked slot hint across
 # callbacks. A concurrent replacement can move the module record.
 def invoke_trusted(h: int, key: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
+    when build.feature("cfjit.trace"):
+        trace_call_begin()
     while True:
         let guard = lock_registry()
         let slot = ctx_slot(h)
@@ -218,8 +220,14 @@ def invoke_trusted(h: int, key: object, args: object, argc: int, ret: int, out: 
                 return promote
             guard.held = False
             registry_unlock()
+            when build.feature("cfjit.trace"):
+                trace_execute_begin()
             run_entry(address, args, argc, ret, out, err, errn)
+            when build.feature("cfjit.trace"):
+                trace_execute_end()
             release_direct(slot, mode, generation, root, promote)
+            when build.feature("cfjit.trace"):
+                trace_call_end()
             return 0
         guard.held = False
         return invoke_linked_locked(slot, root, row, args, argc, ret, out, err, errn)
@@ -236,8 +244,14 @@ def invoke_linked_locked(slot: int, root: int, row: int, args: object, argc: int
         return status
     guard.held = False
     registry_unlock()
+    when build.feature("cfjit.trace"):
+        trace_execute_begin()
     run_entry(pin.addr, args, argc, ret, out, err, errn)
+    when build.feature("cfjit.trace"):
+        trace_execute_end()
     unpin_entry(slot, &pin)
+    when build.feature("cfjit.trace"):
+        trace_call_end()
     return 0
 
 def run_entry(address: int, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> void:

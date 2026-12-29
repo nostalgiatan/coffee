@@ -39,11 +39,15 @@ c def cfjit_load_source(h: int, input: object, n: int, err: object, errn: int) -
     let s = reserve_edit(h, ModuleEdit.Load, 0, input, n, err, errn)
     if s < 0:
         return s
+    when build.feature("cfjit.trace"):
+        trace_load_begin(True)
     let settings = enter_embed_compile(embed_machine)
     capture_source_errors(err, errn)
     let lib = source_image(input, n)
     let written = finish_source_errors()
     if lib.n == 0:
+        when build.feature("cfjit.trace"):
+            trace_load_end(-101)
         ctxs[s][0].exclusive = False
         if written == 0:
             put_err_lit(err, errn, "source compilation failed")
@@ -51,4 +55,9 @@ c def cfjit_load_source(h: int, input: object, n: int, err: object, errn: int) -
     let data = new_buf(u8, lib.n)
     for i in 0..lib.n:
         data[i] = u8(lib.b[i])
-    return finish_edit(s, ModuleEdit.Load, 0, buf_ptr(data), lib.n, err, errn, False)
+    when build.feature("cfjit.trace"):
+        let result = finish_edit(s, ModuleEdit.Load, 0, buf_ptr(data), lib.n, err, errn, False)
+        trace_load_end(result)
+        return result
+    else:
+        return finish_edit(s, ModuleEdit.Load, 0, buf_ptr(data), lib.n, err, errn, False)

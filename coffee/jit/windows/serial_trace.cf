@@ -1,0 +1,167 @@
+# One serial coordinator, one diagnostic sample. Timestamps only on the
+# measured path. The reader converts intervals and formats the records.
+from kernel32 import QueryPerformanceCounter, QueryPerformanceFrequency of c
+from phase_trace import phase_record
+
+let load_start = 0
+let load_decode = 0
+let load_codegen = 0
+let load_publish = 0
+let load_end = 0
+let load_source = False
+let call_start = 0
+let call_execute = 0
+let call_release = 0
+let call_end = 0
+let close_start = 0
+let close_images = 0
+let close_drop = 0
+let close_exports = 0
+let close_modules = 0
+let close_tail = 0
+let close_end = 0
+let dropping_context = False
+
+def trace_tick() -> int:
+    let tick = 0
+    if QueryPerformanceCounter(&mut tick) == 0:
+        return -1
+    return tick
+
+def trace_reset() -> void:
+    load_start = 0
+    load_end = 0
+    call_end = 0
+    close_end = 0
+
+def trace_load_begin(source: bool) -> void:
+    trace_reset()
+    load_source = source
+    load_start = trace_tick()
+
+def trace_decode_begin() -> void:
+    if load_start != 0 and load_end == 0:
+        load_decode = trace_tick()
+
+def trace_decode_end() -> void:
+    if load_start != 0 and load_end == 0:
+        load_codegen = trace_tick()
+
+def trace_codegen_end() -> void:
+    if load_start != 0 and load_end == 0:
+        load_publish = trace_tick()
+
+def trace_load_end(result: int) -> void:
+    if result > 0:
+        load_end = trace_tick()
+    else:
+        load_start = 0
+
+def trace_call_begin() -> void:
+    if call_end == 0:
+        call_start = trace_tick()
+
+def trace_execute_begin() -> void:
+    if call_end == 0:
+        call_execute = trace_tick()
+
+def trace_execute_end() -> void:
+    if call_end == 0:
+        call_release = trace_tick()
+
+def trace_call_end() -> void:
+    if call_end == 0:
+        call_end = trace_tick()
+
+def trace_images_begin() -> void:
+    close_exports = 0
+    close_modules = 0
+    close_tail = 0
+    close_images = trace_tick()
+
+def trace_images_end() -> void:
+    close_drop = trace_tick()
+    dropping_context = True
+
+# Fields drop in declaration order. Mark both sides of Ctx.ex and Ctx.mods without
+# moving, replacing or explicitly freeing any of the context's resources.
+class TraceBoundary:
+    index: int
+
+    def __drop__(self) -> void:
+        if dropping_context:
+            if self.index == 0:
+                close_exports = trace_tick()
+            elif self.index == 1:
+                close_modules = trace_tick()
+            else:
+                close_tail = trace_tick()
+
+def trace_close_end(start: int) -> void:
+    close_end = trace_tick()
+    close_start = start
+    dropping_context = False
+
+# Subtract timestamps before scaling. Round shared endpoints once, so
+# inclusive root durations always cover the sum of child durations.
+def trace_ns(start: int, tick: int, hz: int) -> int:
+    if start < 0 or tick < start:
+        return -1
+    let dt = tick - start
+    if dt // hz > 9223372035:
+        return -1
+    return dt // hz * 1000000000 + (dt % hz) * 1000000000 // hz
+
+c def cfjit_trace_read(out: object, capacity: int) -> int:
+    let hz = 0
+    if QueryPerformanceFrequency(&mut hz) == 0 or hz <= 0 or hz > 9223372036:
+        return -1
+    let text = ""
+    if load_end != 0:
+        let a = trace_ns(load_start, load_decode, hz)
+        let b = trace_ns(load_start, load_codegen, hz)
+        let c = trace_ns(load_start, load_publish, hz)
+        let d = trace_ns(load_start, load_end, hz)
+        if a < 0 or b < a or c < b or d < c:
+            return -1
+        if load_source:
+            text += phase_record("jit.load.source", a, 1)
+        else:
+            text += phase_record("jit.load.prepare", a, 1)
+        text += phase_record("jit.load.decode", b - a, 1)
+        text += phase_record("jit.load.codegen", c - b, 1)
+        text += phase_record("jit.load.publish", d - c, 1)
+        text += phase_record("jit.load", d, 0)
+    if call_end != 0:
+        let a = trace_ns(call_start, call_execute, hz)
+        let b = trace_ns(call_start, call_release, hz)
+        let c = trace_ns(call_start, call_end, hz)
+        if a < 0 or b < a or c < b:
+            return -1
+        text += phase_record("jit.call.resolve", a, 1)
+        text += phase_record("jit.call.execute", b - a, 1)
+        text += phase_record("jit.call.release", c - b, 1)
+        text += phase_record("jit.call", c, 0)
+    if close_end != 0:
+        let a = trace_ns(close_start, close_images, hz)
+        let b = trace_ns(close_start, close_drop, hz)
+        let c = trace_ns(close_start, close_end, hz)
+        if a < 0 or b < a or c < b:
+            return -1
+        text += phase_record("jit.close.prepare", a, 1)
+        text += phase_record("jit.close.release_images", b - a, 1)
+        let x = trace_ns(close_start, close_exports, hz)
+        let y = trace_ns(close_start, close_modules, hz)
+        let z = trace_ns(close_start, close_tail, hz)
+        if x < b or y < x or z < y or z > c:
+            return -1
+        text += phase_record("jit.close.exports", y - x, 1)
+        text += phase_record("jit.close.modules", z - y, 1)
+        text += phase_record("jit.close.remaining", (x - b) + (c - z), 1)
+        text += phase_record("jit.close", c, 0)
+    let size = len(text)
+    if int(out) != 0 and capacity > size:
+        for i in 0..size:
+            poke8((int(out) + i) as object, text[i])
+        poke8((int(out) + size) as object, 0)
+    return size

@@ -1,5 +1,6 @@
 """Exercise the actual DLL on Win64. No compiler is required at run time."""
 import _ctypes
+import argparse
 import ctypes as c
 import os
 from pathlib import Path
@@ -11,7 +12,56 @@ import tempfile
 I, P = c.c_int64, c.c_void_p
 
 
-def check(lib, first, second, with_source):
+def check_trace(bind, first, with_source):
+    read = bind("trace_read", P, I)
+    close = bind("close", I)
+    h = bind("new")()
+    assert h > 0 and read(None, 0) == 0
+    load = bind("load_source" if with_source else "load", I, P, I, P, I)
+    unit = b"c def compute(x: int, y: int) -> int: return x + y\n" if with_source else first
+    assert load(h, b"?", 1, None, 0) < 0 and read(None, 0) == 0
+    assert load(h, unit, len(unit), None, 0) > 0
+    args, out = (I * 2)(40, 2), I()
+    token = (I * 5)()
+    if with_source:
+        assert bind("bind_i64", I, P, I, P, P, I)(h, b"compute", 2, token, None, 0) == 0
+    call = bind("call_bound_i64v" if with_source else "call_i64v", I, P, P, I, P, P, I)
+
+    def snapshot():
+        size = read(None, 0)
+        assert 0 < size < 4096
+        buf = c.create_string_buffer(b"x" * (size + 1))
+        assert read(buf, size) == size and buf.value == b"x" * (size + 1)
+        assert read(buf, size + 1) == size and len(buf.value) == size
+        return buf.value.decode("ascii")
+
+    invoke = h, token if with_source else b"compute", args
+    assert call(*invoke, 1, c.byref(out), None, 0) < 0
+    assert "jit.call" not in snapshot()
+    assert call(*invoke, 2, c.byref(out), None, 0) == 0 and out.value == 42
+    before = snapshot()
+    assert call(*invoke, 2, c.byref(out), None, 0) == 0 and snapshot() == before
+    assert close(h) == 0
+    records = snapshot().splitlines()
+    for root, children in [
+        ("jit.load", ["source" if with_source else "prepare", "decode", "codegen", "publish"]),
+        ("jit.call", ["resolve", "execute", "release"]),
+        ("jit.close", ["prepare", "release_images", "exports", "modules", "remaining"]),
+    ]:
+        elapsed = 0
+        for suffix in [*children, ""]:
+            phase = f"{root}.{suffix}" if suffix else root
+            tag, version, depth, ns, name = records.pop(0).split("\t")
+            assert (tag, version, depth, name) == ("CFTRACE", "1", "1" if suffix else "0", phase)
+            assert ns.isdecimal()
+            if suffix:
+                elapsed += int(ns)
+            else:
+                assert int(ns) == elapsed
+    assert not records
+
+
+def check(lib, first, second, with_source, with_trace):
     def bind(name, *args):
         fn = getattr(lib, "cfjit_" + name)
         fn.argtypes, fn.restype = args, I
@@ -28,6 +78,10 @@ def check(lib, first, second, with_source):
         serial["cfjit_load_source"] = "54"
     else:
         assert not hasattr(lib, "cfjit_load_source")
+    if with_trace:
+        serial["cfjit_trace_read"] = "55"
+    else:
+        assert not hasattr(lib, "cfjit_trace_read")
     for name, ordinal in serial.items():
         assert c.cast(lib[int(ordinal)], P).value == c.cast(getattr(lib, name), P).value
     for name in (full.keys() - serial.keys()) | {"DllMain", "cfjit_release_globals"}:
@@ -103,9 +157,11 @@ def check(lib, first, second, with_source):
     finally:
         assert close(h) == 0
     assert bound(*invoke) == -1 and result.value == (78 if with_source else 80)
+    if with_trace:
+        check_trace(bind, first, with_source)
 
 
-def main(compiler, dll, with_source):
+def main(compiler, dll, with_source, with_trace):
     if not __debug__:
         raise RuntimeError("Assertions required")
     with tempfile.TemporaryDirectory() as tmp:
@@ -123,11 +179,17 @@ def main(compiler, dll, with_source):
     for _ in range(3):
         lib = c.CDLL(str(dll))
         try:
-            check(lib, *images, with_source)
+            check(lib, *images, with_source, with_trace)
         finally:
             _ctypes.FreeLibrary(lib._handle)
     print("serial JIT passed", dll)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3:] == ["--source"])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("dll", type=Path)
+    parser.add_argument("--source", action="store_true")
+    parser.add_argument("--trace", action="store_true")
+    options = parser.parse_args()
+    main(options.compiler.resolve(), options.dll.resolve(), options.source, options.trace)

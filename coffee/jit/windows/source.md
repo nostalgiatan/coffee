@@ -54,3 +54,6 @@ It serializes runtime CFLIB in memory and passes the bytes to the same
 verifier, linker and publication path as a prebuilt module. This costs an
 extra encode and decode. Reuse the module and bind hot integer entries once
 with `cfjit_bind_i64`. A binding expires on unload or replacement.
+
+For a separate diagnostic build, [record the serial JIT phases](trace.md)
+with `--trace`. Combine it with `--source` to include front-end timing.

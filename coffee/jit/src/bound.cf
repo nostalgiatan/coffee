@@ -103,6 +103,8 @@ def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object,
     return reserve_entry(slot, root, pin, pure, err, errn)
 
 c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
+    when build.feature("cfjit.trace"):
+        trace_call_begin()
     # A binding already denotes a materialized generation. It can never
     # enter named dispatch's compile/retry loop, even during replacement.
     let rc = check_bound(entry, args, argc, out, err, errn)
@@ -126,9 +128,15 @@ c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out:
         return promote
     guard.held = False
     registry_unlock()
+    when build.feature("cfjit.trace"):
+        trace_execute_begin()
     let value = isolated_dispatch(address, int(args), argc)
     poke64(int(out), value)
     if int(err) != 0 and errn > 0:
         poke8(int(err), 0)
+    when build.feature("cfjit.trace"):
+        trace_execute_end()
     release_direct(slot, mode, generation, root, promote)
+    when build.feature("cfjit.trace"):
+        trace_call_end()
     return 0

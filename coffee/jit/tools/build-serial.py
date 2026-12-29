@@ -13,7 +13,7 @@ WIN = JIT / "windows"
 PLATFORM = SRC / "platform/windows"
 
 
-def build(compiler, output, linker, cc, source=False):
+def build(compiler, output, linker, cc, source=False, trace=False):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as work:
         stage = Path(work)
@@ -27,17 +27,26 @@ def build(compiler, output, linker, cc, source=False):
         includes.extend(SRC / unit / "src" for unit in
                         ("jit", "ld", "driver", "ir", "own", "types", "sema", "parser", "lexer"))
         entry = "windows_entry.cf"
+        features = []
+        if trace:
+            features.append("cfjit.trace")
+            shutil.copyfile(WIN / "serial_trace.cf", stage / "serial_trace.cf")
+            with (stage / "serial.def").open("a", encoding="ascii") as exports:
+                exports.write("    cfjit_trace_read @55\n")
         if source:
+            features.append("cfjit.source")
             entry = "source_entry.cf"
             shutil.copyfile(WIN / entry, stage / entry)
             shutil.copyfile(WIN / "source_say.cf", stage / "say.cf")
             with (stage / "serial.def").open("a", encoding="ascii") as exports:
                 exports.write("    cfjit_load_source @54\n")
-            # driver_clock and image_host import the same Win32 namespace.
+        if source or trace:
+            # The front end, tracer and image host share the Win32 namespace.
             rel = Path("std/src/platform/windows")
             std = SRC.parent / "library" / rel
-            (stage / rel).mkdir(parents=True)
-            shutil.copyfile(std / "clock.cf", stage / rel / "clock.cf")
+            if source:
+                (stage / rel).mkdir(parents=True)
+                shutil.copyfile(std / "clock.cf", stage / rel / "clock.cf")
             decls = (stage / "kernel32.cfc").read_text(encoding="utf-8").splitlines()
             for line in (std / "kernel32.cfc").read_text(encoding="utf-8").splitlines():
                 if line.startswith(("c def GetSystemTimeAsFileTime(", "c def QueryPerformance")):
@@ -45,8 +54,8 @@ def build(compiler, output, linker, cc, source=False):
             (stage / "kernel32.cfc").write_text("\n".join(decls) + "\n", encoding="utf-8")
         cmd = [compiler, entry, "--target=x86_64-windows", "--verify",
                "--coff-order=source", "-j", "1"]
-        if source:
-            cmd.append("--features=cfjit.source")
+        if features:
+            cmd.append("--features=" + ",".join(features))
         for path in includes:
             cmd.extend(["-I", path])
         dll = "cfjit-serial.dll"
@@ -72,13 +81,15 @@ def main():
     parser.add_argument("--linker", choices=("coffee", "msvc", "mingw"), default="coffee")
     parser.add_argument("--cc", help="link.exe or MinGW GCC path")
     parser.add_argument("--source", action="store_true", help="include the single-unit Coffee front end")
+    parser.add_argument("--trace", action="store_true", help="record serial JIT phase timings")
     parser.add_argument("--smoke", action="store_true", help="run native tests on Windows x64")
     args = parser.parse_args()
     compiler, output = args.compiler.resolve(), args.output.resolve()
-    build(compiler, output, args.linker, args.cc, args.source)
+    build(compiler, output, args.linker, args.cc, args.source, args.trace)
     if args.smoke:
         subprocess.run([sys.executable, "-B", JIT / "tests/win64/serial.py", compiler,
-                        output / "cfjit-serial.dll", *(["--source"] if args.source else [])], check=True)
+                        output / "cfjit-serial.dll", *(["--source"] if args.source else []),
+                        *(["--trace"] if args.trace else [])], check=True)
 
 
 if __name__ == "__main__":
