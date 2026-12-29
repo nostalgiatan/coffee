@@ -64,5 +64,5 @@ owners and swaps. For trusted fault isolation from a single-threaded C parent, u
 `cfjit_portable_run` from `include/cfjit_worker.h` with a waitable SIGCHLD.
 It forks a private copy, reaps the direct child on timeout and leaves
 the result untouched on error. It does not provide a sandbox. Linux
-process jobs and the executable-based `cfjit_run` API are unavailable. `include/cfjit.cfc` lists the available Coffee declarations.
+process jobs and the executable-based `cfjit_run` return -8. These symbols are present for portable linking. `include/cfjit.cfc` lists the available Coffee declarations.
 The Python and Rust bindings ship as source under `bindings`.

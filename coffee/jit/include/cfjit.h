@@ -13,7 +13,11 @@
  * On Linux, *_isolated and submit/wait/cancel require a single-threaded parent.
  * Multithreaded Linux hosts can use the *_worker functions for process isolation.
  * Win64 also supports isolated calls and workers. Build modules for Windows.
- * Check cfjit_caps() before choosing an execution mode. */
+ * Loading, binding, compilation and checked calls execute in the host.
+ * Only explicit worker, isolated and async process requests can launch a
+ * child. Batch and compiler workers are threads. This is not a sandbox
+ * for guest code or callbacks. Check cfjit_caps() before requesting a
+ * mode. Unsupported portable process entries return -8 without execution. */
 #ifndef CFJIT_H
 #define CFJIT_H
 #include <stddef.h>

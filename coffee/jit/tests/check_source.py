@@ -1,6 +1,7 @@
 """Exercise a threaded source-capable JIT on trusted local input."""
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
+import os
 from pathlib import Path
 import sys
 import threading
@@ -23,6 +24,24 @@ def check(path):
     metrics = bind("owner_metrics", i, i, p)
     call = bind("call_i64v", i, p, p, i, p, p, i)
     assert caps() & 131 == 131
+    # Every threaded host exposes the common ABI. Unsupported process
+    # modes must leave outputs untouched and never invoke a guest.
+    if not caps() & 120:
+        out = i(790)
+        err = ct.create_string_buffer(256)
+        for name, signature in (
+            ("call_i64_isolated", "ipiO"), ("run_i64_isolated", "ipipiO"),
+            ("call_i64v_isolated", "ippiO"), ("run_i64v_isolated", "ipippiO"),
+            ("call_void_isolated", "ippi"), ("run_void_isolated", "ipippi"),
+            ("submit_i64v", "ippi"), ("submit_void", "ippi"), ("wait", "iiOi"),
+            ("run", "ppippiOiii"), ("run_i64v_worker", "ppippiOi"),
+            ("run_void_worker", "ppippii"),
+        ):
+            fn = bind(name, *(i if c == "i" else p for c in signature), p, i)
+            args = [0 if c == "i" else ct.byref(out) if c == "O" else None for c in signature]
+            err.value = b""
+            assert fn(*args, err, len(err)) == -8 and err.value and out.value == 790, name
+        assert bind("cancel", i, i)(0, 0) == bind("cancel_all", i)(0) == -8
 
     def invoke(h, k, offset):
         arg, out = i(-17), i()
@@ -86,4 +105,13 @@ def check(path):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("checks require assertions")
-    check(Path(sys.argv[1]))
+    # Neither PATH nor a configured external worker is required.
+    path = Path(sys.argv[1]).resolve(strict=True)
+    os.environ["PATH"] = ""
+    os.environ["CFJIT_BIN"] = str(path.with_name("absent-worker"))
+    if os.name == "posix":
+        import resource
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    check(path)
+    if os.name == "posix":
+        assert resource.getrusage(resource.RUSAGE_CHILDREN) == before, "unexpected child resource use"

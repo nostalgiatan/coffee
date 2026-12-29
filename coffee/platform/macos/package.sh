@@ -76,7 +76,7 @@ python3 -B "$repo/coffee/prof/tests/check_trace.py" "$sdk/bin/cfprof"
 
 # Static and dynamic embedders get the same threaded portable core.
 parts=("$objects/cfjit.$target.o")
-for input in "$src/sdk/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c"; do
+for input in "$src/sdk/setup.c" "$jit/portable/io.c" "$jit/portable/process_abi.c" "$jit/posix/jit_posix.c"; do
     obj=$work/$(basename "$input" .c).o
     cc "${flags[@]}" -pthread -I "$jit/include" -I "$jit/portable" -c "$input" -o "$obj"
     parts+=("$obj")
@@ -91,6 +91,9 @@ nm -gU "$lib.dylib" | awk '{sub(/^_/, "", $NF); print $NF}' > "$work/exports"
 awk 'NR==FNR {symbols[$1]=1; next}
      $1=="c" && $2=="def" {fn=$3; sub(/[(].*/, "", fn); if (fn in symbols) print}' \
     "$work/exports" "$jit/include/cfjit.cfc" > "$sdk/include/cfjit.cfc"
+awk '$1 ~ /^cfjit_/ {print $1}' "$jit/windows/cfjit.def" | while read -r name; do
+    grep -Fxq "$name" "$work/exports" || { echo "missing public entry $name" >&2; exit 1; }
+done
 grep -q '^c def cfjit_owner_new(' "$sdk/include/cfjit.cfc"
 host=("${flags[@]}" "${stack[@]}" -I "$sdk/include" "$sdk/examples/host.c" -pthread)
 cc "${host[@]}" "$lib.a" -o "$work/static-host"

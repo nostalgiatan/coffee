@@ -37,7 +37,7 @@ else
     core=$out/cfjit.$target.o
     first=$out/first.$target.cflib
     second=$out/second.$target.cflib
-    link=(-pthread -DCFJIT_THREADED "$jit/posix/jit_posix.c")
+    link=("$here/process_abi.c" -pthread -DCFJIT_THREADED "$jit/posix/jit_posix.c")
     cc -std=c11 -O2 -Wall -Wextra -Werror -pthread "$jit/tests/lazy_dispatch.c" -o "$out/schedule"
     "$out/schedule"
 fi

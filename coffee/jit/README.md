@@ -23,6 +23,14 @@ isolation, timeouts or imports. A source smoke test checks compilation,
 failed-load rollback and execution. Other checks only verify symbols and
 capability bits. A worker still needs its matching executable. On macOS
 v0.13.1 the header declares worker and job APIs that the dylib omits.
+In this checkout portable threaded builds provide those symbols and
+return -8 without modifying the result when the capability is absent.
+
+Ordinary loading, binding, lazy compilation and calls stay in the host
+process. Compiler and batch workers are threads. The library only starts
+a child on an explicit process request such as `cfjit_run`, an isolated
+call, a submitted process job or `cfjit_portable_run`. Guest code and host
+callbacks retain the host's permissions. No in-process sandbox is implied.
 Resolve optional symbols dynamically before use.
 
 Repeat `--require` to combine profiles. Exit status 0 means the requested
@@ -142,7 +150,8 @@ keeps the context mapped.
 
 ## Portable child calls
 
-Link the [portable object](portable/build.sh) with [host I/O](portable/io.c)
+Link the [portable object](portable/build.sh) with [host I/O](portable/io.c),
+[portable process status entries](portable/process_abi.c)
 and the platform gate shown in [test-macos.sh](portable/test-macos.sh),
 [test-windows.cmd](portable/test-windows.cmd) or [test-linux.sh](portable/test-linux.sh).
 Implement `cfjit_worker_setup`. Run child calls in a single-threaded host,
