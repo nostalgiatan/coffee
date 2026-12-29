@@ -4,7 +4,7 @@ from std.args import read_args
 from std.process import Command
 from std.env import env_or
 from std.fs import read_file_limited
-from std.strings import ascii_lower, split_lines, starts_with
+from std.strings import ascii_lower, split_lines, starts_with, str_slice
 from std.path import basename, dirname
 from std.platform.wide import wide_text
 from kernel32 import GetCurrentDirectoryW, GetModuleFileNameW, WideCharToMultiByte, GetFileAttributesW, GetLastError of c
@@ -66,7 +66,20 @@ def default_program(tool: &str) -> str:
             let c = number[i]
             if not ((c >= '0' and c <= '9') or (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or c == '.' or c == '-' or c == '_'):
                 return ""
-        let kit = "@HOME@/toolchains/" + number + "-windows-x86_64/"
+        let config = read_file_limited("@HOME@/config.toml", 65536)?
+        let entries = split_lines(&config)
+        if entries.len == 0:
+            return ""
+        let line = entries.get(0)
+        if len(line) < 18 or not starts_with(&line, "directory = ") or line[12] != 34 or line[len(line) - 1] != 34:
+            return ""
+        let directory = str_slice(&line, 13, len(line) - 1)
+        if directory[1] != ':' or directory[2] != '/':
+            return ""
+        for i in 0..len(directory):
+            if directory[i] == 34 or directory[i] == 92 or directory[i] == 59:
+                return ""
+        let kit = directory + "/" + number + "-windows-x86_64/"
         let program = kit + tool
         if present(kit + ".tea-toolchain.json") and present(clone program):
             return program

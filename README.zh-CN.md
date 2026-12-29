@@ -2,7 +2,7 @@
 
 # Coffee
 
-[下载 v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[下载 v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [安全报告](SECURITY.md) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee 是一门静态类型语言，用缩进划分代码块，在编译时检查所有权。编译器和 JIT 都用 Coffee 编写，共用原生代码生成后端。在 Linux 上，从仓库里的种子构建工具链，无需安装 C 编译器、Rust 或 LLVM。
 
@@ -211,7 +211,11 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 
 在本分支构建的 SDK 中，运行 `tea toolchain setup stable`，把输出的目录放到 PATH 最前面。
 进入项目后，用 `tea toolchain doctor` 查看实际选中的版本。管理命令需要 Python 3.11 或更新版本。
-已发布的 v0.13.0 尚无该子命令，首次安装和项目锁定请看[工具链指南](coffee/tea/toolchain/README.md)。
+已发布的 v0.13.0 尚无该子命令，首次安装请看[工具链指南](coffee/tea/toolchain/README.md)。
+
+`tea toolchain config` 显示当前目录和离线设置。给 `tea toolchain relocate` 传入一个尚不存在的绝对路径，
+Tea 会复制并校验已安装的 SDK，再切换目录。启动器位置不变，无需重设 PATH。
+用 `tea toolchain relocate --rollback` 切回原目录，用 `tea toolchain rollback` 恢复上一个默认版本。
 
 ## SDK 内容
 

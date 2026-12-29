@@ -83,6 +83,67 @@ RV64 archive. A compiler target and the machine running the SDK can differ.
 Older packages can lack specific tools or bindings. Use `show` to see the
 actual tools and `doctor` to verify file digests and compiler versions.
 
+## User configuration and storage
+
+Run `tea toolchain config` to find the management home, active SDK
+directory, previous directory (if any), default version and effective
+offline policy. Use `--json` for scripts. An installation looks like this
+before moving the SDKs.
+
+```text
+~/.coffee/                         # or TEA_TOOLCHAIN_HOME at setup
+  bin/                             # stable commands on PATH
+  lib/tea-toolchain.pyz            # manager
+  lib/proxies.json                 # hashes of managed launchers and manager
+  config.toml                      # SDK storage and download policy
+  settings                         # current and previous default versions
+  .lock                            # OS lock for updates
+  toolchains/
+    0.13.0-<host>/                 # SDK, standard library and native tools
+      .tea-toolchain.json          # archive digest and installed file hashes
+```
+
+Each launcher belongs to the home used at setup. To keep commands on
+PATH and put the SDKs on a larger drive, pick a new **absolute path**
+under your control. The destination must not exist or overlap the active
+SDK directory. Close tools writing to the installation first.
+
+```sh
+tea toolchain relocate "$HOME/Coffee SDKs"
+tea toolchain doctor
+tea toolchain config --json
+```
+
+On Windows, for example, run `tea toolchain relocate "D:\Coffee SDKs"`.
+Tea copies every installed SDK, checks its files and runs the copied
+compiler and Tea before switching the configuration atomically. Unexpected
+files, links and damaged SDKs stop the move. The old directory stays in
+place. Budget enough free space for both copies. Future installs, updates
+and uninstalls affect only the active directory.
+
+`tea toolchain relocate --rollback` verifies the previous directory and
+switches back, retaining both copies. If you changed defaults after the
+move, select a version available in both locations first. Later changes
+to either directory stay local to that copy. Only the last directory
+pair is tracked. Use `tea toolchain rollback` to change the default
+**version** within the active directory.
+
+For a new installation, you can create `config.toml` in the management
+home before setup. Use an absolute path and forward slashes, including
+on Windows. For existing installations use `relocate` so Tea copies and
+checks the SDKs. Editing a directory value by hand only changes lookup.
+
+```toml
+directory = "D:/Coffee SDKs"
+offline = true
+```
+
+`tea toolchain config --offline on` persists the offline policy.
+Use `--offline off` to allow downloads. For a single process,
+`TEA_TOOLCHAIN_OFFLINE=1` or `0` overrides that setting. In offline mode
+use an exact version and `--archive` for installation. Project pins have
+no control over directories or downloads.
+
 ## Per-project selection
 
 Save `coffee-toolchain.toml` at the project root:

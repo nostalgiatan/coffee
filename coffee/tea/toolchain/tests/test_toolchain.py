@@ -23,7 +23,7 @@ class TestToolchain(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="toolchain ")
         self.addCleanup(tmp.cleanup)
-        self.temp = Path(tmp.name)
+        self.temp = Path(tmp.name).resolve()
         self.home = self.temp / "home"
         self.home.mkdir()
         self.enterContext(patch.dict(os.environ, {"TEA_TOOLCHAIN_HOME": str(self.home)}))
@@ -162,6 +162,74 @@ class TestToolchain(unittest.TestCase):
                 t.addfile(item, io.BytesIO(b"ok"))
         sha = hashlib.sha256(p.read_bytes()).hexdigest()
         return argparse.Namespace(channel=v, archive=p, sha256=sha, action="install")
+
+    def test_config_offline_and_override(self):
+        tc.cli(self.home, ["config", "--offline", "on"])
+        self.assertTrue(tc.config(self.home)["offline"])
+        with patch.object(tc, "acquire") as acquire:
+            with self.assertRaisesRegex(sdk.Error, "offline"):
+                tc.cli(self.home, ["update"])
+            acquire.assert_not_called()
+        with patch.dict(os.environ, {"TEA_TOOLCHAIN_OFFLINE": "0"}):
+            self.assertFalse(tc.offline(tc.config(self.home)))
+        tc.cli(self.home, ["config", "--offline", "off"])
+        with patch.dict(os.environ, {"TEA_TOOLCHAIN_OFFLINE": "1"}):
+            self.assertTrue(tc.offline(tc.config(self.home)))
+        self.assertFalse(tc.offline(tc.config(self.home)))
+        for bad in ('directory = "relative"', 'offline = "false"', 'other = true'):
+            (self.home / "config.toml").write_text(bad)
+            with self.subTest(bad=bad), self.assertRaises(sdk.Error):
+                tc.storage(self.home)
+
+    def test_relocate_and_restore(self):
+        new = self.temp / "other & kit"
+        old = tc.storage(self.home)
+        tc.cli(self.home, ["config", "--offline", "on"])
+        with patch.object(tc, "smoke"):
+            for v in ("1.0.0", "2.0.0"):
+                tc.install(self.home, self.fake(v))
+            tc.cli(self.home, ["relocate", str(new)])
+            self.assertEqual(tc.storage(self.home), new)
+            self.assertTrue(tc.config(self.home)["offline"])
+            for v in ("1.0.0", "2.0.0"):
+                name = tc.installed(self.home, v).name
+                for directory in (old, new):
+                    self.assertEqual((directory / name / "test").read_bytes(), b"ok")
+            tc.install(self.home, self.fake("3.0.0"))
+            tc.activate(self.home, "3.0.0")
+            with self.assertRaisesRegex(sdk.Error, "shared default"):
+                tc.cli(self.home, ["relocate", "--rollback"])
+            self.assertEqual(tc.storage(self.home), new)
+            tc.activate(self.home, "1.0.0")
+            tc.cli(self.home, ["relocate", "--rollback"])
+            self.assertEqual(tc.storage(self.home), old)
+            self.assertFalse(tc.installed(self.home, "3.0.0").exists())
+            tc.cli(self.home, ["relocate", "--rollback"])
+            self.assertTrue(tc.installed(self.home, "3.0.0").exists())
+
+    def test_relocate_fails_without_switching(self):
+        old = tc.storage(self.home)
+        new = self.temp / "new"
+        with patch.object(tc, "smoke"):
+            tc.install(self.home, self.fake("1.0.0"))
+        for bad in ("relative", self.home, self.home / "bin" / "child", old / "nested", self.temp):
+            with self.subTest(bad=bad), self.assertRaises(sdk.Error):
+                tc.cli(self.home, ["relocate", str(bad)])
+        with patch.object(tc.shutil, "copytree", side_effect=OSError("full disk")):
+            with self.assertRaisesRegex(OSError, "full disk"):
+                tc.cli(self.home, ["relocate", str(new)])
+        with patch.object(tc, "smoke", side_effect=sdk.Error("bad copy")):
+            with self.assertRaisesRegex(sdk.Error, "bad copy"):
+                tc.cli(self.home, ["relocate", str(new)])
+        self.assertFalse(new.exists())
+        self.assertEqual(tc.storage(self.home), old)
+        original = tc.installed(self.home, "1.0.0") / "test"
+        self.assertEqual(original.read_bytes(), b"ok")
+        original.write_bytes(b"altered")
+        with self.assertRaisesRegex(sdk.Error, "modified"):
+            tc.cli(self.home, ["relocate", str(new)])
+        self.assertFalse(new.exists())
+        self.assertEqual(tc.storage(self.home), old)
 
     def test_failed_install_and_rollback(self):
         a, b = self.fake("1.0.0"), self.fake("2.0.0")

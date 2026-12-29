@@ -2,7 +2,7 @@
 
 # Coffee
 
-[Download v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [Security](SECURITY.md) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee is a statically typed language with indentation for blocks and compile-time ownership checks. The compiler and JIT are written in Coffee and share a native code generator. On Linux, the seed in this repository builds the toolchain without a C compiler, Rust or LLVM.
 
@@ -214,7 +214,9 @@ Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(m
 On this branch, run `tea toolchain setup stable` with Python 3.11 or newer.
 Put the printed directory first on PATH. Use `tea toolchain doctor` to see
 which SDK a project selects. The published v0.13.0 Tea predates this command.
-See [first install and project pins](coffee/tea/toolchain/README.md).
+Run `tea toolchain config` to locate your SDKs. Use `tea toolchain relocate`
+with a new absolute path to copy and verify installed versions. The launcher
+directory stays on PATH. See [configuration and rollback](coffee/tea/toolchain/README.md).
 
 ## SDK contents
 

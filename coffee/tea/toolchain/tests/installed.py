@@ -21,7 +21,7 @@ def check(archive, previous=None):
         return match[1]
 
     with tempfile.TemporaryDirectory(prefix="Tea SDK 雪 ") as temp:
-        root = Path(temp)
+        root = Path(temp).resolve()
         home = root / "local kit"
         project = root / "project & files"
         work = project / "nested"
@@ -58,15 +58,28 @@ def check(archive, previous=None):
         run(*cmd, "run", current, "tea", "--version", expected=f"tea {current}")
         run(tea, "--version", expected=f"tea {current}")
         run(cc, "--version", expected=f"coffee2 {current}")
+        old = home / "toolchains"
+        moved = root / "移动 & SDK"
+        run(*cmd, "config", "--offline", "on")
+        run(*cmd, "relocate", moved)
+        settings = json.loads(run(*cmd, "config", "--json"))
+        if (Path(settings["directory"]) != moved or Path(settings["previous_directory"]) != old
+                or not settings["offline"] or not Path(report["root"]).is_dir()):
+            raise AssertionError(settings)
+        if not Path(run(*cmd, "which", "coffee2")).is_relative_to(moved):
+            raise AssertionError("which still uses the old SDK directory")
         # The normal path must not start the interpreter. A missing manager
         # should not stop a previously configured default compiler.
         manager = home / "lib" / "tea-toolchain.pyz"
         hidden = manager.with_suffix(".disabled")
         manager.rename(hidden)
+        saved = home / "original"
+        old.rename(saved)
         try:
             run(cc, "--version", expected=f"coffee2 {current}")
             run(tea, "--version", expected=f"tea {current}")
         finally:
+            saved.rename(old)
             hidden.rename(manager)
         (work / "price & count.cf").write_text("def main() -> int:\n    return 42\n", encoding="utf-8")
         binary = "check result" + EXE
@@ -101,6 +114,9 @@ def check(archive, previous=None):
             run(*cmd, "rollback")
             run(*cmd, "uninstall", other)
         run(*cmd, "list", expected=current)
+        run(cc, "--version", expected=f"coffee2 {current}")
+        run(*cmd, "relocate", "--rollback")
+        run(*cmd, "which", "coffee2", expected=str(Path(report["bin"]) / cc.name))
         run(cc, "--version", expected=f"coffee2 {current}")
         print(f"PASS Tea toolchain setup, pinning, dispatch and integrity for {report['host']}")
 

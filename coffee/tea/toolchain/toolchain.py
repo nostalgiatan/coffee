@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -41,7 +42,55 @@ def home_path():
 
 
 def installed(home, number):
-    return home / "toolchains" / f"{version(number)}-{host()}"
+    return storage(home) / f"{version(number)}-{host()}"
+
+
+def directory(home, value):
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise Error("SDK directory must be an absolute path")
+    path = Path(value).resolve()
+    if (path == path.parent or home.is_relative_to(path) or os.pathsep in str(path)
+            or any(path.is_relative_to(home / sub) for sub in ("lib", "bin"))
+            or re.search(r'["\\\x00-\x1f\x7f]', path.as_posix())):
+        raise Error(f"unsafe SDK directory: {path}")
+    return path.as_posix()
+
+
+def config(home):
+    path = home / "config.toml"
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.loads(small_file(handle, 65536).decode("utf-8-sig"))
+    except FileNotFoundError:
+        data = {}
+    if set(data) - {"directory", "previous_directory", "offline"}:
+        raise Error(f"unknown setting in {path}")
+    if not isinstance(data.setdefault("offline", False), bool):
+        raise Error(f"offline must be a boolean in {path}")
+    data["directory"] = directory(home, data.get("directory", str(home / "toolchains")))
+    if "previous_directory" in data:
+        data["previous_directory"] = directory(home, data["previous_directory"])
+    return data
+
+
+def save_config(home, data):
+    # Native launchers recognize the canonical first line, without parsing TOML.
+    text = "".join(f"{k} = {json.dumps(data[k], ensure_ascii=False)}\n"
+                   for k in ("directory", "previous_directory", "offline") if k in data)
+    if len(text.encode("utf-8")) > 65536:
+        raise Error("configuration exceeds 64 KiB")
+    write_atomic(home / "config.toml", text)
+
+
+def storage(home):
+    return Path(config(home)["directory"])
+
+
+def offline(data):
+    value = os.environ.get("TEA_TOOLCHAIN_OFFLINE")
+    if value is not None and value not in ("0", "1"):
+        raise Error("TEA_TOOLCHAIN_OFFLINE must be 0 or 1")
+    return data["offline"] if value is None else value == "1"
 
 
 def tools(root):
@@ -140,9 +189,15 @@ def select(home, explicit=None):
     return version(current), "default"
 
 
+def linked(path):
+    # Python 3.11 is_symlink() misses Windows directory junctions.
+    return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0)
+                                     & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def receipt(root, number):
     path = root / RECEIPT
-    if not path.is_file() or root.is_symlink():
+    if not path.is_file() or linked(root) or linked(path):
         raise Error(f"SDK {number} is not installed; run tea toolchain install {number}")
     info = read_json(path)
     if (info.get("version") != number or info.get("host") != host()
@@ -161,7 +216,7 @@ def verify(root, info, *, strict=False):
     for parent, dirs, names in os.walk(root, onerror=fail):
         for name in dirs + names:
             item = Path(parent) / name
-            if item.is_symlink():
+            if linked(item):
                 raise Error(f"unexpected link {item}")
         for name in names:
             item = Path(parent) / name
@@ -200,9 +255,12 @@ def activate(home, number):
 
 def install(home, args):
     target = host()
-    kits = home / "toolchains"
-    kits.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=home) as tmp:
+    data = config(home)
+    if offline(data) and not args.archive:
+        raise Error("offline mode requires --archive PATH")
+    kits = Path(data["directory"])
+    kits.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=kits) as tmp:
         stage = Path(tmp)
         number, archive, sha = acquire(args.channel, target, stage, args.archive, args.sha256)
         root = installed(home, number)
@@ -219,7 +277,10 @@ def install(home, args):
             save(staged / RECEIPT, dict(version=number, host=target, sha256=sha, files=files))
             staged.rename(root)
         if args.action == "setup":
-            setup(home, root, stage)
+            if not (home / "config.toml").exists():
+                save_config(home, data)
+            with TemporaryDirectory(dir=home) as local:
+                setup(home, root, Path(local))
         if args.action == "update" or not state(home).get("default"):
             activate(home, number)
         print(f"Installed Coffee {number} for {target} in {root}")
@@ -233,11 +294,61 @@ def uninstall(home, number):
         raise Error("select another default SDK before uninstalling this version")
     root = installed(home, number)
     verify(root, receipt(root, number), strict=True)
-    with TemporaryDirectory(dir=home) as tmp:
+    with TemporaryDirectory(dir=root.parent) as tmp:
         root.rename(Path(tmp) / "removed")
         if current.get("previous") == number:
             save_defaults(home, current["default"])
     print(f"Removed Coffee {number}")
+
+
+def check_kits(folder, current, destination=None):
+    suffix = "-" + host()
+    found = set()
+    for root in folder.iterdir():
+        if not root.name.endswith(suffix):
+            raise Error(f"unexpected entry in SDK directory: {root}")
+        number = version(root.name.removesuffix(suffix))
+        info = receipt(root, number)
+        verify(root, info, strict=True)
+        if destination is not None:
+            copied = destination / root.name
+            shutil.copytree(root, copied, symlinks=True)
+            if receipt(copied, number) != info:
+                raise Error(f"receipt changed while copying {root}")
+            verify(copied, info, strict=True)
+            root = copied
+        smoke(root, number)
+        found.add(number)
+    if current and current not in found:
+        raise Error(f"default SDK {current} missing from {folder}; select a shared default first")
+
+
+def relocate(home, args):
+    data = config(home)
+    old = Path(data["directory"])
+    current = state(home).get("default")
+    if args.rollback:
+        if "previous_directory" not in data:
+            raise Error("no previous SDK directory")
+        new = Path(data["previous_directory"])
+        check_kits(new, current)
+    else:
+        new = Path(directory(home, str(args.path.expanduser())))
+        if old.is_relative_to(new) or new.is_relative_to(old):
+            raise Error("SDK directories must not overlap")
+        if new.exists() or new.is_symlink():
+            raise Error("choose a new directory that does not exist")
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Stage beside the destination so renames also work across volumes.
+        with TemporaryDirectory(dir=new.parent) as tmp:
+            staged = Path(tmp) / "kits"
+            staged.mkdir(mode=0o700)
+            check_kits(old, current, staged)
+            staged.rename(new)
+    data.update(directory=new.as_posix(), previous_directory=old.as_posix())
+    save_config(home, data)
+    print(f"SDK directory: {new}\nPrevious directory retained: {old}")
 
 
 def unix_proxy(home, target, python, name):
@@ -260,7 +371,13 @@ while :; do
 done
 IFS= read -r version < "$home/settings" || manager "$@"
 case "$version" in ''|*[!a-zA-Z0-9._-]*) manager "$@" ;; esac
-kit="$home/toolchains/$version-{host()}"
+IFS= read -r line < "$home/config.toml" || manager "$@"
+prefix='directory = "'
+case "$line" in "$prefix"/*'"') ;; *) manager "$@" ;; esac
+directory=${{line#"$prefix"}}
+directory=${{directory%'"'}}
+case "$directory" in *'"'*|*'\\'*|*:*) manager "$@" ;; esac
+kit="$directory/$version-{host()}"
 if [ ! -f "$kit/{RECEIPT}" ] || [ ! -x "$kit/bin/$tool" ]; then manager "$@"; fi
 export PATH="$kit/bin:$PATH" CFJIT_LIB_DIR="$kit/lib" CFJIT_BIN="$kit/bin/cfjit"
 exec "$kit/bin/$tool" "$@"
@@ -354,6 +471,13 @@ def cli(home, argv):
                                 ("uninstall", "Remove an inactive SDK")]:
         actions.add_parser(action, help=description).add_argument("version")
     actions.add_parser("rollback", help="Restore the previous default")
+    cmd = actions.add_parser("config", help="Inspect SDK directories and configure offline mode")
+    cmd.add_argument("--offline", choices=("on", "off"))
+    cmd.add_argument("--json", action="store_true")
+    cmd = actions.add_parser("relocate", help="Copy SDKs to a new absolute path or restore the previous directory")
+    destination = cmd.add_mutually_exclusive_group(required=True)
+    destination.add_argument("path", nargs="?", type=Path)
+    destination.add_argument("--rollback", action="store_true")
     actions.add_parser("list", help="List native SDKs")
     actions.add_parser("which", help="Find the selected executable").add_argument("tool", choices=TOOLS)
     for action, description in [("show", "Show the active SDK"), ("doctor", "Check installed SDK files and versions")]:
@@ -365,9 +489,23 @@ def cli(home, argv):
     args = parser.parse_args(argv)
     if args.action == "run":
         return run(home, args.tool, args.words, args.version)
-    if args.action == "list":
+    if args.action == "config":
+        if args.offline:
+            with modifying(home):
+                data = config(home)
+                data["offline"] = args.offline == "on"
+                save_config(home, data)
+        data = config(home)
+        report = dict(home=str(home), config=str(home / "config.toml"), **data,
+                      offline_effective=offline(data), **state(home))
+        if args.json:
+            print(json.dumps(report))
+        else:
+            for key, value in report.items():
+                print(f"{key}: {value}")
+    elif args.action == "list":
         suffix = "-" + host()
-        for kit in sorted((home / "toolchains").glob("*" + suffix)):
+        for kit in sorted(storage(home).glob("*" + suffix)):
             if (kit / RECEIPT).is_file():
                 print(kit.name.removesuffix(suffix))
     elif args.action in ("show", "doctor", "which"):
@@ -392,6 +530,8 @@ def cli(home, argv):
         with modifying(home):
             if args.action in ("setup", "install", "update"):
                 install(home, args)
+            elif args.action == "relocate":
+                relocate(home, args)
             elif args.action == "uninstall":
                 uninstall(home, version(args.version))
             else:
