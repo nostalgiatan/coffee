@@ -25,6 +25,11 @@ export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 flags=(-DCFJIT_THREADED)
 nm -g "$1" > "$stage/symbols"
 if ! grep -q ' _cfjit_materialize$' "$stage/symbols"; then flags+=(-DCFJIT_LEGACY_OBJECT); fi
+# A/B also links older objects that relied on the C adapter for all 14
+# entries. Always require the complete ABI in the normal three-argument test.
+if (( $# == 4 )) && ! grep -Eq ' _cfjit_(cancel_all|submit_void|call_i64_isolated)$' "$stage/symbols"; then
+    flags+=(-DCFJIT_LEGACY_PROCESS_ABI)
+fi
 cc -arch "$arch" -std=c11 -O2 -Wall -Wextra -Werror -pthread "$here/../tests/lazy_dispatch.c" -o "$stage/schedule"
 "$stage/schedule"
 cc -arch "$arch" -std=c11 -pthread "${flags[@]}" -Wall -Wextra -Werror -I "$here/../include" \

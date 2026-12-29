@@ -53,6 +53,50 @@ int64_t cfjit_worker_setup(cfjit_ctx ctx) {
     return cfjit_register(ctx, "host_scale", callback);
 }
 
+#if defined(CFJIT_THREADED) && !defined(CFJIT_LEGACY_PROCESS_ABI)
+/* The portable worker has a separate entry. The common process API must
+ * reject even invalid arguments before inspecting inputs or writing out. */
+static void check_process_abi(void) {
+    static const char message[] = "process API unavailable on this target";
+    static const int64_t sizes[] = {1, -1, 0, 1, 5, sizeof message - 1, sizeof message, sizeof message + 5};
+    char storage[sizeof message + 7], expected[sizeof storage];
+    int64_t out = INT64_C(0x123456789abcdef);
+    for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
+        int64_t n = sizes[k];
+        char *err = k == 0 ? NULL : storage + 1;
+        memset(expected, '!', sizeof expected);
+        if (err && n > 0) {
+            size_t bytes = (size_t)n < sizeof message ? (size_t)n : sizeof message;
+            memcpy(expected + 1, message, bytes - 1);
+            expected[bytes] = 0;
+        }
+        /* Reset both guards and the entire destination before each call. */
+#define UNAVAILABLE(expr) do { \
+    memset(storage, '!', sizeof storage); \
+    CHECK((expr) == -8 && out == INT64_C(0x123456789abcdef)); \
+    CHECK(!memcmp(storage, expected, sizeof storage)); \
+} while (0)
+        UNAVAILABLE(cfjit_call_i64_isolated(0, NULL, 0, &out, err, n));
+        UNAVAILABLE(cfjit_run_i64_isolated(0, NULL, 0, NULL, 0, &out, err, n));
+        UNAVAILABLE(cfjit_call_i64v_isolated(0, NULL, NULL, 0, &out, err, n));
+        UNAVAILABLE(cfjit_call_void_isolated(0, NULL, NULL, 0, err, n));
+        UNAVAILABLE(cfjit_run_void_isolated(0, NULL, 0, NULL, NULL, 0, err, n));
+        UNAVAILABLE(cfjit_submit_i64v(0, NULL, NULL, 0, err, n));
+        UNAVAILABLE(cfjit_submit_void(0, NULL, NULL, 0, err, n));
+        UNAVAILABLE(cfjit_wait(0, 0, &out, 0, err, n));
+        /* These four pass at least one diagnostic argument on the ARM64 stack. */
+        UNAVAILABLE(cfjit_run_i64v_isolated(0, NULL, 0, NULL, NULL, 0, &out, err, n));
+        UNAVAILABLE(cfjit_run(NULL, NULL, 0, NULL, NULL, 0, &out, 0, 0, 0, err, n));
+        UNAVAILABLE(cfjit_run_i64v_worker(NULL, NULL, 0, NULL, NULL, 0, &out, 0, err, n));
+        UNAVAILABLE(cfjit_run_void_worker(NULL, NULL, 0, NULL, NULL, 0, 0, err, n));
+#undef UNAVAILABLE
+    }
+    CHECK(cfjit_cancel(0, 0) == -8);
+    CHECK(cfjit_cancel_all(0) == -8);
+    puts("PASS portable process ABI: 14 unsupported entries, bounded errors and unchanged results");
+}
+#endif
+
 static void check_workers(struct artifact first, const int64_t *args, int64_t weighted) {
     const int64_t zero = 0;
     int64_t out = INT64_MIN;
@@ -232,6 +276,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: host first.cflib second.cflib\n");
         return 2;
     }
+#if defined(CFJIT_THREADED) && !defined(CFJIT_LEGACY_PROCESS_ABI)
+    check_process_abi();
+#endif
     struct artifact first = read_cflib(argv[1]), second = read_cflib(argv[2]);
     cfjit_ctx ctx = cfjit_new();
     CHECK(ctx > 0);
