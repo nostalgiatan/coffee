@@ -1,6 +1,10 @@
 # Coffee JIT JS/TS SDK
 
-The binding targets the threaded Coffee JIT and runs without `node-gyp`.
+In an extracted embedding SDK, import the ES modules from `bindings/js`.
+Keep each `.d.mts` beside its `.mjs` for TypeScript with NodeNext resolution.
+The SDK also ships the original `cfjit.d.ts` for the direct binding.
+
+## Direct calls with cfjit.mjs
 
 Bun uses its built-in `bun:ffi` and Deno uses `Deno.dlopen`. Neither needs
 additional dependencies. For Node.js, install the optional
@@ -14,21 +18,49 @@ process mode raises `JitError` with code `-8` before spawning anything.
 With `CAP_SOURCE`, `ctx.loadSource(text)` accepts one trusted, self-contained
 unit as a string or Uint8Array. It runs in process and rejects imports.
 
-- `CFJIT_LIB_DIR`: directory containing `libcfjit.so` (Linux), `libcfjit.dylib` (macOS), or `cfjit.dll` (Windows).
-- `CFJIT_BIN`: path to the matching `cfjit` / `cfjit.exe` executable for `runI64` / `runVoid`.
+- Set `CFJIT_LIB_DIR` to the absolute path of the SDK's `lib` directory on Linux and macOS, or the SDK root containing `cfjit.dll` on Windows.
+- Set `CFJIT_BIN` to the absolute path of the matching `bin/cfjit` (Linux) or `cfjit.exe` (Windows) for `runI64` / `runVoid`.
 
-## Quick example
+Save this example beside `cfjit.mjs`. Use only trusted input in a context.
+Direct calls use `bigint` for signed 64-bit arguments and results.
 
 ```js
-import { caps, CAP_SANDBOX, Context, runI64 } from "./cfjit.mjs";
+import { caps, CAP_SOURCE, Context } from "./cfjit.mjs";
 
-const features = await caps();
+if (!((await caps()) & CAP_SOURCE)) throw new Error("source support required");
 const ctx = await Context.ownerNew();
-const mod = ctx.load(cflibBytes);
-const val = ctx.callI64("compute", 7n);
-ctx.close();
+try {
+  ctx.loadSource("c def price(q: int, cents: int) -> int:\n    return q * cents\n");
+  console.log(ctx.callI64("price", 3n, 250n)); // 750n
+} finally {
+  ctx.close();
+}
+```
 
-if (features & CAP_SANDBOX) {
-  const isolated = await runI64(cflibBytes, "compute", [7n], { mode: "sandbox", timeoutMs: 5000 });
+## Node.js without npm packages
+
+`cfjit_client.mjs` uses Node's built-in networking to talk to a local
+`cfjit-host`. With a Rust 2024 toolchain and `CFJIT_LIB_DIR` set as above,
+run this from the SDK root. On Windows also put the SDK root on `PATH`
+so the host can find the DLL. Use a writable Cargo target directory.
+
+```sh
+cargo run --offline --locked --manifest-path bindings/rust/Cargo.toml --bin cfjit-host -- --tcp 127.0.0.1:0
+```
+
+Save the following as `client.mjs` in the SDK root. In another terminal,
+run `node client.mjs PORT` with the port printed by the broker. Only run
+the broker in a trusted local environment. Clients can load native code.
+Its JSON protocol uses JS numbers, so keep integers within the safe range.
+
+```js
+import { CfjitClient } from "./bindings/js/cfjit_client.mjs";
+
+const client = await CfjitClient.connect({ port: Number(process.argv[2]) });
+try {
+  console.log(await client.ping()); // true
+  await client.shutdown(); // stop this example's dedicated broker
+} finally {
+  client.close();
 }
 ```

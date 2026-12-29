@@ -11,6 +11,17 @@ Use in-process APIs on these targets. Bindings check for the worker
 before starting a child. They never reinterpret a portable entry point
 as a full worker.
 
+## Extracted SDKs
+
+Linux x86-64 and AArch64, both Mac architectures and Windows x64 ship
+[JS/TS](js/README.md), Python and Rust sources under `bindings`. From the
+repository root run `python3 -B coffee/driver/tests/sdk/javascript.py SDK_ROOT`
+to compare the packaged JS files with this checkout. With Node.js installed,
+the test also checks capability selection with a simulated FFI and uses
+Cargo offline to build the packaged Rust broker. A Node client then loads a
+real module and checks calls over loopback. Use `--files-only` on packaging
+hosts without runtime tools.
+
 ## Prepare a local application
 
 Start at the repository root with `coffee2` and `cfjit` built from the same

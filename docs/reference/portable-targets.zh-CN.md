@@ -67,7 +67,7 @@ ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持�
 ./examples/host price.cflib
 ```
 
-宿主会打印 `42`。两个包都提供 `include/cfjit.h`、`lib/libcfjit.a`、`lib/libcfjit.dylib` 和 Python、Rust 绑定源码。绑定仅支持在进程内运行可信代码，宿主须允许映射 JIT 可执行内存。Linux 的 worker、进程任务和沙盒接口在此不可用。
+宿主会打印 `42`。两个包都提供 `include/cfjit.h`、`lib/libcfjit.a`、`lib/libcfjit.dylib` 和 Python、Rust、JS/TS 绑定源码。绑定仅支持在进程内运行可信代码，宿主须允许映射 JIT 可执行内存。Linux 的 worker、进程任务和沙盒接口在此不可用。
 
 ## 工具链预览与启动验证
 

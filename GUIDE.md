@@ -393,7 +393,9 @@ tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 
 Linux x86-64 and AArch64 SDKs include `include/cfjit.h`, `lib/libcfjit.a` and `lib/libcfjit.so`. Link C hosts with `-pthread`. Both Mac SDKs have the same layout with `libcfjit.dylib` in place of the shared object. On Windows the header, `cfjit.dll` and GNU import library `libcfjit.dll.a` are at the SDK root. Both RV64 packages ship the CLI only for JIT use. This checkout also offers a [MinGW static archive and an MSVC static build](coffee/platform/windows/README.md).
 
-These five embedding SDKs include `bindings/python` and `bindings/rust`. Set `CFJIT_LIB_DIR` to the absolute library directory (the SDK root on Windows). Put `bindings/python` on `PYTHONPATH` or use `bindings/rust` as a local Cargo dependency. Windows Rust builds use `x86_64-pc-windows-gnu` with the supplied import library. See the [C, Python and Rust tests](coffee/driver/tests/sdk/installed.py) and [Linux library build script](coffee/jit/tools/build-lib.sh).
+The five embedding SDKs built from this checkout include `bindings/python`, `bindings/rust` and `bindings/js`. Set `CFJIT_LIB_DIR` to the absolute library directory (the SDK root on Windows). Put `bindings/python` on `PYTHONPATH` or use `bindings/rust` as a local Cargo dependency. Windows Rust builds use `x86_64-pc-windows-gnu` with the supplied import library. See the [C, Python and Rust tests](coffee/driver/tests/sdk/installed.py) and [Linux library build script](coffee/jit/tools/build-lib.sh).
+
+For JavaScript and TypeScript, import `bindings/js/cfjit.mjs` for direct calls or `bindings/js/cfjit_client.mjs` to connect to a local broker. Both ship with TypeScript declarations. See the [JS/TS guide](coffee/jit/bindings/js/README.md) or open `bindings/js/README.md` offline.
 
 Linux hosts can use the [C API](coffee/jit/include/cfjit.h),
 [Rust bindings](coffee/jit/bindings/rust/README.md) or

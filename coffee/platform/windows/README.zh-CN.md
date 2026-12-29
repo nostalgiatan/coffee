@@ -4,6 +4,8 @@
 
 把开发预览版 SDK 完整解压到可写目录，然后在该目录打开 PowerShell。编译和运行示例只需包内工具和 Windows 系统库。
 
+Python、Rust 和 JS/TS 宿主可使用 `bindings` 下的源码，参见包内的 `bindings/js/README.md`。在包含 `cfjit.dll` 的 SDK 根目录执行 `$env:CFJIT_LIB_DIR = $PWD.Path`。
+
 要在没有源码的情况下重建封闭应用，只需保留 `units/modules.manifest` 和对应的 `units/*.cflib`。第二条命令会重建应用，并单独缓存经校验的机器码和程序镜像。库发生变化时，链接器会重新计算 PE 布局。
 
 ```powershell

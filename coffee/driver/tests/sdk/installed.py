@@ -120,6 +120,7 @@ else:
 assert cfjit.run_i64(data, "price", 3, 250, mode="worker", timeout_ms=5000, exe=sys.argv[2]) == 750
 """, sdk / "bindings/python", binary / ("cfjit" + ext), env=env)
     print("PASS compiler, JIT, shared library and Python")
+    print(run(sys.executable, "-I", "-B", fixture / "javascript.py", sdk))
     # Exercise the packaged native subcommand separately from the bootstrap script.
     env.update(TEA_TOOLCHAIN_HOME=str(work / "Empty home"), TEA_TOOLCHAIN_OFFLINE="1")
     env.pop("TEA_TOOLCHAIN", None)

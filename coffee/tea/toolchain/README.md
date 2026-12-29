@@ -8,9 +8,10 @@ Coffee executables. No Python installation or C compiler is needed to use them.
 With a manager built from this branch, run `tea toolchain inspect --json`.
 It resolves the same version as `which`, verifies the installed files against
 the local receipt and lists recognized relative paths in `artifacts`. Schema 1
-covers the six tools, the manager, JIT libraries, C headers and Python and Rust
-binding entry points. The command neither launches the tools nor loads their
-libraries. Check the runtime ABI and optional exports separately before use.
+covers the six tools, the manager, JIT libraries, C headers, Python and Rust
+binding entry points, JS modules and their TypeScript declarations when present.
+The command neither launches the tools nor loads their libraries. Check the
+runtime ABI and optional exports separately before use.
 The manager home must be trusted and writable for the installation lock.
 
 ## First installation

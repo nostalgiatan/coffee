@@ -65,4 +65,6 @@ owners and swaps. For trusted fault isolation from a single-threaded C parent, u
 It forks a private copy, reaps the direct child on timeout and leaves
 the result untouched on error. It does not provide a sandbox. Linux
 process jobs and the executable-based `cfjit_run` return -8. These symbols are present for portable linking. `include/cfjit.cfc` lists the available Coffee declarations.
-The Python and Rust bindings ship as source under `bindings`.
+Python, Rust and JS/TS bindings ship as source under `bindings`. See
+`bindings/js/README.md` in the extracted SDK. Set `CFJIT_LIB_DIR` to the
+absolute path of the SDK's `lib` directory.

@@ -6,6 +6,10 @@ Extract the complete developer preview SDK to a writable folder and open
 PowerShell there. The examples need only the bundled tools and Windows
 system libraries.
 
+For Python, Rust or JS/TS hosts, use the sources under `bindings`. See
+`bindings/js/README.md` in the extracted SDK. Set `$env:CFJIT_LIB_DIR = $PWD.Path`
+in the SDK root containing `cfjit.dll`.
+
 To rebuild a closed application without its sources, keep just
 `units/modules.manifest` and the matching `units/*.cflib` files.
 The second command rebuilds the application and caches the validated native

@@ -103,6 +103,11 @@ def check(archive, previous=None, manager=None):
         inventory = json.loads(run(*cmd, "inspect", "--json"))
         kit = Path(report["root"])
         files = inventory["artifacts"]
+        # Older archives and CLI-only targets have no JS entry points.
+        js = {p.relative_to(kit).as_posix() for p in (kit / "bindings/js").glob("*")
+              if p.name.endswith((".mjs", ".d.ts", ".d.mts"))}
+        if js != {f for f in files if f.startswith("bindings/js/")}:
+            raise AssertionError(inventory)
         if (inventory["schema"] != 1 or any(inventory[k] != report[k] for k in
                 ("version", "root", "host", "source", "sha256")) or len(files) != len(set(files))
                 or not all((kit / f).is_file() for f in files)

@@ -114,6 +114,7 @@ cd "$work/unpacked kit"
 cmp "$repo/LICENSE" "$name/LICENSE"
 cmp "$repo/NOTICE" "$name/NOTICE"
 bash "$name/smoke.sh"
+python3 -B "$repo/coffee/driver/tests/sdk/javascript.py" "$name" --files-only
 cd "$work"
 shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 mv "$name.tar.gz" "$name.tar.gz.sha256" "$out/"

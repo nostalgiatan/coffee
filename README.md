@@ -248,7 +248,7 @@ directory stays on PATH. See [configuration and rollback](coffee/tea/toolchain/R
 
 ## SDK contents
 
-All seven archives ship `coffee2`, `tea`, `cflsp`, `cfjit`, `cfld` and `cfprof`. On Linux, `cfld --shared plugin.o -o libplugin.so` links a single Coffee ELF object built with `--pic`. The two RV64 archives provide the JIT CLI. The other five also include the C header, native JIT library and Python and Rust binding sources. See the [platform guide](GUIDE.md#download-and-verify) for archive names and [tool differences](GUIDE.md#building-and-using-the-toolchain).
+All seven archives ship `coffee2`, `tea`, `cflsp`, `cfjit`, `cfld` and `cfprof`. On Linux, `cfld --shared plugin.o -o libplugin.so` links a single Coffee ELF object built with `--pic`. The two RV64 archives provide the JIT CLI. The other five also include the C header, native JIT library and binding sources for Python, Rust and [JS/TS](coffee/jit/bindings/js/README.md). See the [platform guide](GUIDE.md#download-and-verify) for archive names and [tool differences](GUIDE.md#building-and-using-the-toolchain).
 
 ## Further reading
 

@@ -1,5 +1,8 @@
 // Exercise capability selection under Node without loading native code.
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const binding = process.argv[2] ? pathToFileURL(process.argv[2]) : new URL("./cfjit.mjs", import.meta.url);
 
 for (const flags of [7n, 135n, 127n, 255n]) {
   const seen = new Set();
@@ -28,7 +31,7 @@ for (const flags of [7n, 135n, 127n, 255n]) {
       return { symbols };
     },
   };
-  const jit = await import(`./cfjit.mjs?flags=${flags}`);
+  const jit = await import(`${binding}?flags=${flags}`);
   const ctx = await jit.Context.ownerNew();
   try {
     assert.equal(seen.has("cfjit_run"), Boolean(flags & jit.CAP_WORKER));

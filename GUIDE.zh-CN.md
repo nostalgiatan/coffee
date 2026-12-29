@@ -280,7 +280,9 @@ tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
 
 Linux x86-64 和 AArch64 的 SDK 包含 `include/cfjit.h`、`lib/libcfjit.a` 和 `lib/libcfjit.so`。C 宿主链接时加 `-pthread`。两个 Mac 包的目录布局相同，动态库名为 `libcfjit.dylib`。Windows 包将头文件、`cfjit.dll` 和 GNU 导入库 `libcfjit.dll.a` 放在 SDK 根目录。两种 RV64 包仅提供 JIT 命令行工具。开发分支另提供 [MinGW 静态库及 MSVC 静态构建](coffee/platform/windows/README.md)。
 
-这五个带嵌入库的 SDK 均提供 `bindings/python` 和 `bindings/rust`。把 `CFJIT_LIB_DIR` 设为库目录的绝对路径，Windows 上设为 SDK 根目录。将 `bindings/python` 加入 `PYTHONPATH`，或将 `bindings/rust` 作为 Cargo 本地依赖。使用随包导入库的 Windows Rust 宿主选择 `x86_64-pc-windows-gnu` 目标。参见 [C、Python 和 Rust 接入测试](coffee/driver/tests/sdk/installed.py)和 [Linux 嵌入库构建脚本](coffee/jit/tools/build-lib.sh)。
+从当前源码构建的五个嵌入式 SDK 均提供 `bindings/python`、`bindings/rust` 和 `bindings/js`。把 `CFJIT_LIB_DIR` 设为库目录的绝对路径，Windows 上设为 SDK 根目录。将 `bindings/python` 加入 `PYTHONPATH`，或将 `bindings/rust` 作为 Cargo 本地依赖。使用随包导入库的 Windows Rust 宿主选择 `x86_64-pc-windows-gnu` 目标。参见 [C、Python 和 Rust 接入测试](coffee/driver/tests/sdk/installed.py)和 [Linux 嵌入库构建脚本](coffee/jit/tools/build-lib.sh)。
+
+JavaScript 和 TypeScript 宿主可导入 `bindings/js/cfjit.mjs` 直接调用，或通过 `bindings/js/cfjit_client.mjs` 连接本地宿主进程。两个模块均附带 TypeScript 声明。参见 [JS/TS 指南](coffee/jit/bindings/js/README.md)，离线时可阅读包内的 `bindings/js/README.md`。
 
 Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
 
