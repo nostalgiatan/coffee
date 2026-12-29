@@ -35,7 +35,10 @@ def check(tool, work):
     for ext in (".key", ".rt", ".o", ".cflib.key", ".cflib"):
         path = obj.with_suffix(ext)
         original = path.read_bytes()
-        for damaged in (original + b"x", original[:-1]):
+        # A length check alone cannot detect a changed payload.
+        changed = bytearray(original)
+        changed[len(changed) // 2] ^= 1
+        for damaged in (original + b"x", original[:-1], changed):
             path.write_bytes(damaged)
             build(11, False)
             if path.read_bytes() != original:

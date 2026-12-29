@@ -33,12 +33,15 @@ def main() -> int:
     let overview = invoke("tea help", 0)?
     if overview != invoke("tea --help", 0)? or contains(&overview, "  recover "):
         raise Error(1, "unexpected Linux command list")
-    let commands = ["help", "init", "doctor", "fmt", "deps", "lock", "pack", "unpack", "update", "deploy", "std", "lsp", "check", "build", "run", "test", "jit", "prof"]
+    let commands = ["help", "init", "toolchain", "doctor", "fmt", "deps", "lock", "pack", "unpack", "update", "deploy", "std", "lsp", "check", "build", "run", "test", "jit", "prof"]
     for i in 0..len(commands):
         let name = clone commands[i]
         let help = invoke(f"tea help {name}", 0)?
         if not contains(&overview, &f"  {name} ") or not starts_with(&help, &f"usage: tea {name}") or invoke(f"tea {name} --help", 0)? != help or invoke(f"tea {name} -h", 0)? != help:
             raise Error(1, f"unexpected help for {name}")
+    let manager = invoke("tea help toolchain", 0)?
+    if contains(&manager, "Python") or not contains(&manager, "update") or not contains(&manager, "config") or not contains(&manager, "relocate"):
+        raise Error(1, "outdated toolchain help")
     invoke("tea help unknown", 2)?
     invoke("tea doctor unexpected", 2)?
     invoke("tea build --json", 2)?
