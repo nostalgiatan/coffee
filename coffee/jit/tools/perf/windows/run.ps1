@@ -137,6 +137,9 @@ Invoke-CheckedProgram $compiler "$web/tools/web_probe.cf" -I "$web/.." -I "$web/
 Invoke-CheckedProgram python.exe -B "$web/tools/web_peer.py" "$Root/candidate/web.exe" "$reports/web.csv" $Round
 Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../../tea/tools/check_libtea.py" $compiler --matrix
 
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../build-serial.py" --compiler $compiler --output "$Root/serial-source" --source --smoke
+Invoke-CheckedProgram "$Root/candidate/reclaim.exe" "$Root/serial-source/cfjit-serial.dll" | Tee-Object "$reports/source.heap"
+
 # Keep all linker experiments outside the existing full-runtime timings.
 $gcc = (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue |
     Select-Object -First 1).Source
