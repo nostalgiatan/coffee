@@ -25,8 +25,11 @@ the SDK's bin directory on PATH. Compiling the tools themselves or
 linking an import outside Coffee's libSystem list requires Apple
 Command Line Tools. Use `--no-cc` to reject unsupported imports.
 
-* `cfld file.o -o app` uses Coffee's native Mach-O linker. Pass
-  `--emit-obj` for a partial link.
+* `cfld file.o -o app` links Coffee Mach-O objects directly. This standalone
+  executable needs only libSystem. Use `cfld one.o two.o --emit-obj -o part.o`
+  for a partial link. The default outputs are `a.out` and `a.o`, respectively.
+  Select `--target=x86_64-macos` or `--target=aarch64-macos` to link for
+  another Mac. Unsupported imports fail at the final link.
 * `cfprof -- ./answer` reports elapsed time, user and system CPU time,
   peak resident memory in bytes and the child's exit status. It measures
   one process. Linux sampling options are unavailable.

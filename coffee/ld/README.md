@@ -128,7 +128,14 @@ the library, call its exports and check that internal helpers stay private.
 For a native macOS executable, the compiler tries the built-in linker
 first. An import outside the supported libSystem list can select the
 SDK linker. Use `--no-cc` to reject such imports instead. Building the
-SDK tools themselves still requires Apple's command line tools.
+full SDK still requires Apple's command line tools.
+
+The [macOS cfld](../platform/macos/sdk/cfld.cf) executable uses the same
+Mach-O reader and strict final writer. It reads arguments from libSystem
+and links without a compiler, shell or SDK. Run `cfld a.o b.o --emit-obj
+-o part.o` to combine objects, then `cfld part.o -o app`. The
+[package build](../platform/macos/package.sh) verifies the signature and
+compares the linker's self-relink byte for byte.
 
 [The Mach-O reader](src/mach_link.cf) merges matching Coffee text, literal
 and direct call objects into one relocatable object for the Mac SDK.

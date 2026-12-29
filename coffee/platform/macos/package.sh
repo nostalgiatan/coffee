@@ -37,9 +37,9 @@ sdk=$work/$name
 mkdir -p "$sdk/"{bin,lib,include,examples,library/std}
 printf '%s\n' "$version" > "$sdk/VERSION"
 printf '%s\n' "$target" > "$sdk/TARGET"
-cp "$work/mac/"{coffee2,cflsp} "$work/tea/tea" "$src/sdk/cfld" "$sdk/bin/"
+cp "$work/mac/"{coffee2,cflsp} "$work/tea/tea" "$sdk/bin/"
 cp "$repo/"{LICENSE,NOTICE} "$src/sdk/"{README.md,smoke.sh} "$sdk/"
-chmod +x "$sdk/bin/cfld" "$sdk/smoke.sh"
+chmod +x "$sdk/smoke.sh"
 cp -R "$repo/library/std/"{coffee.toml,src} "$sdk/library/std/"
 cp -R "$objects/mac/cflsp-include" "$sdk/"
 cp "$src/sdk/host.c" "$jit/tests/win64/plugin.cf" "$sdk/examples/"
@@ -61,6 +61,21 @@ emit=(--target="$target" --verify -j 1 --emit-obj)
 "$cc2" "$work/compiler/main.cf" "${inc[@]}" "${emit[@]}" -o "$work/native.o"
 cmp "$work/mac/coffee2-$cpu.o" "$work/native.o"
 shasum -a 256 "$work/mac/coffee2-$cpu.o" "$work/native.o"
+
+# Build the standalone linker with Darwin file I/O and libSystem argv.
+# Keep its Coffee-generated ad hoc signature and verify a self-relink.
+stage_host_ir "$work/cfld-ir" "$repo/coffee/ir/src" "$src/builtin"
+(
+    cd "$work"
+    PATH='' "$cc2" "$src/sdk/cfld.cf" -I "$work/cfld-ir" -I "$repo/library" \
+        -I "$repo/library/std/src/platform/macos" -I "$repo/coffee/ld/src" \
+        -I "$repo/coffee/driver/src" -I "$repo/coffee/lexer/src" "${emit[@]}" -o cfld.o
+    PATH='' "$cc2" --target="$target" --link-objects cfld.o --no-cc -o "$sdk/bin/cfld"
+    lipo "$sdk/bin/cfld" -verify_arch "$arch"
+    codesign --verify --strict "$sdk/bin/cfld"
+    PATH='' "$sdk/bin/cfld" cfld.o -o relinked
+    cmp "$sdk/bin/cfld" relinked
+)
 
 # Stage the loader beside the target-specific image gate. This CLI runs
 # main(), whereas the library intentionally keeps main private.
