@@ -483,6 +483,7 @@ def main() -> int:
 - `std.numbers` 的 [`parse_int_radix(&s, base, value)`](tests/test_radix.cf) 支持 2 到 36 进制，正负号可选，ASCII 字母不分大小写，越界或非法时保留原值。不自动剥离前缀，十六进制 `0B1` 表示 177，`0xB1` 解析失败。
 - `std.numbers` 的 `parse_int(&s, &mut value)` 接受可选正负号和至少一位十进制数字。空白、非法字节和超出有符号 64 位范围均返回 False，保持 value 原值。读取 value 要另起一条语句。`format_int(n)` 和 `format_hex(n)` 分别输出十进制和小写十六进制，负数保留负号。
 - `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。用 `is_absolute` 判断是否以斜杠开头。`path_normalize` 合并斜杠并折叠 `.` 和 `..`，绝对路径止于根，相对路径保留无法消解的前导 `..`。空结果返回 `.` 或 `/`。这些操作都只分析字节，不解析符号链接。
+- `file_stem(path)` 返回去掉最后一个扩展名和点号的文件名。例如 `src/a.tar.gz` 得到 `a.tar`，`a.` 得到 `a`，`.hidden`、`.` 和 `..` 保持原样。
 - `relative_path(base, target)` 把 base 当目录，如 `relative_path("/a/b", "/a/c")` 得到 `../c`。两者根类型不同或 base 有更多无法消解的前导 `..` 时，返回规范化的 target，此时不能保证拼回 base 得到原目标。见[路径测试](tests/test_path.cf)。
 - [`std.sha256`](src/sha256.cf) 的 `sha256(&data)` 返回 64 位小写十六进制字符串，计算全部输入字节，包括内嵌 NUL。见[边界和标准向量](tests/test_sha256.cf)。
 - `std.args` 的 `read_args() -> StrBuf raises Error` 通过 Linux `/proc/self/cmdline` 或 Windows `CommandLineToArgvW` 读取参数，返回含程序名的 StrBuf，读取失败传播原错误。`parse_cmdline(&raw)` 按 NUL 分隔，保留空参数。

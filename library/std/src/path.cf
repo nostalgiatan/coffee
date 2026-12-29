@@ -40,13 +40,29 @@ def dirname(path: &str) -> str:
         end -= 1
     return str_slice(path, 0, end)
 
-def extension(path: &str) -> str:
-    let name = basename(path)
+# The last dot splits the basename, except for a leading dot or the parent component.
+def stem_end(name: &str) -> int:
+    if *name == "..":
+        return len(name)
     let i = len(name) - 1
     while i > 0:
         if name[i] == '.':
-            return str_slice(&name, i + 1, len(name))
+            return i
         i -= 1
+    return len(name)
+
+def file_stem(path: &str) -> str:
+    let name = basename(path)
+    let end = stem_end(&name)
+    if end == len(name):
+        return name
+    return str_slice(&name, 0, end)
+
+def extension(path: &str) -> str:
+    let name = basename(path)
+    let end = stem_end(&name)
+    if end < len(name):
+        return str_slice(&name, end + 1, len(name))
     return ""
 
 # Keep [start, end) byte offsets into the input, not copies of component names.

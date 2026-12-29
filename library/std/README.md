@@ -951,7 +951,9 @@ Use the methods to keep internal buffers and lengths in sync.
 - **Paths.** In `std.path`, `path_join(base, child)` uses the child alone if it
   is absolute. `basename` and `dirname` ignore trailing slashes. With no parent,
   `dirname` returns `.`. `extension` returns the last extension without its dot.
-  A single leading dot does not count. `is_absolute` tests for a leading slash.
+  `file_stem` returns the basename before that last dot, so `a.tar.gz` becomes
+  `a.tar` and `a.` becomes `a`. A leading dot alone does not split a name.
+  `.hidden`, `.` and `..` stay intact. `is_absolute` tests for a leading slash.
   `path_normalize` merges slashes and resolves `.` and `..`. Absolute paths stop
   at the root. Relative paths keep unresolved leading `..` components. An
   empty result becomes `.` or `/`. These operations inspect bytes only and
