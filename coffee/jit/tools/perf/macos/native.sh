@@ -45,8 +45,7 @@ for side in previous candidate; do
     clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
-    scope_direct=0
-    if [[ $side == candidate ]]; then scope_direct=1; fi
+    scope_direct=1
     clang "${flags[@]}" "${stack[@]}" "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "${support[@]}" -o "$side/scope"
     if [[ $side == candidate ]]; then
         python3 -B "$perf/../hybrid/check.py" "$side" "$side/libcfjit.dylib"

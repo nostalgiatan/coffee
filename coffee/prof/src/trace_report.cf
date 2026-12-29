@@ -98,6 +98,8 @@ def trace_folded(src: &str) -> Txt raises Error:
     return out
 
 def trace_render(src: &str, mode: str) -> Txt raises Error:
+    if mode == "--self-json":
+        return trace_distribution(src, True, True)?
     if mode == "--events":
         return trace_events(src)?
     if mode == "--folded":
@@ -107,7 +109,21 @@ def trace_render(src: &str, mode: str) -> Txt raises Error:
     raise Error(2, "unknown trace format")
 
 def trace_report(src: &str, json: bool) -> Txt raises Error:
+    return trace_distribution(src, json, False)?
+
+def trace_distribution(src: &str, json: bool, exclusive: bool) -> Txt raises Error:
     let table = trace_parse(src)?
+    if exclusive:
+        # Reverse completion order visits every parent before its children.
+        # Charge the original inclusive duration to its immediate parent once.
+        # The hash table is no longer needed, so reuse it as an active row map.
+        for k in 0..table.samples:
+            let row = table.row[k]
+            let parent = table.parent[row]
+            if parent >= 0:
+                let p = table.slots[parent]
+                table.duration[p] -= table.duration[k]
+            table.slots[row] = k
     let values = new_buf(int, table.samples)
     let offsets = new_buf(int, table.rows)
     let base = 0
@@ -123,6 +139,8 @@ def trace_report(src: &str, json: bool) -> Txt raises Error:
     if json:
         out.put("{\"schema\":1,\"roots\":")
         out.put_int(table.roots)
+        if exclusive:
+            out.put(",\"percentile_basis\":\"self_ns\"")
         out.put(",\"rows\":[")
     else:
         out.put(&f"roots={table.roots}\npath\tcount\tself_ns\tinclusive_ns\tp50_ns\tp95_ns\tp99_ns\n")

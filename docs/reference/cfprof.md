@@ -38,6 +38,8 @@ cfprof --trace build.log --events > events.jsonl
 cfprof --trace build.log --folded > stages.folded
 ```
 
+With a reader built from this checkout, `--self-json` reports nearest-rank P50, P95 and P99 of each occurrence’s exclusive time. The extra `percentile_basis` field is `self_ns`. The existing `--json` uses inclusive time.
+
 Choose one format. `--events` writes one JSON object per occurrence in completion order. Its zero-based `id` and forward `parent` reference (-1 for a root) distinguish repeated calls. The other fields are `name`, `self_ns` and `inclusive_ns`. CFTRACE v1 carries no timestamps or thread IDs.
 
 `--folded` writes semicolon-separated paths weighted by exclusive nanoseconds to stdout. Zero weights are omitted. These weights sum to the total root time. Live sampling uses `--folded FILE` and counts samples.

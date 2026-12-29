@@ -80,7 +80,7 @@ jobs:
       - name: Install packaging and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user gcc-mingw-w64-x86-64 libc6-riscv64-cross llvm zip unzip
+          sudo apt-get install -y --no-install-recommends qemu-user gcc-mingw-w64-x86-64 libc6-riscv64-cross zip unzip
       - name: Build from the seed and record compiler digests
         run: |
           coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
@@ -120,6 +120,9 @@ jobs:
             if [[ $cpu != x86_64 ]]; then runner=("qemu-$cpu"); fi
             name="coffee-$VERSION-linux-$a"
             tar -xzf "dist/$name.tar.gz"
+            if [[ $a == x86_64 ]]; then
+              python3 -B coffee/ld/tests/check_implib.py "$name/bin/cfld" --mingw
+            fi
             cmp LICENSE "$name/LICENSE"
             cmp NOTICE "$name/NOTICE"
             for tool in coffee2 tea tea-toolchain cflsp cfjit cfld cfprof; do test -x "$name/bin/$tool"; done
@@ -189,6 +192,13 @@ jobs:
           $kit = "coffee-$version-windows-x86_64"
           python -B coffee/tea/tools/check_libtea.py --tea "$kit/tea.exe" "$kit/coffee2.exe"
           if ($LASTEXITCODE) { throw 'Native libtea build failed' }
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools not found' }
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          python -B coffee/ld/tests/check_implib.py "$kit/cfld.exe" --msvc
+          if ($LASTEXITCODE) { throw 'Import library check failed' }
           python -B coffee/jit/tests/win64/check_abi.py $kit
           if ($LASTEXITCODE) { throw 'ABI check failed' }
           python -B coffee/tea/toolchain/tests/installed.py "$kit.zip"

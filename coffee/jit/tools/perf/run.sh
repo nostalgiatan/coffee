@@ -4,7 +4,7 @@ set -euo pipefail
 [[ $(uname -sm) == "Linux x86_64" ]]
 out=$(realpath -m "${1:?output directory}")
 round=${2:-1}
-previous=${3:-1a56dc479ace25c75a82f42ac42d65ea8a6faad1}
+previous=${3:-c817d1fac5b600de22b1cc42fcb0e20e8fe166be}
 [[ $round == 1 || $round == 2 ]]
 mkdir "$out"
 root=$PWD
@@ -26,8 +26,7 @@ build() {
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
     bash "$src/coffee/jit/tools/build-lib.sh" "$dst/coffee2" "$dst"
-    client=http_fresh_client
-    if [[ $rev == candidate ]]; then client=http_pool_client; fi
+    client=http_pool_client
     cp "$perf/../../../../library/std/tools/$client.cf" "$src/pool-probe.cf"
     (cd "$src" && "$dst/coffee2" pool-probe.cf -I library -j 1 --verify --static -o "$dst/pool-client")
     local binding=$src/coffee/jit/bindings/rust
@@ -112,8 +111,7 @@ printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do
     # Local comparisons can include revisions older than the scope API.
     if [[ $side == candidate ]] || grep -q 'cfjit_scope_batch_i64(' "$side/src/coffee/jit/include/cfjit.h"; then
-        scope_direct=0
-        if [[ $side == candidate ]]; then scope_direct=1; fi
+        scope_direct=1
         cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "$side/libcfjit.a" -o "$side/scope"
         "$side/scope" "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     fi

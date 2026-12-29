@@ -11,6 +11,14 @@ class HttpIdle:
     idle_since: int
     stream: TcpStream
 
+    def expire(mut self, now: int, idle_ns: int) -> bool:
+        if self.stream.fd == -1:
+            return False
+        if now < self.idle_since or now - self.idle_since >= idle_ns:
+            self.stream.close()
+            return True
+        return False
+
     def exchange(mut self, ip: str, port: int, request: &str, deadline: int) -> HttpResponse raises Error:
         let reactor = Reactor.new(1)?
         self.prepare(&mut reactor, ip, port, &ip, deadline)?
@@ -65,14 +73,23 @@ class HttpPool:
         for i in 0..len(self.slots):
             self.slots[i].stream.close()
 
+    # Allow an event loop to reclaim expired sockets without sending a
+    # request. No background task or timer retains a reference to the pool.
+    def prune_idle(mut self) -> int raises Error:
+        let now = monotonic_ns()?
+        let closed = 0
+        for i in 0..len(self.slots):
+            if self.slots[i].expire(now, self.idle_ns):
+                closed += 1
+        return closed
+
     def select_slot(mut self, ip: &str, port: int, now: int) -> int:
         let oldest = 0
         let available = -1
         let matched = -1
         for i in 0..len(self.slots):
             let since = self.slots[i].idle_since
-            if now < since or now - since >= self.idle_ns:
-                self.slots[i].stream.close()
+            self.slots[i].expire(now, self.idle_ns)
             if self.slots[i].stream.fd == -1:
                 available = i
             elif self.slots[i].port == port and self.slots[i].ip == *ip:

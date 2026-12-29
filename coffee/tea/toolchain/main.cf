@@ -11,7 +11,8 @@ from std.io import write_fd
 from std.strings import *
 from std.fs import *
 from std.path import basename, dirname
-from std.json import json_field_str
+from std.json import json_field_str, json_field_object
+from std.json_strings import json_string_map
 
 def stage_install(s: &Settings, stage: &str, channel: &str, archive: &str, expected: &str) -> str raises Error:
     let dl = acquire(channel, stage, archive, expected, s.effective()?)?
@@ -95,6 +96,30 @@ def config_command(s: &mut Settings, a: &StrBuf) -> void raises Error:
     else:
         write_fd(1, "Home: " + s.home + "\nSDK directory: " + s.store + "\nPrevious directory: " + s.prior + "\nDefault: " + s.current + "\nOffline: " + effective + "\n")
 
+# Derive the inventory from verified receipt entries. Do not execute or
+# dynamically load anything from an SDK to learn which files it supplies.
+def inspect_sdk(s: &Settings) -> void raises Error:
+    let pick = select_sdk(s, "")?
+    let root = s.root(&pick.number)
+    verify_sdk(&root, &pick.number, "", False)?
+    let info = receipt(&root, &pick.number)?
+    let files = json_string_map(&json_field_object(&info, "files")?)?
+    let doc = "{\"schema\":1,\"version\":" + quote(&pick.number) + ",\"host\":" + quote(&host_name())
+    doc += ",\"root\":" + quote(&native_path(&root)) + ",\"source\":" + quote(&pick.source)
+    doc += ",\"sha256\":" + quote(&json_field_str(&info, "sha256")?) + ",\"artifacts\":["
+    let paths = split("cfjit.h cfjit.dll cfjit.lib libcfjit.dll.a include/cfjit.h lib/libcfjit.a lib/libcfjit.dylib lib/libcfjit.so bindings/python/cfjit.py bindings/rust/Cargo.toml", " ")
+    let names = tool_names()
+    let prefix = strip_prefix(&(str_slice(&bin_path(&root), len(root), len(bin_path(&root))) + "/"), "/")
+    for i in 0..names.len:
+        paths.push(prefix + names.items[i] + suffix())
+    paths.push(prefix + "tea-toolchain" + suffix())
+    let comma = ""
+    for i in 0..paths.len:
+        if files.contains(&paths.items[i]):
+            doc += comma + quote(&paths.items[i])
+            comma = ","
+    write_fd(1, doc + "]}\n")
+
 def describe(s: &Settings, a: &StrBuf) -> void raises Error:
     let pick = select_sdk(s, "")?
     let root = s.root(&pick.number)
@@ -125,6 +150,8 @@ def manage(home: &str, a: &StrBuf) -> int raises Error:
     let op = a.get(0)
     if op == "setup" or op == "install" or op == "update":
         install(&s, a)?
+    elif op == "inspect" and a.len == 2 and a.items[1] == "--json":
+        inspect_sdk(&s)?
     elif op == "config":
         config_command(&mut s, a)?
     elif op == "relocate" and a.len == 2:
@@ -171,7 +198,7 @@ def dispatch() -> int raises Error:
     for i in first..args.len:
         a.push(clone args.items[i])
     if a.len == 0 or a.items[0] == "--help" or a.items[0] == "help":
-        write_fd(1, "tea toolchain setup|install [stable|VERSION] [--archive PATH] [--sha256 HEX]\n  update | list | default VERSION | rollback | uninstall VERSION\n  config [--offline on|off] [--json] | relocate PATH | relocate --rollback\n  show | doctor [--json] | which TOOL | run VERSION TOOL [ARGS...]\n")
+        write_fd(1, "tea toolchain setup|install [stable|VERSION] [--archive PATH] [--sha256 HEX]\n  update | list | default VERSION | rollback | uninstall VERSION\n  config [--offline on|off] [--json] | relocate PATH | relocate --rollback\n  inspect --json | show | doctor [--json] | which TOOL | run VERSION TOOL [ARGS...]\n")
         return 0
     let op = a.get(0)
     if op == "list" or op == "which" or op == "run" or op == "show" or (op == "config" and a.len <= 2):

@@ -382,6 +382,10 @@ redirects. One `timeout_ms` (1–2,147,483,647 ms) covers connect, writes and re
 | `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | GET or POST with custom fields from `HttpHeaders.new()` and `headers.add(name, value)?`. The client controls `Host`, framing and connection fields. |
 
 To reuse TCP connections, keep one [HttpPool](src/http_pool.cf) across calls.
+In this checkout, `pool.prune_idle()?` closes expired HTTP sockets and returns
+the number closed. Call it from the owning event loop during quiet periods.
+It does not send requests, clear DNS records or close separate HTTPS sessions.
+Normal requests still check expiry automatically.
 
 ```coffee
 from std.http_pool import HttpPool

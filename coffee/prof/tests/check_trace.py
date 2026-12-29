@@ -50,6 +50,16 @@ def main(binary, *real_logs):
                         record(0, 1, "a/b"), record(0, 0, "a\tb"), record(0, 0, "a\0b")):
             path.write_bytes(invalid)
             run(path, "--json", status=2)
+        # Two occurrences of the same parent, one with repeated siblings.
+        # Percentiles must use each occurrence, not differences of quantiles.
+        path.write_bytes(child + record(1, 2, "step") + good +
+                         record(1, 1, "step") + record(0, 9, "build"))
+        exclusive = json.loads(run(path, "--self-json"))
+        assert exclusive["percentile_basis"] == "self_ns"
+        by_path = {row["path"]: row for row in exclusive["rows"]}
+        assert by_path["build"]["p50_ns"] == 2 and by_path["build"]["p99_ns"] == 8
+        assert by_path["build/step"]["p50_ns"] == 2
+        assert report(path)["build"]["p50_ns"] == 9
         path.write_bytes(maximum)
         assert report(path)["build"]["self_ns"] == 2**63 - 1
         path.write_bytes(b"warning\n" + (record(2, 2, "parse") + child +

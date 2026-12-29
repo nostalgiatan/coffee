@@ -1,6 +1,7 @@
 """Repeat short cycles in fresh processes, outside the primary probe."""
 import argparse
 import csv
+import ctypes as ct
 import hashlib
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ import time
 if sys.platform != "win32":
     import resource
 
-from demand import compile_image, image_path, open_library, short_cycles, summary
+from demand import I64, PTR, compile_image, image_path, open_library, short_cycles, summary
 
 
 def trace_cycles(lib, data, count):
@@ -64,6 +65,44 @@ def sample(side, path, count):
     print(json.dumps(dict(summary=[*times, cpu, *faults, *tails], batches=batches, trace=trace)))
 
 
+def reuse(path, count, round_id):
+    """Candidate-only paired control. Include prepare and release as separate costs."""
+    library = {"win32": "cfjit.dll", "darwin": "libcfjit.dylib"}.get(sys.platform, "libcfjit.so")
+    lib = open_library(Path("candidate").resolve() / library)
+    for name, types in (("prepare", [PTR, I64, PTR, I64]),
+                        ("load_prepared", [I64, I64, PTR, I64]),
+                        ("prepared_release", [I64])):
+        fn = getattr(lib, "cfjit_" + name)
+        fn.argtypes, fn.restype = types, I64
+    data = path.read_bytes()
+    image, err = ct.create_string_buffer(data), ct.create_string_buffer(512)
+    result = dict(width=count, sha256=hashlib.sha256(data).hexdigest(), pairs=[])
+    for i in range(6):
+        pair = {}
+        order = ("bytes", "prepared")
+        if (round_id + i) % 2 == 0:
+            order = order[::-1]
+        for mode in order:
+            if mode == "bytes":
+                pair[mode] = short_cycles(lib, data, count)["samples_ns"]
+                continue
+            start = time.perf_counter_ns()
+            handle = lib.cfjit_prepare(image, len(data), err, len(err))
+            pair["prepare_ns"] = time.perf_counter_ns() - start
+            if handle <= 0:
+                raise RuntimeError((handle, err.value))
+            try:
+                pair[mode] = short_cycles(lib, data, count, prepared=handle)["samples_ns"]
+            finally:
+                start = time.perf_counter_ns()
+                status = lib.cfjit_prepared_release(handle)
+                pair["release_ns"] = time.perf_counter_ns() - start
+                if status != 0:
+                    raise RuntimeError("prepared release failed")
+        result["pairs"].append(pair)
+    return result
+
+
 def compare(out, round_id, compiler):
     detail = out.with_suffix(".jsonl")
     with tempfile.TemporaryDirectory() as tmp, out.open("w", newline="") as f, detail.open("w") as raw:
@@ -101,6 +140,17 @@ def compare(out, round_id, compiler):
                     if len(result) != 13:
                         raise ValueError(result)
                     writer.writerow([count, pair, side, digest, *result])
+            # The primary trials run in fresh subprocesses. No reuse state
+            # or allocator changes reach either side of the original A/B.
+            if count == 512:
+                library = {"win32": "cfjit.dll", "darwin": "libcfjit.dylib"}.get(sys.platform, "libcfjit.so")
+                test = Path(__file__).resolve().parents[2] / "tests/check_prepared.py"
+                subprocess.run([sys.executable, "-B", test, Path("candidate").resolve() / library,
+                                path], timeout=120, check=True)
+            control = reuse(path, count, round_id)
+            if control["sha256"] != digest:
+                raise ValueError("changed reuse input")
+            out.with_name(f"reuse-{count}.json").write_text(json.dumps(control), encoding="utf8")
 
 
 if __name__ == "__main__":

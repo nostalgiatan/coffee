@@ -221,8 +221,7 @@ static void paired_cost(cfjit_scope token, void *user) {
                 for (int i = 0; i < CALLS; ++i)
                     CHECK(!cfjit_i64_binary_call(fn, inputs[2*i], inputs[2*i+1], outputs + i));
             } else if (variant == 4) {
-                /* v0.13.0 exposes this signature through its inline vector
-                 * adapter. Link the new fixed signature only on candidate. */
+                /* Both v0.13.1 and newer builds export the direct signature. */
                 for (int i = 0; i < CALLS; ++i) {
 #if defined(CFJIT_PERF_DIRECT) && CFJIT_PERF_DIRECT
                     CHECK(!cfjit_direct_i64_2(token, inputs[2*i], inputs[2*i+1], outputs + i));

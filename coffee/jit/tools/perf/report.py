@@ -14,8 +14,9 @@ DEV1 = "62bea9b0232b7f66817975ff95d998b8f27cfd1d"
 DEV2 = "9b7a0b5fb26803946fed255b824eaa62f986ad14"
 
 
-STABLE = "1a56dc479ace25c75a82f42ac42d65ea8a6faad1"
-CHECKED = (DEV1, DEV2, STABLE)
+STABLE = "c817d1fac5b600de22b1cc42fcb0e20e8fe166be"
+V0130 = "1a56dc479ace25c75a82f42ac42d65ea8a6faad1"
+CHECKED = (DEV1, DEV2, V0130, STABLE)
 
 
 def rows(path):
@@ -78,7 +79,7 @@ def summary(root, out, baseline, candidate):
                      for side in ("previous", "candidate")]
             cycles = any("cycles" in d for d in sides)
             cases = sparse_cases if cycles else legacy
-            if baseline in CHECKED and (baseline in (DEV2, STABLE) or any("packing" in d for d in sides)):
+            if baseline in CHECKED and (baseline in (DEV2, V0130, STABLE) or any("packing" in d for d in sides)):
                 expected = ["previous", "candidate"] if number == 1 else ["candidate", "previous"]
                 if (folder / "demand-order.txt").read_text().splitlines()[:2] != expected:
                     raise ValueError(f"{folder} unexpected demand order")
@@ -165,7 +166,7 @@ def summary(root, out, baseline, candidate):
                 for (arity, method), timing in current_scope.items():
                     record("ffi-" + arity, method, old_scope[arity, method], timing, 100)
 
-            if baseline == STABLE or (folder / "candidate-groups.csv").exists():
+            if baseline in (V0130, STABLE) or (folder / "candidate-groups.csv").exists():
                 _, left = scope_matrix(folder / "previous-groups.csv", groups=True)
                 _, right = scope_matrix(folder / "candidate-groups.csv", groups=True)
                 for (width, method), timing in right.items():

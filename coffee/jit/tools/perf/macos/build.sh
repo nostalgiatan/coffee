@@ -33,8 +33,7 @@ build() {
         cp "$src/coffee/jit/posix/jit_posix.c" "$dir/posix/"
         python3 -B "$perf/sparse.py" "$bin/coffee2" "$dir" --prepare "$target"
         python3 -B "$perf/demand.py" "$bin/coffee2" "$dir" --prepare "$target"
-        client=http_fresh_client
-        if [[ $name == candidate ]]; then client=http_pool_client; fi
+        client=http_pool_client
         cp "$perf/../../../../library/std/tools/$client.cf" "$src/pool-probe.cf"
         (cd "$src" && "$bin/coffee2" pool-probe.cf -I library -j 1 --verify --no-cc --target="$target" -o "$dir/pool-client")
         "$bin/coffee2" "$perf/contention.cf" --target="$target" -j 1 -O1 --verify --emit-lib=runtime -o "$dir/contention.cflib"
@@ -60,5 +59,5 @@ build() {
         fi
     done
 }
-build previous "${2:-1a56dc479ace25c75a82f42ac42d65ea8a6faad1}"
+build previous "${2:-c817d1fac5b600de22b1cc42fcb0e20e8fe166be}"
 build candidate HEAD

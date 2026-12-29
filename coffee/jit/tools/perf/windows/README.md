@@ -14,7 +14,7 @@ Python 3.10+. Run from the repository root. Use a fresh directory and
 `-Round 2` to reverse the initial order.
 
 ```powershell
-./coffee/jit/tools/perf/windows/run.ps1 -Root C:\perf-win1 -Baseline 1a56dc479ace25c75a82f42ac42d65ea8a6faad1 -Round 1
+./coffee/jit/tools/perf/windows/run.ps1 -Root C:\perf-win1 -Baseline c817d1fac5b600de22b1cc42fcb0e20e8fe166be -Round 1
 ```
 
 ## Timing boundaries

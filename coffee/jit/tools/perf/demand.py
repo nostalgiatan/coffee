@@ -131,7 +131,7 @@ def measure_scales(lib, data):
                 samples_ns=samples, summary={k: summary(t) for k, t in samples.items()})
 
 
-def short_cycles(lib, data, count, *, callback=False, clock=clock):
+def short_cycles(lib, data, count, *, callback=False, clock=clock, prepared=None):
     """Separate owners, no second call or post-load metrics before close."""
     image = ct.create_string_buffer(data)
     err = ct.create_string_buffer(512)
@@ -150,7 +150,10 @@ def short_cycles(lib, data, count, *, callback=False, clock=clock):
             if callback:
                 checked(lib.register(owner, b"host_factor", factor), err)
             ready = clock() if callback else opened
-            module = lib.load(owner, image, len(data), err, len(err))
+            if prepared is None:
+                module = lib.load(owner, image, len(data), err, len(err))
+            else:
+                module = lib.cfjit_load_prepared(owner, prepared, err, len(err))
             loaded = clock()
             if module <= 0:
                 raise RuntimeError(f"load returned {module}: {err.value!r}")

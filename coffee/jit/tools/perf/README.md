@@ -6,9 +6,20 @@ same kernels in C and Coffee and measure load, first call and close for
 portable and runtime CFL2 images built from `cold.cf` at `-O1`. The two sets
 of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
+## Prepared module control
+
+Each job writes `reuse-128.json` and `reuse-512.json`. This control uses
+the candidate binary on both sides. Six alternating pairs compare byte
+loading with reusing an explicit prepared handle for 100 measured owners
+after one warmup. Report preparation and release separately. Include both
+one-time costs when estimating the number of instances needed to break even.
+The byte digest must match the independent fresh-process A/B in `churn.jsonl`.
+The reuse probe also checks lifetime and concurrency on a 512-function image.
+The offline trace reader verifies exclusive percentiles in `lifecycle-self.json`.
+
 ## Release comparisons
 
-Every performance branch compares against v0.13.0 (1a56dc4). Each of
+Every performance branch compares against v0.13.1 (c817d1f). Each of
 five native targets runs two independent jobs in opposite order. Preserve
 artifact directory names. Keep rounds separate when reporting percentiles.
 The original dev1 and dev2 data remain readable with their own revisions.
@@ -33,7 +44,7 @@ are specific to the x86-64 suite.
 Each Linux x86-64, Windows or Mac job writes `{previous,candidate}-sparse.csv` for 22 fresh-owner
 cases from 10 to 100,000 exports. Each cell times one traversal, starting at
 the last export, with no speculative budget. The 1,000 and 10,000 export
-cases also cover 25% and 50% of entries. Both v0.13.0 and the candidate check decoded
+cases also cover 25% and 50% of entries. Both v0.13.1 and the candidate check decoded
 bodies, generated functions, demand completions, CPU time and live RX bytes
 (including padding) separately from total mapped bytes. An unavailable
 background CPU clock reports -1.
@@ -83,7 +94,7 @@ use the existing scalar ABI, so the baseline also runs the new syntax.
 Each process records 100 samples of 4096 checked results for each path.
 Five paths rotate order. They cover a C function pointer, vector call,
 binary callable, prebound call and a fixed-signature call. For the last
-path, v0.13.0 uses its inline two-argument adapter and the candidate uses
+path, both builds use
 the exported `cfjit_direct_i64_2`. Compare candidate direct with candidate
 callable to isolate the effect of bypassing the argument array. Scope setup is outside the timer. Wall and thread CPU
 times are for the whole sample. CPU is -1 on Windows. Divide by 4096 to
@@ -104,8 +115,8 @@ order. Wall phases and whole-cycle caller CPU time are in nanoseconds.
 `interleaved.json` records the input hash, load order and percentiles.
 Keep these results separate from `churn.jsonl` and its fresh-process tails.
 
-`http-pool.csv` compares a v0.13.0 client opening a socket per request,
-the equivalent candidate client and an explicit candidate HTTP/1.1 pool.
+`http-pool.csv` compares fresh and pooled HTTP/1.1 connections on both builds.
+The previous SDK runs the same client and input as the candidate.
 The peer checks accepted socket identities on loopback. Negative sample
 indices mark four warmups before the 100 timed requests in each mode.
 Round 2 reverses mode order. This excludes TLS and external networks.
@@ -124,9 +135,9 @@ before the fresh timer. Windows keeps its system trust store unchanged.
 The HTTPS comparison uses the candidate on both sides because the release
 baseline lacks this API. No trust settings or public services are required.
 
-Round 1 runs sparse and demand probes on v0.13.0 first. Round 2 starts with
+Round 1 runs sparse and demand probes on v0.13.1 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to
-v0.13.0, the report merger checks that matching inputs on a given host have
+v0.13.1, the report merger checks that matching inputs on a given host have
 identical SHA-256 digests and byte counts.
 
 The `scales` probe measures one checked bound map over 65,536 signed
@@ -136,7 +147,7 @@ output after each call, outside the timed interval. Keep these 100 samples
 per factor separate from the Rust benchmark, which allocates its output.
 
 `previous-scope.csv` and `candidate-scope.csv` compare named, bound, scoped
-and batched calls against v0.13.0. Each runner measures both sides in the order
+and batched calls against v0.13.1. Each runner measures both sides in the order
 recorded in `demand-order.txt`. Local Linux baselines predating the scope API
 omit that probe. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096
@@ -168,10 +179,10 @@ Use fresh output directories and a trusted checkout. These tests execute
 native code from the selected commits. Each run builds the compiler from
 the committed seed, checks the fixed point, builds static and shared JIT
 libraries and builds each revision's Rust host and driver offline. The
-candidate is HEAD. The default baseline is v0.13.0. Argument three overrides this baseline.
+candidate is HEAD. The default baseline is v0.13.1. Argument three overrides this baseline.
 Argument four adds another comparison with its own ten pairs, starting
-in the opposite order. The public jobs use `1a56dc4` (v0.13.0) as argument three.
-Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 1a56dc4` to replay.
+in the opposite order. The public jobs use `c817d1f` (v0.13.1) as argument three.
+Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 c817d1f` to replay.
 Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision

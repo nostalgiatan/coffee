@@ -91,11 +91,7 @@ def run(client, mode):
             server.listen()
             sel.register(server, selectors.EVENT_READ, (i, 0))
             ports.append(server.getsockname()[1])
-        # The v0.13.0 Darwin SDK has no argv adapter. Use the same input
-        # transport on both sides, outside the timed request loop.
-        params = str(ports[0])
-        if mode != "baseline":
-            params += f" {ports[1]} {mode}"
+        params = f"{ports[0]} {ports[1]} {mode}"
         with subprocess.Popen([str(client.resolve())], stdin=subprocess.PIPE, stdout=log) as proc:
             try:
                 proc.stdin.write(params.encode("ascii"))
@@ -128,14 +124,15 @@ def main():
     parser.add_argument("--round", type=int, choices=[1, 2], default=1)
     args = parser.parse_args()
     run(args.client, "check")
-    modes = ["fresh", "pool"]
+    modes = [(args.client, "", mode) for mode in ("fresh", "pool")]
     if args.baseline:
-        modes.insert(0, "baseline")
+        run(args.baseline, "check")
+        modes = [(args.baseline, "previous-", mode) for mode in ("fresh", "pool")] + modes
     if args.round == 2:
         modes.reverse()
     rows = []
-    for mode in modes:
-        rows.extend(run(args.baseline if mode == "baseline" else args.client, mode))
+    for client, prefix, mode in modes:
+        rows.extend((prefix + mode, i, ns, conn) for _, i, ns, conn in run(client, mode))
     if args.output:
         with args.output.open("w", newline="", encoding="utf8") as out:
             writer = csv.writer(out)

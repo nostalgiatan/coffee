@@ -43,7 +43,7 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object, executable or dynamic library, minimum macOS 11 | The direct linker supports writable globals and [49 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use Apple's linker for other imports. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object, executable or dynamic library, minimum macOS 11 | The direct linker supports writable globals and [53 libSystem functions](../../coffee/ld/tests/mach-imports.md). Use Apple's linker for other imports. |
 | `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links a whole program with selected imports or [separate Coffee objects](windows-backend.md#link-separate-coffee-objects) with the CRT and explicitly selected imports. Use `--shared` for [named DLL exports](../../coffee/ld/tests/pe-shared.md). |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |

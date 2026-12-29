@@ -100,6 +100,15 @@ def check(archive, previous=None, manager=None):
             raise AssertionError("wrong SDK digest")
         if report["version"] != current or report["source"] != "default":
             raise AssertionError(report)
+        inventory = json.loads(run(*cmd, "inspect", "--json"))
+        kit = Path(report["root"])
+        files = inventory["artifacts"]
+        if (inventory["schema"] != 1 or any(inventory[k] != report[k] for k in
+                ("version", "root", "host", "source", "sha256")) or len(files) != len(set(files))
+                or not all((kit / f).is_file() for f in files)
+                or not {cc.name, tea.name} <= {Path(f).name for f in files}):
+            raise AssertionError(inventory)
+        run(*cmd, "inspect", status=1)
         compiler = Path(report["bin"]) / cc.name
         if Path(run(*cmd, "which", "coffee2")) != compiler:
             raise AssertionError("which did not resolve the selected compiler")

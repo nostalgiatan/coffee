@@ -20,6 +20,8 @@ cfprof --trace build.log --events > events.jsonl
 cfprof --trace build.log --folded > stages.folded
 ```
 
+从当前源码构建的读取器支持 `--self-json`。它先逐次扣除直接子阶段耗时，再计算独占耗时的 P50、P95 和 P99。输出增加 `percentile_basis` 字段，值为 `self_ns`。原有 `--json` 仍统计包含子阶段的耗时。
+
 每次选择一种格式。`--events` 按完成顺序为每次调用输出一行 JSON。`id` 从 0 编号，`parent` 指向稍后出现的父记录，根记录为 -1。同名调用各有自己的编号，另有名称 `name`、自身耗时 `self_ns` 和包含耗时 `inclusive_ns`。CFTRACE v1 没有时间戳和线程编号。
 
 `--folded` 在标准输出中用分号分隔路径，权重为自身耗时，单位为纳秒。省略权重为零的路径。所有权重之和等于根记录的总耗时。实时采样使用 `--folded FILE`，权重为采样次数。

@@ -85,8 +85,20 @@ def replay(binary, results):
     if stacks:
         raise ValueError("missing stacks")
     (results / "lifecycle.folded").write_bytes(folded)
-    for row in result["rows"]:
+    exclusive = subprocess.check_output([binary, "--trace", trace, "--self-json"], timeout=120)
+    independent = json.loads(exclusive)
+    if independent["percentile_basis"] != "self_ns" or independent["roots"] != result["roots"]:
+        raise ValueError("invalid exclusive timing metadata")
+    (results / "lifecycle-self.json").write_bytes(exclusive)
+    if len(independent["rows"]) != len(result["rows"]):
+        raise ValueError("missing exclusive paths")
+    for row, own in zip(result["rows"], independent["rows"]):
         path = row["path"]
+        expected_self = dict(row)
+        if "/" not in path:
+            expected_self.update(p50_ns=0, p95_ns=0, p99_ns=0)
+        if own != expected_self:
+            raise ValueError("wrong self percentiles for " + path)
         samples = sorted(expected.pop(path))
         n = len(samples)
         if row["count"] != n or row["inclusive_ns"] != sum(samples):

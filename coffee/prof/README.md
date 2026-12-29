@@ -17,6 +17,16 @@ for the Tea workflow.
 The [Coffee example](examples/README.md) records nested work in a fixed
 buffer and emits the same records as the compiler and serial JIT.
 
+## Exclusive phase timings
+
+With the reader built from this branch, use `--trace FILE --self-json` to
+compute P50, P95 and P99 after subtracting each occurrence’s immediate
+children. The output includes `"percentile_basis":"self_ns"`. Counts and
+totals are unchanged. Plain `--json` continues to use inclusive durations.
+For example, two parent events of 10 and 9 ns with children totaling 8
+and 1 ns yield exclusive samples of 2 and 8 ns. Their nearest-rank P50 is
+2 ns. Subtracting the medians would give the wrong result.
+
 ## Analyze compiler phases offline
 
 The Linux `cfprof` executable accepts `--trace FILE [--json|--events|--folded]`. Build the

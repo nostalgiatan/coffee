@@ -36,7 +36,7 @@ Linux 已完成[模块化自举](modular-bootstrap.md)。[2026 年 12 月的测�
 
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
-| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接及 49 个 libSystem 导入、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 外部导入，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
+| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接及 53 个 libSystem 导入、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 外部导入，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
 | 协程 | [泛型所有者](../../library/std/tests/test_async_borrow_generic.cf)、[动态下标借用](../../library/std/tests/test_async_index.cf)和[返回路径唯一且可证明的调用借用](../../library/std/tests/test_async_projection.cf)可跨等待。[无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while`、整数范围循环和 `try` 主体中恢复，任务帧保留整数、布尔值、字符串和直接构造或由工厂函数返回的嵌套资源及包含定长数组字段或带类型缓冲区的资源。[父任务](../reference/async.zh-CN.md#父任务管理子任务组)退出时会取消未完成的后代。 | `with` 内已支持限定的资源类跨挂起点。含挂起点的分支和循环可替换同类所有者。继续验证跨挂起点的借用和异常路径。 |
 | 网络 | Linux、Windows 和 Darwin 后端支持带[作用域的 IPv6](../../library/std/tests/test_tcp_ipv6_scope.cf)、[UDP](../../library/std/tests/test_udp_ipv6.cf) 和 [DNS A、AAAA 查询](../../library/std/src/dns.cf)。[HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
