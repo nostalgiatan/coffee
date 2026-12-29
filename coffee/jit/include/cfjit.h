@@ -36,6 +36,7 @@ enum {
     CFJIT_CAP_SANDBOX       = 1 << 4, /* cfjit_run (CFJIT_SANDBOX) */
     CFJIT_CAP_FORK_ISOLATED = 1 << 5, /* cfjit_*_isolated */
     CFJIT_CAP_ASYNC_JOBS    = 1 << 6, /* cfjit_submit_* / wait / cancel / cancel_all */
+    CFJIT_CAP_SOURCE        = 1 << 7, /* optional cfjit_load_source in cfjit_source.h */
 };
 
 /* Returns a bitmask of CFJIT_CAP_* supported by this linked library. */

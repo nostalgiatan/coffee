@@ -506,10 +506,15 @@ def diagnostic_report(a: &Ast, tok: int, indent: &str, message: &str, suffix: &s
 
 def say_diagnostic(a: &Ast, tok: int, indent: &str, message: str, suffix: &str) -> void:
     let out = diagnostic_report(a, tok, indent, &message, suffix)
-    let bytes = new_buf(i8, out.n)
-    for i in 0..out.n:
-        bytes[i] = i8(out.b[i])
-    write(1, buf_ptr(bytes), out.n)
+    when build.feature("cfjit.source"):
+        # Embedded diagnostics follow the host's bounded output sink.
+        for i in 0..out.n:
+            say_byte(out.b[i])
+    else:
+        let bytes = new_buf(i8, out.n)
+        for i in 0..out.n:
+            bytes[i] = i8(out.b[i])
+        write(1, buf_ptr(bytes), out.n)
 
 def report_parse_errors(a: &Ast) -> void:
     for k in 0..a.err_count:

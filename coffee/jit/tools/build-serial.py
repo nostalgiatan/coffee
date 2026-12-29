@@ -13,7 +13,7 @@ WIN = JIT / "windows"
 PLATFORM = SRC / "platform/windows"
 
 
-def build(compiler, output, linker, cc):
+def build(compiler, output, linker, cc, source=False):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as work:
         stage = Path(work)
@@ -26,8 +26,27 @@ def build(compiler, output, linker, cc):
         includes = [stage, PLATFORM]
         includes.extend(SRC / unit / "src" for unit in
                         ("jit", "ld", "driver", "ir", "own", "types", "sema", "parser", "lexer"))
-        cmd = [compiler, "windows_entry.cf", "--target=x86_64-windows", "--verify",
+        entry = "windows_entry.cf"
+        if source:
+            entry = "source_entry.cf"
+            shutil.copyfile(WIN / entry, stage / entry)
+            shutil.copyfile(WIN / "source_say.cf", stage / "say.cf")
+            with (stage / "serial.def").open("a", encoding="ascii") as exports:
+                exports.write("    cfjit_load_source @54\n")
+            # driver_clock and image_host import the same Win32 namespace.
+            rel = Path("std/src/platform/windows")
+            std = SRC.parent / "library" / rel
+            (stage / rel).mkdir(parents=True)
+            shutil.copyfile(std / "clock.cf", stage / rel / "clock.cf")
+            decls = (stage / "kernel32.cfc").read_text(encoding="utf-8").splitlines()
+            for line in (std / "kernel32.cfc").read_text(encoding="utf-8").splitlines():
+                if line.startswith(("c def GetSystemTimeAsFileTime(", "c def QueryPerformance")):
+                    decls.append(line)
+            (stage / "kernel32.cfc").write_text("\n".join(decls) + "\n", encoding="utf-8")
+        cmd = [compiler, entry, "--target=x86_64-windows", "--verify",
                "--coff-order=source", "-j", "1"]
+        if source:
+            cmd.append("--features=cfjit.source")
         for path in includes:
             cmd.extend(["-I", path])
         dll = "cfjit-serial.dll"
@@ -52,13 +71,14 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--linker", choices=("coffee", "msvc", "mingw"), default="coffee")
     parser.add_argument("--cc", help="link.exe or MinGW GCC path")
+    parser.add_argument("--source", action="store_true", help="include the single-unit Coffee front end")
     parser.add_argument("--smoke", action="store_true", help="run native tests on Windows x64")
     args = parser.parse_args()
     compiler, output = args.compiler.resolve(), args.output.resolve()
-    build(compiler, output, args.linker, args.cc)
+    build(compiler, output, args.linker, args.cc, args.source)
     if args.smoke:
         subprocess.run([sys.executable, "-B", JIT / "tests/win64/serial.py", compiler,
-                        output / "cfjit-serial.dll"], check=True)
+                        output / "cfjit-serial.dll", *(["--source"] if args.source else [])], check=True)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,9 @@ static void cycle(const char *path, int registrations) {
     CHECK(!GetProcAddress(dll, "cfjit_scope_apply"));
     CHECK(!GetProcAddress(dll, "cfjit_scope_invalidate"));
     int64_t (*create)(void) = (void *)GetProcAddress(dll, "cfjit_owner_new");
+    int64_t (*load_source)(int64_t, const void *, int64_t, char *, int64_t) =
+        (void *)GetProcAddress(dll, "cfjit_load_source");
+    if (load_source) create = (void *)GetProcAddress(dll, "cfjit_new");
     int64_t (*offer)(int64_t, const char *, void *) =
         (void *)GetProcAddress(dll, "cfjit_register");
     int64_t (*close_ctx)(int64_t) = (void *)GetProcAddress(dll, "cfjit_close");
@@ -44,6 +47,11 @@ static void cycle(const char *path, int registrations) {
     for (int i = 0; i < registrations; ++i) {
         int64_t ctx = create();
         CHECK(ctx > prev && !offer(ctx, "identity", (void *)identity));
+        if (load_source && i == 0) {
+            static const char src[] = "c def answer() -> int: return 42\n";
+            CHECK(load_source(ctx, "?", 1, NULL, 0) == -101);
+            CHECK(load_source(ctx, src, sizeof(src) - 1, NULL, 0) > 0);
+        }
         CHECK(!close_ctx(ctx) && close_ctx(ctx) == -1);
         prev = ctx;
     }

@@ -1,0 +1,29 @@
+# The serial DLL has one coordinator. Keep no host pointers after compilation.
+let source_err = 0
+let source_capacity = 0
+let source_used = 0
+
+def capture_source_errors(err: object, n: int) -> void:
+    if int(err) != 0 and n > 0:
+        source_err = int(err)
+        source_capacity = n
+        poke8(err, 0)
+
+def finish_source_errors() -> int:
+    let n = source_used
+    source_err = 0
+    source_capacity = 0
+    source_used = 0
+    return n
+
+def say_byte(c: int) -> void:
+    if source_used + 1 < source_capacity:
+        poke8((source_err + source_used) as object, c)
+        source_used = source_used + 1
+        poke8((source_err + source_used) as object, 0)
+
+def say(s: str) -> void:
+    for i in 0..len(s):
+        if source_used + 1 >= source_capacity:
+            return
+        say_byte(peek8((int(s as object) + i) as object))
