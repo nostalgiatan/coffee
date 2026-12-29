@@ -398,6 +398,8 @@ jobs:
           shasum -a 256 -c *.sha256
           mkdir extracted
           tar -xzf *.tar.gz -C extracted
+          version=$(extracted/coffee-*/bin/coffee2 --version)
+          python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/images.py" extracted/coffee-* "${{ matrix.cpu }}-macos" "${version#coffee2 }"
           python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/installed.py" extracted/coffee-*
           python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/editor.py" extracted/coffee-*
           python3 -B "$GITHUB_WORKSPACE/coffee/tea/toolchain/tests/installed.py" *.tar.gz
@@ -425,6 +427,11 @@ jobs:
         run: |
           ./coffee/platform/windows/builtin/build.ps1 -Compiler bootstrap/aarch64/coffee2.exe -Cpu aarch64 -Output "$env:RUNNER_TEMP/rebuilt" -VerifyBootstrap
           ./coffee/platform/windows/tests/builtin-driver.ps1 -Compiler "$env:RUNNER_TEMP/rebuilt/coffee2.exe" -Work "$env:RUNNER_TEMP/standalone"
+      - name: Recover incremental caches with the self-hosted ARM64 compiler
+        shell: bash
+        run: |
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          bash coffee/driver/tools/check-host-incremental.sh "$temp/rebuilt/coffee2.exe" "$temp/rebuilt-cache" aarch64-windows
       - uses: actions/download-artifact@v8
         with:
           name: portable-objects
@@ -523,6 +530,11 @@ jobs:
         run: |
           ./coffee/platform/windows/builtin/build.ps1 -Compiler bootstrap/x86_64/coffee2.exe -Cpu x86_64 -Output "$env:RUNNER_TEMP/rebuilt" -VerifyBootstrap
           ./coffee/platform/windows/tests/builtin-driver.ps1 -Compiler "$env:RUNNER_TEMP/rebuilt/coffee2.exe" -Work "$env:RUNNER_TEMP/standalone"
+      - name: Recover incremental caches with the self-hosted x64 compiler
+        shell: bash
+        run: |
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          bash coffee/driver/tools/check-host-incremental.sh "$temp/rebuilt/coffee2.exe" "$temp/rebuilt-cache" x86_64-windows
       - uses: actions/download-artifact@v8
         with:
           name: win64-ci

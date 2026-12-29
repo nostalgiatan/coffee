@@ -19,6 +19,9 @@ case "$T" in *rva23) P="coffee-$V-linux-riscv64-rva23";; riscv64-linux) P="coffe
 D="$O/$P"
 rm -rf "$D"
 mkdir -p "$D/bin"
+version=$("$W/coffee2" --version)
+printf '%s\n' "${version#coffee2 }" > "$D/VERSION"
+printf '%s\n' "$T" > "$D/TARGET"
 "$W/coffee2" tea/toolchain/main.cf -I ../library -I ../library/std/src/platform/linux -I rt/src \
   --target="$T" --static -j 1 --verify -o "$D/bin/tea-toolchain"
 # Keep the offline manager static. Append the independently linked online

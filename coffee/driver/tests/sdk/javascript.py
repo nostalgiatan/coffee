@@ -39,7 +39,8 @@ def check_host(sdk, work):
     js = sdk / "bindings/js"
     env = dict(os.environ, CFJIT_LIB_DIR=str(lib), PATH=str(lib) + os.pathsep + os.environ["PATH"])
     for key in list(env):
-        if key.startswith("CFJIT_LIB_DIR_") or key in ("CFJIT_STATIC", "NODE_OPTIONS", "NODE_PATH"):
+        if key.startswith("CFJIT_LIB_DIR_") or key in ("CFJIT_STATIC", "NODE_OPTIONS", "NODE_PATH",
+                                                      "CARGO_BUILD_TARGET"):
             del env[key]
     if windows:
         env["RUSTFLAGS"] = "-C link-arg=/STACK:33554432"

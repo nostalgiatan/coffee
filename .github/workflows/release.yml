@@ -120,6 +120,7 @@ jobs:
             if [[ $cpu != x86_64 ]]; then runner=("qemu-$cpu"); fi
             name="coffee-$VERSION-linux-$a"
             tar -xzf "dist/$name.tar.gz"
+            python3 -B coffee/driver/tests/sdk/images.py "$name" "$target" "${VERSION#v}"
             if [[ $a == x86_64 ]]; then
               python3 -B coffee/ld/tests/check_implib.py "$name/bin/cfld" --mingw
             fi
@@ -225,6 +226,8 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
           if ($LASTEXITCODE) { throw 'Windows GNU Rust target required' }
           $version = $env:GITHUB_REF_NAME -creplace '^perf/[^/]+/', ''
+          python -B coffee/driver/tests/sdk/images.py "coffee-$version-windows-x86_64" x86_64-windows $version.Substring(1)
+          if ($LASTEXITCODE) { throw 'Wrong Windows SDK metadata or executable format' }
           python -B coffee/driver/tests/sdk/installed.py "coffee-$version-windows-x86_64"
           if ($LASTEXITCODE) { throw 'Host embedding test failed' }
           python -B coffee/driver/tests/sdk/editor.py "coffee-$version-windows-x86_64"

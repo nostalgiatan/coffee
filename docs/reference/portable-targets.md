@@ -6,6 +6,24 @@ Use a [prebuilt SDK](../releases/v0.13.1.md#downloads) or build the compiler
 from source. Select the output format for the destination host. You can run
 the resulting program without installing Coffee.
 
+## Check an SDK before copying it to another host
+
+SDKs built from this checkout include two single-line files at the archive
+root. `VERSION` contains the compiler version without a leading `v`.
+`TARGET` names the SDK host in compiler order, for example `x86_64-windows`,
+`aarch64-macos` or `riscv64-linux-rva23`. Older archives can lack these files.
+
+After verifying the archive checksum, unpack it and run the following from
+the repository. Supply the expected host and version independently.
+
+```sh
+python3 -B coffee/driver/tests/sdk/images.py ./coffee-v0.13.1-windows-x86_64 x86_64-windows 0.13.1
+```
+
+This checks the labels and the executable headers of all seven tools without
+running them. Native tests still cover system libraries, CPU extensions and
+the host ABI. An SDK target does not describe the code you cross-compile with it.
+
 ## Call a function from JavaScript
 
 Save this as `twice.cf`. No entry point or import object is required.
