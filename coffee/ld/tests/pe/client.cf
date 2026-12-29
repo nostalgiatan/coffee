@@ -15,7 +15,26 @@ def probe() -> int:
         return 4
     return 0
 
+def probe_entry() -> int:
+    let state = new_buf(u8, 1)
+    let h = LoadLibraryExA("lifecycle.dll", 0, 512)
+    if h == 0:
+        return 30
+    let observe = GetProcAddress(h, "observe")
+    let answer = GetProcAddress(h, "answer")
+    if observe == 0 or answer == 0 or GetProcAddress(h, "DllMain") != 0 or GetProcAddress(h, "internal_gate") != 0:
+        return 31
+    if call_addr(observe, int(buf_ptr(state))) != h or call_addr(answer) != 42:
+        return 32
+    if state[0] != 0 or FreeLibrary(h) == 0 or state[0] != 42:
+        return 33
+    return 0
+
 def main() -> int:
+    for i in 0..2:
+        let status = probe_entry()
+        if status != 0:
+            return status
     let first = probe()
     if first != 0:
         return first

@@ -38,8 +38,8 @@ defined function. The export directory sits at the end of read-only
 data. Name pointers are byte-sorted, with ordinal base one. Use names
 for lookup since the ordinals can change when adding new exports.
 Private helpers reachable from exports are linked locally. Only reachable
-imports are bound from the selected DLL groups. There is no startup entry
-or automatic CRT initialization. Images with no absolute references
+imports are bound from the selected DLL groups. By default AddressOfEntryPoint stays zero. No automatic
+CRT initialization runs. Images with no absolute references
 carry a relocation block containing only padding.
 
 This mode does not create an import library,
@@ -47,6 +47,32 @@ support general vendor COFF, export writable variables, implement aliases
 or forwarders, or add unwind metadata. Use host name lookup for the
 exported C functions. [The loader check](pe/client.cf) passed under Wine on x64. Native Windows
 runs are separate CI checks.
+
+## Select a loader callback and public ABI
+
+```bash
+coffee2 coffee/ld/tests/pe/lifecycle.cf --shared --target=x86_64-windows \
+    --dll-entry=DllMain --dll-def=coffee/ld/tests/pe/lifecycle.def -o lifecycle.dll
+```
+
+Both options are independent. The entry must be a defined
+`c def DllMain(module: int, reason: int(4), reserved: int) -> int(4)`
+with the chosen name. The driver checks its lowered signature. Windows
+runs the callback under the loader lock. Return 1 for successful attach.
+Avoid thread creation, waiting, library loads and calls to user code.
+The [example](pe/lifecycle.cf) records explicit detach using memory
+owned by its host. The entry remains private and must stay out of the
+definition file.
+
+`--dll-def` accepts a strict subset of module definition files. An optional
+`LIBRARY` must match the output basename. Write `EXPORTS` on a separate
+line followed by one `name @ordinal` per line. Spaces, tabs, CRLF and
+semicolon comments are accepted. Each function must already be a public
+C definition. Both names and decimal ordinals (1¨C65535) must be unique.
+There must be at least one export. Only these functions and the optional
+entry serve as linker roots. Omitted dependencies remain callable internally.
+The address table retains gaps as zeros while the name table stays sorted.
+Hosts should only query assigned ordinals or use named lookup.
 
 ## Reproduction
 

@@ -1,5 +1,5 @@
-# Single-object PE32+ DLLs from Coffee --pic COFF. Only /EXPORT: entries
-# select roots. No process entry point, startup imports or user DllMain.
+# Single-object PE32+ DLLs from Coffee --pic COFF. The driver can select roots
+# and a raw process entry from the public C functions in .drectve.
 from pe_objects import *
 from names import Names, new_names
 
@@ -60,46 +60,149 @@ def pe_exports(obj: &Txt, sec: &mut PeSections, g: &PeGlobals, order: &mut Col) 
                 j -= gap
             order.b[j] = slot
         gap = gap // 2
+    return True
+
+# Restrict the PE interface without making private definitions public.
+# Keep actual ordinals indexed by the original symbol slot. Zero means
+# hidden. Name order never determines an explicitly assigned ordinal.
+class PeInterface:
+    entry: int
+    highest: int
+    ordinal: buf<int>
+
+def pe_blank(c: int) -> bool:
+    return c == 32 or c == 9
+
+def pe_def_file(src: &Txt, dll: &Txt, g: &PeGlobals, api: &mut PeInterface) -> bool:
+    let p = 0
+    let state = 0
+    let taken = new_buf(u8, 65536)
+    while p < src.n:
+        let end = p
+        while end < src.n and src.b[end] != 10 and src.b[end] != 59:
+            end += 1
+        let following = end
+        while following < src.n and src.b[following] != 10:
+            following += 1
+        if end > p and src.b[end - 1] == 13:
+            end -= 1
+        while p < end and pe_blank(src.b[p]):
+            p += 1
+        while p < end and pe_blank(src.b[end - 1]):
+            end -= 1
+        if p < end:
+            let start = p
+            while p < end and not pe_blank(src.b[p]):
+                p += 1
+            let stop = p
+            while p < end and pe_blank(src.b[p]):
+                p += 1
+            if state < 2:
+                let word = new_txt()
+                pe_copy(&mut word, src, start, stop - start)
+                let name = new_txt()
+                pe_copy(&mut name, src, p, end - p)
+                if state == 0 and word.is("LIBRARY") and dll.same(&name):
+                    state = 1
+                elif word.is("EXPORTS") and p == end:
+                    state = 2
+                else:
+                    return pe_fail("expected matching LIBRARY basename or EXPORTS")
+            else:
+                let slot = g.names.find_span(src, start, stop)
+                if slot < 0 or api.ordinal[slot] != -1 or slot == api.entry:
+                    return pe_fail("missing, private, entry or duplicate DLL export")
+                if p + 1 >= end or src.b[p] != 64:
+                    return pe_fail("expected name @ordinal in DLL exports")
+                let number = 0
+                for i in p + 1..end:
+                    let c = src.b[i]
+                    if c < 48 or c > 57:
+                        return pe_fail("invalid DLL ordinal")
+                    number = number * 10 + c - 48
+                    if number > 65535:
+                        return pe_fail("DLL ordinal exceeds 65535")
+                if number == 0 or taken[number] != 0:
+                    return pe_fail("zero or duplicate DLL ordinal")
+                taken[number] = u8(1)
+                api.ordinal[slot] = number
+                if number > api.highest:
+                    api.highest = number
+        p = following + 1
+    if api.highest == 0:
+        return pe_fail("no DLL exports selected")
+    return True
+
+def pe_select(obj: &Txt, sec: &mut PeSections, g: &PeGlobals, order: &mut Col, dll: &Txt, entry: &Txt, spec: &Txt, api: &mut PeInterface) -> bool:
+    for i in 0..order.n:
+        let slot = order.b[i]
+        if api.ordinal[slot] != 0:
+            return pe_fail("duplicate export")
+        api.ordinal[slot] = -1
+    if entry.n > 0:
+        let slot = g.names.find_span(entry, 0, entry.n)
+        if slot < 0 or api.ordinal[slot] != -1:
+            return pe_fail("DLL entry must name a defined exported C function")
+        api.entry = slot
+    if spec.n > 0 and not pe_def_file(spec, dll, g, api):
+        return False
     # pe_index stored native slots. pe_mark uses this array for imports.
     for i in 2..len(sec.used):
         sec.used[i] = 0
+    let n = 0
     for i in 0..order.n:
         let slot = order.b[i]
-        if i > 0 and order.b[i - 1] == slot:
-            return pe_fail("duplicate export")
+        if slot != api.entry:
+            if spec.n > 0 and api.ordinal[slot] < 0:
+                continue
+            if spec.n == 0:
+                api.ordinal[slot] = n + 1
+                api.highest = n + 1
+            order.b[n] = slot
+            n += 1
         let s = g.section.b[slot]
         if sec.live[s] == 0 and not pe_mark(obj, sec, s):
             return pe_fail("invalid DLL reference")
+    order.n = n
+    if n == 0:
+        return pe_fail("DLL entry requires at least one public export")
     return True
 
 # IMAGE_EXPORT_DIRECTORY followed by the address, name and ordinal
 # tables. Ordinal base is one. Name ordinals index the address table.
-def pe_export_table(dll: &Txt, at: int, order: &Col, g: &PeGlobals, sec: &PeSections) -> Txt:
+def pe_export_table(dll: &Txt, at: int, order: &Col, g: &PeGlobals, sec: &PeSections, api: &PeInterface) -> Txt:
     let out = new_txt()
     let n = order.n
+    let names = 40 + 4 * api.highest
     put_zeros(&mut out, 12)
-    put32(&mut out, at + 40 + 10 * n)
+    put32(&mut out, at + names + 6 * n)
     put32(&mut out, 1)
-    put32(&mut out, n)
+    put32(&mut out, api.highest)
     put32(&mut out, n)
     put32(&mut out, at + 40)
-    put32(&mut out, at + 40 + 4 * n)
-    put32(&mut out, at + 40 + 8 * n)
+    put32(&mut out, at + names)
+    put32(&mut out, at + names + 4 * n)
+    put_zeros(&mut out, 4 * (api.highest + n))
     for i in 0..n:
-        put32(&mut out, sec.rva[g.section.b[order.b[i]]])
-    put_zeros(&mut out, 4 * n)
-    for i in 0..n:
-        put16(&mut out, i)
+        let slot = order.b[i]
+        let index = api.ordinal[slot] - 1
+        wr32(&mut out, 40 + 4 * index, sec.rva[g.section.b[slot]])
+        put16(&mut out, index)
     out.put_all(dll)
     out.put_byte(0)
     for i in 0..n:
         let name_at = at + out.n
-        wr32(&mut out, 40 + 4 * (n + i), name_at)
+        wr32(&mut out, names + 4 * i, name_at)
         g.names.put(&mut out, order.b[i])
         out.put_byte(0)
     return out
 
 def link_shared_pe(obj: &Txt, dll: &Txt, libraries: int) -> Txt:
+    return link_shared_pe_config(obj, dll, libraries, &new_txt(), &new_txt())
+
+def link_shared_pe_config(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spec: &Txt) -> Txt:
+    if entry.n < 0 or entry.n > len(entry.b) or spec.n < 0 or spec.n > len(spec.b):
+        return pe_error("invalid DLL configuration")
     if obj.n < 20 or obj.n > len(obj.b) or libraries < 0 or dll.n <= 0 or dll.n > len(dll.b):
         return pe_error("invalid DLL inputs")
     for i in 0..dll.n:
@@ -115,6 +218,9 @@ def link_shared_pe(obj: &Txt, dll: &Txt, libraries: int) -> Txt:
     if not pe_read(obj, machine, &mut units, 0) or not pe_index(obj, 0, &mut units[0], &mut g):
         return new_txt()
     if not pe_exports(obj, &mut units[0], &g, &mut order):
+        return new_txt()
+    let api = PeInterface(entry=-1, highest=0, ordinal=new_buf(int, g.owner.n))
+    if not pe_select(obj, &mut units[0], &g, &mut order, dll, entry, spec, &mut api):
         return new_txt()
     let code = new_txt()
     let imp = PeImports(machine=machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
@@ -134,7 +240,7 @@ def link_shared_pe(obj: &Txt, dll: &Txt, libraries: int) -> Txt:
         return new_txt()
     let ro_at = align_to(4096 + code.n, 4096)
     let table_at = align_to(pools.ro, 4)
-    let exports = pe_export_table(dll, ro_at + table_at, &order, &g, &units[0])
+    let exports = pe_export_table(dll, ro_at + table_at, &order, &g, &units[0], &api)
     let ro_size = table_at + exports.n
     let data_at = align_to(ro_at + ro_size, 4096)
     let data_size = pools.data
@@ -158,7 +264,10 @@ def link_shared_pe(obj: &Txt, dll: &Txt, libraries: int) -> Txt:
         put32(&mut fix, 4096)
         put32(&mut fix, 12)
         put32(&mut fix, 0)
-    let out = pe_image_start(&code, ro_size, data_size, &imports, &fix, &imp, exports.n)
+    let start = 0
+    if api.entry >= 0:
+        start = units[0].rva[g.section.b[api.entry]]
+    let out = pe_image_start(&code, ro_size, data_size, &imports, &fix, &imp, exports.n, start)
     pe_copy(&mut out, obj, units[0].raw[units[0].rs], pools.ro)
     pe_align(&mut out, 4)
     out.put_all(&exports)

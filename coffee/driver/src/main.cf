@@ -32,7 +32,7 @@ from timing import *
 from static_link import *
 when not build.feature("coffee.single"):
     from pe_objects import link_pe_files
-    from pe_shared import link_shared_pe
+    from pe_shared import link_shared_pe_config
     from pe import pe_link, pe_libraries, link_pe_arm64
 from cheader import *
 from libc import fflush, system, exit of c
@@ -72,6 +72,8 @@ class Cli:
     lib_entry: Txt
     lib_signature: Txt
     shared: bool
+    dll_entry: Txt
+    dll_def: Txt
     # where `--lines` puts the line table
     lines_path: Txt
     # `--stats`: a table of what was generated for each function; `--lint-perf`: findings about slow or pointless code
@@ -158,7 +160,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, inspect_lib=False, lib_json=False, lib_entry=new_txt(), lib_signature=new_txt(), shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, check_lib=False, inspect_lib=False, lib_json=False, lib_entry=new_txt(), lib_signature=new_txt(), shared=False, dll_entry=new_txt(), dll_def=new_txt(), lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -347,6 +349,16 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                     cli.set_bad()
                 cli.lib_json = True
                 check_words += 1
+            elif has_prefix(&w, "--dll-entry="):
+                if cli.dll_entry.n != 0 or w.n == 12:
+                    say("error: expected one --dll-entry=NAME\n")
+                    cli.set_bad()
+                cli.dll_entry = slice(&w, 12, w.n)
+            elif has_prefix(&w, "--dll-def="):
+                if cli.dll_def.n != 0 or w.n == 10:
+                    say("error: expected one --dll-def=FILE\n")
+                    cli.set_bad()
+                cli.dll_def = slice(&w, 10, w.n)
             elif has_prefix(&w, "--entry="):
                 if cli.lib_entry.n != 0 or w.n == 8:
                     say("error: expected one --entry=NAME\n")
@@ -433,9 +445,12 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
             fl.libs.put_all(&object_libs)
         else:
             cli.set_bad()
+    if (cli.dll_entry.n > 0 or cli.dll_def.n > 0) and (not cli.shared or target_os != os_windows()):
+        say("error: --dll-entry and --dll-def require Windows --shared\n")
+        cli.set_bad()
     if source_order:
-        if target_os != os_windows() or not cli.emit_only or cli.cache.n > 0 or cli.modular or cli.link_only or cli.flat_only or cli.emit_lib or cli.runtime_lib or cli.shared or cli.check_lib or cli.gen_cfc or cli.scalar != 0 or cli.wasm:
-            say("error: --coff-order=source requires a non-incremental Windows --emit-obj build\n")
+        if target_os != os_windows() or not (cli.emit_only or cli.shared) or cli.cache.n > 0 or cli.modular or cli.link_only or cli.flat_only or cli.emit_lib or cli.runtime_lib or cli.check_lib or cli.gen_cfc or cli.scalar != 0 or cli.wasm:
+            say("error: --coff-order=source requires a non-incremental Windows --emit-obj or --shared build\n")
             cli.set_bad()
         when not build.feature("coffee.single"):
             set_coff_source_order(True)
@@ -482,6 +497,8 @@ def print_usage() -> void:
 
 def usage(status: int) -> int:
     print_usage()
+    when not build.feature("coffee.single"):
+        say("       coffee2 input.cf --target=<cpu>-windows --shared [--dll-entry=NAME] [--dll-def=FILE] [-o output.dll]\n")
     say("       coffee2 (--check-lib|--inspect-lib) FILE [--json] [--target=NAME] [--features=a,b] [--entry=NAME [--signature=SIGNATURE]]\n")
     say("       coffee2 -h | --help | --version\n")
     fflush(0)
@@ -564,7 +581,13 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
                 let start = out.n
                 while start > 0 and out.b[start - 1] != 47 and out.b[start - 1] != 92:
                     start -= 1
-                let dll = link_shared_pe(obj, &slice(&out, start, out.n), pe_libraries(libs))
+                let spec = new_txt()
+                if cli.dll_def.n > 0:
+                    spec = read_file(&cli.dll_def)
+                    if spec.n <= 0:
+                        say("error: missing or empty DLL definition file\n")
+                        return 1
+                let dll = link_shared_pe_config(obj, &slice(&out, start, out.n), pe_libraries(libs), &cli.dll_entry, &spec)
                 if t_on:
                     phase("link")
                 if dll.n == 0:
@@ -832,6 +855,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if load_portable(&src, &mut lw, &new_txt()) != 0:
             say("error: invalid or unsupported .cflib (requires portable --emit-lib, inspect with --check-lib)\n")
             return 1
+        if cli.dll_entry.n > 0 and not check_dll_entry(&mut lw, &cli.dll_entry):
+            return 1
         lw.generate()
         if t_on:
             phase("compile")
@@ -1009,7 +1034,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if t_on:
         phase("setup")
     time_object(t_on)
-    let obj = build_files(&fl, tree, opt, fl.cfc_str())
+    let obj = build_files(&fl, tree, opt, fl.cfc_str(), &cli.dll_entry)
     if obj.n > 0:
         object_stage("encode")
     time_object(False)

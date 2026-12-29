@@ -465,7 +465,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
 
 # Use the same file boundaries for cold, independent object builds as for
 # incremental builds. No array proportional to the entire AST is required.
-def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str) -> Txt:
+def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str, dll_entry: &Txt) -> Txt:
     add_format_runtime(&mut a)
     hoist_classes(&mut a)
     let stops = new_col()
@@ -481,4 +481,28 @@ def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str) -> Txt:
         prev = owner
         it = a.next[it]
     stops.push(-1)
-    return object_partitions(a, opt, cfc, &stops.b, stops.n)
+    if dll_entry.n == 0:
+        return object_partitions(a, opt, cfc, &stops.b, stops.n)
+    let t = new_tys()
+    let g = new_globals()
+    let lw = lower_partitions(a, opt, cfc, &mut t, &mut g, &stops.b, stops.n)
+    if lw.bad > 0 or not check_dll_entry(&mut lw, dll_entry):
+        return new_txt()
+    return object_from_lower(&mut lw)
+
+# A COFF symbol alone carries no signature. Check the ABI while we still
+# have the full IR. The PE linker separately requires a public C definition.
+def check_dll_entry(lw: &mut Lower, entry: &Txt) -> bool:
+    let n = lw.lib.find(lw.names.find(entry))
+    let lib = &lw.lib
+    if n >= 0 and lib.f_ret[n] == int(Rp.I32):
+        let block = lib.f_b0[n]
+        if lib.npar[block] == 3:
+            let base = lib.f_i0[n]
+            let a = base + lib.pfirst[block]
+            let b = base + lib.nx[a]
+            let c = base + lib.nx[b]
+            if lib.rep[a] == int(Rp.I64) and lib.rep[b] == int(Rp.I32) and lib.rep[c] == int(Rp.I64):
+                return True
+    say("error: --dll-entry requires a defined c def with signature (int, int(4), int) -> int(4)\n")
+    return False

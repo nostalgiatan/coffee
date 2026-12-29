@@ -9,8 +9,9 @@
 Use the full compiler to run `coffee2 api.cf --shared --target=x86_64-windows -o api.dll`.
 The DLL exports named `c def` functions. For ARM64, substitute `aarch64-windows`.
 The [built-in linker](../../coffee/ld/tests/pe-shared.md) also accepts a portable
-`.cflib` as input to the same command. It links one object without a user
-entry point and produces no import library. The
+`.cflib` as input to the same command. It links one object and produces no import library.
+By default the DLL has no loader callback. Use `--dll-entry=NAME` to
+set one and `--dll-def=FILE` to select names with stable ordinals. The
 [Coffee client](../../coffee/ld/tests/pe/client.cf) resolves names at runtime.
 
 `--target=x86_64-windows` (alias `x86_64-windows-gnu`) reuses x86-64

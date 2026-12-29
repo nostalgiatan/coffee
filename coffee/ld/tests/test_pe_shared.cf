@@ -80,6 +80,21 @@ def dll_target(cpu: str, machine: int) -> int:
         return result
     if not image.same(&link_shared_pe(&obj, &name, 1)) or not write_complete(&txt_of(&f"{cpu}-probe.dll"), &image):
         return 15
+    let allow = txt_of("LIBRARY probe.dll\r\nEXPORTS\r\n  zebra @2 ; host ABI\r\n  alpha @7")
+    let exact = link_shared_pe_config(&obj, &name, 1, &new_txt(), &allow)
+    if exact.n < 1024:
+        return 25
+    let directory = dll_file(&exact, rd32(&exact, 264), rd32(&exact, 268))
+    if directory < 0 or rd32(&exact, directory + 20) != 7 or rd32(&exact, directory + 24) != 2:
+        return 26
+    let address = dll_file(&exact, rd32(&exact, directory + 28), 28)
+    let index = dll_file(&exact, rd32(&exact, directory + 36), 4)
+    if address < 0 or index < 0 or rd16(&exact, index) != 6 or rd16(&exact, index + 2) != 1:
+        return 27
+    for j in 0..7:
+        let present = rd32(&exact, address + j * 4) != 0
+        if present != (j == 1 or j == 6):
+            return 28
     let imp = read_file(&txt_of(&f"{cpu}-import.obj"))
     let linked = link_shared_pe(&imp, &name, 1)
     result = check_dll(&linked, machine, True)

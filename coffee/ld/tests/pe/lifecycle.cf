@@ -1,0 +1,21 @@
+# The Windows loader calls this function under its lock. Do not call
+# arbitrary code, create threads, or retain the module after detach.
+let attached: int = 0
+let signal: int = 0
+
+c def DllMain(module: int, reason: int(4), reserved: int) -> int(4):
+    if reason == 1:
+        attached = module
+    elif reason == 0 and reserved == 0 and signal != 0:
+        poke8(signal, 42)
+    return 1
+
+c def observe(addr: int) -> int:
+    signal = addr
+    return attached
+
+c def answer() -> int:
+    return 42
+
+c def internal_gate() -> int:
+    return -1
