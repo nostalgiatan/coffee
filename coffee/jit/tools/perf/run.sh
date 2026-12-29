@@ -26,6 +26,9 @@ build() {
         cmp "$dst/committed-aarch64" "$dst/seed-aarch64"
     fi
     bash "$src/coffee/jit/tools/build-lib.sh" "$dst/coffee2" "$dst"
+    client=http_fresh_client
+    if [[ $rev == candidate ]]; then client=http_pool_client; fi
+    "$dst/coffee2" "$perf/../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --static -o "$dst/pool-client"
     local binding=$src/coffee/jit/bindings/rust
     mkdir -p "$binding/examples"
     cp "$perf/consumer.rs" "$binding/examples/perf.rs"
@@ -107,7 +110,9 @@ printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do
     # Local comparisons can include revisions older than the scope API.
     if [[ $side == candidate ]] || grep -q 'cfjit_scope_batch_i64(' "$side/src/coffee/jit/include/cfjit.h"; then
-        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o "$side/scope"
+        scope_direct=0
+        if [[ $side == candidate ]]; then scope_direct=1; fi
+        cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "$side/libcfjit.a" -o "$side/scope"
         "$side/scope" "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     fi
     options=()
@@ -135,3 +140,5 @@ done
 taskset -c "$cpu" python3 -B "$perf/measure.py" "$out" "$round" "$jit/tests/isolated/sample.cf" "${sides[@]}"
 sha256sum */branches.o > "$out/branches.sha256"
 sha256sum --check "$out/modules.sha256"
+python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/pool-client \
+    --baseline previous/pool-client --round "$round" --output "$out/http-pool.csv"

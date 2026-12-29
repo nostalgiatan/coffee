@@ -131,7 +131,7 @@ def measure_scales(lib, data):
                 samples_ns=samples, summary={k: summary(t) for k, t in samples.items()})
 
 
-def short_cycles(lib, data, count, *, callback=False):
+def short_cycles(lib, data, count, *, callback=False, clock=clock):
     """Separate owners, no second call or post-load metrics before close."""
     image = ct.create_string_buffer(data)
     err = ct.create_string_buffer(512)

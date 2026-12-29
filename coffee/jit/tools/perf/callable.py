@@ -24,7 +24,7 @@ def compare(out, round_id):
                     [str((d / binary).resolve()), "contention.cflib", "--paired"],
                     cwd=d, text=True, timeout=90)
                 expected = {(sample, method) for sample in range(100)
-                            for method in ("native", "vector", "callable", "bound")}
+                            for method in ("native", "vector", "callable", "bound", "direct")}
                 for row in csv.DictReader(raw.splitlines()):
                     wall = float(row["wall_ns"])
                     if not math.isfinite(wall) or wall <= 0 or int(row["calls"]) != 4096:

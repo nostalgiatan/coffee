@@ -16,6 +16,27 @@ if sys.platform != "win32":
 from demand import compile_image, image_path, open_library, short_cycles, summary
 
 
+def trace_cycles(lib, data, count):
+    """Separate diagnostic pass. Never mix instrumented rows into A/B percentiles."""
+    marks = []
+
+    def mark():
+        cpu = time.thread_time_ns()
+        wall = time.perf_counter_ns()
+        marks.append(cpu)
+        return wall
+
+    rows = short_cycles(lib, data, count, clock=mark)["samples_ns"]
+    # Each iteration has five boundaries. Drop the same warmup as short_cycles.
+    if len(marks) != 5 * (len(rows) + 1):
+        raise ValueError("unexpected cycle boundaries")
+    for j, row in enumerate(rows, start=1):
+        i = 5 * j
+        for offset, phase in enumerate(("open", "load", "first", "close")):
+            row[phase + "_cpu"] = marks[i + offset + 1] - marks[i + offset]
+    return rows
+
+
 def sample(side, path, count):
     data = path.read_bytes()
     library = {"win32": "cfjit.dll", "darwin": "libcfjit.dylib"}.get(sys.platform, "libcfjit.so")
@@ -38,7 +59,9 @@ def sample(side, path, count):
     batches = [rows]
     if count == 512:
         batches.append(short_cycles(lib, data, count)["samples_ns"])
-    print(json.dumps(dict(summary=[*times, cpu, *faults, *tails], batches=batches)))
+    # Windows thread accounting is too coarse for these microsecond phases.
+    trace = trace_cycles(lib, data, count) if count == 512 and sys.platform != "win32" else []
+    print(json.dumps(dict(summary=[*times, cpu, *faults, *tails], batches=batches, trace=trace)))
 
 
 def compare(out, round_id, compiler):
@@ -69,8 +92,12 @@ def compare(out, round_id, compiler):
                     batches = record["batches"]
                     if len(batches) != (2 if count == 512 else 1) or any(len(b) != 100 for b in batches):
                         raise ValueError("incomplete short-cycle sample")
+                    trace = record["trace"]
+                    expected = 100 if count == 512 and sys.platform != "win32" else 0
+                    if len(trace) != expected:
+                        raise ValueError("incomplete CPU trace")
                     raw.write(json.dumps(dict(width=count, pair=pair, side=side,
-                                              sha256=digest, batches=batches)) + "\n")
+                                              sha256=digest, batches=batches, trace=trace)) + "\n")
                     if len(result) != 13:
                         raise ValueError(result)
                     writer.writerow([count, pair, side, digest, *result])

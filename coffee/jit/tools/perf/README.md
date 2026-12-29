@@ -81,10 +81,25 @@ batch contributes to the historical CSV and CPU/fault counters. Fault counts are
 compile the same C caller against the current header. Its callable values
 use the existing scalar ABI, so the baseline also runs the new syntax.
 Each process records 100 samples of 4096 checked results for each path.
-The C function pointer, vector interface, binary callable and prebound
-call rotate order. Scope setup is outside the timer. Wall and thread CPU
+Five paths rotate order. They cover a C function pointer, vector call,
+binary callable, prebound call and a fixed-signature call. For the last
+path, v0.13.0 uses its inline two-argument adapter and the candidate uses
+the exported `cfjit_direct_i64_2`. Compare candidate direct with candidate
+callable to isolate the effect of bypassing the argument array. Scope setup is outside the timer. Wall and thread CPU
 times are for the whole sample. CPU is -1 on Windows. Divide by 4096 to
 obtain a sample mean, not the latency of an individual call.
+
+Linux and macOS also collect a separate 100-cycle `trace` array per
+512-function process in `churn.jsonl`. The `*_cpu` fields measure the caller
+thread between adjacent wall-clock boundaries. These samples include
+timer overhead. Keep them separate from the original two batches. A gap
+between elapsed and CPU time alone cannot identify the cause of a stall.
+
+`http-pool.csv` compares a v0.13.0 client opening a socket per request,
+the equivalent candidate client and an explicit candidate HTTP/1.1 pool.
+The peer checks accepted socket identities on loopback. Negative sample
+indices mark four warmups before the 100 timed requests in each mode.
+Round 2 reverses mode order. This excludes TLS and external networks.
 
 Round 1 runs sparse and demand probes on v0.13.0 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to

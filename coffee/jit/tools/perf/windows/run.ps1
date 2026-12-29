@@ -80,7 +80,11 @@ foreach ($side in 'previous','candidate') {
             Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" $first $second "$out/cfjit.exe" $plugin
         }
         Invoke-CheckedProgram $compiler "$PSScriptRoot/../contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o contention.cflib
-        Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe
+        $client = if ($side -eq 'candidate') { 'http_pool_client' } else { 'http_fresh_client' }
+        Invoke-CheckedProgram $compiler "$PSScriptRoot/../../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --no-cc -o pool-client.exe
+        $scopeFlags = @()
+        if ($side -eq 'candidate') { $scopeFlags += '/DCFJIT_PERF_DIRECT' }
+        Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS @scopeFlags "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe
         if ($side -eq 'candidate') {
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../hybrid/check.py" $compiler "$out/cfjit.dll"
             Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../managed.py" $compiler "$out/cfjit.dll"
@@ -121,3 +125,4 @@ try {
 } finally {
     Pop-Location
 }
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../../../library/std/tools/http_pool_peer.py" "$Root/candidate/pool-client.exe" --baseline "$Root/previous/pool-client.exe" --round $Round --output "$reports/http-pool.csv"

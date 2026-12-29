@@ -45,7 +45,9 @@ for side in previous candidate; do
     clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"
-    clang "${flags[@]}" "${stack[@]}" "$perf/scope.c" "${support[@]}" -o "$side/scope"
+    scope_direct=0
+    if [[ $side == candidate ]]; then scope_direct=1; fi
+    clang "${flags[@]}" "${stack[@]}" "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "${support[@]}" -o "$side/scope"
     if [[ $side == candidate ]]; then
         python3 -B "$perf/../hybrid/check.py" "$side" "$side/libcfjit.dylib"
         python3 -B "$perf/managed.py" "$side" "$side/libcfjit.dylib"
@@ -66,3 +68,6 @@ done
 python3 -B "$here/measure.py" "$out" "$target" "$round"
 python3 -B "$perf/callable.py" "$out/callable.csv" "$round"
 python3 -B "$perf/churn.py" "$out/churn.csv" "$round"
+chmod +x candidate/pool-client previous/pool-client
+python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/pool-client \
+    --baseline previous/pool-client --round "$round" --output "$out/http-pool.csv"

@@ -33,6 +33,9 @@ build() {
         cp "$src/coffee/jit/posix/jit_posix.c" "$dir/posix/"
         python3 -B "$perf/sparse.py" "$bin/coffee2" "$dir" --prepare "$target"
         python3 -B "$perf/demand.py" "$bin/coffee2" "$dir" --prepare "$target"
+        client=http_fresh_client
+        if [[ $name == candidate ]]; then client=http_pool_client; fi
+        "$bin/coffee2" "$perf/../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --no-cc --target="$target" -o "$dir/pool-client"
         "$bin/coffee2" "$perf/contention.cf" --target="$target" -j 1 -O1 --verify --emit-lib=runtime -o "$dir/contention.cflib"
         if [[ $name == candidate ]]; then
             python3 -B "$perf/../hybrid/check.py" "$bin/coffee2" "$dir" --prepare "$target"
@@ -41,7 +44,7 @@ build() {
         local profile_flags=("$perf/cold.cf" --target="$target" -j 1 -O1 --verify)
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib -o "$dir/profile-portable.cflib"
         "$bin/coffee2" "${profile_flags[@]}" --emit-lib=runtime -o "$dir/profile-runtime.cflib"
-        (cd "$dir" && sha256sum revision compiler.sha256 *.o *.cflib native/*.h posix/*.c > SHA256SUMS)
+        (cd "$dir" && sha256sum revision compiler.sha256 pool-client *.o *.cflib native/*.h posix/*.c > SHA256SUMS)
         if [[ $name == candidate ]]; then
             (cd "$dir" && sha256sum hybrid_imports.h hybrid_imports.json >> SHA256SUMS)
             for image in "$dir"/*.cflib; do

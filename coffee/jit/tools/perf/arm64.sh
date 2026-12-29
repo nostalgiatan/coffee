@@ -22,9 +22,14 @@ for side in previous candidate; do
     bash "$src/coffee/driver/tools/build-from-seed.sh" "$dst"
     cmp "$dst/seed" "$dst/coffee2"
     bash "$src/coffee/jit/tools/build-lib.sh" "$dst/coffee2" "$dst"
+    client=http_fresh_client
+    if [[ $side == candidate ]]; then client=http_pool_client; fi
+    "$dst/coffee2" "$perf/../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --static -o "$dst/pool-client"
     "$dst/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$dst/contention.cflib"
     "$dst/coffee2" --check-lib "$dst/contention.cflib" --target=aarch64-linux
-    cc -O2 -std=c11 -Wall -Wextra -Werror "$perf/scope.c" "$dst/libcfjit.a" -pthread -o "$dst/scope"
+    scope_direct=0
+    if [[ $side == candidate ]]; then scope_direct=1; fi
+    cc -O2 -std=c11 -Wall -Wextra -Werror "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "$dst/libcfjit.a" -pthread -o "$dst/scope"
     (cd "$dst" && sha256sum coffee2 libcfjit.a libcfjit.so contention.cflib) > "$out/$side.sha256"
 done
 cd "$work"
@@ -39,3 +44,5 @@ done
 python3 -B "$perf/callable.py" "$out/callable.csv" "$round"
 python3 -B "$perf/churn.py" "$out/churn.csv" "$round" --compiler candidate/coffee2
 python3 -B "$perf/arm-report.py" "$out" "$round"
+python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/pool-client \
+    --baseline previous/pool-client --round "$round" --output "$out/http-pool.csv"

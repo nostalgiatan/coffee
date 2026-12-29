@@ -185,7 +185,7 @@ static int64_t cpu_time(void) {
 
 static void paired_cost(cfjit_scope token, void *user) {
     const cfjit_i64_binary fn = cfjit_i64_binary_from_scope(token);
-    const char *methods[] = {"native", "vector", "callable", "bound"};
+    const char *methods[] = {"native", "vector", "callable", "bound", "direct"};
     const cfjit_ctx ctx = *(const cfjit_ctx *)user;
     cfjit_bound_i64 key;
     CHECK(!cfjit_bind_i64(ctx, "product", 2, &key, NULL, 0));
@@ -196,8 +196,8 @@ static void paired_cost(cfjit_scope token, void *user) {
             inputs[2*i+1] = i * 3 + 11;
             expected[i] = inputs[2*i] * inputs[2*i+1];
         }
-        for (int k = 0; k < 4; ++k) {
-            int variant = (sample + k + 4) % 4;
+        for (int k = 0; k < 5; ++k) {
+            int variant = (sample + k + 5) % 5;
             memset(outputs, 0x80, sizeof outputs);
             product_fn ref = native_product;
             int64_t cpu = cpu_time();
@@ -211,6 +211,16 @@ static void paired_cost(cfjit_scope token, void *user) {
             } else if (variant == 2) {
                 for (int i = 0; i < CALLS; ++i)
                     CHECK(!cfjit_i64_binary_call(fn, inputs[2*i], inputs[2*i+1], outputs + i));
+            } else if (variant == 4) {
+                /* v0.13.0 exposes this signature through its inline vector
+                 * adapter. Link the new fixed signature only on candidate. */
+                for (int i = 0; i < CALLS; ++i) {
+#if defined(CFJIT_PERF_DIRECT) && CFJIT_PERF_DIRECT
+                    CHECK(!cfjit_direct_i64_2(token, inputs[2*i], inputs[2*i+1], outputs + i));
+#else
+                    CHECK(!cfjit_scope_i64_2(token, inputs[2*i], inputs[2*i+1], outputs + i));
+#endif
+                }
             } else {
                 for (int i = 0; i < CALLS; ++i)
                     CHECK(!cfjit_call_bound_i64v(ctx, &key, inputs + 2*i, 2, outputs + i, NULL, 0));
