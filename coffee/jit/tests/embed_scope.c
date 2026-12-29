@@ -64,6 +64,8 @@ static void nested(cfjit_scope token, void *p) {
 static void outer(cfjit_scope token, void *p) {
     struct state *s = p;
     s->outer = token;
+    /* A shared reader blocks an exclusive scope, including nested calls. */
+    CHECK(cfjit_with_scope(s->ctx, s->module, "bump", cfjit_scope_i64(1), nested, s, NULL, 0) == -6);
 #ifdef _WIN32
     HANDLE thread = CreateThread(NULL, 0, foreign, p, 0, NULL);
     CHECK(thread && WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0);

@@ -17,15 +17,12 @@ c def cfjit_with_scope(h: int, generation: int, name: object, signature: int, ca
     let ret = int(Rp.I64)
     if kind == 2:
         ret = int(Rp.F64)
-    let pin = entry_pin()
-    let slot = -1
-    let token = 0
     let affine = 0
     let multiplier = 0
     let bias = 0
     while True:
         let guard = lock_registry()
-        slot = ctx_slot(h)
+        let slot = ctx_slot(h)
         if slot < 0:
             return isolated_failure(JitCall.Invalid, err, errn, "invalid context")
         if ctxs[slot][0].exclusive:
@@ -40,25 +37,46 @@ c def cfjit_with_scope(h: int, generation: int, name: object, signature: int, ca
             if ready < 0:
                 return ready
             continue
-        let root = find_entry_slot(&ctxs[slot][0], -1, symbol, argc, ret, &mut pin)
+        let row = -1
+        let root = entry_root(&ctxs[slot][0], -1, symbol, argc, ret, &mut row)
         if root < 0:
             return isolated_failure(JitCall.Entry, err, errn, "no matching scope entry")
-        token = fresh_handle()
+        let token = fresh_handle()
         if token == 0:
             return isolated_failure(JitCall.System, err, errn, "scope handles exhausted")
-        let plan = &ctxs[slot][0].mods[root][0].affine
-        let off = pin.hint * 3
-        if kind == 1 and off >= 0 and off < len(plan):
-            if (argc == 1 and plan[off] == 1) or (argc == 0 and plan[off] == 2):
-                affine = 1
-                multiplier = plan[off + 1]
-                bias = plan[off + 2]
-        let status = reserve_entry(slot, root, &mut pin, False, err, errn)
-        if status < 0:
-            return status
+        # Only linked entries need a graph. Carry scalar values across the
+        # callback so a nested registry edit can safely move the tables.
+        let m = &ctxs[slot][0].mods[root][0]
+        let mode = int(m.exp_info[row]) >> 6
+        if mode == int(AccessMode.Linked):
+            let pin = entry_pin()
+            describe_entry(m, row, &mut pin)
+            let status = reserve_entry(slot, root, &mut pin, False, err, errn)
+            if status < 0:
+                return status
+            guard.held = False
+            registry_unlock()
+            scope_run(token, signature, pin.addr, callback, user, 0, 0, 0)
+            unpin_entry(slot, &pin)
+            break
+        let address = m.exp_addr[row]
+        let owner = m.handle
+        if kind == 1 and argc <= 1:
+            let plan = &m.affine
+            let off = row * 3
+            if off >= 0 and off < len(plan):
+                if (argc == 1 and plan[off] == 1) or (argc == 0 and plan[off] == 2):
+                    affine = 1
+                    multiplier = plan[off + 1]
+                    bias = plan[off + 2]
+        let promote = reserve_direct(slot, root, row, mode, err, errn)
+        if promote < 0:
+            return promote
+        guard.held = False
+        registry_unlock()
+        scope_run(token, signature, address, callback, user, affine, multiplier, bias)
+        release_direct(slot, mode, owner, root, promote)
         break
-    scope_run(token, signature, pin.addr, callback, user, affine, multiplier, bias)
-    unpin_entry(slot, &pin)
     if int(err) != 0 and errn > 0:
         poke8(int(err), 0)
     return 0
