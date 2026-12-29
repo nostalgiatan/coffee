@@ -1,0 +1,37 @@
+# Compare three linkers for the Win64 serial JIT
+
+The Windows performance job runs this experiment **after** the ordinary full
+runtime comparison. Run `run.ps1` with the two compilers and verified fixtures
+from the bootstrap job. It needs the x64 MSVC developer shell, Clang, Python
+and x86_64-w64-mingw32 GCC. Only the test host needs a C compiler for the
+Coffee-only path. The other paths link Coffee-generated code with LINK or
+MinGW. The build scripts select the same Coffee entry, export definition and
+source order for all three.
+
+- `previous` and `candidate` are full DLLs used through cfjit_new, not managed
+  owners. They are release and branch controls. Compare them to each other.
+- `coffee`, `msvc` and `mingw` are trusted single-coordinator libraries with the
+  same supported API. Compare them to each other. Eager loading and absence
+  of worker threads make them unsuitable replacements for the full ABI.
+- CRT selection, PE layout, default libraries and startup routines can differ.
+  A runtime difference cannot be attributed solely to a linker optimization.
+
+For each width the old compiler emits one verified image shared by all five
+paths. A forward and a reverse rotation put each path in each position twice.
+The second runner starts in reverse order. Each fresh host loads one DLL,
+resolves six entry points and runs 51 independent contexts. Each context
+loads the image, calls a varying symbol once, binds it, validates 1,024
+calls with changing input, closes, then checks that the binding fails.
+Timed entry points use QueryPerformanceCounter. Values below one timer
+tick are unresolved. The hot measurement is an average including argument
+updates and result validation.
+
+`linkers.csv` retains all measurements in ns. Sample -1 records one DLL
+load, symbol resolution and unload per process. Sample 0 records the first
+context. Only samples 1–50 enter `linkers-summary.csv`, giving 500 contexts
+per width and path per runner. The median uses the midpoint of the central
+pair and the upper percentiles use nearest rank. The ready interval includes
+creation, load and first call. Compare it alongside the separate phases.
+`linkers.json` records file sizes and hashes, plus a single end-to-end build
+duration per serial path including staging and Python launch, before smoke
+tests. Do not infer build-time percentiles from these two runs.

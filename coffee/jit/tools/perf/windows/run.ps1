@@ -135,3 +135,21 @@ Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../../../library/std/to
 $web = (Resolve-Path "$PSScriptRoot/../../../../../library/std").Path
 Invoke-CheckedProgram $compiler "$web/tools/web_probe.cf" -I "$web/.." -I "$web/src/platform/windows" -j 1 --verify --no-cc -o "$Root/candidate/web.exe"
 Invoke-CheckedProgram python.exe -B "$web/tools/web_peer.py" "$Root/candidate/web.exe" "$reports/web.csv" $Round
+Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../../../../tea/tools/check_libtea.py" $compiler --matrix
+
+# Keep all linker experiments outside the existing full-runtime timings.
+$gcc = (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1).Source
+if (!$gcc) {
+    $gcc = @('C:\mingw64\bin\gcc.exe','C:\msys64\mingw64\bin\gcc.exe','C:\msys64\ucrt64\bin\gcc.exe') |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+}
+if (!$gcc -or (& $gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'MinGW-w64 x64 GCC required' }
+Invoke-CheckedProgram $gcc --version | Set-Content "$reports/mingw.txt"
+Push-Location $Root
+try {
+    Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS "$PSScriptRoot/linkers.c" /Fe:linkers.exe
+    Invoke-CheckedProgram python.exe -B "$PSScriptRoot/linkers.py" $Root $Round $gcc
+} finally {
+    Pop-Location
+}

@@ -146,3 +146,4 @@ python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/poo
 web="$perf/../../../../library/std"
 candidate/coffee2 "$web/tools/web_probe.cf" -I "$web/.." -I "$web/src/platform/linux" -j 1 --verify --no-cc -o candidate/web
 python3 -B "$web/tools/web_peer.py" candidate/web "$out/web.csv" "$round"
+python3 -B "$perf/../../../tea/tools/check_libtea.py" candidate/coffee2 --matrix

@@ -73,3 +73,6 @@ python3 -B "$perf/../../../../library/std/tools/http_pool_peer.py" candidate/poo
     --baseline previous/pool-client --round "$round" --output "$out/http-pool.csv"
 clang -arch "$arch" "${stack[@]}" candidate/web.o -lcurl -o candidate/web
 python3 -B "$perf/../../../../library/std/tools/web_peer.py" candidate/web "$out/web.csv" "$round"
+for mask in {1..31}; do
+    python3 -B "$perf/../../../tea/tools/check_libtea.py" --probe "candidate/tea/$mask/libtea.dylib" "$mask"
+done
