@@ -15,6 +15,7 @@ static long host_scale(long x) {
         int64_t result = 17;
         if (cfjit_scope_i64_1(token, x, &result) != -6 || result != 17) return -7;
         if (cfjit_scope_revoke(token) != -6) return -8;
+        if (cfjit_direct_i64_1(token, x, &result) != -6 || result != 17) return -9;
     }
     if (executing) {
         /* Both trusted and isolated callbacks must keep their return address valid. */
@@ -33,6 +34,10 @@ static void callback_scope(cfjit_scope token, void *p) {
     int64_t *out = p;
     active = token;
     if (cfjit_scope_i64_1(token, 3, out) || active) *out = -1;
+    if (*out == -1) return;
+    int64_t expected = *out;
+    active = token;
+    if (cfjit_direct_i64_1(token, 3, out) || active || *out != expected) *out = -1;
 }
 static long peer_scale(long x) { return x * 20; }
 

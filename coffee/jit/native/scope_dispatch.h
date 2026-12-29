@@ -192,6 +192,37 @@ static inline int scope_check(const struct scope_frame *f, int64_t token, int64_
     return 0;
 }
 
+/* Keep the scalar arguments in their native ABI positions. Each gate
+ * calls only the address pinned by cfjit_with_scope. No guest pointer
+ * or TLS pointer crosses the scope boundary, even on nested callbacks. */
+#define SCOPE_DIRECT(NAME, SIG, T, TYPES, ARGS, PARAMS) \
+SCOPE_PUBLIC int64_t NAME PARAMS { \
+    struct scope_frame *f = &scope_top; \
+    if (token <= 0 || token != f->token) return -2; \
+    if (f->busy) return -6; \
+    if (f->signature != (SIG)) return -2; \
+    if (!out) return -1; \
+    T (*invoke) TYPES = (T (*) TYPES)(uintptr_t)f->address; \
+    f->busy = 1; \
+    *out = invoke ARGS; \
+    f->busy = 0; \
+    return 0; \
+}
+
+SCOPE_DIRECT(cfjit_direct_i64_0, 256, int64_t, (void), (),
+             (int64_t token, int64_t *out))
+SCOPE_DIRECT(cfjit_direct_i64_1, 257, int64_t, (int64_t), (a),
+             (int64_t token, int64_t a, int64_t *out))
+SCOPE_DIRECT(cfjit_direct_i64_2, 258, int64_t, (int64_t, int64_t), (a, b),
+             (int64_t token, int64_t a, int64_t b, int64_t *out))
+SCOPE_DIRECT(cfjit_direct_f64_0, 512, double, (void), (),
+             (int64_t token, double *out))
+SCOPE_DIRECT(cfjit_direct_f64_1, 513, double, (double), (a),
+             (int64_t token, double a, double *out))
+SCOPE_DIRECT(cfjit_direct_f64_2, 514, double, (double, double), (a, b),
+             (int64_t token, double a, double b, double *out))
+#undef SCOPE_DIRECT
+
 /* Keep the public scalar ABI at the TLS boundary. In particular, a
  * one-row call needs neither a batch loop nor span arithmetic. */
 SCOPE_PUBLIC int64_t cfjit_scope_i64v(int64_t token, const int64_t *args,

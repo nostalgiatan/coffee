@@ -25,6 +25,12 @@ use std::rc::Rc;
 ///     std::thread::scope(|s| { s.spawn(move || add(1, 2)); });
 /// }
 /// ```
+///
+/// ```compile_fail
+/// fn escape(ctx: &cfjit::Context) {
+///     let _ = ctx.with_i64::<2, _>(None, "sum", |f| unsafe { f.direct_callable() });
+/// }
+/// ```
 pub struct Scope<'scope, T, const N: usize> {
     token: i64,
     lifetime: PhantomData<(&'scope mut T, Rc<()>)>,
@@ -206,3 +212,39 @@ scalar_args!(f64, 1, a);
 scalar_args!(f64, 2, a, b);
 scalar_args!(f64, 3, a, b, c);
 scalar_args!(f64, 4, a, b, c, d);
+
+// Distinct methods keep the existing vector ABI available for older runtimes.
+macro_rules! direct_args {
+    ($ty:ty, $n:literal, $gate:ident $(, $arg:ident)*) => {
+        impl Scope<'_, $ty, $n> {
+            /// Call a fixed-prototype entry without building an argument array.
+            ///
+            /// # Safety
+            /// All requirements of [`Self::call`] apply.
+            #[inline]
+            pub unsafe fn direct(&self $(, $arg: $ty)*) -> Result<$ty> {
+                let mut out = <$ty>::default();
+                status(unsafe { ffi::$gate(self.token, $($arg,)* &mut out) })?;
+                Ok(out)
+            }
+
+            /// Borrow the fixed-prototype call for use by generic host code.
+            ///
+            /// # Safety
+            /// The guest must satisfy [`Self::call`] for every possible input.
+            #[inline]
+            pub unsafe fn direct_callable(&self)
+                -> impl Fn($(scalar_args!(@ty $arg $ty)),*) -> Result<$ty> + '_
+            {
+                move |$($arg),*| unsafe { self.direct($($arg),*) }
+            }
+        }
+    };
+}
+
+direct_args!(i64, 0, cfjit_direct_i64_0);
+direct_args!(i64, 1, cfjit_direct_i64_1, a);
+direct_args!(i64, 2, cfjit_direct_i64_2, a, b);
+direct_args!(f64, 0, cfjit_direct_f64_0);
+direct_args!(f64, 1, cfjit_direct_f64_1, a);
+direct_args!(f64, 2, cfjit_direct_f64_2, a, b);

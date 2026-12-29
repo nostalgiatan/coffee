@@ -53,6 +53,12 @@ c def cfjit_with_scope(h: int, generation: int, name: str, signature: int, callb
 c def cfjit_scope_revoke(token: int) -> int:
 c def cfjit_scope_i64v(token: int, args: object, argc: int, out: object) -> int:
 c def cfjit_scope_f64v(token: int, args: object, argc: int, out: object) -> int:
+c def cfjit_direct_i64_0(token: int, out: object) -> int:
+c def cfjit_direct_i64_1(token: int, a: int, out: object) -> int:
+c def cfjit_direct_i64_2(token: int, a: int, b: int, out: object) -> int:
+c def cfjit_direct_f64_0(token: int, out: object) -> int:
+c def cfjit_direct_f64_1(token: int, a: float, out: object) -> int:
+c def cfjit_direct_f64_2(token: int, a: float, b: float, out: object) -> int:
 c def cfjit_scope_batch_i64(token: int, args: object, argc: int, rows: int, out: object) -> int:
 c def cfjit_scope_batch_f64(token: int, args: object, argc: int, rows: int, out: object) -> int:
 # Cross-platform worker process API (Linux POSIX libraries and Windows x86-64 DLL).

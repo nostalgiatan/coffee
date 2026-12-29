@@ -136,6 +136,12 @@ fn scoped_generation_batch_and_panic_cleanup() -> Result<()> {
     let new = ctx.with_i64::<2, _>(Some(old), "two", |entry| -> Result<_> {
         assert_eq!(unsafe { entry.call(&[40, 2])? }, 42);
         {
+            let add = unsafe { entry.direct_callable() };
+            assert_eq!((1..=10).try_fold(0, &add)?, 55);
+            ctx.with_i64::<2, _>(Some(old), "two", |_| fails(add(1, 2), -2))?;
+            assert_eq!(add(40, 2)?, 42);
+        }
+        {
             let add = unsafe { entry.callable() };
             assert_eq!((1..=10).try_fold(0, &add)?, 55);
             ctx.with_i64::<2, _>(Some(old), "two", |_| fails(add(1, 2), -2))?;
@@ -148,6 +154,7 @@ fn scoped_generation_batch_and_panic_cleanup() -> Result<()> {
             new
         };
         assert_eq!(unsafe { entry.invoke(20, 22)? }, 42);
+        assert_eq!(unsafe { entry.direct(20, 22)? }, 42);
         fails(ctx.close(), -6);
         fails(ctx.owner_drain(), -6);
         let mut out = [0; 3];
@@ -163,6 +170,7 @@ fn scoped_generation_batch_and_panic_cleanup() -> Result<()> {
     ctx.with_f64::<2, _>(Some(new), "fp2", |entry| -> Result<()> {
         assert_eq!(unsafe { entry.call(&[1.5, 0.25])? }, 1.25);
         assert_eq!(unsafe { entry.invoke(5.0, 1.25)? }, 3.75);
+        assert_eq!(unsafe { entry.direct(5.0, 1.25)? }, 3.75);
         let subtract = unsafe { entry.callable() };
         assert_eq!(subtract(5.0, 1.25)?, 3.75);
         let mut out = [0.0; 2];

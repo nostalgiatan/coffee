@@ -21,6 +21,12 @@ unsafe extern "C" {
     pub fn cfjit_scope_revoke(token: i64) -> i64;
     pub fn cfjit_scope_i64v(token: i64, args: *const i64, argc: i64, out: *mut i64) -> i64;
     pub fn cfjit_scope_f64v(token: i64, args: *const f64, argc: i64, out: *mut f64) -> i64;
+    pub fn cfjit_direct_i64_0(token: i64, out: *mut i64) -> i64;
+    pub fn cfjit_direct_i64_1(token: i64, a: i64, out: *mut i64) -> i64;
+    pub fn cfjit_direct_i64_2(token: i64, a: i64, b: i64, out: *mut i64) -> i64;
+    pub fn cfjit_direct_f64_0(token: i64, out: *mut f64) -> i64;
+    pub fn cfjit_direct_f64_1(token: i64, a: f64, out: *mut f64) -> i64;
+    pub fn cfjit_direct_f64_2(token: i64, a: f64, b: f64, out: *mut f64) -> i64;
     pub fn cfjit_scope_batch_i64(
         token: i64,
         args: *const i64,

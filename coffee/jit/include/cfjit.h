@@ -220,6 +220,17 @@ int64_t cfjit_scope_revoke(cfjit_scope);
 int64_t cfjit_scope_i64v(cfjit_scope, const int64_t *args, int64_t argc, int64_t *out);
 int64_t cfjit_scope_f64v(cfjit_scope, const double *args, int64_t argc, double *out);
 
+/* Optional fixed-prototype exports for short scalar calls. Pass host values
+ * directly, with the same token checks and status codes as the v forms.
+ * Requires a runtime exporting these symbols. Existing helpers below
+ * continue to link against earlier scope runtimes. */
+int64_t cfjit_direct_i64_0(cfjit_scope token, int64_t *out);
+int64_t cfjit_direct_i64_1(cfjit_scope token, int64_t a, int64_t *out);
+int64_t cfjit_direct_i64_2(cfjit_scope token, int64_t a, int64_t b, int64_t *out);
+int64_t cfjit_direct_f64_0(cfjit_scope token, double *out);
+int64_t cfjit_direct_f64_1(cfjit_scope token, double a, double *out);
+int64_t cfjit_direct_f64_2(cfjit_scope token, double a, double b, double *out);
+
 /* Typed scalar convenience calls. No additional library symbols, no
  * exposed code pointers. They use the same scope checks as the v forms. */
 static inline int64_t cfjit_scope_i64_0(cfjit_scope token, int64_t *out) {

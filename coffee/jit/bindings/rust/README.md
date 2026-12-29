@@ -168,6 +168,17 @@ argument of `cfjit_with_scope`. Inside the callback,
 These header helpers cover zero to eight integers and zero to four doubles
 and link against the existing scalar symbols.
 
+For a threaded library exporting `cfjit_direct_i64_2`, the same scope
+supports `unsafe { entry.direct(20, 22) }` or a borrowed function
+`let add = unsafe { entry.direct_callable() };`. The latter requires a
+trusted guest that can accept **all** inputs supplied by the host.
+Use `(1..=10).try_fold(0, add)` inside the scope. Both methods cover
+zero, one or two homogeneous `i64` or `f64` arguments. They pass scalar
+values through the platform ABI and still check thread, scope, revocation,
+signature and reentry on each call. In C the equivalent invocation is
+`cfjit_direct_i64_2(token, 20, 22, &out)`. Keep using `invoke` or
+`callable` when linking to an older library.
+
 ### Generate a typed module
 
 From this crate directory, generate the selected public scalar methods

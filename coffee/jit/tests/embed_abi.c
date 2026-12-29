@@ -22,6 +22,12 @@ CHECK_ABI(cfjit_with_scope, int64_t (*)(cfjit_ctx, int64_t, const char *, int64_
 CHECK_ABI(cfjit_scope_revoke, int64_t (*)(cfjit_scope));
 CHECK_ABI(cfjit_scope_i64v, int64_t (*)(cfjit_scope, const int64_t *, int64_t, int64_t *));
 CHECK_ABI(cfjit_scope_f64v, int64_t (*)(cfjit_scope, const double *, int64_t, double *));
+CHECK_ABI(cfjit_direct_i64_0, int64_t (*)(cfjit_scope, int64_t *));
+CHECK_ABI(cfjit_direct_i64_1, int64_t (*)(cfjit_scope, int64_t, int64_t *));
+CHECK_ABI(cfjit_direct_i64_2, int64_t (*)(cfjit_scope, int64_t, int64_t, int64_t *));
+CHECK_ABI(cfjit_direct_f64_0, int64_t (*)(cfjit_scope, double *));
+CHECK_ABI(cfjit_direct_f64_1, int64_t (*)(cfjit_scope, double, double *));
+CHECK_ABI(cfjit_direct_f64_2, int64_t (*)(cfjit_scope, double, double, double *));
 CHECK_ABI(cfjit_scope_batch_i64, int64_t (*)(cfjit_scope, const int64_t *, int64_t, int64_t, int64_t *));
 CHECK_ABI(cfjit_scope_batch_f64, int64_t (*)(cfjit_scope, const double *, int64_t, int64_t, double *));
 CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));

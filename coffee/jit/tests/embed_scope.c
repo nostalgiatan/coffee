@@ -26,6 +26,7 @@ static void rejected(cfjit_scope token) {
     cfjit_i64_nullary zero = cfjit_i64_nullary_from_scope(token);
     CHECK(cfjit_i64_nullary_call(zero, &x) == -2 && x == 51);
     CHECK(cfjit_scope_i64_0(token, &x) == -2 && x == 51);
+    CHECK(cfjit_direct_i64_0(token, &x) == -2 && x == 51);
     CHECK(cfjit_scope_i64v(token, NULL, 0, &x) == -2 && x == 51);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, &x) == -2 && x == 51);
     CHECK(cfjit_scope_revoke(token) == -2);
@@ -46,6 +47,8 @@ static void nested(cfjit_scope token, void *p) {
     int64_t out = 1;
     rejected(state->outer);
     CHECK(cfjit_scope_i64_0(token, NULL) == -1);
+    CHECK(cfjit_direct_i64_0(token, NULL) == -1);
+    CHECK(cfjit_direct_i64_1(token, 0, &out) == -2 && out == 1);
     CHECK(cfjit_scope_i64_1(token, 0, &out) == -2 && out == 1);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, NULL) == -1);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 0, &out) == -1 && out == 1);
@@ -101,6 +104,7 @@ static void replace(cfjit_scope token, void *p) {
     CHECK(out[0] == 5 && out[1] == 9 && out[2] == 17);
     CHECK(!cfjit_scope_i64_1(token, 1, &value) && value == 18);
     CHECK(!cfjit_i64_unary_call(bump, 2, &value) && value == 20);
+    CHECK(!cfjit_direct_i64_1(token, 3, &value) && value == 23);
 }
 
 static void callable(cfjit_scope token, void *p) {
@@ -111,9 +115,12 @@ static void callable(cfjit_scope token, void *p) {
     CHECK(cfjit_f64_binary_call(cfjit_f64_binary_from_scope(token), 1., 2., &d) == -2 && d == 9.);
     CHECK(cfjit_scope_i64v(token, NULL, 258, &out) == -2 && out == 77);
     CHECK(cfjit_i64_binary_call(add, 2, 3, NULL) == -1);
+    CHECK(cfjit_direct_i64_2(token, 2, 3, NULL) == -1);
+    CHECK(cfjit_direct_f64_2(token, 2., 3., &d) == -2 && d == 9.);
     CHECK(!cfjit_i64_binary_call(add, 40, 2, &out) && out == 42);
     CHECK(!cfjit_scope_revoke(token));
     CHECK(cfjit_i64_binary_call(add, 2, 3, &out) == -2 && out == 42);
+    CHECK(cfjit_direct_i64_2(token, 2, 3, &out) == -2 && out == 42);
 }
 
 static void check_int_rows(cfjit_scope token, void *p) {
@@ -123,6 +130,10 @@ static void check_int_rows(cfjit_scope token, void *p) {
     CHECK(!cfjit_scope_batch_i64(token, args, n, 3, out));
     for (int i = 0; i < 3; ++i) {
         CHECK(!cfjit_scope_i64v(token, args + i * n, n, &scalar));
+        CHECK(scalar == out[i]);
+        if (!n) CHECK(!cfjit_direct_i64_0(token, &scalar));
+        if (n == 1) CHECK(!cfjit_direct_i64_1(token, args[i], &scalar));
+        if (n == 2) CHECK(!cfjit_direct_i64_2(token, args[2*i], args[2*i+1], &scalar));
         CHECK(scalar == out[i]);
     }
 }
@@ -134,6 +145,10 @@ static void check_float_rows(cfjit_scope token, void *p) {
     CHECK(!cfjit_scope_batch_f64(token, n ? args : NULL, n, 3, out));
     for (int i = 0; i < 3; ++i) {
         CHECK(!cfjit_scope_f64v(token, n ? args + i * n : NULL, n, &scalar));
+        CHECK(scalar == out[i]);
+        if (!n) CHECK(!cfjit_direct_f64_0(token, &scalar));
+        if (n == 1) CHECK(!cfjit_direct_f64_1(token, args[i], &scalar));
+        if (n == 2) CHECK(!cfjit_direct_f64_2(token, args[2*i], args[2*i+1], &scalar));
         CHECK(scalar == out[i]);
         if (n == 2) {
             cfjit_f64_binary sub = cfjit_f64_binary_from_scope(token);
@@ -217,6 +232,7 @@ int main(int argc, char **argv) {
     int64_t sentinel = 91;
     CHECK(!cfjit_with_scope(s.ctx, old, "two", cfjit_scope_i64(2), callable, &expired, err, sizeof err));
     CHECK(cfjit_i64_binary_call(expired, 5, 6, &sentinel) == -2 && sentinel == 91);
+    CHECK(cfjit_direct_i64_2(expired.token, 5, 6, &sentinel) == -2 && sentinel == 91);
     const char *ints[] = {"zero", "square", "two", "three", "four", "five", "six", "seven", "eight"};
     const char *floats[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
     for (int i = 0; i <= 8; ++i)
