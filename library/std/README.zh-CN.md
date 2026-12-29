@@ -29,7 +29,7 @@ def read_manifest(url: &str) -> str raises Error:
 
 Windows 使用 WinHTTP，macOS 链接系统 libcurl。Linux 用 `--no-cc` 构建动态可执行文件，需要 glibc 2.34 及以上版本和 `libcurl.so.4`。[Tea](../../coffee/tea/toolchain/README.md) 演示了如何将动态下载程序打包进静态工具。如果需要指定连接地址和 CA 文件，可用 [TLS 客户端](../tls/README.zh-CN.md)。
 
-[std.net](src/net.cf) 支持阻塞与非阻塞 IPv4 和 [IPv6 TCP](tests/test_tcp_ipv6.cf)。地址与端口分开传入，例如 `127.0.0.1` 或 `::1`。[解析器](tests/test_net_ipv6.cf)接受压缩 IPv6 和点分十进制尾段，拒绝域名、方括号和带前导零的 IPv4 字段。TCP 的两种地址族请分别监听。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
+[std.net](src/net.cf) 支持阻塞与非阻塞 IPv4 和 [IPv6 TCP](tests/test_tcp_ipv6.cf)。地址与端口分开传入，例如 `127.0.0.1` 或 `::1`。[解析器](tests/test_net_ipv6.cf)接受压缩 IPv6 和点分十进制尾段，拒绝域名、方括号和带前导零的 IPv4 字段。TCP 的两种地址族请分别监听。Linux 在编译时根据目标架构选择 x86-64、AArch64 或 RV64 的系统调用号。TCP、UDP 和轮询均无需访问 `/proc/self/exe`。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
 
 [TCP 绑定和连接](tests/test_tcp_ipv6_scope.cf)以及 UDP 都接受带作用域的 IPv6 地址，例如 `fe80::1%3` 或 `fe80::1%eth0`。`%` 后可写十进制 32 位无符号索引（`%0` 选用默认作用域）或本机接口名。Windows 也接受接口别名。未知名称会报错。[`scoped_ipv6(&host)?`](tests/test_net_ipv6_scope.cf) 返回 16 字节地址，若指定作用域则追加 4 字节本机字节序的索引。`tcp_ipv6(&host)?` 仍拒绝作用域后缀。
 
@@ -193,6 +193,8 @@ Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf
 | `response(status, content_type, &body)?` | 返回含长度和 `Connection: close` 的响应，支持 200、400、404、405、413、431、500 |
 
 [cfserver](../../apps/cfserver/README.zh-CN.md) 是本机回环 HTTP 示例，展示如何限制接收时间、拼接分片并处理二进制正文。它只提供明文 HTTP，不提供 WebSocket 端点。[阻塞 TCP 测试](tests/test_net.cf)和 `tests/test_net_async.cf` 需要允许本机回环连接。后者覆盖写入背压、连接被拒和发送端关闭后读完缓冲数据等情况。[HTTP 测试](tests/test_http.cf) 无需联网。运行命令见[定向测试](#定向测试)。
+
+在 Linux 上，异步网络测试先将测试进程的文件描述符软限制临时降为零，检查第一次空轮询，再恢复原限制并打开套接字。
 
 ### HTTP 客户端
 

@@ -1,26 +1,20 @@
-from std.sys import sys_open, sys_read_into, sys_close
+from std.sys import sys_close
 
-# Cache the ELF machine after the first successful probe. Linux AArch64
-# and RV64 share the generic syscall numbers. All three targets are LE64.
-let net_machine = 0
-
+# Keep the ELF machine IDs, but select the guest ABI at compile time.
+# A first poll must also work without procfs or a spare descriptor.
 def net_probe_machine() -> int:
-    let fd = sys_open("/proc/self/exe", 0)
-    if fd < 0:
+    when target.arch == "x86_64":
+        return 62
+    elif target.arch == "aarch64":
+        return 183
+    elif target.arch == "riscv64":
+        return 243
+    else:
         return 0
-    let header = new_buf(u8, 20)
-    let n = sys_read_into(fd, &mut header, 0)
-    sys_close(fd)
-    if n != 20 or header[0] != 127 or header[1] != 'E' or header[2] != 'L' or header[3] != 'F':
-        return 0
-    if header[4] != 2 or header[5] != 1:
-        return 0
-    return int(header[18]) + 256 * int(header[19])
 
 # sendto and recvfrom use a null peer address and a zero sixth argument.
 def net_call(x86: int, generic: int, a: int, b: int, c: int, d: int, e: int) -> int:
-    if net_machine == 0:
-        net_machine = net_probe_machine()
+    let net_machine = net_probe_machine()
     let number = generic
     if net_machine == 62:
         number = x86

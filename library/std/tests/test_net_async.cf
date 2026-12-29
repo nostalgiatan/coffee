@@ -206,7 +206,35 @@ def check_refusal() -> bool raises Error:
     except Error as err:
         return err.code == 3
 
+when target.os == "linux":
+    # A timer-only poll needs no file descriptors. Make it the first network
+    # operation so a cached machine ID cannot hide an attempt to open procfs.
+    def first_poll_without_fds() -> bool:
+        when target.arch == "x86_64":
+            let prlimit = 302
+        else:
+            let prlimit = 261
+        let limits = new_buf(int, 2)
+        if syscall(prlimit, 0, 7, 0, int(buf_ptr(limits))) != 0:  # RLIMIT_NOFILE
+            return False
+        let saved = limits[0]
+        limits[0] = 0
+        if syscall(prlimit, 0, 7, int(buf_ptr(limits)), 0) != 0:
+            return False
+        let empty = new_buf(int, 0)
+        let events = new_buf(int, 0)
+        let ok = False
+        try:
+            ok = poll(&empty, &empty, &mut events, 0, 0) == 0
+        except Error as err:
+            ok = False
+        limits[0] = saved
+        return syscall(prlimit, 0, 7, int(buf_ptr(limits)), 0) == 0 and ok
+
 def check_async() -> int raises Error:
+    when target.os == "linux":
+        if not first_poll_without_fds():
+            return 18
     let listener = TcpListener.bind("127.0.0.1", 0)?
     listener.set_nonblocking(True)?
     if not check_poll(listener)?:

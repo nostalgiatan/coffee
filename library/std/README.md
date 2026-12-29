@@ -61,8 +61,9 @@ its executable. For explicit address selection and a custom CA, see
 or `::1` and a separate port number. The [literal parser](tests/test_net_ipv6.cf)
 accepts compressed IPv6 and dotted tails. It rejects hostnames, brackets
 and leading zeros in decimal IPv4 octets. Use separate TCP listeners for
-each family. Linux uses `/proc/self/exe` to select the
-x86-64, AArch64 or RV64 system calls. Windows uses Winsock 2. Sockets close
+each family. Linux selects the x86-64, AArch64 or RV64 socket ABI at
+compile time. TCP, UDP and polling need no access to `/proc/self/exe`.
+Windows uses Winsock 2. Sockets close
 automatically on scope exit. Use `raises Error` and `?` to propagate failures.
 
 [TCP bind and connect](tests/test_tcp_ipv6_scope.cf) and UDP accept a raw
@@ -361,6 +362,8 @@ receive time, assembles fragments and handles binary bodies. It serves plain
 HTTP only and has no WebSocket endpoint. The [blocking TCP tests](tests/test_net.cf)
 and `tests/test_net_async.cf` require local loopback access. The latter covers
 backpressure, connection refusal and draining a stream after the sender closes.
+On Linux it first lowers the test process's soft file descriptor limit to
+zero, checks a timer-only poll, then restores the limit before opening sockets.
 The [HTTP tests](tests/test_http.cf) run offline. See [Targeted tests](#targeted-tests)
 for the commands.
 
