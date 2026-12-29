@@ -119,23 +119,22 @@ using a retired generation fails with -2.
 
 For repeated scalar calls, enter one scope around the loop. The arity is
 part of the Rust type. For example, `two` in `bound_fixture.cf` takes two
-integers. The host can call it with positional arguments or pass an array
-to `call`. Both forms check the active thread, token and signature. Neither
-returns a machine address.
+integers. If the export is safe for every input the closure can receive,
+borrow it as a Rust `Fn` with `callable()`. Each call checks the active
+thread, token and signature. The closure borrows the scope and cannot
+escape or cross threads. For inputs requiring individual validation, check
+them before using `invoke` or the array form `call`.
 
 ```rust
 use cfjit::{Context, Module, Result};
 
 /// # Safety
-/// The module and its imports must be trusted for the given inputs and
+/// The module and its imports must be trusted for all input pairs and
 /// concurrency, return normally and keep module addresses private.
 unsafe fn sum(ctx: &Context, module: Module) -> Result<i64> {
-    ctx.with_i64::<2, _>(Some(module), "two", |add| -> Result<i64> {
-        let mut total = 0;
-        for value in 1..=10 {
-            total = unsafe { add.invoke(total, value)? };
-        }
-        Ok(total)
+    ctx.with_i64::<2, _>(Some(module), "two", |entry| -> Result<i64> {
+        let add = unsafe { entry.callable() };
+        (1..=10).try_fold(0, add)
     })?
 }
 ```

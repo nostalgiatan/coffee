@@ -284,6 +284,43 @@ static inline int64_t cfjit_scope_f64_4(cfjit_scope token,
     return cfjit_scope_f64v(token, args, 4, out);
 }
 
+/* Small callable values borrow the innermost live scope. Copying a value
+ * copies only its token. Each call checks signature, thread and revocation
+ * before entering the guest. C++ also accepts fn(a, b, &out).
+ * The C functions remain header-only and work with older scope runtimes. */
+#ifdef __cplusplus
+#define CFJIT_APPLY(params, invoke) int64_t operator() params const { return invoke; }
+#else
+#define CFJIT_APPLY(params, invoke)
+#endif
+#define CFJIT_CALLABLE(name, params, invoke) \
+    typedef struct name { \
+        cfjit_scope token; \
+        CFJIT_APPLY(params, invoke) \
+    } name; \
+    static inline name name##_from_scope(cfjit_scope token) { \
+        name fn = {token}; \
+        return fn; \
+    }
+#define CFJIT_SCALAR_CALLABLES(kind, T) \
+    CFJIT_CALLABLE(cfjit_##kind##_nullary, (T *out), cfjit_scope_##kind##_0(token, out)) \
+    CFJIT_CALLABLE(cfjit_##kind##_unary, (T a, T *out), cfjit_scope_##kind##_1(token, a, out)) \
+    CFJIT_CALLABLE(cfjit_##kind##_binary, (T a, T b, T *out), cfjit_scope_##kind##_2(token, a, b, out)) \
+    static inline int64_t cfjit_##kind##_nullary_call(cfjit_##kind##_nullary fn, T *out) { \
+        return cfjit_scope_##kind##_0(fn.token, out); \
+    } \
+    static inline int64_t cfjit_##kind##_unary_call(cfjit_##kind##_unary fn, T a, T *out) { \
+        return cfjit_scope_##kind##_1(fn.token, a, out); \
+    } \
+    static inline int64_t cfjit_##kind##_binary_call(cfjit_##kind##_binary fn, T a, T b, T *out) { \
+        return cfjit_scope_##kind##_2(fn.token, a, b, out); \
+    }
+CFJIT_SCALAR_CALLABLES(i64, int64_t)
+CFJIT_SCALAR_CALLABLES(f64, double)
+#undef CFJIT_SCALAR_CALLABLES
+#undef CFJIT_CALLABLE
+#undef CFJIT_APPLY
+
 int64_t cfjit_scope_batch_i64(cfjit_scope, const int64_t *args, int64_t argc,
                               int64_t rows, int64_t *out);
 int64_t cfjit_scope_batch_f64(cfjit_scope, const double *args, int64_t argc,

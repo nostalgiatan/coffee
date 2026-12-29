@@ -195,6 +195,17 @@ Return normally across the ABI. The token expires when the callback returns.
 Rust enforces this scope with a higher-ranked lifetime. Scoped batches need
 disjoint input and output buffers.
 
+The [C header](../../coffee/jit/include/cfjit.h) provides small callable
+values for zero, one or two arguments of type `i64` or `f64`. Inside a
+scope for a two-argument integer function, use
+`cfjit_i64_binary fn = cfjit_i64_binary_from_scope(token);`.
+Call `cfjit_i64_binary_call(fn, a, b, &out)` in C or `fn(a, b, &out)` in
+[C++](../../coffee/jit/tests/embed_callable.cpp). Check the status before
+reading `out`. Copies hold the same token and expire together on revocation
+or callback return. Replacement keeps the pinned generation callable
+until the callback finishes. [Rust](../../coffee/jit/bindings/rust/README.md#version-pinned-scopes)
+provides a borrowed `Fn` for every supported arity.
+
 For a zero-argument integer entry, a pure single block with only a
 return of an integer literal lets the scope copy the value directly.
 Even a call that always returns the same number must run once per row

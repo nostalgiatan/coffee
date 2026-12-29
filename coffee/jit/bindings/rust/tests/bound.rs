@@ -127,15 +127,26 @@ fn scoped_generation_batch_and_panic_cleanup() -> Result<()> {
     let old = unsafe { ctx.load(image())? };
     fails(ctx.with_i64::<1, _>(Some(old), "two", |_| ()), -2);
     fails(ctx.with_f64::<1, _>(None, "transform", |_| ()), -2);
-    let zero = ctx.with_i64::<0, _>(Some(old), "zero", |f| unsafe { f.invoke() })??;
+    let zero = ctx.with_i64::<0, _>(Some(old), "zero", |f| unsafe { f.callable()() })??;
     assert_eq!(zero, -9000000001);
     let digits = ctx.with_i64::<8, _>(Some(old), "eight", |f| unsafe {
-        f.invoke(1, 2, 3, 4, 5, 6, 7, 8)
+        f.callable()(1, 2, 3, 4, 5, 6, 7, 8)
     })??;
     assert_eq!(digits, 12345678);
     let new = ctx.with_i64::<2, _>(Some(old), "two", |entry| -> Result<_> {
         assert_eq!(unsafe { entry.call(&[40, 2])? }, 42);
-        let new = unsafe { ctx.owner_replace(old, image())? };
+        {
+            let add = unsafe { entry.callable() };
+            assert_eq!((1..=10).try_fold(0, &add)?, 55);
+            ctx.with_i64::<2, _>(Some(old), "two", |_| fails(add(1, 2), -2))?;
+            assert_eq!(add(40, 2)?, 42);
+        }
+        let new = {
+            let add = unsafe { entry.callable() };
+            let new = unsafe { ctx.owner_replace(old, image())? };
+            assert_eq!(add(40, 2)?, 42);
+            new
+        };
         assert_eq!(unsafe { entry.invoke(20, 22)? }, 42);
         fails(ctx.close(), -6);
         fails(ctx.owner_drain(), -6);
@@ -152,6 +163,8 @@ fn scoped_generation_batch_and_panic_cleanup() -> Result<()> {
     ctx.with_f64::<2, _>(Some(new), "fp2", |entry| -> Result<()> {
         assert_eq!(unsafe { entry.call(&[1.5, 0.25])? }, 1.25);
         assert_eq!(unsafe { entry.invoke(5.0, 1.25)? }, 3.75);
+        let subtract = unsafe { entry.callable() };
+        assert_eq!(subtract(5.0, 1.25)?, 3.75);
         let mut out = [0.0; 2];
         unsafe { entry.batch_into(&[[1.5, 0.25], [0.0, 0.5]], &mut out)? };
         assert_eq!(out, [1.25, -0.5]);

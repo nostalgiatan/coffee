@@ -23,6 +23,8 @@ struct state {
 
 static void rejected(cfjit_scope token) {
     int64_t x = 51;
+    cfjit_i64_nullary zero = cfjit_i64_nullary_from_scope(token);
+    CHECK(cfjit_i64_nullary_call(zero, &x) == -2 && x == 51);
     CHECK(cfjit_scope_i64_0(token, &x) == -2 && x == 51);
     CHECK(cfjit_scope_i64v(token, NULL, 0, &x) == -2 && x == 51);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, &x) == -2 && x == 51);
@@ -84,6 +86,7 @@ static void outer(cfjit_scope token, void *p) {
 
 static void replace(cfjit_scope token, void *p) {
     struct state *s = p;
+    cfjit_i64_unary bump = cfjit_i64_unary_from_scope(token);
     int64_t x = 3, value = -1;
     CHECK(!cfjit_scope_i64v(token, &x, 1, &value) && value == 3);
     int64_t next = cfjit_owner_replace(s->ctx, s->module, s->image, s->size, NULL, 0);
@@ -97,6 +100,20 @@ static void replace(cfjit_scope token, void *p) {
     CHECK(!cfjit_scope_batch_i64(token, args, 1, 3, out));
     CHECK(out[0] == 5 && out[1] == 9 && out[2] == 17);
     CHECK(!cfjit_scope_i64_1(token, 1, &value) && value == 18);
+    CHECK(!cfjit_i64_unary_call(bump, 2, &value) && value == 20);
+}
+
+static void callable(cfjit_scope token, void *p) {
+    cfjit_i64_binary add = cfjit_i64_binary_from_scope(token);
+    *(cfjit_i64_binary *)p = add;
+    int64_t out = 77;
+    double d = 9.0;
+    CHECK(cfjit_f64_binary_call(cfjit_f64_binary_from_scope(token), 1., 2., &d) == -2 && d == 9.);
+    CHECK(cfjit_scope_i64v(token, NULL, 258, &out) == -2 && out == 77);
+    CHECK(cfjit_i64_binary_call(add, 2, 3, NULL) == -1);
+    CHECK(!cfjit_i64_binary_call(add, 40, 2, &out) && out == 42);
+    CHECK(!cfjit_scope_revoke(token));
+    CHECK(cfjit_i64_binary_call(add, 2, 3, &out) == -2 && out == 42);
 }
 
 static void check_int_rows(cfjit_scope token, void *p) {
@@ -118,6 +135,11 @@ static void check_float_rows(cfjit_scope token, void *p) {
     for (int i = 0; i < 3; ++i) {
         CHECK(!cfjit_scope_f64v(token, n ? args + i * n : NULL, n, &scalar));
         CHECK(scalar == out[i]);
+        if (n == 2) {
+            cfjit_f64_binary sub = cfjit_f64_binary_from_scope(token);
+            CHECK(!cfjit_f64_binary_call(sub, args[i*2], args[i*2+1], &scalar));
+            CHECK(scalar == out[i]);
+        }
     }
 }
 
@@ -149,10 +171,22 @@ static void effect_rows(cfjit_scope token, void *p) {
 }
 
 static void integer_rows(cfjit_scope token, void *p) {
-    (void)p;
+    struct state *state = p;
     int64_t src[37] = {INT64_MIN, INT64_MAX, 0, 1, -1};
     int64_t dst[38] = {0};
     for (int i = 5; i < 37; ++i) src[i] = INT64_C(8589934599) * (i - 19);
+    if (state) {
+        /* Compare with actual guest execution. Scalar and batch scopes
+         * may both use the same affine proof. */
+        cfjit_bound_i64 key;
+        CHECK(!cfjit_bind_i64(state->ctx, "wide_affine", 1, &key, NULL, 0));
+        cfjit_i64_unary fn = cfjit_i64_unary_from_scope(token);
+        for (int i = 0; i < 37; ++i) {
+            int64_t guest, scalar;
+            CHECK(!cfjit_call_bound_i64v(state->ctx, &key, &src[i], 1, &guest, NULL, 0));
+            CHECK(!cfjit_i64_unary_call(fn, src[i], &scalar) && scalar == guest);
+        }
+    }
     for (int n = 1; n <= 37; ++n) {
         dst[n] = 99;
         CHECK(!cfjit_scope_batch_i64(token, src, 1, n, dst));
@@ -179,6 +213,10 @@ int main(int argc, char **argv) {
     int64_t old = cfjit_load(s.ctx, data, n, err, sizeof err);
     CHECK(old > 0);
     s.module = old;
+    cfjit_i64_binary expired;
+    int64_t sentinel = 91;
+    CHECK(!cfjit_with_scope(s.ctx, old, "two", cfjit_scope_i64(2), callable, &expired, err, sizeof err));
+    CHECK(cfjit_i64_binary_call(expired, 5, 6, &sentinel) == -2 && sentinel == 91);
     const char *ints[] = {"zero", "square", "two", "three", "four", "five", "six", "seven", "eight"};
     const char *floats[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
     for (int i = 0; i <= 8; ++i)
@@ -187,7 +225,7 @@ int main(int argc, char **argv) {
         CHECK(!cfjit_with_scope(s.ctx, old, floats[i], cfjit_scope_f64(i), check_float_rows, &i, err, sizeof err));
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(256), outer, &s, err, sizeof err) == -1);
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_f64(-256), outer, &s, err, sizeof err) == -1);
-    CHECK(!cfjit_with_scope(s.ctx, old, "wide_affine", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
+    CHECK(!cfjit_with_scope(s.ctx, old, "wide_affine", cfjit_scope_i64(1), integer_rows, &s, err, sizeof err));
     CHECK(!cfjit_with_scope(s.ctx, old, "transform", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
     CHECK(!cfjit_with_scope(s.ctx, old, "square", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), NULL, &s, err, sizeof err) == -1);

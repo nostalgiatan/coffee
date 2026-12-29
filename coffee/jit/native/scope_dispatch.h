@@ -13,7 +13,7 @@
 #include "f64_dispatch.h"
 
 struct scope_frame {
-    int64_t token, kind, argc, address;
+    int64_t token, signature, address;
     uint64_t multiplier, bias;
     int affine;
     int busy;
@@ -35,7 +35,7 @@ static _Thread_local struct scope_frame scope_top;
 SCOPE_LOCAL void cfjit_scope_run(int64_t token, int64_t signature, int64_t address,
                                  void (*callback)(int64_t, void *), void *user,
                                  int64_t affine, int64_t multiplier, int64_t bias) {
-    struct scope_frame frame = {token, signature >> 8, signature & 255, address,
+    struct scope_frame frame = {token, signature, address,
                                 (uint64_t)multiplier, (uint64_t)bias, affine == 1, 0};
     struct scope_frame parent = scope_top;
     scope_top = frame;
@@ -184,7 +184,10 @@ static inline int scope_check(const struct scope_frame *f, int64_t token, int64_
                               const void *args, int64_t argc, void *out) {
     if (token <= 0 || token != f->token) return -2;
     if (f->busy) return -6;
-    if (kind != f->kind || argc != f->argc) return -2;
+    /* Keep the signature validated by cfjit_with_scope intact. Reject
+     * oversized arities before packing so they cannot alias another type. */
+    if ((uint64_t)argc > 8 || kind < 1 || kind > 2 ||
+        ((kind << 8) | argc) != f->signature) return -2;
     if (!out || (argc && !args)) return -1;
     return 0;
 }
@@ -196,12 +199,21 @@ SCOPE_PUBLIC int64_t cfjit_scope_i64v(int64_t token, const int64_t *args,
     struct scope_frame *f = &scope_top;
     int rc = scope_check(f, token, 1, args, argc, out);
     if (rc) return rc;
-    if (!argc && f->affine) {
-        memcpy(out, &f->bias, sizeof f->bias);
+    if (f->affine && argc <= 1) {
+        /* Same verified constant or unary chain as the row dispatcher.
+         * Unsigned arithmetic preserves the guest's wrapping semantics. */
+        uint64_t value = f->bias;
+        if (argc) value += f->multiplier * (uint64_t)args[0];
+        memcpy(out, &value, sizeof value);
         return 0;
     }
     f->busy = 1;
-    *out = scope_integer((uintptr_t)f->address, args, argc);
+    if (argc == 2) {
+        typedef int64_t (*binary)(int64_t, int64_t);
+        *out = ((binary)(uintptr_t)f->address)(args[0], args[1]);
+    } else {
+        *out = scope_integer((uintptr_t)f->address, args, argc);
+    }
     f->busy = 0;
     return 0;
 }

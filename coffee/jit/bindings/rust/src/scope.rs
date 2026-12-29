@@ -12,6 +12,19 @@ use std::rc::Rc;
 ///     let _ = ctx.with_i64::<1, _>(None, "transform", |entry| entry);
 /// }
 /// ```
+///
+/// ```compile_fail
+/// fn escape(ctx: &cfjit::Context) {
+///     let _ = ctx.with_i64::<2, _>(None, "sum", |f| unsafe { f.callable() });
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn cross_thread(entry: &cfjit::Scope<'_, i64, 2>) {
+///     let add = unsafe { entry.callable() };
+///     std::thread::scope(|s| { s.spawn(move || add(1, 2)); });
+/// }
+/// ```
 pub struct Scope<'scope, T, const N: usize> {
     token: i64,
     lifetime: PhantomData<(&'scope mut T, Rc<()>)>,
@@ -149,6 +162,7 @@ scoped_entry!(f64, 2, with_f64, cfjit_scope_f64v, cfjit_scope_batch_f64);
 // Expose only supported signatures. Arity and element type are part of
 // the scope type, so a mismatched call is rejected at compile time.
 macro_rules! scalar_args {
+    (@ty $arg:ident $ty:ty) => { $ty };
     ($ty:ty, $n:literal $(, $arg:ident)*) => {
         impl Scope<'_, $ty, $n> {
             /// Invoke the pinned function with positional arguments.
@@ -159,6 +173,20 @@ macro_rules! scalar_args {
             #[allow(clippy::too_many_arguments)]
             pub unsafe fn invoke(&self $(, $arg: $ty)*) -> Result<$ty> {
                 unsafe { self.call(&[$($arg),*]) }
+            }
+
+            /// Borrow a positional Rust function for the active scope. The
+            /// closure allocates nothing and can be passed to generic host code.
+            ///
+            /// # Safety
+            /// The guest and its imports must satisfy [`Self::call`] for
+            /// **every** input the closure can receive, even via safe callers.
+            /// Use [`Self::invoke`] to validate each argument separately.
+            #[inline]
+            pub unsafe fn callable(&self)
+                -> impl Fn($(scalar_args!(@ty $arg $ty)),*) -> Result<$ty> + '_
+            {
+                move |$($arg),*| unsafe { self.invoke($($arg),*) }
             }
         }
     };
