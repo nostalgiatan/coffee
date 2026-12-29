@@ -219,6 +219,71 @@ int64_t cfjit_with_scope(cfjit_ctx, int64_t generation, const char *name,
 int64_t cfjit_scope_revoke(cfjit_scope);
 int64_t cfjit_scope_i64v(cfjit_scope, const int64_t *args, int64_t argc, int64_t *out);
 int64_t cfjit_scope_f64v(cfjit_scope, const double *args, int64_t argc, double *out);
+
+/* Typed scalar convenience calls. No additional library symbols, no
+ * exposed code pointers. They use the same scope checks as the v forms. */
+static inline int64_t cfjit_scope_i64_0(cfjit_scope token, int64_t *out) {
+    return cfjit_scope_i64v(token, NULL, 0, out);
+}
+static inline int64_t cfjit_scope_i64_1(cfjit_scope token, int64_t a, int64_t *out) {
+    const int64_t args[] = {a};
+    return cfjit_scope_i64v(token, args, 1, out);
+}
+static inline int64_t cfjit_scope_i64_2(cfjit_scope token, int64_t a, int64_t b, int64_t *out) {
+    const int64_t args[] = {a, b};
+    return cfjit_scope_i64v(token, args, 2, out);
+}
+static inline int64_t cfjit_scope_i64_3(cfjit_scope token,
+    int64_t a, int64_t b, int64_t c, int64_t *out) {
+    const int64_t args[] = {a, b, c};
+    return cfjit_scope_i64v(token, args, 3, out);
+}
+static inline int64_t cfjit_scope_i64_4(cfjit_scope token,
+    int64_t a, int64_t b, int64_t c, int64_t d, int64_t *out) {
+    const int64_t args[] = {a, b, c, d};
+    return cfjit_scope_i64v(token, args, 4, out);
+}
+static inline int64_t cfjit_scope_i64_5(cfjit_scope token,
+    int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t *out) {
+    const int64_t args[] = {a, b, c, d, e};
+    return cfjit_scope_i64v(token, args, 5, out);
+}
+static inline int64_t cfjit_scope_i64_6(cfjit_scope token,
+    int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t *out) {
+    const int64_t args[] = {a, b, c, d, e, f};
+    return cfjit_scope_i64v(token, args, 6, out);
+}
+static inline int64_t cfjit_scope_i64_7(cfjit_scope token,
+    int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t *out) {
+    const int64_t args[] = {a, b, c, d, e, f, g};
+    return cfjit_scope_i64v(token, args, 7, out);
+}
+static inline int64_t cfjit_scope_i64_8(cfjit_scope token,
+    int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int64_t *out) {
+    const int64_t args[] = {a, b, c, d, e, f, g, h};
+    return cfjit_scope_i64v(token, args, 8, out);
+}
+static inline int64_t cfjit_scope_f64_0(cfjit_scope token, double *out) {
+    return cfjit_scope_f64v(token, NULL, 0, out);
+}
+static inline int64_t cfjit_scope_f64_1(cfjit_scope token, double a, double *out) {
+    const double args[] = {a};
+    return cfjit_scope_f64v(token, args, 1, out);
+}
+static inline int64_t cfjit_scope_f64_2(cfjit_scope token, double a, double b, double *out) {
+    const double args[] = {a, b};
+    return cfjit_scope_f64v(token, args, 2, out);
+}
+static inline int64_t cfjit_scope_f64_3(cfjit_scope token, double a, double b, double c, double *out) {
+    const double args[] = {a, b, c};
+    return cfjit_scope_f64v(token, args, 3, out);
+}
+static inline int64_t cfjit_scope_f64_4(cfjit_scope token,
+    double a, double b, double c, double d, double *out) {
+    const double args[] = {a, b, c, d};
+    return cfjit_scope_f64v(token, args, 4, out);
+}
+
 int64_t cfjit_scope_batch_i64(cfjit_scope, const int64_t *args, int64_t argc,
                               int64_t rows, int64_t *out);
 int64_t cfjit_scope_batch_f64(cfjit_scope, const double *args, int64_t argc,

@@ -13,6 +13,8 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("pub fn two(&self, a0: i64, a1: i64)", code)
         self.assertIn("pub fn fp2_batch(&self, rows: &[[f64; 2]]", code)
         self.assertIn("with_f64::<2, _>(Some(self.module)", code)
+        self.assertIn("f.invoke()", code)
+        self.assertIn("f.invoke(a0, a1)", code)
         self.assertNotIn("fp_mixed", code)
 
     def test_multiline_and_comments(self):

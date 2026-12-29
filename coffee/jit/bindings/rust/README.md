@@ -117,6 +117,31 @@ signature and pins the code before the callback. A replacement can publish
 while the callback continues on its original generation. A later scope
 using a retired generation fails with -2.
 
+For repeated scalar calls, enter one scope around the loop. The arity is
+part of the Rust type. For example, `two` in `bound_fixture.cf` takes two
+integers. The host can call it with positional arguments or pass an array
+to `call`. Both forms check the active thread, token and signature. Neither
+returns a machine address.
+
+```rust
+use cfjit::{Context, Module, Result};
+
+/// # Safety
+/// The module and its imports must be trusted for the given inputs and
+/// concurrency, return normally and keep module addresses private.
+unsafe fn sum(ctx: &Context, module: Module) -> Result<i64> {
+    ctx.with_i64::<2, _>(Some(module), "two", |add| -> Result<i64> {
+        let mut total = 0;
+        for value in 1..=10 {
+            total = unsafe { add.invoke(total, value)? };
+        }
+        Ok(total)
+    })?
+}
+```
+
+Use `batch_into` when the input rows are already available together.
+
 ```rust
 use cfjit::{Context, Module, Result};
 
@@ -139,7 +164,10 @@ rows are consecutive fixed-size arrays, with one output per nonempty row
 set. The runtime may fuse a verified pure unary integer expression into
 a wrapping multiply and add. Other expressions use native calls in order.
 In C, pass `cfjit_scope_i64(N)` or `cfjit_scope_f64(N)` as the fourth
-argument of `cfjit_with_scope`.
+argument of `cfjit_with_scope`. Inside the callback,
+`cfjit_scope_i64_2(token, 20, 22, &out)` calls the same two-argument entry.
+These header helpers cover zero to eight integers and zero to four doubles
+and link against the existing scalar symbols.
 
 ### Generate a typed module
 

@@ -114,6 +114,7 @@ macro_rules! scoped_entry {
             /// # Safety
             /// The guest must be trusted, memory safe for these arguments
             /// and concurrent use, and return normally without escaping addresses.
+            #[inline]
             pub unsafe fn call(&self, args: &[$ty; N]) -> Result<$ty> {
                 let mut out = <$ty>::default();
                 status(unsafe { ffi::$call(self.token, args.as_ptr(), N as i64, &mut out) })?;
@@ -144,3 +145,36 @@ macro_rules! scoped_entry {
 
 scoped_entry!(i64, 1, with_i64, cfjit_scope_i64v, cfjit_scope_batch_i64);
 scoped_entry!(f64, 2, with_f64, cfjit_scope_f64v, cfjit_scope_batch_f64);
+
+// Expose only supported signatures. Arity and element type are part of
+// the scope type, so a mismatched call is rejected at compile time.
+macro_rules! scalar_args {
+    ($ty:ty, $n:literal $(, $arg:ident)*) => {
+        impl Scope<'_, $ty, $n> {
+            /// Invoke the pinned function with positional arguments.
+            ///
+            /// # Safety
+            /// The requirements of [`Self::call`] apply to these arguments.
+            #[inline]
+            #[allow(clippy::too_many_arguments)]
+            pub unsafe fn invoke(&self $(, $arg: $ty)*) -> Result<$ty> {
+                unsafe { self.call(&[$($arg),*]) }
+            }
+        }
+    };
+}
+
+scalar_args!(i64, 0);
+scalar_args!(i64, 1, a);
+scalar_args!(i64, 2, a, b);
+scalar_args!(i64, 3, a, b, c);
+scalar_args!(i64, 4, a, b, c, d);
+scalar_args!(i64, 5, a, b, c, d, e);
+scalar_args!(i64, 6, a, b, c, d, e, f);
+scalar_args!(i64, 7, a, b, c, d, e, f, g);
+scalar_args!(i64, 8, a, b, c, d, e, f, g, h);
+scalar_args!(f64, 0);
+scalar_args!(f64, 1, a);
+scalar_args!(f64, 2, a, b);
+scalar_args!(f64, 3, a, b, c);
+scalar_args!(f64, 4, a, b, c, d);

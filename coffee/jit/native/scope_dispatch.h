@@ -20,8 +20,11 @@ struct scope_frame {
 };
 #ifdef _WIN32
 #define SCOPE_LOCAL
+/* Export by name and ordinal via cfjit.def. */
+#define SCOPE_PUBLIC
 #else
 #define SCOPE_LOCAL __attribute__((visibility("hidden")))
+#define SCOPE_PUBLIC __attribute__((visibility("default")))
 #endif
 #ifdef _MSC_VER
 static __declspec(thread) struct scope_frame scope_top;
@@ -162,6 +165,7 @@ SCOPE_LOCAL void cfjit_map_affine(const int64_t *src, int64_t *dst, int64_t n,
 static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n) {
     typedef int64_t I;
     switch (n) {
+    case 0: return ((I (*)(void))code)();
     case 1: return ((I (*)(I))code)(a[0]);
     case 2: return ((I (*)(I,I))code)(a[0],a[1]);
     case 3: return ((I (*)(I,I,I))code)(a[0],a[1],a[2]);
@@ -173,13 +177,61 @@ static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n)
     }
 }
 
-SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *args,
-                                     int64_t argc, int64_t rows, void *out) {
-    struct scope_frame *f = &scope_top;
+/* Check the current frame before accessing any host buffer. The entry
+ * point is selected at pin time, and the pin cannot expire until the
+ * enclosing synchronous callback has returned. */
+static inline int scope_check(const struct scope_frame *f, int64_t token, int64_t kind,
+                              const void *args, int64_t argc, void *out) {
     if (token <= 0 || token != f->token) return -2;
     if (f->busy) return -6;
     if (kind != f->kind || argc != f->argc) return -2;
-    if (!out || (argc && !args) || rows < 1 || rows > INT64_MAX / 8 ||
+    if (!out || (argc && !args)) return -1;
+    return 0;
+}
+
+/* Keep the public scalar ABI at the TLS boundary. In particular, a
+ * one-row call needs neither a batch loop nor span arithmetic. */
+SCOPE_PUBLIC int64_t cfjit_scope_i64v(int64_t token, const int64_t *args,
+                                      int64_t argc, int64_t *out) {
+    struct scope_frame *f = &scope_top;
+    int rc = scope_check(f, token, 1, args, argc, out);
+    if (rc) return rc;
+    if (!argc && f->affine) {
+        memcpy(out, &f->bias, sizeof f->bias);
+        return 0;
+    }
+    f->busy = 1;
+    *out = scope_integer((uintptr_t)f->address, args, argc);
+    f->busy = 0;
+    return 0;
+}
+
+SCOPE_PUBLIC int64_t cfjit_scope_f64v(int64_t token, const double *args,
+                                      int64_t argc, double *out) {
+    struct scope_frame *f = &scope_top;
+    int rc = scope_check(f, token, 2, args, argc, out);
+    if (rc) return rc;
+    f->busy = 1;
+    cfjit_dispatch_f64(f->address, args, argc, out);
+    f->busy = 0;
+    return 0;
+}
+
+/* Select the native prototype once for the entire span. Each invocation
+ * still consumes one row, including calls that can change guest state. */
+#define SCOPE_ROWS(T, N, PARAMS, ...) do { \
+    T (*invoke) PARAMS = (T (*) PARAMS)(uintptr_t)f->address; \
+    const T *a = args; \
+    T *dst = out; \
+    for (int64_t i = 0; i < rows; ++i, a += (N)) dst[i] = invoke(__VA_ARGS__); \
+} while (0)
+
+SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *args,
+                                     int64_t argc, int64_t rows, void *out) {
+    struct scope_frame *f = &scope_top;
+    int rc = scope_check(f, token, kind, args, argc, out);
+    if (rc) return rc;
+    if (rows < 1 || rows > INT64_MAX / 8 ||
         (argc && rows > INT64_MAX / 8 / argc)) return -1;
     if (argc && rows > 1) {
         uintptr_t in = (uintptr_t)args, dst = (uintptr_t)out;
@@ -212,16 +264,33 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
     } else if (kind == 1 && argc == 1 && rows > 1 && f->affine) {
         scope_affine_rows(args, out, rows, f->multiplier, f->bias);
     } else if (kind == 1) {
-        const int64_t *a = args;
-        for (int64_t i = 0; i < rows; i++)
-            ((int64_t *)out)[i] = scope_integer((uintptr_t)f->address, a + i * argc, argc);
+        typedef int64_t I;
+        switch (argc) {
+        case 1: SCOPE_ROWS(I, 1, (I), a[0]); break;
+        case 2: SCOPE_ROWS(I, 2, (I,I), a[0],a[1]); break;
+        case 3: SCOPE_ROWS(I, 3, (I,I,I), a[0],a[1],a[2]); break;
+        case 4: SCOPE_ROWS(I, 4, (I,I,I,I), a[0],a[1],a[2],a[3]); break;
+        case 5: SCOPE_ROWS(I, 5, (I,I,I,I,I), a[0],a[1],a[2],a[3],a[4]); break;
+        case 6: SCOPE_ROWS(I, 6, (I,I,I,I,I,I), a[0],a[1],a[2],a[3],a[4],a[5]); break;
+        case 7: SCOPE_ROWS(I, 7, (I,I,I,I,I,I,I), a[0],a[1],a[2],a[3],a[4],a[5],a[6]); break;
+        case 8: SCOPE_ROWS(I, 8, (I,I,I,I,I,I,I,I), a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]); break;
+        }
+    } else if (!argc) {
+        double (*invoke)(void) = (double (*)(void))(uintptr_t)f->address;
+        for (int64_t i = 0; i < rows; ++i) ((double *)out)[i] = invoke();
     } else {
-        const double *a = args;
-        for (int64_t i = 0; i < rows; i++)
-            cfjit_dispatch_f64(f->address, argc ? a + i * argc : NULL, argc, (double *)out + i);
+        typedef double D;
+        switch (argc) {
+        case 1: SCOPE_ROWS(D, 1, (D), a[0]); break;
+        case 2: SCOPE_ROWS(D, 2, (D,D), a[0],a[1]); break;
+        case 3: SCOPE_ROWS(D, 3, (D,D,D), a[0],a[1],a[2]); break;
+        case 4: SCOPE_ROWS(D, 4, (D,D,D,D), a[0],a[1],a[2],a[3]); break;
+        }
     }
     f->busy = 0;
     return 0;
 }
+#undef SCOPE_ROWS
 #undef SCOPE_LOCAL
+#undef SCOPE_PUBLIC
 #endif

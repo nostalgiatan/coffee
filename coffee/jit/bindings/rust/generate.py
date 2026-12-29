@@ -80,7 +80,7 @@ def generate(source, selected):
     }}
 
     pub fn {name}(&self{params}) -> cfjit::Result<{ty}> {{
-        self.with_{name}(|f| unsafe {{ f.call(&[{args}]) }})?
+        self.with_{name}(|f| unsafe {{ f.invoke({args}) }})?
     }}
 
     pub fn {name}_batch(&self, rows: &[[{ty}; {n}]], out: &mut [{ty}]) -> cfjit::Result<()> {{

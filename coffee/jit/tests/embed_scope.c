@@ -23,6 +23,7 @@ struct state {
 
 static void rejected(cfjit_scope token) {
     int64_t x = 51;
+    CHECK(cfjit_scope_i64_0(token, &x) == -2 && x == 51);
     CHECK(cfjit_scope_i64v(token, NULL, 0, &x) == -2 && x == 51);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, &x) == -2 && x == 51);
     CHECK(cfjit_scope_revoke(token) == -2);
@@ -42,6 +43,8 @@ static void nested(cfjit_scope token, void *p) {
     struct state *state = p;
     int64_t out = 1;
     rejected(state->outer);
+    CHECK(cfjit_scope_i64_0(token, NULL) == -1);
+    CHECK(cfjit_scope_i64_1(token, 0, &out) == -2 && out == 1);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 1, NULL) == -1);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, 0, &out) == -1 && out == 1);
     CHECK(cfjit_scope_batch_i64(token, NULL, 0, INT64_MAX / 8 + 1, &out) == -1 && out == 1);
@@ -91,12 +94,46 @@ static void replace(cfjit_scope token, void *p) {
     CHECK(out[0] == 3 && out[1] == 3 && out[2] == 3);
     CHECK(!cfjit_scope_batch_i64(token, args, 1, 3, out));
     CHECK(out[0] == 5 && out[1] == 9 && out[2] == 17);
+    CHECK(!cfjit_scope_i64_1(token, 1, &value) && value == 18);
+}
+
+static void check_int_rows(cfjit_scope token, void *p) {
+    int n = *(int *)p;
+    int64_t args[24], out[3], scalar;
+    for (int i = 0; i < 3 * n; ++i) args[i] = i - 11;
+    CHECK(!cfjit_scope_batch_i64(token, args, n, 3, out));
+    for (int i = 0; i < 3; ++i) {
+        CHECK(!cfjit_scope_i64v(token, args + i * n, n, &scalar));
+        CHECK(scalar == out[i]);
+    }
+}
+
+static void check_float_rows(cfjit_scope token, void *p) {
+    int n = *(int *)p;
+    double args[12], out[3], scalar;
+    for (int i = 0; i < 3 * n; ++i) args[i] = 0.25 * i - 1;
+    CHECK(!cfjit_scope_batch_f64(token, n ? args : NULL, n, 3, out));
+    for (int i = 0; i < 3; ++i) {
+        CHECK(!cfjit_scope_f64v(token, n ? args + i * n : NULL, n, &scalar));
+        CHECK(scalar == out[i]);
+    }
+}
+
+static void digits(cfjit_scope token, void *p) {
+    (void)p;
+    int64_t out = -1;
+    CHECK(cfjit_scope_i64v(token, NULL, 8, &out) == -1 && out == -1);
+    CHECK(cfjit_scope_i64v(token, NULL, INT64_MAX, &out) == -2 && out == -1);
+    CHECK(!cfjit_scope_i64_8(token, 1, 2, 3, 4, 5, 6, 7, 8, &out) && out == 12345678);
 }
 
 static void floating(cfjit_scope token, void *p) {
     (void)p;
     double args[] = {1.25, -0.5, 4.0, 0.125}, value = 0;
     CHECK(!cfjit_scope_f64v(token, args, 4, &value) && value == 7.125);
+    CHECK(cfjit_scope_f64v(token, NULL, 4, &value) == -1 && value == 7.125);
+    CHECK(cfjit_scope_f64_2(token, 1., 2., &value) == -2 && value == 7.125);
+    CHECK(!cfjit_scope_f64_4(token, 3., 1., 0.5, -2., &value) && value == -1.);
     int64_t out = 99, input[4] = {0};
     CHECK(cfjit_scope_i64v(token, input, 4, &out) == -2 && out == 99);
 }
@@ -140,6 +177,12 @@ int main(int argc, char **argv) {
     int64_t old = cfjit_load(s.ctx, data, n, err, sizeof err);
     CHECK(old > 0);
     s.module = old;
+    const char *ints[] = {"zero", "square", "two", "three", "four", "five", "six", "seven", "eight"};
+    const char *floats[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
+    for (int i = 0; i <= 8; ++i)
+        CHECK(!cfjit_with_scope(s.ctx, old, ints[i], cfjit_scope_i64(i), check_int_rows, &i, err, sizeof err));
+    for (int i = 0; i <= 4; ++i)
+        CHECK(!cfjit_with_scope(s.ctx, old, floats[i], cfjit_scope_f64(i), check_float_rows, &i, err, sizeof err));
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(256), outer, &s, err, sizeof err) == -1);
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_f64(-256), outer, &s, err, sizeof err) == -1);
     CHECK(!cfjit_with_scope(s.ctx, old, "wide_affine", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
@@ -147,6 +190,7 @@ int main(int argc, char **argv) {
     CHECK(!cfjit_with_scope(s.ctx, old, "square", cfjit_scope_i64(1), integer_rows, NULL, err, sizeof err));
     CHECK(cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), NULL, &s, err, sizeof err) == -1);
     CHECK(!cfjit_with_scope(s.ctx, old, "zero", cfjit_scope_i64(0), outer, &s, err, sizeof err));
+    CHECK(!cfjit_with_scope(s.ctx, old, "eight", cfjit_scope_i64(8), digits, NULL, err, sizeof err));
     rejected(s.outer);
     CHECK(!cfjit_with_scope(s.ctx, old, "bump", cfjit_scope_i64(1), replace, &s, err, sizeof err));
     CHECK(!cfjit_owner_drain(s.ctx) && !err[0]);

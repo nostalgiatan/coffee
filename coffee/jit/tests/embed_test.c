@@ -7,7 +7,15 @@
 
 static cfjit_ctx executing;
 static long executing_module;
+static cfjit_scope active;
 static long host_scale(long x) {
+    if (active) {
+        cfjit_scope token = active;
+        active = 0; /* Limit recursion even if the runtime guard breaks. */
+        int64_t result = 17;
+        if (cfjit_scope_i64_1(token, x, &result) != -6 || result != 17) return -7;
+        if (cfjit_scope_revoke(token) != -6) return -8;
+    }
     if (executing) {
         /* Both trusted and isolated callbacks must keep their return address valid. */
         if (cfjit_unload(executing, executing_module) != -2) return -1;
@@ -19,6 +27,12 @@ static long host_scale(long x) {
         if (!cfjit_unsafe_sym(executing, "compute")) return -3;
     }
     return x * 10;
+}
+
+static void callback_scope(cfjit_scope token, void *p) {
+    int64_t *out = p;
+    active = token;
+    if (cfjit_scope_i64_1(token, 3, out) || active) *out = -1;
 }
 static long peer_scale(long x) { return x * 20; }
 
@@ -148,6 +162,9 @@ int main(int argc, char **argv) {
     unary compute = (unary)cfjit_unsafe_sym(c, "compute");
     CHECK(compute != NULL);
     CHECK(compute(3) == 31);
+    int64_t scoped = 0;
+    CHECK(!cfjit_with_scope(c, ma, "compute", cfjit_scope_i64(1), callback_scope, &scoped, err, sizeof err));
+    CHECK(scoped == 31);
     executing = c;
     executing_module = ma;
     long result = 0;
