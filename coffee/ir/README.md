@@ -203,6 +203,26 @@ for [Mach-O](src/macho.cf), [ARM64 COFF](src/coff.cf) and freestanding ELF.
 See [object and ABI limits](../../docs/architecture/scalar-objects.md) and
 [direct execution tests](../../docs/architecture/targets.md).
 
+### ARM64 fixed C arguments on macOS and Windows
+
+Public C entries and direct C calls with 9 through 12 fixed arguments
+require 64-bit integers or pointers in every position. The result can be
+a 64-bit integer, a pointer or void. The [target check](src/target.cf)
+keeps the eight-argument limit for indirect calls and sandboxed C calls.
+[Darwin variadic calls](tests/darwin_varargs.md) have separate rules.
+
+The [caller](src/gen_a64_call.cf) uses x0 through x7 and consecutive
+eight-byte slots starting at the call-time sp. It rounds the outgoing
+area up to 16 bytes and releases it after the call. The
+[callee](src/gen_a64_fun.cf) reads the first stack argument at x29 plus
+its frame size. Darwin can pack narrower fixed arguments more tightly
+than Windows, so these signatures exclude narrow integers. The relevant
+LLVM rules are `CC_AArch64_DarwinPCS` and `CC_AArch64_Win64PCS` in
+`lib/Target/AArch64/AArch64CallingConvention.td`.
+
+The [host regression](tests/test_arm64_wide_abi.cf) checks generated
+instructions and rejection cases for both targets at O0 and O1.
+
 ## Tests and cross-target CI
 
 After [bootstrapping](../driver/README.md#bootstrap-on-linux), run from the repository root.

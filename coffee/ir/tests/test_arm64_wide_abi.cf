@@ -1,0 +1,122 @@
+# Check the call boundary in target code without executing it on the host.
+from cflib_emit import *
+from asm_a64 import *
+
+def sent_words(a: &Asm, count: int) -> bool:
+    let call = -1
+    for i in 0..a.nrl:
+        if a.rl_ty[i] == r_a64_call26():
+            if call >= 0:
+                return False
+            call = a.rl_at[i]
+    let slots = count - 8
+    let size = (slots * 8 + 15) // 16 * 16
+    let first = call - 4 * (8 + 2 * slots)
+    if first < 4 or call + 8 > a.pos():
+        return False
+    if a64_get(a, first - 4) != (0xd10003ff | (size << 10)):
+        return False
+    for k in 0..slots:
+        # The cast to object can materialize 9 in a register before sub sp.
+        let mov = a64_get(a, first + 8 * k)
+        if mov != (0xd2800009 | ((9 + k) << 5)):
+            if slots != 1 or first < 8 or (mov & 0xffe0ffff) != 0xaa0003e9:
+                return False
+            let reg = (mov >> 16) & 31
+            if reg == 31 or a64_get(a, first - 8) != (0xd2800000 | (9 << 5) | reg):
+                return False
+        if a64_get(a, first + 8 * k + 4) != (0xf90003e9 | (k << 10)):
+            return False
+    for k in 0..8:
+        if a64_get(a, call - 32 + 4 * k) != (0xd2800000 | ((1 + k) << 5) | k):
+            return False
+    return a64_get(a, call + 4) == (0x910003ff | (size << 10))
+
+def received_words(a: &Asm, count: int) -> bool:
+    if a.pos() < 4 or (a64_get(a, 0) & 0xffc003ff) != 0xd10003ff:
+        return False
+    let frame = (a64_get(a, 0) >> 10) & 4095
+    let seen = 0
+    for i in 0..a.pos() // 4:
+        let w = a64_get(a, 4 * i)
+        if (w & 0xffc003ff) == 0xf94003ac:  # ldr x12, [x29, #offset]
+            if ((w >> 10) & 4095) * 8 != frame + 8 * seen:
+                return False
+            seen += 1
+    return frame % 16 == 0 and seen == count - 8
+
+def check_words(src: str, decl: str, opt: int, count: int) -> bool:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), opt, decl, &mut t, &mut g)
+    if lw.bad != 0 or lw.lib.nf != 1:
+        return False
+    lw.lib.restore(0, &mut lw.f)
+    let ok = portable_arm_calls(&mut lw.mc, &lw.f)
+    if count < 0:
+        return not ok
+    lw.mc.a.acc.sbx = True
+    let sandbox_ok = portable_arm_calls(&mut lw.mc, &lw.f)
+    lw.mc.a.acc.sbx = False
+    if not ok or sandbox_ok:
+        return False
+    lw.generate()
+    if lw.mc_err != 0 or lw.ver_err != 0 or lw.object().n == 0:
+        return False
+    if len(decl) == 0:
+        return received_words(&lw.mc.a, count)
+    return sent_words(&lw.mc.a, count)
+
+def check_pair(params: str, values: str, result: str, body: str, opt: int, count: int) -> int:
+    let header = f"c def wide({params}) -> {result}:"
+    let call = f"from probe import wide of c\nc def send() -> {result}: return wide({values})\n"
+    if result == "void":
+        call = f"from probe import wide of c\nc def send() -> void: wide({values})\n"
+    let m = 0
+    if not check_words(header + " return " + body + "\n", "", opt, count):
+        say(f"MISS entry O{opt} {header}\n")
+        m += 1
+    if not check_words(call, header + "\n", opt, count):
+        say(f"MISS call O{opt} {header}\n")
+        m += 1
+    return m
+
+def check_target(name: str) -> int:
+    if set_target(&txt_word(name)) != 0:
+        return 1
+    let base = "a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int"
+    let args8 = "1, 2, 3, 4, 5, 6, 7, 8"
+    let m = 0
+    # The source builtin caps call_addr at eight. Check the IR guard too.
+    let f = new_fun("indirect", int(Rp.Void))
+    f.set_block(f.new_block())
+    let addr = f.param(0, int(Rp.Ptr), -1)
+    for k in 0..9:
+        f.arg(addr)
+    f.calli(int(Rp.I64), -1, addr)
+    let g = new_gen()
+    if portable_arm_calls(&mut g, &f):
+        say("MISS wide indirect call\n")
+        m += 1
+    for opt in 0..2:
+        let params = base + ""
+        let values = args8 + ""
+        for n in 9..13:
+            params += f", p{n}: int"
+            values += f", {n}"
+            m += check_pair(params, values, "int", f"p{n}", opt, n)
+        m += check_pair(params + ", p13: int", values + ", 13", "int", "p13", opt, -1)
+        m += check_pair(base + ", p: object", args8 + ", 9 as object", "object", "p", opt, 9)
+        m += check_pair(base + ", p: int", args8 + ", 9", "void", "", opt, 9)
+        m += check_pair("x: float, " + base, "1.0, " + args8, "int", "a", opt, -1)
+        m += check_pair(base + ", x: float", args8 + ", 9.0", "int", "a", opt, -1)
+        m += check_pair(base + ", x: int(4)+", args8 + ", i32(9)", "int", "a", opt, -1)
+        m += check_pair(base + ", x: int", args8 + ", 9", "float", "1.0", opt, -1)
+    if m != 0:
+        say(f"{name}: {m} failures\n")
+    return m
+
+def main() -> int:
+    set_verify(True)
+    let m = check_target("aarch64-macos")
+    return m + check_target("aarch64-windows")
