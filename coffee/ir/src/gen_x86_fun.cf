@@ -13,9 +13,31 @@ def g_elf(g: &Gen) -> Txt:
     return write_elf_sections(&g.o, &g.a, True)
 
 # Win64: a function C may call keeps rsi, rdi (pushed with the saved registers) and xmm6..xmm15 (in the bottom 160 bytes of the frame).
-def g_win_entry(g: &Gen, name: &Txt) -> bool:
+def g_win_entry(g: &Gen, name: &Txt, host_entries: bool) -> bool:
     # The CRT calls main with the same ABI as a c def. Keep DLL visibility separate.
-    return tg_win64() and (g.o.s_pub[g.fsym - 2] == 1 or name.is("main"))
+    return tg_win64() and (host_entries or g.o.s_pub[g.fsym - 2] == 1 or name.is("main"))
+
+# A straight-line integer leaf uses no SIMD registers or RSI scratch.
+# RDI can still be assigned by the allocator. Check actual homes, even
+# when no live ranges were built. Unknown operations and all callees
+# retain the full Win64 save set, including implicit scratch registers.
+def g_win_plain_leaf(g: &Gen, f: &Fun) -> bool:
+    if f.nb != 1 or f.ret != int(Rp.I64) or g.ra_ncp != 0:
+        return False
+    for i in 0..f.ni:
+        let op = f.op[i]
+        if g.home[i] == 7 or g.home[i] == 6 or g.xhome[i] >= 0:
+            return False
+        # The terminator pool may still contain an unused trap (ud2).
+        if op == int(Op.Ret) or op == int(Op.Unreachable):
+            continue
+        if f.rep[i] != int(Rp.I64):
+            return False
+        if op == int(Op.Param) or op == int(Op.Const) or op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul):
+            continue
+        if op != int(Op.And) and op != int(Op.Or) and op != int(Op.Xor) and op != int(Op.Neg) and op != int(Op.Not):
+            return False
+    return True
 
 # The frame of `n` bytes; on Windows a frame of a page or more is touched page by page from the top, so that the guard page of the
 # stack is reached in order.
@@ -57,6 +79,9 @@ def g_epilogue(g: &mut Gen) -> void:
 
 # Generates function `f`; returns false if something could not be translated.
 def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
+    return g_gen_entry(g, f, rs, sy, False)
+
+def g_gen_entry(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, host_entries: bool) -> bool:
     g.err = 0
     g.rbase = 0
     if f.ret >= rp_first_agg():
@@ -77,7 +102,7 @@ def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     g_alloc_regs(g, f, rs)
     g_count_uses(g, f)
     g.xsave = 0
-    if g_win_entry(g, &nm):
+    if g_win_entry(g, &nm, host_entries) and not g_win_plain_leaf(g, f):
         if len(g.saved) < g.nsaved + 2:
             g.saved = buf_resize(g.saved, g.nsaved + 4)
         g.saved[g.nsaved] = 6

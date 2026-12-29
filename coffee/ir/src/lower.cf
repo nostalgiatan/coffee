@@ -4306,6 +4306,12 @@ class Lower:
 
     # Embedded clients report errors through their own diagnostic buffer.
     def generate_code(mut self, report: bool) -> void:
+        self.generate_entries(report, False)
+
+    # A runtime image exposes symbols to the host even when CFL2 did not
+    # retain object-file export flags. Keep this separate from DLL visibility
+    # and pass it explicitly so a reused workspace cannot inherit the mode.
+    def generate_entries(mut self, report: bool, host_entries: bool) -> void:
         # callees first: what a function writes is known when its callers are generated
         let order = call_order(&mut self.lib, &self.ext_slot)
         for k in 0..len(order):
@@ -4320,13 +4326,13 @@ class Lower:
             legalize(&mut self.f, &mut self.names)
             self.mc.cur = self.lib.f_id[n]
             let marked = self.mc.lf_n
-            self.put_fun(report)
+            self.put_fun(report, host_entries)
             if dbg_vars and self.mc.lf_n > marked:
                 self.dump_vars(self.lib.f_id[n], self.mc.lf_n - 1)
             self.mc.cur = -1
 
     # The function in `self.f` as machine code; a verifier finding is counted.
-    def put_fun(mut self, report: bool) -> void:
+    def put_fun(mut self, report: bool, host_entries: bool) -> void:
         if verify_on:
             let vd = verify(&self.f)
             if vd.n > 0:
@@ -4334,7 +4340,7 @@ class Lower:
                 if ir_dump:
                     say(f"verifier: {vd.n} findings in a function, first: code {vd.code[0]} instruction {vd.inst[0]} block {vd.blk[0]}\n")
         let code0 = self.mc.a.pos()
-        if not gen_function(&mut self.mc, &self.f, &self.rs, &self.names):
+        if not gen_function(&mut self.mc, &self.f, &self.rs, &self.names, host_entries):
             self.mc_err = self.mc_err + 1
             if not report:
                 return
