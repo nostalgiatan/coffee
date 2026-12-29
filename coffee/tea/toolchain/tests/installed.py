@@ -75,6 +75,26 @@ def check(archive, previous=None, manager=None):
         cc = home / "bin" / ("coffee2" + EXE)
         cmd = (tea, "toolchain")
         run(*cmd, "list", expected=current)
+        if os.name == "posix":
+            import fcntl
+            lock = home / ".lock"
+            with lock.open("r+b") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                run(*cmd, "config", "--offline", "on", status=1, error="lock")
+            saved_lock = home / "saved.lock"
+            lock.rename(saved_lock)
+            try:
+                lock.symlink_to(saved_lock)
+                run(*cmd, "config", "--offline", "on", status=1, error="lock")
+            finally:
+                lock.unlink(missing_ok=True)
+                saved_lock.rename(lock)
+            store = home / "toolchains"
+            linked = root / "linked"
+            linked.symlink_to(store, target_is_directory=True)
+            run(*cmd, "relocate", linked / "nested", status=1)
+            if (store / "nested").exists():
+                raise AssertionError("relocation followed a directory link")
         report = json.loads(run(*cmd, "doctor", "--json"))
         if report["sha256"] != hashlib.sha256(archive.read_bytes()).hexdigest():
             raise AssertionError("wrong SDK digest")

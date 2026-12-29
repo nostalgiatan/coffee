@@ -1,6 +1,6 @@
 from std.strings import replace, str_slice, contains, ascii_lower, starts_with, ends_with
 from std.env import env_or
-from std.path import dirname
+from std.path import dirname, basename, path_join
 from std.fs import is_file
 from libc import memcpy of c
 when target.os == "windows":
@@ -8,9 +8,11 @@ when target.os == "windows":
     from std.platform.wide import wide_text
 else:
     from libc import getcwd, close, open of c
+    when target.os == "linux":
+        from std.platform.directory import no_follow_flags
     when target.os == "macos":
         from libc import chmod of c
-        from System import _NSGetExecutablePath of c
+        from System import _NSGetExecutablePath, realpath of c
 
 def host_name() -> str:
     when target.os == "windows":
@@ -109,17 +111,36 @@ def below(path: &str, parent: &str) -> bool:
     else:
         return starts_with(&(*path + "/"), &(*parent + "/"))
 
+# Resolve the existing parent of a user-selected home before applying
+# the no-link policy below it. Darwin commonly exposes TMPDIR via /var.
+def manager_home(path: &str) -> str raises Error:
+    let home = clean_path(path)?
+    when target.os == "macos":
+        let parent = dirname(&home)
+        let tail = basename(&home)
+        let data = new_buf(u8, 4096)
+        while True:
+            if int(realpath(parent, buf_ptr(data))) != 0:
+                let resolved = buf_ptr(data) as str
+                return clean_path(&path_join(&resolved, &tail))?
+            if parent == "/":
+                raise Error(1, "cannot resolve home")
+            tail = basename(&parent) + "/" + tail
+            parent = dirname(&parent)
+    else:
+        return home
+
 def default_home() -> str raises Error:
     let custom = env_or("TEA_TOOLCHAIN_HOME", "")?
     if len(custom) > 0:
-        return clean_path(&custom)?
+        return manager_home(&custom)?
     when target.os == "windows":
         let home = env_or("USERPROFILE", "")?
     else:
         let home = env_or("HOME", "")?
     if len(home) == 0:
         raise Error(1, "set TEA_TOOLCHAIN_HOME")
-    return clean_path(&(home + "/.coffee"))?
+    return manager_home(&(home + "/.coffee"))?
 
 def lock_home(home: &str) -> int raises Error:
     let path = *home + "/.lock"
@@ -133,7 +154,7 @@ def lock_home(home: &str) -> int raises Error:
             # O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CREAT | O_CLOEXEC
             let handle = open(&path, 0x1000326, 384 as object)
         else:
-            let handle = open(&path, 0xa0042, 384 as object)
+            let handle = open(&path, no_follow_flags(False) | 66, 384 as object)
             when target.arch == "x86_64":
                 let nr = 73
             else:
@@ -141,7 +162,7 @@ def lock_home(home: &str) -> int raises Error:
             if handle >= 0 and syscall(nr, handle, 6) != 0:
                 close(handle)
                 handle = -1
-    if handle == -1:
+    if handle < 0:
         raise Error(1, "cannot acquire toolchain lock")
     return handle
 

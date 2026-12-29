@@ -2,6 +2,17 @@ from std.mem import StrBuf
 from std.sys import sys_path_has_nul
 from libc import close of c
 
+# Linux arm64 retains the AArch32 flag layout. RV64 follows asm-generic.
+def no_follow_flags(directory: bool) -> int:
+    when target.arch == "aarch64":
+        if directory:
+            return 0x8c000
+        return 0x88000
+    else:
+        if directory:
+            return 0xb0000
+        return 0xa0000
+
 def entry_kind(path: &str) -> int raises Error:
     if sys_path_has_nul(path):
         raise Error(1, "path contains NUL")
@@ -40,9 +51,9 @@ def directory_names(path: &str) -> StrBuf raises Error:
         let open_at = 56
         let get_dents = 61
     # O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY
-    let it = DirectorySearch(fd=syscall(open_at, -100, int((*path) as object), 0xb0000, 0))
+    let it = DirectorySearch(fd=syscall(open_at, -100, int((*path) as object), no_follow_flags(True), 0))
     if it.fd < 0:
-        raise Error(1, f"cannot open directory {path}")
+        raise Error(1, f"cannot open directory {path} ({it.fd})")
     let names = StrBuf.new()
     let data = new_buf(u8, 8192)
     while True:

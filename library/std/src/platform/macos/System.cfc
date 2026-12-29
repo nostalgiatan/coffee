@@ -22,3 +22,4 @@ c def recvfrom(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+, address: o
 c def sendto(fd: int(4)+, data: object, n: int(8)-, flags: int(4)+, address: object, size: int(4)-) -> int:
 c def if_nametoindex(name: str) -> int(4)-:
 c def kill(pid: int(4)+, sig: int(4)+) -> int(4)+:
+c def realpath(path: str, buffer: object) -> object:
