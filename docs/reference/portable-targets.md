@@ -132,8 +132,9 @@ embedding example, run
 ```
 
 The host prints `42`. Both packages include `include/cfjit.h`, `lib/libcfjit.a`,
-`lib/libcfjit.dylib` and binding sources for Python, Rust and JS/TS. The SDK bindings
-run trusted code in process. The host must allow executable JIT mappings.
+`lib/libcfjit.dylib` and Python and Rust binding sources. Builds from this
+checkout also include JS/TS sources in `bindings/js`. The SDK bindings run
+trusted code in process. The host must allow executable JIT mappings.
 The Linux worker, process-job and sandbox APIs are unavailable.
 
 ## Build the host previews

@@ -245,7 +245,7 @@ Tea 会复制并校验已安装的 SDK，再切换目录。启动器位置不变
 
 ## SDK 内容
 
-七个压缩包都提供 `coffee2`、`tea`、`cflsp`、`cfjit`、`cfld` 和 `cfprof`。在 Linux 上，`cfld --shared plugin.o -o libplugin.so` 可链接单个用 `--pic` 编译的 Coffee ELF 目标文件。两种 RV64 包提供 JIT 命令行工具，其余五个包另含 C 头文件、原生 JIT 库及 Python、Rust 和 [JS/TS](coffee/jit/bindings/js/README.md) 绑定源码。[平台指南](GUIDE.zh-CN.md#下载与验证)列出了压缩包名称和各平台的工具差异。
+七个压缩包都提供 `coffee2`、`tea`、`cflsp`、`cfjit`、`cfld` 和 `cfprof`。在 Linux 上，`cfld --shared plugin.o -o libplugin.so` 可链接单个用 `--pic` 编译的 Coffee ELF 目标文件。两种 RV64 包提供 JIT 命令行工具，其余五个包另含 C 头文件、原生 JIT 库及 Python 和 Rust 绑定源码。从当前源码构建这五个包时，`bindings/js` 还会包含 [JS/TS 绑定](coffee/jit/bindings/js/README.md)。[平台指南](GUIDE.zh-CN.md#下载与验证)列出了压缩包名称和各平台的工具差异。
 
 ## 继续阅读
 
