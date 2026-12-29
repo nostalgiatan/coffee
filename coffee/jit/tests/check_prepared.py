@@ -23,6 +23,10 @@ def check(library, module):
     close = bind("close", integer)
     call = bind("call_i64v", integer, pointer, pointer, integer, pointer, pointer, integer)
     replace = bind("owner_replace", integer, integer, pointer, integer, pointer, integer)
+    drain = bind("owner_drain", integer)
+    scope = bind("with_scope", integer, integer, pointer, integer, pointer, pointer, pointer, integer)
+    revoke = bind("scope_revoke", integer)
+    scoped_call = bind("scope_i64v", integer, pointer, integer, pointer)
     data = module.read_bytes()
     n = len(data)
     src = ct.create_string_buffer(data)
@@ -73,7 +77,39 @@ def check(library, module):
         invoke(owner, 511 - i)
         assert replace(owner, generations[i], src, n, None, 0) < 0
         invoke(owner, i)
-        assert close(owner) == 0
+
+    # A revoked scope still pins its generation until the callback returns.
+    # Park it while the coordinator retires the module and closes its peers.
+    parked, resume = threading.Event(), threading.Event()
+    observed = []
+
+    @ct.CFUNCTYPE(None, integer, pointer)
+    def hold(token, unused):
+        # Check on the coordinator so no assertion crosses the C callback.
+        arg, out = integer(5), integer(77)
+        rc = revoke(token)
+        rejected = scoped_call(token, ct.byref(arg), 1, ct.byref(out))
+        observed.append((rc, rejected, out.value))
+        parked.set()
+        observed.append(resume.wait(30))
+
+    owner, old = owners[0], generations[0]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        held = pool.submit(scope, owner, old, b"demand_entry_00123", 256 + 1, hold, None, None, 0)
+        try:
+            assert parked.wait(30) and observed == [(0, -2, 77)], observed
+            assert drain(owner) == 0 and close(owner) == -6
+            current = replace(owner, old, data, n, err, len(err))
+            assert current > 0 and current != old, err.value
+            invoke(owner, 123)
+            for peer in owners[1:]:
+                assert close(peer) == 0
+            assert drain(owner) == -6 and close(owner) == -6
+        finally:
+            resume.set()
+        assert held.result(timeout=30) == 0 and observed[-1] is True
+    assert drain(owner) == 0 and close(owner) == 0
+    assert drain(owner) == -1 and close(owner) == -1
 
     # Keep release concurrent with loading. Both legal orderings must leave
     # a usable owner. A load that wins the lease still owns its cold code.
@@ -105,7 +141,7 @@ def check(library, module):
         assert release(token) == 0
     token = prepare(data, n, None, 0)
     assert token > 0 and release(token) == 0
-    print("PASS prepared snapshot, concurrency, rollback, retirement and slot reuse")
+    print("PASS prepared snapshot, concurrency, rollback, revoked scope lifetime and slot reuse")
 
 
 if __name__ == "__main__":

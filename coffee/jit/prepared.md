@@ -62,6 +62,10 @@ int load_pair(cfjit_ctx a, cfjit_ctx b, const void *data, int64_t size,
 Run from the repository root with a matching native library and compiler.
 The test covers source overwrite, malformed inputs, concurrent loads and
 release, failed replacement, stale handles, slot exhaustion and reuse.
+It also parks a callback after it revokes its scope token. A live call
+blocks close even when drain reports no retired generations. Once a
+replacement is published, both drain and close return `-6` until the
+callback returns. Other owners of the same prepared input can still close.
 
 ```sh
 mkdir -p target/prepared
