@@ -1,0 +1,28 @@
+# Compile this source with the baseline SDK's own std library.
+from std import println, eprintln
+from std.args import read_args
+from std.http_client import http_get
+from std.numbers import parse_int
+from std.strings import bytes_equal
+from std.time import monotonic_ns
+
+def failed(err: Error) -> int:
+    eprintln(f"{err.code} {err.note}")
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let args = read_args()
+    let port = 0
+    if args.length() != 2 or not parse_int(&args.get(1), &mut port):
+        return 64
+    let times = new_buf(int, 104)
+    for i in 0..len(times):
+        let start = monotonic_ns()
+        let reply = http_get("127.0.0.1", port, "/bench", 5000)
+        if reply.status != 200 or not bytes_equal(&reply.body, "ok"):
+            raise Error(23, "unexpected fresh response")
+        times[i] = monotonic_ns() - start
+    for i in 0..len(times):
+        println(f"{times[i]}")
+    return 0

@@ -1368,7 +1368,7 @@ for the fixed input and the cold-cache cost.
 | Area | Check | Scope |
 |---|---|---|
 | Compiler | [Parser rejection cases](../../coffee/parser/tests/test_async.cf) and 15 selected driver tests | Import aliases across suspension, edit and replay, hash boundaries, malformed and stale records, ownership and relinking |
-| Networking | [Task scheduling](../../library/std/tests/test_tasks.cf), reactor, sockets, HTTP parser and WebSocket tests, [eight HTTP exchanges](../../library/std/tools/http_client_loopback.cf) | Loopback, binary bodies, chunking, slow peers, deadlines, masking, UTF-8 and fragmented frames |
+| Networking | [Task scheduling](../../library/std/tests/test_tasks.cf), reactor, sockets, HTTP parser and WebSocket tests, [HTTP exchanges and connection reuse](../../library/std/tools/http_client_loopback.cf) | Loopback, binary bodies, chunking, slow peers, deadlines, masking, UTF-8 and fragmented frames |
 | Optional OpenSSL 3 | [TLS and HTTPS](../../library/tls/tests/test_tls.cf) | Private CA, certificate and name rejection, truncation, timeout, SNI and binary chunked HTTPS |
 | Tools | Nine [LSP tests](../../coffee/lsp/tests) | Incremental UTF-16 edits, cancellation, unsaved imports, references, alias edits, collisions and analysis cache |
 | Application | Two [cfrules tests](../../apps/cfrules/tests) and an incremental Tea build | Rejected modules, invalid signatures, failed probes, 18 replacements and request limits |

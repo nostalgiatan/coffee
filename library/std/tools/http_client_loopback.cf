@@ -3,6 +3,7 @@
 from libc import fork, waitpid, _exit of c
 from std import eprintln, println
 from std.http_client import HttpHeaders, http_get, http_post, http_request
+from std.http_pool import HttpPool
 from std.net import TcpListener, TcpStream
 from std.reactor import Reactor
 from std.strings import bytes_equal, str_matches_at
@@ -27,7 +28,13 @@ def serve(listener: TcpListener, ip: str, port: int, scenario: str, body: &str) 
     if ip == "::1":
         host = "[::1]"
     let fields = f" HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n"
-    if scenario == "binary POST":
+    if scenario == "reuse":
+        let persistent = f" HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: keep-alive\r\n\r\n"
+        check_wire(peer, &("GET /first" + persistent))?
+        peer.write_all("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none")?
+        check_wire(peer, &("GET /second" + persistent))?
+        peer.write_all("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ntwo\r\n0\r\n\r\n")?
+    elif scenario == "binary POST":
         let post = "POST /echo" + fields + "Content-Length: 1048576\r\nContent-Type: application/octet-stream\r\n\r\n" + body
         check_wire(peer, &post)?
         peer.write_all("HTTP/1.1 201 Created\r\nContent-Length: 1048576\r\n\r\n")?
@@ -71,6 +78,11 @@ def child(listener: TcpListener, ip: str, port: int, scenario: str, body: &str) 
         return 1
 
 def client(ip: str, port: int, scenario: str, body: &str) -> bool raises Error:
+    if scenario == "reuse":
+        let pool = HttpPool.new(1, 30000)?
+        let first = pool.get(ip, port, "/first", 5000)?
+        let second = pool.get(ip, port, "/second", 5000)?
+        return first.body == "one" and second.body == "two"
     if scenario == "binary POST":
         let post = http_post(ip, port, "/echo", "application/octet-stream", body, 5000)?
         return post.status == 201 and bytes_equal(&post.body, body)
@@ -139,7 +151,7 @@ def main() -> int:
     let body = str_alloc(1048576)
     for i in 0..len(body):
         str_put(body, i, i & 255)
-    let cases = ["GET", "binary POST", "chunked", "EOF", "truncation", "oversize", "slow body"]
+    let cases = ["GET", "binary POST", "chunked", "EOF", "truncation", "oversize", "slow body", "reuse"]
     let addresses = ["127.0.0.1", "::1"]
     for j in 0..len(addresses):
         let ip = &addresses[j]
@@ -148,6 +160,6 @@ def main() -> int:
                 eprintln(f"HTTP loopback failed for {addresses[j]} {cases[i]}")
                 return i + 1
         if not check_timeout(*ip):
-            return 8
-    println("HTTP loopback passed over IPv4 and IPv6 for all eight scenarios")
+            return 9
+    println("HTTP loopback passed over IPv4 and IPv6 for all nine scenarios")
     return 0

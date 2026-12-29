@@ -381,6 +381,31 @@ redirects. One `timeout_ms` (1–2,147,483,647 ms) covers connect, writes and re
 | `http_post(ip, port, target, content_type, &body, timeout_ms)?` | POST with a media type and a byte count |
 | `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | GET or POST with custom fields from `HttpHeaders.new()` and `headers.add(name, value)?`. The client controls `Host`, framing and connection fields. |
 
+To reuse TCP connections, keep one [HttpPool](src/http_pool.cf) across calls.
+
+```coffee
+from std.http_pool import HttpPool
+
+let pool = HttpPool.new(8, 30000)?
+let first = pool.get("127.0.0.1", 8080, "/health", 5000)?
+let second = pool.post("127.0.0.1", 8080, "/echo", "text/plain", "hello", 5000)?
+pool.clear()
+```
+
+`get`, `post` and `request` take the same arguments as the IP-based functions
+above. The pool handles one synchronous HTTP/1.1 request at a time and keeps
+one socket per exact IP literal and port. Keep separate pools for unrelated
+clients. Set the capacity to 1–256 sockets and the idle limit to 1–2,147,483,647
+ms. On each request the pool closes expired sockets and, if full on a miss,
+evicts the least recently used one. `clear()` releases all sockets and leaves
+the pool usable. Dropping the pool also releases its sockets.
+
+The client only reuses fully framed responses. A close or upgrade signal,
+an EOF-delimited body, a protocol error or an I/O error retires the socket.
+The client probes idle sockets before sending and never retries a write.
+A peer can still close after that probe, so handle request errors even on
+a warm connection. DNS and HTTPS calls do not use this pool.
+
 For hostnames, import the corresponding calls from [std.http_dns](src/http_dns.cf).
 Use `dns_a` or `dns_aaaa` from `std.dns` and pass the DNS server IP and port
 separately from the HTTP port.

@@ -1,0 +1,98 @@
+from std.http_client import HttpResponse, HttpHeaders, HttpResponseParser, http_build_wire
+from std.http_client import http_deadline, http_connect, http_exchange, http_post_headers, http_request_host
+from std.net import TcpStream
+from std.reactor import Reactor
+from std.time import monotonic_ns
+
+# One owner per socket. An empty slot is represented by a closed stream.
+class HttpIdle:
+    ip: str
+    port: int
+    idle_since: int
+    stream: TcpStream
+
+    def exchange(mut self, ip: str, port: int, request: &str, deadline: int) -> HttpResponse raises Error:
+        let reactor = Reactor.new(1)?
+        if self.stream.fd != -1:
+            # No request is outstanding. Readable here means EOF or unwanted
+            # bytes, either of which makes this socket unsafe for reuse.
+            reactor.arm(0, self.stream.fd, 3, deadline)?
+            reactor.wait(0)?
+            let events = reactor.events(0)?
+            if (events & 8) != 0:
+                raise Error(408, "HTTP request timed out")
+            if events != 2:
+                reactor.cancel(0)?
+                self.stream.close()
+        if self.stream.fd == -1:
+            self.stream = http_connect(&mut reactor, ip, port, deadline)?
+            self.ip = clone ip
+            self.port = port
+        # Both connect and the idle probe leave write readiness in slot 0.
+        # Never reconnect after the first attempted send, even for GET.
+        let parser = HttpResponseParser.new()
+        let response = http_exchange(&mut reactor, self.stream, request, deadline, &mut parser)?
+        reactor.cancel(0)?
+        if parser.keep_alive:
+            self.idle_since = monotonic_ns()?
+        else:
+            self.stream.close()
+        return response
+
+# Caller-owned, synchronous pool. A numeric endpoint determines both the
+# transport (including any IPv6 zone) and the Host header. Never share
+# sockets between ports, virtual hosts, or callers with separate pools.
+class HttpPool:
+    slots: buf<HttpIdle>
+    idle_ns: int
+
+    def new(capacity: int, idle_ms: int) -> HttpPool raises Error:
+        if capacity < 1 or capacity > 256 or idle_ms < 1 or idle_ms > 2147483647:
+            raise Error(1, "invalid HTTP pool capacity or idle timeout")
+        let slots = new_buf(HttpIdle, capacity)
+        for i in 0..capacity:
+            slots[i] = HttpIdle(ip="", port=0, idle_since=0, stream=TcpStream(fd=-1))
+        return HttpPool(slots=take slots, idle_ns=idle_ms * 1000000)
+
+    def clear(mut self) -> void:
+        for i in 0..len(self.slots):
+            self.slots[i].stream.close()
+
+    def select_slot(mut self, ip: &str, port: int, now: int) -> int:
+        let oldest = 0
+        let available = -1
+        let matched = -1
+        for i in 0..len(self.slots):
+            let since = self.slots[i].idle_since
+            if now < since or now - since >= self.idle_ns:
+                self.slots[i].stream.close()
+            if self.slots[i].stream.fd == -1:
+                available = i
+            elif self.slots[i].port == port and self.slots[i].ip == *ip:
+                matched = i
+            elif since < self.slots[oldest].idle_since:
+                oldest = i
+        if matched >= 0:
+            return matched
+        if available >= 0:
+            return available
+        self.slots[oldest].stream.close()
+        return oldest
+
+    def request(mut self, method: str, ip: str, port: int, target: str, headers: HttpHeaders, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+        let deadline = http_deadline(timeout_ms)?
+        let host = http_request_host(&ip, port)?
+        let request = http_build_wire(method, host, target, headers, body, True)?
+        let i = self.select_slot(&ip, port, monotonic_ns()?)
+        try:
+            return self.slots[i].exchange(ip, port, &request, deadline)
+        except Error as err:
+            self.slots[i].stream.close()
+            raise err
+
+    def get(mut self, ip: str, port: int, target: str, timeout_ms: int) -> HttpResponse raises Error:
+        return self.request("GET", ip, port, target, HttpHeaders.new(), "", timeout_ms)?
+
+    def post(mut self, ip: str, port: int, target: str, content_type: str, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+        let headers = http_post_headers(content_type)?
+        return self.request("POST", ip, port, target, headers, body, timeout_ms)?

@@ -1,0 +1,82 @@
+from std import println, eprintln
+from std.args import read_args
+from std.http_pool import HttpPool
+from std.http_client import http_get
+from std.numbers import parse_int
+from std.strings import bytes_equal
+from std.time import monotonic_ns
+
+let ip = "127.0.0.1"
+
+def expect(mut pool: HttpPool, port: int, target: str) -> void raises Error:
+    let reply = pool.get(ip, port, target, 5000)?
+    if reply.status != 200 or not bytes_equal(&reply.body, "ok"):
+        raise Error(20, "unexpected pooled response")
+
+def exercise(port: int, other: int) -> void raises Error:
+    let pool = HttpPool.new(2, 30000)?
+    expect(&mut pool, port, "/one")?
+    expect(&mut pool, other, "/two")?
+    let echo = pool.post(ip, port, "/echo", "application/octet-stream", "x\0z", 5000)?
+    if not bytes_equal(&echo.body, "x\0z"):
+        raise Error(21, "wrong binary echo")
+    expect(&mut pool, port, "/close")?
+    expect(&mut pool, port, "/eof")?
+    expect(&mut pool, port, "/framed")?
+    try:
+        let invalid = pool.post(ip, port, "/ambiguous", "text/plain", "once", 5000)
+        raise Error(22, "accepted ambiguous response")
+    except Error as err:
+        if err.code != 400:
+            raise err
+    expect(&mut pool, port, "/recover")?
+    expect(&mut pool, other, "/again")?
+    pool.clear()
+    pool.clear()
+    expect(&mut pool, port, "/after-clear")?
+    let single = HttpPool.new(1, 30000)?
+    expect(&mut single, port, "/first")?
+    expect(&mut single, other, "/evict")?
+    expect(&mut single, port, "/last")?
+    # Exercise expiry at the exact boundary without a scheduler-dependent sleep.
+    let cutoff = single.slots[0].idle_since + single.idle_ns
+    single.select_slot(&ip, port, cutoff)
+    if single.slots[0].stream.fd != -1:
+        raise Error(24, "idle stream did not expire")
+    expect(&mut single, port, "/new")?
+
+def measure(port: int, pooled: bool) -> void raises Error:
+    let pool = HttpPool.new(1, 30000)?
+    let times = new_buf(int, 104)
+    for i in 0..len(times):
+        let start = monotonic_ns()?
+        if pooled:
+            expect(&mut pool, port, "/bench")?
+        else:
+            let reply = http_get(ip, port, "/bench", 5000)?
+            if reply.status != 200 or not bytes_equal(&reply.body, "ok"):
+                raise Error(23, "unexpected fresh response")
+        times[i] = monotonic_ns()? - start
+    pool.clear()
+    for i in 0..len(times):
+        println(f"{times[i]}")
+
+def failed(err: Error) -> int:
+    eprintln(f"{err.code} {err.note}")
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let args = read_args()
+    let port = 0
+    let other = 0
+    if args.length() != 4 or not parse_int(&args.get(1), &mut port) or not parse_int(&args.get(2), &mut other):
+        return 64
+    let mode = args.get(3)
+    if mode == "check":
+        exercise(port, other)
+    elif mode == "fresh" or mode == "pool":
+        measure(port, mode == "pool")
+    else:
+        return 64
+    return 0

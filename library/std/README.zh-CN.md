@@ -204,6 +204,21 @@ Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf
 | `http_post(ip, port, target, content_type, &body, timeout_ms)?` | 带媒体类型和正文字节数的 POST |
 | `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | 用 `HttpHeaders.new()` 和 `headers.add(name, value)?` 为 GET 或 POST 添加自定义字段。`Host`、消息定界和连接字段由客户端控制。 |
 
+连续访问同一个服务时，可以让多个请求共用一个 [HttpPool](src/http_pool.cf)。
+
+```coffee
+from std.http_pool import HttpPool
+
+let pool = HttpPool.new(8, 30000)?
+let first = pool.get("127.0.0.1", 8080, "/health", 5000)?
+let second = pool.post("127.0.0.1", 8080, "/echo", "text/plain", "hello", 5000)?
+pool.clear()
+```
+
+`get`、`post` 和 `request` 的参数与上表对应函数相同。连接池串行处理 HTTP/1.1 请求，每组完全匹配的 IP 字面量和端口最多保留一条连接。不同客户端应各自持有连接池。容量可设为 1 至 256，空闲上限为 1 至 2,147,483,647 毫秒。每次请求时关闭过期连接，池满且没有匹配项时淘汰最久未使用的连接。`clear()` 关闭全部连接后仍可继续使用该池。池离开作用域时也会关闭连接。
+
+只有完整接收且边界明确的响应才能复用连接。收到关闭或升级信号、靠 EOF 结束的正文，或遇到协议和读写错误时，客户端会关闭连接。客户端在发送前探测空闲连接，开始写入后不会自动重试。对端仍可能在探测后断开，调用方须处理错误。DNS 和 HTTPS 接口不使用此池。
+
 按域名请求时，从 [std.http_dns](src/http_dns.cf) 导入对应接口。`qtype` 选用 `std.dns` 的 `dns_a` 或 `dns_aaaa`。DNS 服务器 IP 和端口与 HTTP 端口分开传入。
 
 | 调用 | 请求 |

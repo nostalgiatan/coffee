@@ -65,8 +65,11 @@ def reserved_field(name: &str) -> bool:
     return key == "te" or key == "trailer" or key == "expect"
 
 # host is the complete Host field, independent of the transport address.
-# This client sends one request per connection and owns its framing.
+# Existing one-shot callers always advertise close.
 def build_request(method: str, host: str, target: str, headers: HttpHeaders, body: &str) -> str raises Error:
+    return http_build_wire(method, host, target, headers, body, False)?
+
+def http_build_wire(method: str, host: str, target: str, headers: HttpHeaders, body: &str, persistent: bool) -> str raises Error:
     let post = bytes_equal(&method, "POST")
     if not post and (not bytes_equal(&method, "GET") or len(body) != 0):
         raise Error(400, "expected GET without a body or POST")
@@ -82,7 +85,10 @@ def build_request(method: str, host: str, target: str, headers: HttpHeaders, bod
     head.append(&target)
     head.append(" HTTP/1.1\r\nHost: ")
     head.append(&host)
-    head.append("\r\nConnection: close\r\n")
+    if persistent:
+        head.append("\r\nConnection: keep-alive\r\n")
+    else:
+        head.append("\r\nConnection: close\r\n")
     if post:
         head.append("Content-Length: ")
         head.append_int(len(body))
@@ -201,9 +207,10 @@ class HttpResponseParser:
     chunked: bool
     body: StringBuilder
     failed: bool
+    keep_alive: bool
 
     def new() -> HttpResponseParser:
-        return HttpResponseParser(phase=ResponsePhase.Status, line=StringBuilder.new(), cr=False, header_bytes=0, chunk_bytes=0, status=0, headers=HttpHeaders.new(), remaining=-1, chunked=False, body=StringBuilder.new(), failed=False)
+        return HttpResponseParser(phase=ResponsePhase.Status, line=StringBuilder.new(), cr=False, header_bytes=0, chunk_bytes=0, status=0, headers=HttpHeaders.new(), remaining=-1, chunked=False, body=StringBuilder.new(), failed=False, keep_alive=True)
 
     def field(mut self, line: &str) -> void raises Error:
         let colon = http_token_end(line, 0, len(line))
@@ -228,7 +235,12 @@ class HttpResponseParser:
             self.chunked = True
         elif http_name(line, 0, colon, "connection"):
             let frame = HttpFrame.new()
+            # A close/upgrade in any field, even an interim response, wins.
+            frame.keep_alive = self.keep_alive
             frame.scan_connection(line, lo, hi)?
+            self.keep_alive = frame.keep_alive
+        elif http_name(line, 0, colon, "upgrade") or http_name(line, 0, colon, "proxy-connection"):
+            self.keep_alive = False
         if self.status >= 200:
             self.headers.add(name, str_slice(line, lo, hi))?
 
@@ -253,6 +265,7 @@ class HttpResponseParser:
             self.phase = ResponsePhase.Fixed
         else:
             self.phase = ResponsePhase.UntilClose
+            self.keep_alive = False
 
     def end_line(mut self, line: &str) -> void raises Error:
         if self.phase == ResponsePhase.Status:
@@ -393,6 +406,10 @@ def http_connect(mut reactor: Reactor, ip: str, port: int, deadline: int) -> Tcp
 # Send the bytes from build_request once on the connected stream. Even a
 # failed write may have delivered part of the request to the server.
 def http_send_request(mut reactor: Reactor, stream: TcpStream, request: &str, deadline: int) -> HttpResponse raises Error:
+    let parser = HttpResponseParser.new()
+    return http_exchange(reactor, stream, request, deadline, &mut parser)?
+
+def http_exchange(mut reactor: Reactor, stream: TcpStream, request: &str, deadline: int, mut parser: HttpResponseParser) -> HttpResponse raises Error:
     let writable = reactor.events(0)?
     let offset = 0
     while True:
@@ -403,9 +420,10 @@ def http_send_request(mut reactor: Reactor, stream: TcpStream, request: &str, de
         if offset == len(request):
             break
         writable = http_wait(reactor, stream.fd, 2, deadline)?
-    let parser = HttpResponseParser.new()
     while True:
         let events = http_wait(reactor, stream.fd, 1, deadline)?
+        if (events & 4) != 0:
+            parser.keep_alive = False
         try:
             let data = stream.try_read(8192)
             if len(data) == 0 or parser.feed(&data):
