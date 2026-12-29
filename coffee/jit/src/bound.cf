@@ -100,4 +100,32 @@ def pin_bound_entry(h: int, entry: object, args: object, argc: int, out: object,
     return reserve_entry(slot, root, pin, pure, err, errn)
 
 c def cfjit_call_bound_i64v(h: int, entry: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
-    return invoke_trusted(h, entry, True, args, argc, int(Rp.I64), out, err, errn)
+    # A binding already denotes a materialized generation. It can never
+    # enter named dispatch's compile/retry loop, even during replacement.
+    let rc = check_bound(entry, args, argc, out, err, errn)
+    if rc != 0:
+        return rc
+    let guard = lock_registry()
+    let slot = ctx_slot(h)
+    let row = -1
+    let root = checked_binding(slot, entry, argc, err, errn, &mut row)
+    if root < 0:
+        return root
+    let m = &ctxs[slot][0].mods[root][0]
+    let mode = int(m.exp_info[row]) >> 6
+    if mode == int(AccessMode.Linked):
+        guard.held = False
+        return invoke_linked_locked(slot, root, row, args, argc, int(Rp.I64), out, err, errn)
+    let address = m.exp_addr[row]
+    let generation = m.handle
+    let promote = ctxs[slot][0].reserve_direct(root, row, mode, err, errn)
+    if promote < 0:
+        return promote
+    guard.held = False
+    registry_unlock()
+    let value = isolated_dispatch(address, int(args), argc)
+    poke64(int(out), value)
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    release_direct(slot, mode, generation, root, promote)
+    return 0

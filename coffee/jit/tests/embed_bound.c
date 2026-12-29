@@ -19,6 +19,13 @@ static void check_scalar(cfjit_ctx ctx) {
     CHECK(!cfjit_bind_i64(ctx, "zero", 0, &key, err, sizeof err));
     CHECK(!cfjit_call_bound_i64v(ctx, &key, NULL, 0, &out, err, sizeof err));
     CHECK(out == -INT64_C(9000000001) && !err[0]);
+    CHECK(!cfjit_bind_i64(ctx, "two", 2, &key, err, sizeof err));
+    int64_t pair[2] = {7, -8};
+    for (int i = 0; i < 96; ++i) {
+        err[0] = '!';
+        CHECK(!cfjit_call_bound_i64v(ctx, &key, pair, 2, pair, err, sizeof err));
+        CHECK(pair[0] == 7 - 8 * (i + 1) && !err[0]);
+    }
     CHECK(!cfjit_bind_i64(ctx, "eight", 8, &key, err, sizeof err));
     CHECK(cfjit_call_bound_i64v(ctx, &key, args, 7, &args[7], err, sizeof err) == -2);
     CHECK(args[7] == 8 && err[0]);

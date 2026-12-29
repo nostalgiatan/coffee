@@ -190,7 +190,11 @@ static void concurrent(struct image caller, struct image missing) {
     CHECK(!cfjit_cancel(ctx, job));
 
     struct worker a, b, live;
+    cfjit_bound_i64 run_key, compute_key;
+    CHECK(!cfjit_bind_i64(ctx, "run", 1, &run_key, NULL, 0));
+    CHECK(!cfjit_bind_i64(ctx, "compute", 1, &compute_key, NULL, 0));
     park(&a, "run", 62);
+    CHECK(!cfjit_call_bound_i64v(ctx, &run_key, &arg, 1, &result, NULL, 0) && result == 62);
     call("run", 0, 62);  /* provider calls a parallel host */
     int64_t newer = replace(old, second);
     CHECK(newer > 0 && cfjit_owner_drain(ctx) == -6);
@@ -199,10 +203,17 @@ static void concurrent(struct image caller, struct image missing) {
     newer = replace(middle, second);
     CHECK(newer > 0 && cfjit_unload(ctx, middle) == -1);
     call("run", -6, -1);  /* this import slot still belongs to a */
+    /* The caller binding is still live, but its provider slot is pinned
+     * to the old graph. A provider binding itself is already stale. */
+    result = -1;
+    CHECK(cfjit_call_bound_i64v(ctx, &run_key, &arg, 1, &result, NULL, 0) == -6);
+    CHECK(cfjit_call_bound_i64v(ctx, &compute_key, &arg, 1, &result, NULL, 0) == -2);
+    CHECK(result == -1);
     call("compute", 0, 130);
     release(&a);
     CHECK(!cfjit_owner_drain(ctx) && cfjit_unload(ctx, old) == -1);
     call("run", 0, 260);
+    CHECK(!cfjit_call_bound_i64v(ctx, &run_key, &arg, 1, &result, NULL, 0) && result == 260);
     old = replace(newer, first);
     CHECK(old > 0);
     park(&a, "compute", 31);

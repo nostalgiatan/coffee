@@ -179,51 +179,22 @@ def reserve_entry(slot: int, root: int, pin: &mut EntryPin, pure: bool, err: obj
             ctxs[slot][0].readers += 1
             return slot
         pin.mode = int(AccessMode.Exclusive)
-    let promote = reserve_direct(slot, root, pin.hint, pin.mode, err, errn)
+    let promote = ctxs[slot][0].reserve_direct(root, pin.hint, pin.mode, err, errn)
     if promote < 0:
         return promote
     pin.promote = promote
     pin.hint = root
     return slot
 
-# Return the tier upgrade request (unit + 1), zero for none, or a
-# negative busy result. Linked calls instead retain a graph of handles.
-def reserve_direct(slot: int, root: int, row: int, mode: int, err: object, errn: int) -> int:
-    if mode != int(AccessMode.Exclusive):
-        ctxs[slot][0].readers += 1
-    elif ctxs[slot][0].readers > 0 or ctxs[slot][0].publishing:
-        return isolated_failure(JitCall.System, err, errn, "context is busy")
-    else:
-        ctxs[slot][0].exclusive = True
-    if not ctxs[slot][0].managed:
-        return 0
-    ctxs[slot][0].mods[root][0].pins += 1
-    let m = &ctxs[slot][0].mods[root][0]
-    if len(m.work.plans) > 0 and row >= 0 and row < len(m.work.plans[0].unit):
-        let group = m.work.plans[0].unit[row] - 1
-        if group >= 0 and m.work.plans[0].heat[group] <= 64:
-            ctxs[slot][0].mods[root][0].work.plans[0].heat[group] += 1
-            if m.work.plans[0].heat[group] == 65:
-                return group + 1
-    return 0
-
 # Scalar calls without a linked graph can carry their reservation in
 # locals. Keep only a generation handle and a checked slot hint across
 # callbacks. A concurrent replacement can move the module record.
-def invoke_trusted(h: int, key: object, bound: bool, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
-    if bound:
-        let rc = check_bound(key, args, argc, out, err, errn)
-        if rc != 0:
-            return rc
+def invoke_trusted(h: int, key: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
     while True:
         let guard = lock_registry()
         let slot = ctx_slot(h)
         let row = -1
-        let root = -1
-        if bound:
-            root = checked_binding(slot, key, argc, err, errn, &mut row)
-        else:
-            root = named_root(slot, key, args, argc, ret, out, err, errn, &mut row)
+        let root = named_root(slot, key, args, argc, ret, out, err, errn, &mut row)
         if root == -100:
             guard.held = False
             registry_unlock()
@@ -238,7 +209,7 @@ def invoke_trusted(h: int, key: object, bound: bool, args: object, argc: int, re
         if mode != int(AccessMode.Linked):
             let address = m.exp_addr[row]
             let generation = m.handle
-            let promote = reserve_direct(slot, root, row, mode, err, errn)
+            let promote = ctxs[slot][0].reserve_direct(root, row, mode, err, errn)
             if promote < 0:
                 return promote
             guard.held = False
@@ -246,17 +217,24 @@ def invoke_trusted(h: int, key: object, bound: bool, args: object, argc: int, re
             run_entry(address, args, argc, ret, out, err, errn)
             release_direct(slot, mode, generation, root, promote)
             return 0
-        let pin = entry_pin()
-        describe_entry(&ctxs[slot][0].mods[root][0], row, &mut pin)
-        let status = reserve_entry(slot, root, &mut pin, False, err, errn)
-        if status < 0:
-            return status
         guard.held = False
-        registry_unlock()
-        run_entry(pin.addr, args, argc, ret, out, err, errn)
-        unpin_entry(slot, &pin)
-        return 0
+        return invoke_linked_locked(slot, root, row, args, argc, ret, out, err, errn)
     return -1
+
+# Takes ownership of the registry lock. Keep graph construction and its
+# cleanup off both scalar dispatch paths until a linked entry needs them.
+def invoke_linked_locked(slot: int, root: int, row: int, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
+    let guard = RegistryGuard(held=True)
+    let pin = entry_pin()
+    describe_entry(&ctxs[slot][0].mods[root][0], row, &mut pin)
+    let status = reserve_entry(slot, root, &mut pin, False, err, errn)
+    if status < 0:
+        return status
+    guard.held = False
+    registry_unlock()
+    run_entry(pin.addr, args, argc, ret, out, err, errn)
+    unpin_entry(slot, &pin)
+    return 0
 
 def run_entry(address: int, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> void:
     let value = isolated_dispatch(address, int(args), argc)
@@ -279,22 +257,13 @@ def release_direct(slot: int, mode: int, generation: int, hint: int, promote: in
         # Keep the pin, release the registry before touching the scheduler.
         lazy_heat(ctxs[slot][0].handle, generation, promote - 1)
     let guard = lock_registry()
-    if mode != int(AccessMode.Exclusive):
-        ctxs[slot][0].readers -= 1
-    else:
-        ctxs[slot][0].exclusive = False
-    if ctxs[slot][0].managed:
-        if len(ctxs[slot][0].frozen) > 0:
-            # The exclusive snapshot includes this entry pin.
-            ctxs[slot][0].release_imports()
-        else:
-            ctxs[slot][0].drop_pin(generation, hint)
+    ctxs[slot][0].release_direct(mode, generation, hint)
 
 c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
-    return invoke_trusted(h, name, False, args, argc, int(Rp.I64), out, err, errn)
+    return invoke_trusted(h, name, args, argc, int(Rp.I64), out, err, errn)
 
 c def cfjit_call_void(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
-    return invoke_trusted(h, name, False, args, argc, int(Rp.Void), 0 as object, err, errn)
+    return invoke_trusted(h, name, args, argc, int(Rp.Void), 0 as object, err, errn)
 
 # The native gate uses the platform floating-point calling convention.
 # Never route doubles through the integer-only call_addr intrinsic.

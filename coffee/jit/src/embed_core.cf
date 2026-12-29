@@ -441,6 +441,39 @@ class Ctx:
                 if self.mods[id][0].pins == 0 and self.mods[id][0].state == ModuleState.Draining:
                     self.remove(id)
 
+    # Return the tier upgrade request (unit + 1), zero for none, or a
+    # negative busy result. Linked calls instead retain a graph of handles.
+    def reserve_direct(mut self, root: int, row: int, mode: int, err: object, errn: int) -> int:
+        if mode != int(AccessMode.Exclusive):
+            self.readers += 1
+        elif self.readers > 0 or self.publishing:
+            return isolated_failure(JitCall.System, err, errn, "context is busy")
+        else:
+            self.exclusive = True
+        if not self.managed:
+            return 0
+        let m = &mut self.mods[root][0]
+        m.pins += 1
+        if len(m.work.plans) > 0 and row >= 0 and row < len(m.work.plans[0].unit):
+            let group = m.work.plans[0].unit[row] - 1
+            if group >= 0 and m.work.plans[0].heat[group] <= 64:
+                m.work.plans[0].heat[group] += 1
+                if m.work.plans[0].heat[group] == 65:
+                    return group + 1
+        return 0
+
+    def release_direct(mut self, mode: int, generation: int, hint: int) -> void:
+        if mode != int(AccessMode.Exclusive):
+            self.readers -= 1
+        else:
+            self.exclusive = False
+        if self.managed:
+            if len(self.frozen) > 0:
+                # The exclusive snapshot includes this entry pin.
+                self.release_imports()
+            else:
+                self.drop_pin(generation, hint)
+
     def drop_pin(mut self, handle: int, hint: int) -> void:
         let id = hint
         if id < 0 or id >= len(self.mods) or len(self.mods[id]) == 0 or self.mods[id][0].handle != handle:
