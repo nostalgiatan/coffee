@@ -3,21 +3,48 @@
 from libc import clock_gettime of c
 from say import *
 from host_io import tool_clock_id
+from phase_trace import phase_record
 
+let trace_phases = False
+let last_clock_ns = 0
+
+# Keep intervals nonnegative across failed host reads.
+def stage_clock_ns() -> int:
+    let b = new_buf(int, 2)
+    if clock_gettime(tool_clock_id(), buf_ptr(b)) == 0:
+        let ns = b[0] * 1000000000 + b[1]
+        if ns > last_clock_ns:
+            last_clock_ns = ns
+    return last_clock_ns
+
+# Keep the original --time rounding at clock boundaries.
 def now_ms() -> int:
     let b = new_buf(int, 2)
     clock_gettime(tool_clock_id(), buf_ptr(b))
     return b[0] * 1000 + b[1] // 1000000
+
+def stage_tick() -> int:
+    if trace_phases:
+        return stage_clock_ns()
+    return now_ms()
+
+def report_stage(name: &str, elapsed: int, depth: int) -> void:
+    if trace_phases:
+        say(phase_record(name, elapsed, depth))
+    elif depth == 0:
+        say(f"  {name:<12} {elapsed:6} ms\n")
+    else:
+        say(f"    {name:<10} {elapsed:6} ms\n")
 
 let object_last = -1
 
 def time_object(enabled: bool) -> void:
     object_last = -1
     if enabled:
-        object_last = now_ms()
+        object_last = stage_tick()
 
 def object_stage(name: &str) -> void:
     if object_last >= 0:
-        let end = now_ms()
-        say(f"    {name:<10} {end - object_last:6} ms\n")
+        let end = stage_tick()
+        report_stage(name, end - object_last, 1)
         object_last = end

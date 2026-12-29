@@ -1,0 +1,15 @@
+# CFTRACE v1. Callers own the clock and sink. Emit children before
+# their parent, whose elapsed time includes them. Never allow a label
+# to break the record or inject another line into a mixed output stream.
+def phase_record(name: &str, elapsed_ns: int, depth: int) -> str:
+    if depth < 0 or elapsed_ns < 0 or len(name) == 0:
+        return ""
+    let out = f"CFTRACE\t1\t{depth}\t{elapsed_ns}\t{name}\n"
+    let start = len(out) - 1 - len(name)
+    for i in 0..len(name):
+        let c = name[i]
+        if c == 32:
+            str_put(out, start + i, 95)
+        elif not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45 or c == 46 or c == 95):
+            return ""
+    return out

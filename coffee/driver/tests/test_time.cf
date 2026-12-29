@@ -4,6 +4,34 @@ from flat import *
 from files import *
 from cstr import *
 from libc import system of c
+from phase_trace import phase_record
+
+# Children precede the inclusive parent. Ignore cache counters and other
+# messages interleaved with the versioned records.
+def object_trace(log: &Txt) -> bool:
+    let expected = ["sema", "types", "own", "lower", "optimize", "codegen", "encode", "object"]
+    let at = find_in(log, 0, log.n, "CFTRACE\t1\t1\t")
+    let children = 0
+    for i in 0..8:
+        let depth = 1
+        if i == 7:
+            depth = 0
+        let prefix = f"CFTRACE\t1\t{depth}\t"
+        if at < 0 or find_in(log, at, log.n, &prefix) != at:
+            return False
+        let p = at + len(prefix)
+        let start = p
+        let ns = 0
+        while p < log.n and log.b[p] >= 48 and log.b[p] <= 57:
+            ns = ns * 10 + log.b[p] - 48
+            p += 1
+        if p == start or find_in(log, p, log.n, &f"\t{expected[i]}\n") != p:
+            return False
+        at = find_in(log, p, log.n, "CFTRACE\t")
+        if depth == 0:
+            return ns >= children and at >= 0 and find_in(log, at, log.n, "CFTRACE\t1\t1\t") < 0
+        children += ns
+    return False
 
 def main() -> int:
     write_file(&txt_of("entry.cf"), &txt_of("def main() -> int: return 7\n"))
@@ -28,4 +56,23 @@ def main() -> int:
     let units = read_file(&txt_of("incremental"))
     if find_in(&units, 0, units.n, "    sema ") >= 0 or find_in(&units, 0, units.n, "  codegen ") < 0:
         return 7
+    if phase_record("jit.call", 123, 1) != "CFTRACE\t1\t1\t123\tjit.call\n":
+        return 8
+    if phase_record("unit setup", 10, 0) != "CFTRACE\t1\t0\t10\tunit_setup\n":
+        return 16
+    if phase_record("bad\nname", 0, 0) != "" or phase_record("", 10, 0) != "" or phase_record("x", -1, 0) != "":
+        return 9
+    if system("coffee2 entry.cf --static --time=trace -o traced > trace") != 0:
+        return 10
+    if not object_trace(&read_file(&txt_of("trace"))) or not read_file(&txt_of("traced")).same(&read_file(&txt_of("plain"))):
+        return 11
+    if system("coffee2 entry.cf --static --time=trace -j 1 --incremental fresh -o tracked > tracked.log") != 0:
+        return 12
+    let tracked = read_file(&txt_of("tracked.log"))
+    if find_in(&tracked, 0, tracked.n, "CFTRACE\t1\t1\t") >= 0 or find_in(&tracked, 0, tracked.n, "\tcodegen\n") < 0:
+        return 13
+    if system("coffee2 entry.cf --static --diagnostics=json --time=trace > conflict") == 0:
+        return 14
+    if system("coffee2 entry.cf --static -o --time=trace > silent") != 0 or read_file(&txt_of("silent")).n != 0:
+        return 15
     return 0

@@ -176,11 +176,13 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     # Time argument decoding from the first word, even with --time last.
     # Only option dispatch can enable reporting (e.g. -o --time is a path).
     t_on = False
+    trace_phases = False
     diag_json = False
     dev_link_slots = False
     let cli_start = 0
     if find_in(&raw, 0, raw.n, "--time") >= 0:
-        cli_start = now_ms()
+        last_clock_ns = 0
+        cli_start = stage_clock_ns()
     let words = new_txt()
     # one word per line
     for i in 0..raw.n:
@@ -321,8 +323,8 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 diag_json = True
             elif w.is("--dev-link"):
                 dev_link_slots = True
-            elif w.is("--time"):
-                time_start(cli_start)
+            elif w.is("--time") or w.is("--time=trace"):
+                time_start(cli_start, w.is("--time=trace"))
             elif w.is("--pic"):
                 set_elf_hide()
             elif has_prefix(&w, "--import-lib="):
@@ -482,19 +484,19 @@ def dir_of(path: &Txt) -> Txt:
 
 def print_usage() -> void:
     when build.feature("coffee.single"):
-        say(f"usage: coffee2 input.cf [--target={configured_backend()}] [-I dir] [-o output] [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--features=a,b] [--test]\n")
+        say(f"usage: coffee2 input.cf [--target={configured_backend()}] [-I dir] [-o output] [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--features=a,b] [--test] [--time|--time=trace]\n")
         return
     if windows_driver():
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n")
+        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [--time|--time=trace] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n")
         return
     when target.os == "linux":
         say("usage: coffee2 [--session] ")
     else:
         say("usage: coffee2 ")
-    say("input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [--dev-link] [-g] [--align] [--verify] [--stats] [--lint-perf] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [--dev-link] [-g] [--align] [--verify] [--stats] [--lint-perf] [--emit-ir] [--time|--time=trace] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
 
 def usage(status: int) -> int:
     print_usage()
