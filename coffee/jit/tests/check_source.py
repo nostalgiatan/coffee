@@ -89,6 +89,29 @@ def check(path):
     finally:
         assert close(plain) == 0
 
+    # Each name is a prefix of the next. Lengths 1, 65 and 129 share a
+    # bucket in the initial 64-slot table. Check both cold and live rows.
+    lengths = (1, 2, 7, 8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 129)
+    # Leave a primary global before the deferred names in the module pool.
+    source = b"let marker = 0\n" + "".join(
+        f"c def {'a' * n}(x: int) -> int: return x + {n}\n" for n in lengths).encode()
+    h = owner_new()
+    assert h > 0
+    try:
+        err = ct.create_string_buffer(256)
+        m = load(h, source, len(source), err, len(err))
+        assert m > 0, err.value
+        counts = (i * 8)()
+        assert metrics(h, m, counts) == 0 and counts[:3] == [len(lengths), 0, 0]
+        arg, out = i(-17), i()
+        for n in (*reversed(lengths), *lengths):
+            assert call(h, b"a" * n, ct.byref(arg), 1, ct.byref(out), err, len(err)) == 0, err.value
+            assert out.value == n - 17
+        for n in (3, 66, 130):
+            assert call(h, b"a" * n, ct.byref(arg), 1, ct.byref(out), err, len(err)) < 0
+    finally:
+        assert close(h) == 0
+
     gate = threading.Barrier(4, timeout=60)
 
     def exercise(offset):

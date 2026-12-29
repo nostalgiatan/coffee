@@ -18,6 +18,14 @@ def fresh_prefix(old: &Exports, m: &LoadedModule, names: &Names, idx: &RuntimeIn
             return False
     return True
 
+# Check the source range once at the call site. A single induction
+# variable feeds both independently bounds-checked byte pools.
+def pack_spelling(src: [int], dst: &mut buf<u8>, pos: int, pool: &mut buf<u8>, at: int) -> void:
+    for i in 0..len(src):
+        let c = u8(src[i])
+        dst[pos + i] = c
+        pool[at + i] = c
+
 # Build a fresh registry from the checked directory. rd_descriptors rejects
 # repeated IDs and runtime_can_defer verifies that each spelling resolves to
 # its own ID. Reuse the reader's computed hashes, never hashes from the file.
@@ -34,6 +42,9 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
     let buckets = 64
     while buckets < 2 * count:
         buckets *= 2
+    # Power-of-two capacity and nonnegative hashes give the same slots
+    # as ExportNames.lookup's remainder, including the primary prefix.
+    let mask = buckets - 1
     let table = ExportNames(b=new_buf(u8, bytes), n=bytes, off=new_buf(int, count + 1), cnt=count,
         nh=new_buf(int, buckets), nn=new_buf(int, count), hs=new_buf(int, count))
     let addr = new_buf(int, count)
@@ -58,8 +69,9 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
         for i in 0..prefix:
             let h = old.names.hs[i]
             table.hs[i] = h
-            table.nn[i] = table.nh[h % buckets]
-            table.nh[h % buckets] = i + 1
+            let bucket = h & mask
+            table.nn[i] = table.nh[bucket]
+            table.nh[bucket] = i + 1
             table.off[i + 1] = old.names.off[i + 1]
             addr[i] = old.addr[i]
             generations[i] = m.handle
@@ -70,17 +82,17 @@ def initial_exports(names: &Names, plan: &mut LazyPlan, m: &mut LoadedModule, ol
         let row = prefix + fn
         let id = idx.ids[fn]
         let hash = names.hs[id]
-        let bucket = hash % buckets
+        let bucket = hash & mask
         table.hs[row] = hash
         table.nn[row] = table.nh[bucket]
         table.nh[bucket] = row + 1
         # The arena has one extra NUL for every preceding export.
-        m.exp_name[row] = pos + row
-        for k in names.off[id]..names.off[id + 1]:
-            let c = names.b[k]
-            table.b[pos] = u8(c)
-            m.packed_exports[pos + row] = u8(c)
-            pos += 1
+        let at = pos + row
+        m.exp_name[row] = at
+        let lo = names.off[id]
+        let hi = names.off[id + 1]
+        pack_spelling(names.b[lo..hi], &mut table.b, pos, &mut m.packed_exports, at)
+        pos += hi - lo
         m.packed_exports[pos + row] = u8(0)
         table.off[row + 1] = pos
         addr[row] = -1 - fn

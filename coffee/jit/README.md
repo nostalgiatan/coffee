@@ -328,6 +328,16 @@ separate list of IDs. Compaction restores dense order and invalidates cached
 IDs through the registry epoch. Unloading removes bindings by address or
 owner, including deferred functions that have no machine code yet.
 
+For a fresh indexed load, [export construction](src/lazy_index.cf) reads
+each deferred name as a checked slice of the decoded name table. One loop
+narrows its bytes into the registry and the module's NUL-terminated pool.
+The two copies have independent lifetimes. The initial table has a
+power-of-two bucket count, so masking the reader's nonnegative hash selects
+the same bucket as lookup. The [source test](tests/check_source.py) calls
+colliding names of different lengths before and after materialization.
+Use the [managed load trace](windows/trace.md#managed-loads) to measure
+`jit.load.exports` separately from directory validation.
+
 An eager module without imports keeps its own NUL-terminated export names
 at one byte per character. That copy survives registry rebuilds. Modules
 with imports keep a separate prefix for rebinding until their last pin
