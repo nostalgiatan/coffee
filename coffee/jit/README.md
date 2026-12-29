@@ -4,8 +4,31 @@ Use the full runtime for [managed compilation](#managed-jit-startup)
 and [scoped FFI calls](../../docs/reference/managed-runtime.md#calling-from-a-host).
 The [Win64 serial build](#building-and-checking-the-win64-jit-locally)
 in this checkout targets trusted, synchronous hosts. It can optionally
-compile source in memory. The v0.13.0 SDK does not ship that DLL or the
-new `cfjit_direct_*` exports.
+compile one trusted, self-contained unit in memory. The v0.13.1 SDK ships
+the threaded Win64 DLL. Neither that DLL nor the Linux or macOS shared
+libraries in that release export `cfjit_load_source`.
+
+Use [check_cfjit.py](tools/check_cfjit.py) on a trusted library built for
+the current host. Check the exact library your application loads. For example,
+
+```sh
+python3 -B coffee/jit/tools/check_cfjit.py ./lib/libcfjit.so --require executor
+python -B coffee/jit/tools/check_cfjit.py ./cfjit-serial.dll --smoke-source
+```
+
+The executor profile requires managed owners, ordinary and constant-bound
+module loading, checked integer calls and cleanup. The optional serial DLL
+lacks managed owners. Keep supervised compilation if your application needs
+isolation, timeouts or imports. A source smoke test checks compilation,
+failed-load rollback and execution. Other checks only verify symbols and
+capability bits. A worker still needs its matching executable. On macOS
+v0.13.1 the header declares worker and job APIs that the dylib omits.
+Resolve optional symbols dynamically before use.
+
+Repeat `--require` to combine profiles. Exit status 0 means the requested
+profiles are present, 1 indicates missing capabilities or exports, and 2
+indicates a failed inspection or smoke test. Omitting all requirements
+prints the inventory without requiring any profile.
 
 To embed trusted modules on Intel or ARM64 Macs or Windows ARM64, follow
 the [trusted C embedding preview](../../docs/reference/portable-targets.md#build-the-host-previews).
