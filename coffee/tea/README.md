@@ -30,7 +30,7 @@ once for builds, tests, locks and the language server. Use `tea check --features
 for a root feature and `tea deps --target=aarch64-windows` to inspect that graph.
 
 The [Windows x86-64 preview](../platform/windows/README.md) supports `init`,
-`deps`, `fmt`, `lock`, `update`, `recover`, `check`, `build`, `run`, `test`, `lsp`,
+`toolchain`, `doctor`, `deps`, `fmt`, `lock`, `update`, `recover`, `check`, `build`, `run`, `test`, `lsp`,
 `pack` and `unpack`. Keep `coffee2.exe` and
 `cflsp.exe` beside `tea.exe`. Builds use a single process and the built-in PE
 linker. `lock --check` and `--locked` on check, build, run, test and lsp verify
@@ -122,7 +122,7 @@ tea init hello
 tea lock
 tea fmt --check src/main.cf tests/test_main.cf
 tea check --locked
-tea test --locked -j 2
+tea test --locked -j 1
 tea run --locked -j 1
 ```
 
@@ -549,7 +549,7 @@ tea test -j 1 tests/test_pack_cflib.cf tests/test_update_cflib.cf
 ## Tests
 
 ```text
-tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
+tea test [--locked] [--json] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 ```
 
 With no filenames, tea selects `tests/*.cf`. To rerun one test, pass its

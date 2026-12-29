@@ -88,6 +88,11 @@ def lock_package(out: &mut Txt, doc: &Txt, file: &Txt, src: &Txt) -> bool:
 
 @catch(lock_failure)
 def finish_lock(out: &Txt, mode: LockMode) -> bool:
+    # Write intent is known only after parsing selection options.
+    when target.os == "windows":
+        if mode == LockMode.Write and tea_lock_kind(update_journal()) != -2:
+            say("tea: pending or unsafe .tea-update-pending, run tea recover before writing project files\n")
+            return False
     let file = "coffee.lock"
     let fd = tea_lock_open(file)
     let before = ""

@@ -66,6 +66,22 @@ function Test-Conflicts {
 
 Push-Location $work.FullName
 try {
+    # Selection flags do not change write intent. A read-only check remains
+    # available while a recovery journal blocks every lock writer.
+    $guard = New-Item -ItemType Directory -Path 'lock guard'
+    Push-Location $guard.FullName
+    try {
+        Invoke-Tea 0 @('init', 'guard')
+        Invoke-Tea 0 @('lock')
+        $hash = (Get-FileHash coffee.lock).Hash
+        Write-Text $pending 'not a journal'
+        Invoke-Tea 0 @('lock', '--check')
+        Invoke-Tea 1 @('lock', '--target=x86_64-windows')
+        Invoke-Tea 1 @('lock', '--no-default-features')
+        if ((Get-FileHash coffee.lock).Hash -ne $hash) { throw 'Changed lock during recovery' }
+    } finally {
+        Pop-Location
+    }
     Invoke-Tea 2 @('recover', '--force')
     Write-Text '.tea-update-123-coffee.toml.old' 'unrelated'
     Invoke-Tea 0 @('recover')

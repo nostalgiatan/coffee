@@ -192,8 +192,11 @@ tea <command> [options]
 
 This reference describes Linux unless it says otherwise. The
 [Windows x86-64 preview](../../coffee/platform/windows/README.md) supports
-`init`, `deps`, `doctor`, `fmt`, `lock`, `update`, `recover`, `pack`, `pack --deps`, `unpack`,
+`toolchain`, `init`, `deps`, `doctor`, `fmt`, `lock`, `update`, `recover`, `pack`, `pack --deps`, `unpack`,
 `check`, `build`, `run`, `test` and `lsp`.
+
+On macOS, Tea supports `toolchain`, `init`, `deps`, `doctor`, `fmt`, `lock`,
+`check`, `build`, `run`, `test` and `lsp`. Use `-j 1` on both hosts.
 
 - Windows Tea resolves local Coffee dependencies and checks their version
   requirements. It looks for `coffee2.exe` and `cflsp.exe` beside `tea.exe`.
@@ -241,7 +244,7 @@ tea init hello
 tea lock
 tea fmt --check
 tea check --locked
-tea test --locked -j 2
+tea test --locked -j 1
 tea run --locked -j 1
 ```
 
@@ -340,7 +343,7 @@ and special mode bits. If a later file fails, earlier changes remain.
 ## tea test
 
 ```
-tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
+tea test [--locked] [--json] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 ```
 
 | Option | Meaning |
@@ -428,7 +431,7 @@ once. Wait for `R` on stdout, send `B` per build and check each reply
 without newlines. Restart after changing project configuration.
 
 ```
-tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+tea build [--lib [--shared] | --native-lib] [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
 tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 ```
 

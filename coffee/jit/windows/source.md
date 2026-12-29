@@ -59,6 +59,13 @@ functions. For imports, C declarations and projects with several files,
 compile a CFLIB ahead of time and use `cfjit_load`. Check `CFJIT_CAP_SOURCE`
 before looking up the optional symbol dynamically.
 
+Even a unit without imports can need host functions. For example, on
+Windows a function using `new_buf` can require `calloc` and `free`. Register
+the required functions with `cfjit_register` before loading the unit and
+keep them valid for its lifetime. Use a matching allocator and deallocator.
+An unresolved function produces a link error. The loader never starts a
+compiler or worker to supply it.
+
 ```c
 #include "cfjit.h"
 #include <stdio.h>

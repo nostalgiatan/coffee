@@ -62,7 +62,9 @@ tea deploy --unpack client.cfd --to ../installed --manifest client.manifest
 
 ## 项目命令
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`doctor`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 省略路径时扫描 `src/` 和 `tests/`。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，可用 `--cache` 复用成功结果。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
+macOS 提供 `toolchain`、`init`、`deps`、`doctor`、`fmt`、`lock`、`check`、`build`、`run`、`test` 和 `lsp`。构建和测试使用 `-j 1`。
+
+[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `toolchain`、`init`、`deps`、`doctor`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 省略路径时扫描 `src/` 和 `tests/`。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，可用 `--cache` 复用成功结果。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -100,7 +102,7 @@ tea init hello
 tea lock
 tea fmt --check src/main.cf tests/test_main.cf
 tea check --locked
-tea test --locked -j 2
+tea test --locked -j 1
 tea run --locked -j 1
 ```
 
@@ -132,7 +134,7 @@ Windows 与 Linux 共用本地 Coffee 源码包的锁格式及校验规则。可
 ## tea test
 
 ```
-tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
+tea test [--locked] [--json] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 ```
 
 | 选项 | 含义 |
@@ -165,7 +167,7 @@ Linux 上使用[共享库的测试](../../coffee/tea/README.md#cache-a-shared-te
 Linux 上可通过 [`tea build --session`](../../coffee/tea/README.md#linux-build-sessions)保持编译器进程，依赖与特性只解析一次。收到 `R` 后每次发送 `B` 请求构建，逐次检查 `0` 成功或 `1` 失败。发 `Q` 退出。每条消息为单字节，不带换行。修改项目配置后重启会话。
 
 ```
-tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+tea build [--lib [--shared] | --native-lib] [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
 tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- 程序参数...]
 ```
 
