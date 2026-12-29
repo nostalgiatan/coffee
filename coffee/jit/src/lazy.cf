@@ -87,10 +87,9 @@ class LazyPlan:
     # One writer per generation. Every slot is written and sealed once.
     # The first slot owns the allocation. Interior slots retain a nonzero
     # base for duplicate checks but never release or charge the slab again.
-    def seal_page(mut self, im: &Image, segment: int, span: int) -> int:
+    def seal_page(mut self, text: &Txt, text_n: int, page: int, segment: int, span: int) -> int:
         if span <= 0 or span > self.left:
             return 0
-        let page = im.rx_end
         let base = self.pool_next
         let bytes = 0
         if self.pool_end - base >= page:
@@ -107,7 +106,7 @@ class LazyPlan:
                 base = image_allocate(0, bytes)
             if base == 0:
                 return 0
-        copy_span(base, &im.b, 0, im.text_n)
+        copy_span(base, text, 0, text_n)
         if not image_seal(base, page, page, 0):
             # A flush may fail after protection changed. Skip that slot
             # permanently or release the entire unpublished reservation.
@@ -596,9 +595,19 @@ def compact_pool(s: int, id: int, segment: int, page: int, text_n: int, span: in
         if p.blocks[b].ready and not p.blocks[b].folded:
             fold_pool(s, id, page, b, 1)
 
+# Layout metadata contains only scalars.
+# Text and symbol columns remain borrowed until copying and sealing finish.
+class UnitLayout:
+    text_n: int
+    rx_end: int
+    nsym: int
+    address: int
+    capacity: int
+    cached: bool
+
 # Validate the entire set before making any address visible. A stale
 # completion cannot change a replacement, even after slot compaction.
-def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, address: int, capacity: int, cached: bool, lw: &mut Lower) -> int:
+def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, text: &Txt, symbols: &Txt, sym_name: &buf<int>, sym_at: &buf<int>, names: &Names, lib: &mut Lib) -> int:
     let index = key & 1048575
     let span = 1 + (key >> 20)
     let guard = lock_registry()
@@ -625,7 +634,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     let syms = new_buf(int, im.nsym)
     let offsets = new_buf(int, im.nsym)
     let count = 0
-    let name = new_txt()
+    let name = Txt(b=new_buf(int, 32), n=0)
     let root = index
     # An indexed image publishes only the requested roots. Helpers in
     # their closure remain local. Mixed images publish a component list.
@@ -639,7 +648,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
             name.clear()
             m.append_export(&mut name, row)
             let sym = ctxs[s][0].ex.names.find(&name)
-            let off = im.find(&name)
+            let off = image_find_symbol(symbols, sym_name, sym_at, im.nsym, &name)
             if sym < 0 or count >= im.nsym or not ld_target_offset(off, im.text_n):
                 return -1
             if ctxs[s][0].ex.generation[sym] != generation or ctxs[s][0].ex.row[sym] != row or m.exp_addr[row] != ctxs[s][0].ex.addr[sym]:
@@ -660,12 +669,12 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
             fn = root
         else:
             fn = p.next[fn] - 1
-    let base = address
-    let size = capacity
-    if address == 0:
+    let base = im.address
+    let size = im.capacity
+    if im.address == 0:
         # The plan could retire during compilation. Touch its pages only
         # under the registry guard, after validating every symbol row.
-        base = ctxs[s][0].mods[id][0].work.plans[0].seal_page(im, segment, span)
+        base = ctxs[s][0].mods[id][0].work.plans[0].seal_page(text, im.text_n, im.rx_end, segment, span)
         if base == 0:
             return -3
         size = p.size[segment]
@@ -674,11 +683,11 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
         if tag == entry_tag(1, int(Rp.I64)) or tag == entry_tag(0, int(Rp.I64)):
             name.clear()
             m.append_export(&mut name, rows[k])
-            let fid = lw.lib.find(lw.names.find(&name))
-            ctxs[s][0].mods[id][0].record_scope(rows[k], &lw.lib, fid)
+            let fid = lib.find(names.find(&name))
+            ctxs[s][0].mods[id][0].record_scope(rows[k], lib, fid)
         ctxs[s][0].ex.addr[syms[k]] = base + offsets[k]
         ctxs[s][0].mods[id][0].exp_addr[rows[k]] = base + offsets[k]
-    if cached:
+    if im.cached:
         ctxs[s][0].mods[id][0].work.plans[0].cache_hits += 1
     else:
         ctxs[s][0].mods[id][0].work.plans[0].produced += im.nsym
@@ -693,7 +702,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     # The primary page has no independent allocation head to compact.
-    if address == 0 and (base < m.base or base >= m.base + m.size):
+    if im.address == 0 and (base < m.base or base >= m.base + m.size):
         let width = 0
         if count == span and im.nsym == span:
             width = span
@@ -754,7 +763,14 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool, lw: &mut 
             keep_ro = True
     if not keep_ro:
         lw.mc.o.ro.clear()
-    let im = unit_image(lw, cache)
+    let extent = unit_text_extent(lw, cache)
+    if extent > 0:
+        # The private workspace remains leased through publication. No
+        # code generator state escapes or survives in a published address.
+        if serialize:
+            codegen_unlock()
+        return install_unit_text(h, generation, index, hot, lw, extent, allocation == 1)
+    let im = image_of(lw)
     if serialize:
         codegen_unlock()
     if im.err != 0 or im.nimp != 0:
@@ -762,6 +778,29 @@ def compile_unit_image(h: int, generation: int, index: int, hot: bool, lw: &mut 
     if cache:
         lazy_cache_write(h, generation, index, hot, opt, &im)
     return install_unit(h, generation, index, hot, &mut im, lw, False, allocation == 1 and not cache)
+
+def map_unit_text(text: &Txt, n: int, extent: int) -> int:
+    let base = image_allocate(0, extent)
+    if base != 0:
+        copy_span(base, text, 0, n)
+        if not image_seal(base, extent, extent, 0):
+            image_release(base, extent)
+            return 0
+    return base
+
+def install_unit_text(h: int, generation: int, index: int, hot: bool, lw: &mut Lower, extent: int, pool: bool) -> int:
+    let text = &lw.mc.a.c
+    let o = &lw.mc.o
+    let base = 0
+    if not pool or extent > 16384 or text.n > extent // 16:
+        base = map_unit_text(text, text.n, extent)
+        if base == 0:
+            return -3
+    let layout = UnitLayout(text_n=text.n, rx_end=extent, nsym=o.ns, address=base, capacity=extent, cached=False)
+    let rc = publish_unit(h, generation, index, hot, &layout, text, &o.names, &o.s_name, &o.s_def, &lw.names, &mut lw.lib)
+    if rc != 0 and base != 0:
+        image_release(base, extent)
+    return rc
 
 def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image, lw: &mut Lower, cached: bool, pool: bool) -> int:
     # A closed code-only image needs no trailing writable page. This also
@@ -772,19 +811,16 @@ def install_unit(h: int, generation: int, index: int, hot: bool, im: &mut Image,
     if im.sys_at == -1 and im.total == im.rx_end and im.rx_end > 0 and (cached or (obj.data.n == 0 and obj.ro.n == 0)):
         size = im.rx_end
         if pool and size <= 16384 and im.text_n <= size // 16 and lw.mc.a.nrl == 0:
-            return publish_unit(h, generation, index, hot, im, 0, size, cached, lw)
-        base = image_allocate(0, size)
-        if base != 0:
-            copy_span(base, &im.b, 0, im.text_n)
-            if not image_seal(base, size, size, 0):
-                image_release(base, size)
-                return -3
+            let pooled = UnitLayout(text_n=im.text_n, rx_end=im.rx_end, nsym=im.nsym, address=0, capacity=size, cached=cached)
+            return publish_unit(h, generation, index, hot, &pooled, &im.b, &im.names, &im.sym_name, &im.sym_at, &lw.names, &mut lw.lib)
+        base = map_unit_text(&im.b, im.text_n, size)
     else:
         let missing = new_txt()
         base = link_compiled_image(im, &new_exports(), 0, &mut missing, obj)
     if base == 0:
         return -3
-    let rc = publish_unit(h, generation, index, hot, im, base, size, cached, lw)
+    let layout = UnitLayout(text_n=im.text_n, rx_end=im.rx_end, nsym=im.nsym, address=base, capacity=size, cached=cached)
+    let rc = publish_unit(h, generation, index, hot, &layout, &im.b, &im.names, &im.sym_name, &im.sym_at, &lw.names, &mut lw.lib)
     if rc != 0:
         image_release(base, size)
     return rc

@@ -454,6 +454,25 @@ static void periodic_prefetch(void) {
     CHECK(!cfjit_sched_cancel(42, 119));
 }
 
+static void first_demand(void) {
+    count = 0;
+    block_at = -1;
+    CHECK(cfjit_sched_start(42, 120, BLOCK_UNITS + 1));
+    generation *g = lookup(42, 120);
+    CHECK(g && g->blocks == g->local_blocks && !unit_at(g, 5, 0));
+    CHECK(cfjit_sched_wait(42, 120, 5) == -4);
+    CHECK(!g->blocks[0] && !g->blocks[1]);
+    /* The first failed unit keeps its cached error after its neighbour
+     * has materialized a normal sparse block and after a block crossing. */
+    CHECK(!cfjit_sched_wait(42, 120, 6));
+    CHECK(!cfjit_sched_wait(42, 120, BLOCK_UNITS));
+    CHECK(cfjit_sched_wait(42, 120, 5) == -4 && count == 3);
+    CHECK(!cfjit_sched_cancel(42, 120));
+    CHECK(cfjit_sched_start(42, 121, 1));
+    CHECK(!cfjit_sched_wait(42, 121, 0) && count == 4);
+    CHECK(!cfjit_sched_cancel(42, 121));
+}
+
 static void scale_and_budget(void) {
     count = 0;
     block_at = 0;
@@ -468,7 +487,7 @@ static void scale_and_budget(void) {
     CHECK(!stats[0] && stats[1] == 1 && !stats[2] && !stats[3]);
     generation *g = lookup(42, 100);
     CHECK(g && g->state == JOINED && count == 1);
-    for (int i = 0; i < g->block_count - 1; ++i) CHECK(!g->blocks[i]);
+    for (int i = 0; i < g->block_count; ++i) CHECK(!g->blocks[i]);
 #ifdef _WIN32
     CHECK(!g->wake && !g->timer);
 #endif
@@ -752,6 +771,7 @@ static void deferred_launch(void) {
 
 int main(void) {
     bounds();
+    first_demand();
     pack_budget();
     pack_demand();
     learned_prefetch();

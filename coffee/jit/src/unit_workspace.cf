@@ -42,27 +42,20 @@ def unit_workspace() -> Lower:
     lw.mc.a.acc.sbx = target_sandbox
     return lw
 
-# No layout bytes are needed between independent text and the end of its
-# RX page. Keep the native layout for the reservation, with only real text
-# in the temporary buffer. Cache records still use the full image format.
-def unit_image(lw: &mut Lower, cache: bool) -> Image:
+# Eligible text already has final offsets. Keep cache records and units
+# needing relocation, data or imports on the complete image path.
+def unit_text_extent(lw: &Lower, cache: bool) -> int:
     let o = &lw.mc.o
     let a = &lw.mc.a
     if cache or a.nrl != 0 or a.c.n <= 0 or o.ns == 0 or o.data.n != 0 or o.ro.n != 0 or lw.sbytes.n != 0 or lw.gl_n != 0:
-        return image_of(lw)
+        return 0
     for k in 0..o.ns:
         if o.s_def[k] < 0 or o.s_sec[k] == 8 or o.s_def[k] >= a.c.n:
-            return image_of(lw)
-    let stub = image_round(a.c.n, 16)
+            return 0
     let page = 4096
     if target_os == os_macos():
         page = 16384
-    let size = image_round(stub, page)
-    return Image(b=clone a.c, text_n=a.c.n, ro_at=size, data_at=size, stub_at=stub,
-        rx_end=size, ro_end=size, slot_at=size, total=size, names=clone o.names,
-        sym_name=clone o.s_name, sym_at=clone o.s_def, nsym=o.ns, imp_name=new_buf(int, 0),
-        imp_slot=new_buf(int, 0), nimp=0, err=0, lin=Txt(b=new_buf(int, 0), n=0),
-        lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
+    return image_round(image_round(a.c.n, 16), page)
 
 class UnitInputView:
     names: Names

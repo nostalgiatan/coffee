@@ -95,6 +95,9 @@ enum { HISTORY_STEPS = 8, STRIDE_WINDOW = 8 };
 typedef struct {
     int64_t ctx, module;
     unit **blocks;
+    unit *local_blocks[4];
+    unit first;
+    int first_id;
 #ifdef CFJIT_UNIT_CACHE_TOOL
     void *cache;
 #endif
@@ -128,6 +131,14 @@ static generation *lookup(int64_t ctx, int64_t module) {
 /* The index of a 100,000-unit module is about 3 KiB on a 64-bit host.
  * Cold units with no demand or prefetch need no queue or result record. */
 static unit *unit_at(generation *g, int id, int create) {
+    /* Keep the first demanded ID in the stable generation slot. A later
+     * request in the same block must never move its result or queue links.
+     * The scheduler lock serializes the initial claim and all lookups. */
+    if (id == g->first_id) return &g->first;
+    if (g->first_id < 0 && create) {
+        g->first_id = id;
+        return &g->first;
+    }
     unit **block = &g->blocks[id / BLOCK_UNITS];
     if (!*block && create) *block = calloc(BLOCK_UNITS, sizeof(unit));
     return *block ? &(*block)[id % BLOCK_UNITS] : NULL;
@@ -438,8 +449,10 @@ int64_t cfjit_sched_start(int64_t ctx, int64_t module, int64_t count) {
             generation *g = &groups[i];
             if (g->blocks) continue;
             int blocks = ((int)count + BLOCK_UNITS - 1) / BLOCK_UNITS;
-            g->blocks = calloc((size_t)blocks, sizeof(unit *));
+            g->blocks = (size_t)blocks <= sizeof g->local_blocks / sizeof *g->local_blocks
+                      ? g->local_blocks : calloc((size_t)blocks, sizeof(unit *));
             if (!g->blocks) break;
+            g->first_id = -1;
             g->block_count = blocks;
             g->ctx = ctx;
             g->module = module;
@@ -617,7 +630,7 @@ int64_t cfjit_sched_cancel(int64_t ctx, int64_t module) {
 #ifdef CFJIT_UNIT_CACHE_TOOL
         free(g->cache);
 #endif
-        free(g->blocks);
+        if (g->blocks != g->local_blocks) free(g->blocks);
         memset(g, 0, sizeof(*g));
         notify();
     }

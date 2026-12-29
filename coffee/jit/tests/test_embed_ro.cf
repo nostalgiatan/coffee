@@ -74,7 +74,7 @@ def check_reservation() -> int:
         return 14
     return 0
 
-# The transient text path keeps layout and offsets, but no page of zeros.
+# Borrowed text keeps the complete image's layout and offsets.
 # Imports and cache images must continue to use the complete serializer.
 def check_unit_image() -> int:
     let lw = unit_workspace()
@@ -85,14 +85,29 @@ def check_unit_image() -> int:
     lw.mc.o.sym(&txt_of("local"))
     lw.mc.o.s_def[0] = 0
     lw.mc.o.s_sec[0] = 1
-    let dense = unit_image(&mut lw, False)
-    let full = unit_image(&mut lw, True)
-    if dense.b.n != 1 or dense.b.b[0] != 42 or dense.find(&txt_of("local")) != 0:
+    let extent = unit_text_extent(&lw, False)
+    let full = image_of(&mut lw)
+    if image_find_symbol(&lw.mc.o.names, &lw.mc.o.s_name, &lw.mc.o.s_def, lw.mc.o.ns, &txt_of("local")) != 0 or unit_text_extent(&lw, True) != 0:
         return 21
-    if full.b.n != full.total or full.rx_end != dense.rx_end or full.total != dense.total:
+    if full.b.n != full.total or full.rx_end != extent or full.total != extent:
         return 22
+    lw.mc.o.s_sec[0] = 8
+    if unit_text_extent(&lw, False) != 0:
+        return 31
+    lw.mc.o.s_sec[0] = 1
+    lw.mc.o.s_def[0] = lw.mc.a.c.n
+    if unit_text_extent(&lw, False) != 0:
+        return 32
+    lw.mc.o.s_def[0] = 0
+    lw.mc.a.reloc(2, 0, 0)
+    if unit_text_extent(&lw, False) != 0:
+        return 33
+    lw.mc.a.nrl = 0
+    lw.mc.a.c.n = 1
     lw.mc.o.s_def[0] = -1
-    let imported = unit_image(&mut lw, False)
+    if unit_text_extent(&lw, False) != 0:
+        return 30
+    let imported = image_of(&mut lw)
     if imported.nimp != 1 or imported.b.n != imported.total:
         return 23
     return 0
