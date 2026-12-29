@@ -123,6 +123,39 @@ static void callable(cfjit_scope token, void *p) {
     CHECK(cfjit_direct_i64_2(token, 2, 3, &out) == -2 && out == 42);
 }
 
+struct binary_reference {
+    cfjit_ctx ctx;
+    cfjit_bound_i64 key;
+};
+
+/* The bound path always executes the guest. Cross-check all three
+ * scoped paths against it, including modulo overflow and in-place rows. */
+static void compare_pair(cfjit_scope token, void *p) {
+    struct binary_reference *ref = p;
+    int64_t args[] = {INT64_MIN, -1, INT64_MAX, 3, 1, INT64_MIN, -4, 11,
+                      0, 0, INT64_MAX, INT64_MIN, 13, -21};
+    int64_t batch[7], guest, scalar;
+    CHECK(!cfjit_scope_batch_i64(token, args, 2, 7, batch));
+    CHECK(cfjit_scope_batch_i64(token, args, 2, 7, args + 1) == -1);
+    for (int i = 0; i < 7; ++i) {
+        int64_t *pair = args + 2*i;
+        CHECK(!cfjit_call_bound_i64v(ref->ctx, &ref->key, pair, 2, &guest, NULL, 0));
+        CHECK(guest == batch[i]);
+        CHECK(!cfjit_direct_i64_2(token, pair[0], pair[1], &scalar) && scalar == guest);
+        CHECK(!cfjit_scope_i64v(token, pair, 2, &scalar) && scalar == guest);
+        CHECK(!cfjit_scope_batch_i64(token, pair, 2, 1, pair + 1) && pair[1] == guest);
+    }
+}
+
+static void counted_pair(cfjit_scope token, void *p) {
+    (void)p;
+    int64_t args[] = {4, 5, -6, 7}, out[2];
+    CHECK(!cfjit_direct_i64_2(token, 2, 3, out) && out[0] == 6);
+    CHECK(!cfjit_scope_i64v(token, args, 2, out) && out[0] == 20);
+    CHECK(!cfjit_scope_batch_i64(token, args, 2, 2, out));
+    CHECK(out[0] == 20 && out[1] == -42);
+}
+
 static void check_int_rows(cfjit_scope token, void *p) {
     int n = *(int *)p;
     int64_t args[24], out[3], scalar;
@@ -233,6 +266,14 @@ int main(int argc, char **argv) {
     CHECK(!cfjit_with_scope(s.ctx, old, "two", cfjit_scope_i64(2), callable, &expired, err, sizeof err));
     CHECK(cfjit_i64_binary_call(expired, 5, 6, &sentinel) == -2 && sentinel == 91);
     CHECK(cfjit_direct_i64_2(expired.token, 5, 6, &sentinel) == -2 && sentinel == 91);
+    const char *pairs[] = {"two", "difference", "reversed", "scaled_product",
+                           "mask_pair", "union_pair", "xor_pair", "repeated"};
+    for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; ++i) {
+        struct binary_reference ref;
+        ref.ctx = s.ctx;
+        CHECK(!cfjit_bind_i64(s.ctx, pairs[i], 2, &ref.key, NULL, 0));
+        CHECK(!cfjit_with_scope(s.ctx, old, pairs[i], cfjit_scope_i64(2), compare_pair, &ref, err, sizeof err));
+    }
     const char *ints[] = {"zero", "square", "two", "three", "four", "five", "six", "seven", "eight"};
     const char *floats[] = {"fp0", "fp1", "fp2", "fp3", "fp4"};
     for (int i = 0; i <= 8; ++i)
@@ -256,6 +297,8 @@ int main(int argc, char **argv) {
     CHECK(!cfjit_with_scope(s.ctx, s.module, "count_and_return", cfjit_scope_i64(0), effect_rows, NULL, err, sizeof err));
     x = 0;
     CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 39);
+    CHECK(!cfjit_with_scope(s.ctx, s.module, "counted_pair", cfjit_scope_i64(2), counted_pair, NULL, err, sizeof err));
+    CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 43);
     CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", cfjit_scope_f64(4), floating, NULL, err, sizeof err));
     CHECK(!cfjit_close(s.ctx));
     rejected(s.outer);

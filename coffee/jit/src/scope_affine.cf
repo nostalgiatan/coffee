@@ -1,5 +1,21 @@
-# Tag 1 is a unary affine map. Tag 2 is a nullary constant and may
-# only be consumed by a scope with the matching checked signature.
+# Tags 1 and 2 describe unary affine maps and nullary constants.
+# Tags 3..8 choose a two-input expression followed by an affine chain.
+# Shared internally with native/scope_dispatch.h, never read from CFLIB.
+def binary_scope_tag(op: int) -> int:
+    if op == int(Op.Add):
+        return 3
+    if op == int(Op.Sub):
+        return 4
+    if op == int(Op.Mul):
+        return 5
+    if op == int(Op.And):
+        return 6
+    if op == int(Op.Or):
+        return 7
+    if op == int(Op.Xor):
+        return 8
+    return 0
+
 def save_scope_plan(m: &mut LoadedModule, off: int, tag: int, mul: int, add: int) -> void:
     if off >= len(m.affine):
         let cap = off + 3
@@ -20,7 +36,7 @@ def scope_plan(m: &mut LoadedModule, row: int, lib: &Lib, fn: int) -> void:
     if fn < 0 or lib.f_nb[fn] != 1 or lib.f_ret[fn] != int(Rp.I64):
         return
     let argc = isolated_arity(lib, fn)
-    if (argc != 0 and argc != 1) or m.exp_info[row] != entry_info(argc, int(Rp.I64), int(AccessMode.Pure)):
+    if argc < 0 or argc > 2 or m.exp_info[row] != entry_info(argc, int(Rp.I64), int(AccessMode.Pure)):
         return
     let base = lib.f_i0[fn]
     let size = lib.f_ni[fn]
@@ -42,6 +58,26 @@ def scope_plan(m: &mut LoadedModule, row: int, lib: &Lib, fn: int) -> void:
         return
     let mul = 1
     let add = 0
+    let tag = 1
+    if argc == 2:
+        # isolated_arity checked both parameter IDs and their types.
+        # Require exactly one use of each parameter in the first operation.
+        # The rest of the chain may only use its result and i64 constants.
+        if i < 0 or i >= size or lib.rep[base + i] != int(Rp.I64):
+            return
+        tag = binary_scope_tag(lib.op[base + i])
+        if tag == 0:
+            return
+        let second = lib.nx[base + value]
+        let left = lib.a[base + i]
+        let right = lib.b[base + i]
+        if left == second and right == value:
+            if tag == 4:
+                mul = -1
+        elif left != value or right != second:
+            return
+        value = i
+        i = lib.nx[base + i]
     # Keep the optional compile-time analysis bounded, including cached IR.
     for step in 0..32:
         if i < 0 or i >= size:
@@ -52,7 +88,7 @@ def scope_plan(m: &mut LoadedModule, row: int, lib: &Lib, fn: int) -> void:
         if op == int(Op.Ret):
             if a != value or lib.nx[at] != -1 or i != lib.blast[block]:
                 return
-            save_scope_plan(m, off, 1, mul, add)
+            save_scope_plan(m, off, tag, mul, add)
             return
         if lib.rep[at] != int(Rp.I64):
             return

@@ -179,6 +179,16 @@ signature and reentry on each call. In C the equivalent invocation is
 `cfjit_direct_i64_2(token, 20, 22, &out)`. Keep using `invoke` or
 `callable` when linking to an older library.
 
+When publishing an integer entry, the JIT can prove that the whole
+function reduces to a constant, a unary affine expression, or an operation
+on both inputs followed by scaling and addition. Supported binary
+operations are addition, subtraction, multiplication, AND, OR and XOR.
+For example, the checked scope can evaluate `7 * (x * y) + 5` directly
+with wrapping integer arithmetic. Direct, array and batch calls share the
+proof for that generation. The checks and the module pin still apply.
+A callback, state access or unsupported instruction keeps the guest call.
+Floating-point entries always execute guest code.
+
 ### Generate a typed module
 
 From this crate directory, generate the selected public scalar methods

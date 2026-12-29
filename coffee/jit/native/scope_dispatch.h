@@ -15,7 +15,7 @@
 struct scope_frame {
     int64_t token, signature, address;
     uint64_t multiplier, bias;
-    int affine;
+    int plan;
     int busy;
 };
 #ifdef _WIN32
@@ -35,8 +35,13 @@ static _Thread_local struct scope_frame scope_top;
 SCOPE_LOCAL void cfjit_scope_run(int64_t token, int64_t signature, int64_t address,
                                  void (*callback)(int64_t, void *), void *user,
                                  int64_t affine, int64_t multiplier, int64_t bias) {
+    if (signature == 258) {
+        if (affine < 3 || affine > 8) affine = 0;
+    } else if (!((signature == 256 && affine == 2) || (signature == 257 && affine == 1))) {
+        affine = 0;
+    }
     struct scope_frame frame = {token, signature, address,
-                                (uint64_t)multiplier, (uint64_t)bias, affine == 1, 0};
+                                (uint64_t)multiplier, (uint64_t)bias, (int)affine, 0};
     struct scope_frame parent = scope_top;
     scope_top = frame;
     callback(token, user);
@@ -192,16 +197,37 @@ static inline int scope_check(const struct scope_frame *f, int64_t token, int64_
     return 0;
 }
 
+/* Only exact, checked i64 signatures can carry these plans. The JIT
+ * proves the entire live IR block before publishing the coefficients.
+ * Keep every operation unsigned, including reversed subtraction. */
+static inline void scope_result(int64_t *out, uint64_t value) {
+    memcpy(out, &value, sizeof value);
+}
+
+static inline uint64_t scope_binary(const struct scope_frame *f, uint64_t x, uint64_t y) {
+    uint64_t value;
+    switch (f->plan) {
+    case 3: value = x + y; break;
+    case 4: value = x - y; break;
+    case 5: value = x * y; break;
+    case 6: value = x & y; break;
+    case 7: value = x | y; break;
+    default: value = x ^ y; break; /* tag 8 */
+    }
+    return f->multiplier * value + f->bias;
+}
+
 /* Keep the scalar arguments in their native ABI positions. Each gate
  * calls only the address pinned by cfjit_with_scope. No guest pointer
  * or TLS pointer crosses the scope boundary, even on nested callbacks. */
-#define SCOPE_DIRECT(NAME, SIG, T, TYPES, ARGS, PARAMS) \
+#define SCOPE_DIRECT(NAME, SIG, T, TYPES, ARGS, PARAMS, SPECIALIZE) \
 SCOPE_PUBLIC int64_t NAME PARAMS { \
     struct scope_frame *f = &scope_top; \
     if (token <= 0 || token != f->token) return -2; \
     if (f->busy) return -6; \
     if (f->signature != (SIG)) return -2; \
     if (!out) return -1; \
+    SPECIALIZE \
     T (*invoke) TYPES = (T (*) TYPES)(uintptr_t)f->address; \
     f->busy = 1; \
     *out = invoke ARGS; \
@@ -210,17 +236,20 @@ SCOPE_PUBLIC int64_t NAME PARAMS { \
 }
 
 SCOPE_DIRECT(cfjit_direct_i64_0, 256, int64_t, (void), (),
-             (int64_t token, int64_t *out))
+             (int64_t token, int64_t *out),
+             if (f->plan) { scope_result(out, f->bias); return 0; })
 SCOPE_DIRECT(cfjit_direct_i64_1, 257, int64_t, (int64_t), (a),
-             (int64_t token, int64_t a, int64_t *out))
+             (int64_t token, int64_t a, int64_t *out),
+             if (f->plan) { scope_result(out, f->multiplier * (uint64_t)a + f->bias); return 0; })
 SCOPE_DIRECT(cfjit_direct_i64_2, 258, int64_t, (int64_t, int64_t), (a, b),
-             (int64_t token, int64_t a, int64_t b, int64_t *out))
+             (int64_t token, int64_t a, int64_t b, int64_t *out),
+             if (f->plan) { scope_result(out, scope_binary(f, (uint64_t)a, (uint64_t)b)); return 0; })
 SCOPE_DIRECT(cfjit_direct_f64_0, 512, double, (void), (),
-             (int64_t token, double *out))
+             (int64_t token, double *out), (void)0;)
 SCOPE_DIRECT(cfjit_direct_f64_1, 513, double, (double), (a),
-             (int64_t token, double a, double *out))
+             (int64_t token, double a, double *out), (void)0;)
 SCOPE_DIRECT(cfjit_direct_f64_2, 514, double, (double, double), (a, b),
-             (int64_t token, double a, double b, double *out))
+             (int64_t token, double a, double b, double *out), (void)0;)
 #undef SCOPE_DIRECT
 
 /* Keep the public scalar ABI at the TLS boundary. In particular, a
@@ -230,12 +259,11 @@ SCOPE_PUBLIC int64_t cfjit_scope_i64v(int64_t token, const int64_t *args,
     struct scope_frame *f = &scope_top;
     int rc = scope_check(f, token, 1, args, argc, out);
     if (rc) return rc;
-    if (f->affine && argc <= 1) {
-        /* Same verified constant or unary chain as the row dispatcher.
-         * Unsigned arithmetic preserves the guest's wrapping semantics. */
+    if (f->plan) {
         uint64_t value = f->bias;
-        if (argc) value += f->multiplier * (uint64_t)args[0];
-        memcpy(out, &value, sizeof value);
+        if (argc == 1) value += f->multiplier * (uint64_t)args[0];
+        if (argc == 2) value = scope_binary(f, (uint64_t)args[0], (uint64_t)args[1]);
+        scope_result(out, value);
         return 0;
     }
     f->busy = 1;
@@ -281,9 +309,16 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
         if (dst >= in ? dst - in < (uintptr_t)rows * argc * 8 :
                         in - dst < (uintptr_t)rows * 8) return -1;
     }
+    if (kind == 1 && argc == 2 && f->plan) {
+        const int64_t *src = args;
+        int64_t *dst = out;
+        for (int64_t i = 0; i < rows; ++i)
+            scope_result(dst + i, scope_binary(f, (uint64_t)src[2*i], (uint64_t)src[2*i+1]));
+        return 0;
+    }
     /* Only a checked pure constant reaches this path. No guest code runs,
      * and the scope keeps the originating generation pinned throughout. */
-    if (kind == 1 && !argc && f->affine) {
+    if (kind == 1 && !argc && f->plan) {
         if (rows == 1) {
             memcpy(out, &f->bias, sizeof f->bias);
             return 0;
@@ -304,7 +339,7 @@ SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *a
         do {
             *dst++ = invoke();
         } while (--rows);
-    } else if (kind == 1 && argc == 1 && rows > 1 && f->affine) {
+    } else if (kind == 1 && argc == 1 && rows > 1 && f->plan) {
         scope_affine_rows(args, out, rows, f->multiplier, f->bias);
     } else if (kind == 1) {
         typedef int64_t I;
