@@ -33,8 +33,13 @@ for side in previous candidate; do
     support=("$here/setup.c" "$jit/portable/io.c" "$side/posix/jit_posix.c" "$obj" -pthread)
     nm -g "$obj" > "$side/symbols"
     if ! grep -q ' _cfjit_materialize$' "$side/symbols"; then support+=(-DCFJIT_LEGACY_OBJECT); fi
-    clang "${flags[@]}" -dynamiclib "$side/cold.o" -o "$side/cold.dylib"
-    clang "${flags[@]}" -dynamiclib "${support[@]}" -o "$side/libcfjit.dylib"
+    # Keep LC_ID_DYLIB independent of the checkout side. Each probe opens
+    # the chosen file by explicit path in a separate process.
+    clang "${flags[@]}" -dynamiclib -Wl,-install_name,@rpath/cold.dylib "$side/cold.o" -o "$side/cold.dylib"
+    clang "${flags[@]}" -dynamiclib -Wl,-install_name,@rpath/libcfjit.dylib "${support[@]}" -o "$side/libcfjit.dylib"
+    for lib in cold libcfjit; do
+        otool -D "$side/$lib.dylib" | grep -Fx "@rpath/$lib.dylib"
+    done
     clang "${flags[@]}" "${stack[@]}" "$here/kernels.c" "$side/work.o" reference.o \
         "${support[@]}" -o "$side/kernels"
     clang "${flags[@]}" "${stack[@]}" "$here/lifecycle.c" "${support[@]}" -o "$side/lifecycle"

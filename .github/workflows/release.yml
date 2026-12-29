@@ -2,6 +2,7 @@ name: release
 
 on:
   push:
+    branches: ["perf/release/v*"]
     tags: ["v*"]
 
 permissions:
@@ -13,10 +14,17 @@ jobs:
 
   package:
     needs: ci
+    env:
+      RELEASE_REF: ${{ github.ref_name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      - name: Resolve the archive version for tags and release rehearsals
+        run: |
+          version=${RELEASE_REF#perf/release/}
+          [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Install packaging and test tools
         run: |
           sudo apt-get update
@@ -28,27 +36,34 @@ jobs:
           cmp seed coffee2
           cmp committed-aarch64 seed-aarch64
           sha256sum seed gen1 gen2 coffee2 seed-aarch64
-          ./coffee2 --version | grep -Fx "coffee2 ${GITHUB_REF_NAME#v}"
-          ./tea --version | grep -Fx "tea ${GITHUB_REF_NAME#v}"
+          ./coffee2 --version | grep -Fx "coffee2 ${VERSION#v}"
+          ./tea --version | grep -Fx "tea ${VERSION#v}"
       - name: Package Linux and Windows
         run: |
           export PATH="$RUNNER_TEMP/w:$PATH"
           for t in x86_64-linux riscv64-linux riscv64-linux-rva23 aarch64-linux; do
-            coffee/driver/tools/package.sh "$RUNNER_TEMP/w" "$GITHUB_REF_NAME" "$t" dist
+            coffee/driver/tools/package.sh "$RUNNER_TEMP/w" "$VERSION" "$t" dist
           done
-          coffee/platform/windows/package.sh "$GITHUB_REF_NAME" dist
+          coffee/platform/windows/package.sh "$VERSION" dist
           (cd dist && sha256sum -c *.sha256)
       - name: Smoke test extracted Linux archives
         run: |
           printf 'def main() -> int:\n    return 42\n' > smoke.cf
-          for a in x86_64 riscv64 aarch64; do
+          for a in x86_64 riscv64 aarch64 riscv64-rva23; do
             runner=()
-            if [[ $a != x86_64 ]]; then runner=("qemu-$a"); fi
-            name="coffee-$GITHUB_REF_NAME-linux-$a"
+            cpu=${a%%-*}
+            target="$cpu-linux"
+            if [[ $a == riscv64-rva23 ]]; then target=riscv64-linux-rva23; fi
+            if [[ $cpu != x86_64 ]]; then runner=("qemu-$cpu"); fi
+            name="coffee-$VERSION-linux-$a"
             tar -xzf "dist/$name.tar.gz"
             cmp LICENSE "$name/LICENSE"
             cmp NOTICE "$name/NOTICE"
-            "${runner[@]}" "$name/bin/coffee2" smoke.cf "--target=$a-linux" --static -o "smoke.$a"
+            for tool in coffee2 tea cflsp cfjit cfld cfprof; do test -x "$name/bin/$tool"; done
+            for tool in coffee2 tea; do
+              "${runner[@]}" "$name/bin/$tool" --version | grep -Fx "$tool ${VERSION#v}"
+            done
+            "${runner[@]}" "$name/bin/coffee2" smoke.cf "--target=$target" --static -o "smoke.$a"
             rc=0
             "${runner[@]}" "./smoke.$a" || rc=$?
             [ "$rc" = 42 ] || { echo "::error::$a smoke returned $rc"; exit 1; }
@@ -75,23 +90,25 @@ jobs:
       - name: Check the exact SDK that will ship
         shell: pwsh
         run: |
-          $name = "coffee-$env:GITHUB_REF_NAME-windows-x86_64"
+          $version = $env:GITHUB_REF_NAME -creplace '^perf/release/', ''
+          $name = "coffee-$version-windows-x86_64"
           $want = (Get-Content "$name.zip.sha256").Split(' ')[0]
           if ((Get-FileHash "$name.zip").Hash -ne $want) { throw "SHA-256 mismatch" }
           Expand-Archive "$name.zip" -DestinationPath .
           if (!(Test-Path "$name/LICENSE") -or !(Test-Path "$name/NOTICE")) { throw "Missing notices" }
           foreach ($tool in 'coffee2', 'tea') {
-            $version = & "./$name/$tool.exe" --version
-            if ($LASTEXITCODE -or $version -cne "$tool $($env:GITHUB_REF_NAME.Substring(1))") {
-              throw "Unexpected tool version $version"
+            $actual = & "./$name/$tool.exe" --version
+            if ($LASTEXITCODE -or $actual -cne "$tool $($version.Substring(1))") {
+              throw "Unexpected tool version $actual"
             }
           }
           ./coffee/platform/windows/tests/native.ps1 -Kit $name -Waves 128
       - name: Relink modules in the shipping SDK
         shell: bash
-        run: PE_MACHINE=8664 bash coffee/driver/tools/host-module-checks.sh "coffee-$GITHUB_REF_NAME-windows-x86_64/coffee2.exe" target/release-modules --native
+        run: PE_MACHINE=8664 bash coffee/driver/tools/host-module-checks.sh "coffee-${GITHUB_REF_NAME#perf/release/}-windows-x86_64/coffee2.exe" target/release-modules --native
 
   publish:
+    if: github.ref_type == 'tag'
     needs: windows
     runs-on: ubuntu-latest
     timeout-minutes: 10

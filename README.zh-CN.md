@@ -2,12 +2,12 @@
 
 # Coffee
 
-[下载 v0.13.0-dev2](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev2) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[下载 v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [语言与工具指南](GUIDE.zh-CN.md) · [文档](docs/README.zh-CN.md) · [English](README.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee 是一门静态类型语言，用缩进划分代码块，在编译时检查所有权。编译器和 JIT 都用 Coffee 编写，共用原生代码生成后端。在 Linux 上，从仓库里的种子构建工具链，无需安装 C 编译器、Rust 或 LLVM。
 
 > [!WARNING]
-> Coffee 尚未稳定。每次更新都可能改动接口和模块格式。项目可以固定在已验证的版本，按需迁移。这是 [v0.13.0-dev2 预发布版](docs/releases/v0.13.0-dev2.zh-CN.md)。迁移到 runtime v2 时，请[从源码重建旧版 runtime 插件](docs/reference/managed-runtime.md)。
+> Coffee 尚未稳定。每次更新都可能改动接口和模块格式。项目可以固定在已验证的版本，按需迁移。[升级到 v0.13.0](docs/releases/v0.13.0.zh-CN.md) 时，请从源码重建无版本号和 v1 格式的 runtime 插件。
 
 想先写个独立程序，可以从[第一个程序](#第一个程序)开始。要在已有应用中调用 Coffee，下面用同一个函数演示两种做法。
 
@@ -39,14 +39,15 @@ coffee/driver/tools/build-from-seed.sh "$W"
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.so
 ```
 
-Windows x64 使用 `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`。在生成库的目录运行下面的 Python 3 代码，两笔订单的总价分别是 `750` 和 `600`。
+Windows x64 使用 `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`。使用 [macOS 原生编译器](docs/reference/portable-targets.md#build-the-host-previews)时，运行 `coffee2 coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.dylib`。在生成库的目录运行下面的 Python 3 代码，两笔订单的总价分别是 `750` 和 `600`。
 
 ```python
 import ctypes
-import os
+import sys
 from pathlib import Path
 
-library = ctypes.CDLL(str(Path("price.dll" if os.name == "nt" else "libprice.so").resolve()))
+name = {"win32": "price.dll", "darwin": "libprice.dylib"}.get(sys.platform, "libprice.so")
+library = ctypes.CDLL(str(Path(name).resolve()))
 price = library.price
 price.argtypes = [ctypes.c_int64, ctypes.c_int64]
 price.restype = ctypes.c_int64
@@ -60,8 +61,11 @@ print(price(5, 120))
 
 ```bash
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o price.cflib
+"$W/coffee2" --inspect-lib price.cflib
 "$W/coffee2" --check-lib price.cflib --entry=price --signature='(i64,i64)->i64'
 ```
+
+交叉编译时，`--inspect-lib` 会读取文件记录的目标。部署前给 `--check-lib` 指定目标，例如 `--target=x86_64-windows`，可以提前发现[目标不匹配的模块](docs/reference/ir-object.md#check-a-library-before-transfer)。
 
 可以直接用自举生成的 `cfjit` 在子进程中试算。结果文件必须是新文件，成功时内容为 `i64 750`。
 
@@ -141,7 +145,7 @@ def main() -> int:
 
 ### 使用预编译发行包
 
-从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev2)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
+从[发行页](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0)下载对应压缩包和同名 `.sha256` 文件，[核对摘要](GUIDE.zh-CN.md#下载与验证)后完整解压。把 `job.cf` 放在解压后的目录根目录，按操作系统选择命令。
 
 **Linux** · x86-64、AArch64 或 RV64
 
@@ -164,9 +168,9 @@ queued draft
 running index
 ```
 
-### 用 0.13.0-dev2 SDK 新建项目
+### 用 0.13.0 SDK 新建项目
 
-使用 Linux 0.13.0-dev2 压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`，即可在任意目录执行 `coffee2 job.cf -o job`，或在空目录里初始化项目。
+使用 Linux 压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`，即可在任意目录执行 `coffee2 job.cf -o job`，或在空目录里初始化项目。
 
 ```bash
 tea doctor

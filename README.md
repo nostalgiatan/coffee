@@ -2,12 +2,12 @@
 
 # Coffee
 
-[Download v0.13.0-dev2](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev2) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.13.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee is a statically typed language with indentation for blocks and compile-time ownership checks. The compiler and JIT are written in Coffee and share a native code generator. On Linux, the seed in this repository builds the toolchain without a C compiler, Rust or LLVM.
 
 > [!WARNING]
-> Coffee is unstable. Any update can change interfaces or module formats. Pin a version you have tested and upgrade when you need to. This is the [v0.13.0-dev2 prerelease](docs/releases/v0.13.0-dev2.md). When moving to runtime v2, [rebuild older runtime plugins from source](docs/reference/managed-runtime.md).
+> Coffee is unstable. Any update can change interfaces or module formats. Pin a version you have tested and upgrade when you need to. [Moving to v0.13.0](docs/releases/v0.13.0.md) requires rebuilding unversioned and v1 runtime plugins from source.
 
 For a standalone program, start with [the first example](#第一个程序). To call Coffee from an existing application, try either approach below with the same function.
 
@@ -39,14 +39,15 @@ coffee/driver/tools/build-from-seed.sh "$W"
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.so
 ```
 
-On Windows x64, use `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`. Run this Python 3 example in the library directory. It prints `750` and `600`.
+On Windows x64, use `coffee2.exe coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o price.dll`. With a [native macOS build](docs/reference/portable-targets.md#build-the-host-previews), use `coffee2 coffee/jit/tests/win64/plugin.cf -j 1 --verify --shared -o libprice.dylib`. Run this Python 3 example in the library directory. It prints `750` and `600`.
 
 ```python
 import ctypes
-import os
+import sys
 from pathlib import Path
 
-library = ctypes.CDLL(str(Path("price.dll" if os.name == "nt" else "libprice.so").resolve()))
+name = {"win32": "price.dll", "darwin": "libprice.dylib"}.get(sys.platform, "libprice.so")
+library = ctypes.CDLL(str(Path(name).resolve()))
 price = library.price
 price.argtypes = [ctypes.c_int64, ctypes.c_int64]
 price.restype = ctypes.c_int64
@@ -60,8 +61,11 @@ In the same Linux shell, compile the function into a runtime module. `--check-li
 
 ```bash
 "$W/coffee2" coffee/jit/tests/win64/plugin.cf -j 1 --verify -O1 --emit-lib=runtime -o price.cflib
+"$W/coffee2" --inspect-lib price.cflib
 "$W/coffee2" --check-lib price.cflib --entry=price --signature='(i64,i64)->i64'
 ```
+
+For cross-builds, `--inspect-lib` reads the target from the file. Pass the destination to `--check-lib`, for example `--target=x86_64-windows`, to reject a [mismatched module](docs/reference/ir-object.md#check-a-library-before-transfer) before deployment.
 
 To try the rule in a child process, use the `cfjit` executable from the seed build. The result path must be new. A successful call writes `i64 750`.
 
@@ -143,7 +147,7 @@ Try adding `show(job)` after `run(job)`. The compiler flags the transfer with **
 
 ### Run a prebuilt release
 
-Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0-dev2), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
+Download the archive and its matching `.sha256` file from [Releases](https://github.com/nostalgiatan/coffee/releases/tag/v0.13.0), verify the [digest](GUIDE.md#download-and-verify), and extract the archive. Place `job.cf` in the extracted directory.
 
 **Linux** · x86-64, AArch64 or RV64
 
@@ -166,9 +170,9 @@ queued draft
 running index
 ```
 
-### Start a project with the 0.13.0-dev2 SDK
+### Start a project with the 0.13.0 SDK
 
-For Linux 0.13.0-dev2, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory.
+On Linux, put the extracted `bin` on `PATH` and keep `library` beside `bin`. You can then compile `job.cf` from any directory with `coffee2 job.cf -o job`, or start a project in an empty directory.
 
 ```bash
 tea doctor
