@@ -262,9 +262,16 @@ minimal runtime and does not support `syscall`.
 
 ## Link from an MSVC host
 
-The 0.13.1 SDK includes `cfjit.lib` alongside `cfjit.dll`.
-Link the import library and keep the DLL available at runtime. The Linux
-packaging host needs `llvm-dlltool` to generate the import library.
+The SDK includes `cfjit.lib` alongside `cfjit.dll`. Link the import library
+and keep the DLL available at runtime. The Linux packaging script builds
+the native `cfld` from the same sources to generate `cfjit.lib`.
+
+For your own x64 library, run `cfld --implib api.dll api.def -o api.lib`.
+Use a matching `LIBRARY api.dll` line, then `EXPORTS` and one named C
+function per line, such as `price @1`. The command reads only the definition
+file. Verify that the DLL actually exports those names before deployment.
+Check `cfld --help` first if using an older SDK. Version 0.13.1 shipped the
+import library but predates the command.
 
 ## Embed Coffee in an application
 

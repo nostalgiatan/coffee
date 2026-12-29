@@ -30,6 +30,31 @@ ARM64. It emits named function exports from one Coffee object. The
 [loader test](tests/pe/client.cf) calls both forms, checks a private helper
 and verifies fresh global state on reload.
 
+### Windows x64 import archives
+
+The Linux and Windows `cfld` commands in this checkout can also build a
+deterministic import archive directly from a definition file. From the
+repository root run
+
+```sh
+cfld --implib cfjit.dll coffee/jit/windows/cfjit.def -o cfjit.lib
+```
+
+The first argument must be the DLL basename from the `LIBRARY` declaration.
+Use `EXPORTS` followed by one C identifier and a distinct ordinal from
+1 to 65535 per line. The import objects bind by name. Ordinals are hints.
+Aliases, data, unnamed exports and ARM64 import objects are unsupported.
+The command does not inspect a DLL. Keep the definition file in sync with
+the provider. Give the output its own path.
+
+The [archive writer](src/ar_writer.cf) indexes both the function and its
+`__imp_` pointer. The [COFF writer](src/pe_implib.cf) emits a descriptor,
+two terminators and one short import object per export. Run
+`python3 -B coffee/ld/tests/check_implib.py /path/to/cfld` to check the
+index, malformed definitions and repeatability. Add `--msvc` in an x64
+developer shell to link and run a client, or `--mingw` on Linux to check
+the imports of a cross-linked executable.
+
 ## Linux shared libraries
 
 The [shared linker](src/shared_elf.cf) behind `coffee2 --shared` takes one
@@ -96,7 +121,7 @@ It preserves unresolved calls and supported zero-offset function addresses
 for a later link. A sibling object can supply the definition before the
 system import check. The [final writer](src/mach_exe.cf)
 accepts one main, read-only literals, writable globals and calls to
-[49 libSystem functions](src/mach_imports.cf). dyld binds the pointer
+[53 libSystem functions](src/mach_imports.cf). dyld binds the pointer
 slots at startup.
 
 The macOS standard library uses `getenv` and `clock_gettime` for environment

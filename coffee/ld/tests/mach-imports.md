@@ -4,7 +4,8 @@ When linking Coffee objects into a macOS executable, the built-in linker
 resolves local definitions first. Its [function list](../src/mach_imports.cf) covers
 `puts`, `putchar`, `strlen`, `strcmp`, `strncmp`, `malloc`, `calloc`, `realloc`,
 `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `exit`, `abort`, `open`, `close`,
-`read`, `write`, `getattrlist`, `unlink`, `getenv`, `clock_gettime`, `poll`, `getcwd`,
+`read`, `write`, `getattrlist`, `unlink`, `dlopen`, `dlsym`, `dlerror`, `dlclose`,
+`getenv`, `clock_gettime`, `poll`, `getcwd`,
 `access`, `mkdir`, `rmdir`, `rename`, `remove`, `chmod`, `fflush`, `_exit`, `getpid`,
 `socket`, `bind`, `listen`, `accept`, `connect`, `getsockname`, `getsockopt`,
 `setsockopt`, `recv`, `send`, `recvfrom`, `sendto`, `if_nametoindex`,

@@ -6,6 +6,7 @@
 # something still needed). If no input defines `_start`, one that calls `main` is added.
 from exe import *
 from shared_elf import link_shared_elf, shared_arch
+from pe_implib import write_implib
 from files import write_output
 from tool_version import tool_version
 from args import *
@@ -14,6 +15,7 @@ from libc import chmod, fflush of c
 def usage(status: int) -> int:
     say("usage: cfld [--target=cpu-linux] [-g] [-o out] [-L dir]... file.o|file.a|-lname ...\n")
     say("       cfld --shared [-o lib.so] file.o  (one Coffee --pic ELF object)\n")
+    say("       cfld --implib NAME.dll FILE.def -o FILE.lib  (Windows x64)\n")
     fflush(0)
     return status
 
@@ -50,6 +52,10 @@ def find_lib(dirs: &Txt, name: &Txt) -> Txt:
 
 def main() -> int:
     let a = read_args()
+    if a.n > 1 and a.get(1).is("--implib"):
+        if a.n != 6 or not a.get(4).is("-o"):
+            return usage(2)
+        return write_implib(&a.get(2), &a.get(3), &a.get(5))
     if a.n == 2 and a.get(1).is("--version"):
         say(f"cfld {tool_version()}\n")
         return 0

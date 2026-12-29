@@ -154,6 +154,8 @@ Windows x64 的异步任务在等待超时或取消时会终止并回收隔离�
 
 C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可以直接链接 DLL，MinGW 宿主也可用导入库 `libcfjit.dll.a`，运行时将 `cfjit.dll` 放在程序旁。先创建实例，按需注册回调，再加载模块并按名调用。替换后保留旧模块，调用者确认不再使用旧代码后再卸载。关闭实例会释放所有剩余模块。入口签名、线程限制、错误码与句柄生命周期见头文件。示例源码为 `host.c` 和 `coffee_host.cf`。
 
+MSVC 宿主可以链接随包提供的 `cfjit.lib`。Linux 打包脚本从同一份源码构建本机 `cfld` 来生成该文件。为自己的 x64 DLL 创建导入库时，可运行 `cfld --implib api.dll api.def -o api.lib`。定义文件首行写 `LIBRARY api.dll`，下一行写 `EXPORTS`，之后每行写一个 C 函数名和序号，例如 `price @1`。该命令只读取定义文件，部署前还需核对 DLL 的实际导出。0.13.1 已附带导入库，当时的 `cfld` 尚无此命令。
+
 重建 Coffee 宿主可执行 `.\coffee2.exe coffee_host.cf --no-cc --verify -o coffee_host.exe`。若要修改并重建 C 宿主，可用 MinGW-w64 执行 `gcc -std=c11 host.c -o host.exe`。
 
 <a id="从仓库构建"></a>

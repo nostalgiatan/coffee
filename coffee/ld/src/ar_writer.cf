@@ -1,0 +1,59 @@
+# A deterministic archive with a System V linker member. Member offsets
+# refer to headers, not payloads. COFF integers in the payload are little
+# endian, but the archive index is big endian regardless of the target.
+from col import *
+
+def ar_header(out: &mut Txt, name: &Txt, size: int, special: bool) -> void:
+    let base = out.n
+    out.put_all(name)
+    while out.n < base + 16:
+        out.put_byte(32)
+    out.put("0           0     0     ")
+    if special:
+        out.put("0       ")
+    else:
+        out.put("644     ")
+    out.put_int(size)
+    while out.n < base + 58:
+        out.put_byte(32)
+    out.put("`\n")
+
+def ar_pad(out: &mut Txt) -> void:
+    if out.n % 2 != 0:
+        out.put_byte(10)
+
+def ar_be32(out: &mut Txt, pos: int, value: int) -> void:
+    for i in 0..4:
+        out.b[pos + i] = (value >> (24 - i * 8)) & 255
+
+class ArWriter:
+    data: Txt
+    next: int
+    end: int
+
+    def member(mut self, name: &Txt, body: &Txt, symbols: int) -> bool:
+        if name.n <= 0 or name.n > 16 or body.n <= 0 or symbols < 0 or self.next + 4 * symbols > self.end:
+            return False
+        if self.data.n + 61 + body.n > 0xffffffff:
+            return False
+        let pos = self.data.n
+        for i in 0..symbols:
+            ar_be32(&mut self.data, self.next, pos)
+            self.next += 4
+        ar_header(&mut self.data, name, body.n, False)
+        self.data.put_all(body)
+        ar_pad(&mut self.data)
+        return True
+
+# Names are NUL-terminated and ordered by member. Reserve just the offset
+# vector so callers can release each object once it has been appended.
+def ar_begin(count: int, names: &Txt) -> ArWriter:
+    let data = new_txt()
+    data.put("!<arch>\n")
+    ar_header(&mut data, &txt_of("/"), 4 + 4 * count + names.n, True)
+    let pos = data.n
+    put_zeros(&mut data, 4 + 4 * count)
+    ar_be32(&mut data, pos, count)
+    data.put_all(names)
+    ar_pad(&mut data)
+    return ArWriter(data=data, next=pos + 4, end=pos + 4 + 4 * count)

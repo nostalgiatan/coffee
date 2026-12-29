@@ -1,0 +1,201 @@
+# Win64 import libraries for named C function exports. Use the same
+# LIBRARY and EXPORTS declarations as Coffee's PE linker. A standalone
+# import library has no DLL to check, so validate names here as well.
+from ar_writer import *
+from pe_shared import *
+from names import new_names
+from files import read_file, write_output
+
+def imp_file(sections: int, tab: int, count: int) -> Txt:
+    let out = new_txt()
+    put16(&mut out, 0x8664)
+    put16(&mut out, sections)
+    put32(&mut out, 0)
+    put32(&mut out, tab)
+    put32(&mut out, count)
+    put32(&mut out, 0)
+    return out
+
+def imp_section(out: &mut Txt, name: &str, size: int, start: int, relocs: int, align: int) -> void:
+    out.put(name)
+    put_zeros(out, 8)
+    put32(out, size)
+    put32(out, start)
+    let fix = 0
+    if relocs > 0:
+        fix = start + size
+    put32(out, fix)
+    put32(out, 0)
+    put16(out, relocs)
+    put16(out, 0)
+    # Initialized read/write data with 2-, 4- or 8-byte alignment.
+    put32(out, 0xc0000040 | (align << 20))
+
+def imp_external(out: &mut Txt, section: int, off: int) -> void:
+    put32(out, 0)
+    put32(out, off)
+    put32(out, 0)
+    put16(out, section)
+    put16(out, 0)
+    put16(out, 2)
+
+def imp_section_symbol(out: &mut Txt, name: &str, section: int, storage: int) -> void:
+    out.put(name)
+    put32(out, 0)
+    put16(out, section)
+    put16(out, 0)
+    put16(out, storage)
+
+def imp_rva(out: &mut Txt, pos: int, symbol: int) -> void:
+    put32(out, pos)
+    put32(out, symbol)
+    put16(out, 3) # IMAGE_REL_AMD64_ADDR32NB
+
+def imp_string(out: &mut Txt, name: &Txt) -> void:
+    out.put_all(name)
+    out.put_byte(0)
+
+# The descriptor references the DLL name and the lookup and address
+# tables. Its two undefined externals pull in the terminators below.
+def imp_descriptor(dll: &Txt, head: &Txt, zero: &Txt, tail: &Txt) -> Txt:
+    let out = imp_file(2, 150 + dll.n + 1, 7)
+    imp_section(&mut out, ".idata$2", 20, 100, 3, 3)
+    imp_section(&mut out, ".idata$6", dll.n + 1, 150, 0, 2)
+    put_zeros(&mut out, 20)
+    imp_rva(&mut out, 12, 2)
+    imp_rva(&mut out, 0, 3)
+    imp_rva(&mut out, 16, 4)
+    imp_string(&mut out, dll)
+    imp_external(&mut out, 1, 4)
+    imp_section_symbol(&mut out, ".idata$2", 1, 104)
+    imp_section_symbol(&mut out, ".idata$6", 2, 3)
+    imp_section_symbol(&mut out, ".idata$4", 0, 104)
+    imp_section_symbol(&mut out, ".idata$5", 0, 104)
+    imp_external(&mut out, 0, 5 + head.n)
+    imp_external(&mut out, 0, 6 + head.n + zero.n)
+    put32(&mut out, 7 + head.n + zero.n + tail.n)
+    imp_string(&mut out, head)
+    imp_string(&mut out, zero)
+    imp_string(&mut out, tail)
+    return out
+
+def imp_terminator(name: &Txt, thunk: bool) -> Txt:
+    let out = new_txt()
+    if thunk:
+        out = imp_file(2, 116, 1)
+        imp_section(&mut out, ".idata$5", 8, 100, 0, 4)
+        imp_section(&mut out, ".idata$4", 8, 108, 0, 4)
+        put_zeros(&mut out, 16)
+    else:
+        out = imp_file(1, 80, 1)
+        imp_section(&mut out, ".idata$3", 20, 60, 0, 3)
+        put_zeros(&mut out, 20)
+    imp_external(&mut out, 1, 4)
+    put32(&mut out, 5 + name.n)
+    imp_string(&mut out, name)
+    return out
+
+# A short COFF import object supplies both the function and its IAT
+# symbol. The .def ordinal is a hint. Bind by name, never NONAME.
+def imp_function(dll: &Txt, src: &Txt, start: int, end: int, ordinal: int) -> Txt:
+    let out = new_txt()
+    put32(&mut out, 0xffff0000)
+    put16(&mut out, 0)
+    put16(&mut out, 0x8664)
+    put32(&mut out, 0)
+    put32(&mut out, end - start + dll.n + 2)
+    put16(&mut out, ordinal)
+    put16(&mut out, 4)
+    pe_copy(&mut out, src, start, end - start)
+    out.put_byte(0)
+    imp_string(&mut out, dll)
+    return out
+
+def imp_letter(c: int) -> bool:
+    return c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+
+def imp_dll(dll: &Txt) -> bool:
+    if dll.n < 5 or dll.n > 255 or not imp_letter(dll.b[0]):
+        return False
+    for i in 0..dll.n - 4:
+        let c = dll.b[i]
+        if not imp_letter(c) and (c < '0' or c > '9') and c != '-' and c != '.':
+            return False
+    let suffix = new_txt()
+    pe_copy(&mut suffix, dll, dll.n - 4, 4)
+    return suffix.is(".dll")
+
+def imp_error(message: &str) -> int:
+    pe_fail(message)
+    return 1
+
+def imp_archive(dll: &Txt, spec: &Txt, output: &Txt) -> int:
+    if not imp_dll(dll):
+        return imp_error("expected a DLL basename ending in .dll")
+    let entries = new_col()
+    if not pe_parse_def(spec, dll, &mut entries):
+        return 1
+    let head = txt_of("__IMPORT_DESCRIPTOR_")
+    pe_copy(&mut head, dll, 0, dll.n - 4)
+    let zero = txt_of("__NULL_IMPORT_DESCRIPTOR")
+    let tail = new_txt()
+    tail.put_byte(127)
+    pe_copy(&mut tail, dll, 0, dll.n - 4)
+    tail.put("_NULL_THUNK_DATA")
+    let names = new_names()
+    let index = new_txt()
+    names.add_bytes(&head)
+    names.add_bytes(&zero)
+    names.add_bytes(&tail)
+    imp_string(&mut index, &head)
+    imp_string(&mut index, &zero)
+    imp_string(&mut index, &tail)
+    let count = entries.n // 3
+    for i in 0..count:
+        let start = entries.b[3 * i]
+        let end = entries.b[3 * i + 1]
+        for k in start..end:
+            let c = spec.b[k]
+            if not imp_letter(c) and (k == start or c < '0' or c > '9'):
+                return imp_error("expected a C function name in DLL exports")
+        let symbol = new_txt()
+        pe_copy(&mut symbol, spec, start, end - start)
+        let iat = txt_of("__imp_")
+        iat.put_all(&symbol)
+        if names.find(&symbol) >= 0 or names.find(&iat) >= 0:
+            return imp_error("duplicate or overlapping import symbol")
+        names.add_bytes(&symbol)
+        names.add_bytes(&iat)
+        imp_string(&mut index, &iat)
+        imp_string(&mut index, &symbol)
+    let ar = ar_begin(names.cnt, &index)
+    let member = new_txt()
+    if dll.n < 16:
+        member.put_all(dll)
+        member.put_byte('/')
+    else:
+        # One shared filename for all members of this library.
+        ar_header(&mut ar.data, &txt_of("//"), dll.n + 2, True)
+        ar.data.put_all(dll)
+        ar.data.put("/\n")
+        ar_pad(&mut ar.data)
+        member.put("/0")
+    if not ar.member(&member, &imp_descriptor(dll, &head, &zero, &tail), 1):
+        return imp_error("invalid import descriptor")
+    if not ar.member(&member, &imp_terminator(&zero, False), 1) or not ar.member(&member, &imp_terminator(&tail, True), 1):
+        return imp_error("invalid import terminator")
+    for i in 0..count:
+        let body = imp_function(dll, spec, entries.b[3 * i], entries.b[3 * i + 1], entries.b[3 * i + 2])
+        if not ar.member(&member, &body, 2):
+            return imp_error("import library exceeds 32-bit archive offsets")
+    if ar.next != ar.end:
+        return imp_error("incomplete import archive index")
+    return write_output(output, &ar.data)
+
+def write_implib(dll: &Txt, path: &Txt, output: &Txt) -> int:
+    if path.n == 0 or output.n == 0 or path.b[0] == '-' or output.b[0] == '-' or path.same(output):
+        return 2
+    let spec = read_file(path)
+    if spec.n < 0:
+        return imp_error("could not read DLL definition file")
+    return imp_archive(dll, &spec, output)
