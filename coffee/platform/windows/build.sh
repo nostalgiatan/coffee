@@ -35,5 +35,8 @@ mkdir -p "$out/library/std/src"
 cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
 cp "$R/../LICENSE" "$R/../NOTICE" "$out/"
+python3 -B "$R/tea/toolchain/bundle.py" "$out/tea-toolchain.pyz"
+# Supply both host ABIs. Only the packaging machine needs LLVM's archive tool.
+llvm-dlltool -m i386:x86-64 -d "$J/windows/cfjit.def" -l "$out/cfjit.lib"
 bash "$J/tools/install-bindings.sh" "$out"
 mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cflib,README.md,README.zh-CN.md,smoke.cmd} "$out/"

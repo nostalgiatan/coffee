@@ -209,6 +209,13 @@ Use [`match` inside an expression](SYNTAX.md#match-语句), for example `scale(m
 
 </details>
 
+## Manage SDKs with Tea
+
+On this branch, run `tea toolchain setup stable` with Python 3.11 or newer.
+Put the printed directory first on PATH. Use `tea toolchain doctor` to see
+which SDK a project selects. The published v0.13.0 Tea predates this command.
+See [first install and project pins](coffee/tea/toolchain/README.md).
+
 ## SDK contents
 
 All seven archives ship `coffee2`, `tea`, `cflsp`, `cfjit`, `cfld` and `cfprof`. On Linux, `cfld --shared plugin.o -o libplugin.so` links a single Coffee ELF object built with `--pic`. The two RV64 archives provide the JIT CLI. The other five also include the C header, native JIT library and Python and Rust binding sources. See the [platform guide](GUIDE.md#download-and-verify) for archive names and [tool differences](GUIDE.md#building-and-using-the-toolchain).

@@ -19,6 +19,25 @@ static wchar_t *sibling_path(const wchar_t *leaf) {
     return NULL;
 }
 
+/* Locate the SDK helper relative to the loaded image, never the project.
+   An explicit PATH avoids CreateProcessW's implicit search of the cwd. */
+int64_t tea_manager_paths(char *interpreter, char *script, int64_t capacity) {
+    if (capacity <= 0 || capacity > INT_MAX) return -1;
+    wchar_t dirs[COMMAND_CAP], exe[COMMAND_CAP];
+    DWORD size = GetEnvironmentVariableW(L"PATH", dirs, COMMAND_CAP);
+    if (!size || size >= COMMAND_CAP) return -1;
+    DWORD n = SearchPathW(dirs, L"python.exe", NULL, COMMAND_CAP, exe, NULL);
+    if (!n || n >= COMMAND_CAP ||
+        !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, exe, -1,
+                             interpreter, (int)capacity, NULL, NULL)) return -1;
+    wchar_t *file = sibling_path(L"tea-toolchain.pyz");
+    int ok = file && GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES &&
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, file, -1,
+                            script, (int)capacity, NULL, NULL);
+    free(file);
+    return ok ? 0 : -1;
+}
+
 /* Editor pipes need both inheritable handles and STARTF_USESTDHANDLES.
    Duplicate the handles without changing the parent's inheritance flags. */
 static BOOL inherit_stdio(STARTUPINFOW *si) {

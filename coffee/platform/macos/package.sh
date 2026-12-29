@@ -43,6 +43,7 @@ chmod +x "$sdk/bin/cfld" "$sdk/smoke.sh"
 cp -R "$repo/library/std/"{coffee.toml,src} "$sdk/library/std/"
 cp -R "$objects/mac/cflsp-include" "$sdk/"
 cp "$src/sdk/host.c" "$jit/tests/win64/plugin.cf" "$sdk/examples/"
+python3 -B "$repo/coffee/tea/toolchain/bundle.py" "$sdk/bin/tea-toolchain.pyz"
 bash "$jit/tools/install-bindings.sh" "$sdk"
 
 # Compare compiler objects before the Apple linker adds UUID and signature

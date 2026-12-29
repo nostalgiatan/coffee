@@ -1,3 +1,4 @@
+c def tea_manager_paths(interpreter: object, script: object, capacity: int) -> int:
 c def tea_spawn(argv: object, sibling: int, cwd: str, log: str) -> int:
 c def tea_dir(path: str, create: int) -> int:
 c def tea_same_dir(left: str, right: str) -> int:

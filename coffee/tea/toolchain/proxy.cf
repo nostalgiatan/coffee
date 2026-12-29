@@ -1,0 +1,100 @@
+# Windows launcher, compiled once by the verified SDK. Only the host program
+# and manager path are supplied by setup. All other arguments remain data.
+from std.args import read_args
+from std.process import Command
+from std.env import env_or
+from std.fs import read_file_limited
+from std.strings import ascii_lower, split_lines, starts_with
+from std.path import basename, dirname
+from std.platform.wide import wide_text
+from kernel32 import GetCurrentDirectoryW, GetModuleFileNameW, WideCharToMultiByte, GetFileAttributesW, GetLastError of c
+
+def location(image: bool) -> str:
+    let data = new_buf(u16, 32768)
+    let null = 0 as object
+    let n = 0
+    if image:
+        n = GetModuleFileNameW(null, buf_ptr(data), len(data))
+    else:
+        n = GetCurrentDirectoryW(len(data), buf_ptr(data))
+    if n <= 0 or n >= len(data):
+        return ""
+    for i in 0..n:
+        if data[i] == 92:
+            data[i] = u16(47)
+    let size = WideCharToMultiByte(65001, 128, buf_ptr(data), n, null, 0, null, null)
+    if size <= 0:
+        return ""
+    let path = str_alloc(size)
+    if WideCharToMultiByte(65001, 128, buf_ptr(data), n, path as object, size, null, null) != size:
+        return ""
+    return path
+
+def present(path: str) -> bool:
+    let key = wide_text(&path)
+    return len(key) > 0 and (GetFileAttributesW(buf_ptr(key)) & 0xffffffff) != 0xffffffff
+
+# Do not infer a default when lookup fails or a project pin exists.
+def unpinned() -> bool:
+    let parent = location(False)
+    if len(parent) < 3 or parent[1] != ':' or parent[2] != '/':
+        return False
+    while True:
+        let path = parent + "/coffee-toolchain.toml"
+        let key = wide_text(&path)
+        if len(key) == 0 or (GetFileAttributesW(buf_ptr(key)) & 0xffffffff) != 0xffffffff:
+            return False
+        if GetLastError() != 2:
+            return False
+        if len(parent) <= 3:
+            return True
+        parent = dirname(&parent)
+    return False
+
+def default_program(tool: &str) -> str:
+    if *tool != "coffee2.exe" and *tool != "tea.exe" and *tool != "cflsp.exe" and *tool != "cfjit.exe" and *tool != "cfld.exe" and *tool != "cfprof.exe":
+        return ""
+    try:
+        if env_or("TEA_TOOLCHAIN", "")? != "" or not unpinned():
+            return ""
+        let settings = read_file_limited("@HOME@/settings", 160)?
+        let lines = split_lines(&settings)
+        if lines.len == 0 or len(lines.items[0]) == 0:
+            return ""
+        let number = lines.get(0)
+        for i in 0..len(number):
+            let c = number[i]
+            if not ((c >= '0' and c <= '9') or (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or c == '.' or c == '-' or c == '_'):
+                return ""
+        let kit = "@HOME@/toolchains/" + number + "-windows-x86_64/"
+        let program = kit + tool
+        if present(kit + ".tea-toolchain.json") and present(clone program):
+            return program
+    except Error as err:
+        return ""
+    return ""
+
+def main() -> int:
+    try:
+        let args = read_args()?
+        let tool = ascii_lower(&basename(&location(True)))
+        if args.len == 1 or (args.len > 1 and not starts_with(&args.items[1], "+") and (tool != "tea.exe" or args.items[1] != "toolchain")):
+            let program = default_program(&tool)
+            if len(program) > 0:
+                let direct = Command.new(program)
+                for i in 1..args.len:
+                    direct.arg(clone args.items[i])
+                return direct.run()?
+        let cmd = Command.new("@PYTHON@")
+        cmd.arg("-I")
+        cmd.arg("-B")
+        cmd.arg("-X")
+        cmd.arg("utf8")
+        cmd.arg("@MANAGER@")
+        cmd.arg("--proxy")
+        cmd.arg(tool)
+        for i in 1..args.len:
+            cmd.arg(clone args.items[i])
+        return cmd.run()?
+    except Error as err:
+        return 127

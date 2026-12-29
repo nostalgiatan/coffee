@@ -114,6 +114,10 @@ else:
 assert cfjit.run_i64(data, "price", 3, 250, mode="worker", timeout_ms=5000, exe=sys.argv[2]) == 750
 """, sdk / "bindings/python", binary / ("cfjit" + ext), env=env)
     print("PASS compiler, JIT, shared library and Python")
+    # Exercise the packaged native subcommand separately from the bootstrap script.
+    env.update(TEA_TOOLCHAIN_HOME=str(work / "Empty home"), TEA_TOOLCHAIN_OFFLINE="1")
+    env.pop("TEA_TOOLCHAIN", None)
+    run(binary / ("tea" + ext), "toolchain", "list", env=env)
     # The following checks compile host code. These tools belong to the host, not the SDK.
     c = ["gcc" if windows else "cc", "-I", include, fixture / "host.c"]
     flags = ["-Wl,-stack_size,0x2000000"] if mac else ["-Wl,--stack,33554432"] if windows else []
@@ -132,4 +136,8 @@ assert cfjit.run_i64(data, "price", 3, 250, mode="worker", timeout_ms=5000, exe=
     if flags:
         env["RUSTFLAGS"] = "-C link-arg=" + flags[0]
     run("cargo", "run", "--offline", "--quiet", *target, "--", "price.cflib", env=env)
+    if windows:
+        env["RUSTFLAGS"] = "-C link-arg=/STACK:33554432"
+        run("cargo", "run", "--offline", "--quiet", "--target", "x86_64-pc-windows-msvc",
+            "--", "price.cflib", env=env)
     print("PASS C and Rust SDK hosts", version)

@@ -260,6 +260,12 @@ minimal runtime and does not support `syscall`.
 
 <a id="嵌入应用"></a>
 
+## Link from an MSVC host
+
+The SDK built from this branch includes `cfjit.lib` alongside `cfjit.dll`.
+Link the import library and keep the DLL available at runtime. The Linux
+packaging host needs `llvm-dlltool` to generate the import library.
+
 ## Embed Coffee in an application
 
 A plugin that exits or crashes during an in-process call can terminate the

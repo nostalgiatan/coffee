@@ -19,6 +19,7 @@ case "$T" in *rva23) P="coffee-$V-linux-riscv64-rva23";; riscv64-linux) P="coffe
 D="$O/$P"
 rm -rf "$D"
 mkdir -p "$D/bin"
+python3 -B tea/toolchain/bundle.py "$D/bin/tea-toolchain.pyz"
 if [ "$T" = x86_64-linux ]; then
   for t in coffee2 tea cflsp cfjit cfprof; do cp "$W/$t" "$D/bin/"; done
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --static -o "$D/bin/cfld"

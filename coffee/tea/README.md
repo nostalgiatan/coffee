@@ -97,6 +97,11 @@ export TMPDIR="$PWD/target/tea-work" TMP="$PWD/target/tea-work" TEMP="$PWD/targe
 (cd coffee/lexer && tea run --debug --whole)
 ```
 
+## Manage compiler versions
+
+[Tea toolchain](toolchain/README.md) installs SDKs side by side. Run
+`tea toolchain doctor` inside your project to check version selection.
+
 ## Start a project offline
 
 Run these commands in an empty Linux directory with `tea` and `coffee2` on

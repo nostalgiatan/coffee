@@ -207,6 +207,12 @@ coffee2 library/std/examples/sensor_preview.cf -I library -o sensor
 
 </details>
 
+## 用 Tea 管理编译器版本
+
+在本分支构建的 SDK 中，运行 `tea toolchain setup stable`，把输出的目录放到 PATH 最前面。
+进入项目后，用 `tea toolchain doctor` 查看实际选中的版本。管理命令需要 Python 3.11 或更新版本。
+已发布的 v0.13.0 尚无该子命令，首次安装和项目锁定请看[工具链指南](coffee/tea/toolchain/README.md)。
+
 ## SDK 内容
 
 七个压缩包都提供 `coffee2`、`tea`、`cflsp`、`cfjit`、`cfld` 和 `cfprof`。在 Linux 上，`cfld --shared plugin.o -o libplugin.so` 可链接单个用 `--pic` 编译的 Coffee ELF 目标文件。两种 RV64 包提供 JIT 命令行工具，其余五个包另含 C 头文件、原生 JIT 库及 Python 和 Rust 绑定源码。[平台指南](GUIDE.zh-CN.md#下载与验证)列出了压缩包名称和各平台的工具差异。

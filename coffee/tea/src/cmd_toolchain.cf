@@ -1,0 +1,37 @@
+from std.process import Command
+from std.path import dirname, path_join
+from libc import access of c
+from arg_text import argument_bytes
+
+def manager_error(err: Error) -> int:
+    say(f"tea toolchain: need Python 3.11+ on PATH ({err.note})\n")
+    return 1
+
+@catch(manager_error)
+def run_toolchain(a: &Args) -> int:
+    # Resolve the executable, not argv[0] or an untrusted project directory.
+    let data = new_buf(u8, 4096)
+    let nr = 78
+    if host_machine() == 62:
+        nr = 267
+    let path = "/proc/self/exe"
+    let n = syscall(nr, -100, int(path as object), int(buf_ptr(data)), len(data))
+    if n <= 0 or n >= len(data) or data[0] != '/':
+        say("tea toolchain: cannot resolve /proc/self/exe\n")
+        return 1
+    let name = new_txt()
+    for i in 0..n:
+        name.put_byte(int(data[i]))
+    let script = path_join(&dirname(&argument_bytes(&name)), "tea-toolchain.pyz")
+    if access(&script, 4) != 0:
+        say("tea toolchain: missing tea-toolchain.pyz beside tea\n")
+        return 1
+    let cmd = Command.new("python3")
+    cmd.arg("-I")
+    cmd.arg("-B")
+    cmd.arg("-X")
+    cmd.arg("utf8")
+    cmd.arg(script)
+    for i in 2..a.n:
+        cmd.arg(argument_bytes(&a.get(i)))
+    return cmd.run()?

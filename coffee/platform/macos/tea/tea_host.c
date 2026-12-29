@@ -15,6 +15,23 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <mach-o/dyld.h>
+#include <limits.h>
+
+int64_t tea_manager_paths(char *interpreter, char *script, int64_t capacity) {
+    char image[PATH_MAX], path[PATH_MAX];
+    uint32_t n = sizeof image;
+    if (capacity < 8 || _NSGetExecutablePath(image, &n) || !realpath(image, path))
+        return -1;
+    char *leaf = strrchr(path, '/');
+    if (!leaf) return -1;
+    leaf[1] = 0;
+    int len = snprintf(script, (size_t)capacity, "%stea-toolchain.pyz", path);
+    if (len < 0 || len >= capacity || access(script, R_OK)) return -1;
+    strcpy(interpreter, "python3");
+    return 0;
+}
+
 const char *tea_arg(int64_t i) {
     return i >= 0 && i < *_NSGetArgc() ? (*_NSGetArgv())[i] : NULL;
 }
