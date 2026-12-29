@@ -3,6 +3,7 @@
 # The host supplies the default target and NUL-separated arguments.
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
+from col import Col, new_col
 from tool_version import tool_version
 from module_repair import *
 when not build.feature("coffee.single"):
@@ -32,7 +33,7 @@ from timing import *
 from static_link import *
 when not build.feature("coffee.single"):
     from pe_objects import link_pe_files
-    from pe_shared import link_shared_pe_config
+    from pe_shared import pe_parse_def, link_shared_pe_plan
     from pe import pe_link, pe_libraries, link_pe_arm64
 from cheader import *
 from libc import fflush, system, exit of c
@@ -571,23 +572,20 @@ def build_request() -> int:
         return compile_request(False, False)
     return result
 
-def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
+def dll_basename(out: &Txt) -> Txt:
+    let start = out.n
+    while start > 0 and out.b[start - 1] != 47 and out.b[start - 1] != 92:
+        start -= 1
+    return slice(out, start, out.n)
+
+def library_object(cli: &Cli, obj: &Txt, libs: &Txt, spec: &Txt, entries: &Col) -> int:
     if obj.n <= 0:
         return 1
     when not build.feature("coffee.single"):
         if cli.shared:
             if target_os == os_windows():
                 let out = cli.out_path()
-                let start = out.n
-                while start > 0 and out.b[start - 1] != 47 and out.b[start - 1] != 92:
-                    start -= 1
-                let spec = new_txt()
-                if cli.dll_def.n > 0:
-                    spec = read_file(&cli.dll_def)
-                    if spec.n <= 0:
-                        say("error: missing or empty DLL definition file\n")
-                        return 1
-                let dll = link_shared_pe_config(obj, &slice(&out, start, out.n), pe_libraries(libs), &cli.dll_entry, &spec)
+                let dll = link_shared_pe_plan(obj, &dll_basename(&out), pe_libraries(libs), &cli.dll_entry, spec, entries)
                 if t_on:
                     phase("link")
                 if dll.n == 0:
@@ -839,6 +837,16 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
         return 1
+    let spec = new_txt()
+    let entries = new_col()
+    when not build.feature("coffee.single"):
+        if cli.dll_def.n > 0:
+            spec = read_file(&cli.dll_def)
+            if spec.n <= 0:
+                say("error: missing or empty DLL definition file\n")
+                return 1
+            if not pe_parse_def(&spec, &dll_basename(&cli.out_path()), &mut entries):
+                return 1
     if is_cflib_path(&cli.input) or is_cflib(&src):
         if cli.gen_cfc and not cli.emit_only and not cli.flat_only and not cli.runtime_lib and not cli.have_c and cli.scalar == 0 and cli.cache.n == 0:
             let api = cfl_index(&src).declarations()
@@ -862,7 +870,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             phase("compile")
         if lw.ver_err > 0 or lw.mc_err > 0:
             return 1
-        return library_object(&cli, &lw.object(), &fl.libs)
+        return library_object(&cli, &lw.object(), &fl.libs, &spec, &entries)
     if cli.gen_cfc:
         return gen_cfc_main(&cli.input, &cli.output)
     if cli.have_c:
@@ -1034,7 +1042,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if t_on:
         phase("setup")
     time_object(t_on)
-    let obj = build_files(&fl, tree, opt, fl.cfc_str(), &cli.dll_entry)
+    let obj = build_files(&fl, tree, opt, fl.cfc_str(), &cli.dll_entry, &spec, &entries)
     if obj.n > 0:
         object_stage("encode")
     time_object(False)
@@ -1097,7 +1105,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
                     return 1
                 return write_output(&out, &pe)
     if cli.shared:
-        return library_object(&cli, &obj, &fl.libs)
+        return library_object(&cli, &obj, &fl.libs, &spec, &entries)
     let obj_path = copy_txt(&out)
     if not cli.emit_only:
         obj_path.put(".o")

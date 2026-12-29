@@ -14,6 +14,10 @@ By default the DLL has no loader callback. Use `--dll-entry=NAME` to
 set one and `--dll-def=FILE` to select names with stable ordinals. The
 [Coffee client](../../coffee/ld/tests/pe/client.cf) resolves names at runtime.
 
+For x86-64 source builds with `--dll-def`, add `--time` to see how many
+functions skipped code generation. The driver keeps callbacks and
+ownership helpers reachable from exports or the loader entry.
+
 `--target=x86_64-windows` (alias `x86_64-windows-gnu`) reuses x86-64
 instruction selection with the Win64 calling convention and COFF objects.
 By default the [Coffee PE linker](../../coffee/ld/src/pe.cf) turns a single

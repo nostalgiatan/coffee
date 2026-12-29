@@ -3,6 +3,7 @@
 from cache_bytes import *
 from exe import *
 from drive import *
+from cflib import reach_index, reach_indexed
 from module_repair import *
 from module_loans import *
 
@@ -465,7 +466,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
 
 # Use the same file boundaries for cold, independent object builds as for
 # incremental builds. No array proportional to the entire AST is required.
-def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str, dll_entry: &Txt) -> Txt:
+def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str, dll_entry: &Txt, spec: &Txt, entries: &Col) -> Txt:
     add_format_runtime(&mut a)
     hoist_classes(&mut a)
     let stops = new_col()
@@ -481,14 +482,59 @@ def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str, dll_entry: &Txt) -> 
         prev = owner
         it = a.next[it]
     stops.push(-1)
-    if dll_entry.n == 0:
+    if dll_entry.n == 0 and entries.n == 0:
         return object_partitions(a, opt, cfc, &stops.b, stops.n)
     let t = new_tys()
     let g = new_globals()
     let lw = lower_partitions(a, opt, cfc, &mut t, &mut g, &stops.b, stops.n)
-    if lw.bad > 0 or not check_dll_entry(&mut lw, dll_entry):
+    if lw.bad > 0 or (dll_entry.n > 0 and not check_dll_entry(&mut lw, dll_entry)):
         return new_txt()
+    if entries.n > 0 and target_arch == arch_x86_64() and not (ir_dump or lines_on or dbg_vars or stats_on or lint_on or target_sandbox):
+        let keep = dll_reachable(&lw, dll_entry, spec, entries)
+        if len(keep) > 0:
+            lw.generate_selected(True, False, &keep)
+            return finish_object(&mut lw)
     return object_from_lower(&mut lw)
+
+# Whole-source Win64 only. An empty mask asks the normal backend and
+# linker to diagnose ambiguous, external or unrepresentable definitions.
+def dll_reachable(lw: &Lower, entry: &Txt, spec: &Txt, entries: &Col) -> buf<int>:
+    # Leave room for .rdata, .data and .drectve in the COFF section limit.
+    if lw.lib.nf > 65276:
+        return new_buf(int, 0)
+    let o = &lw.mc.o
+    for k in 0..o.ns:
+        if o.s_pub[k] == 1:
+            let p = o.s_name[k]
+            while o.names.b[p] != 0:
+                let c = o.names.b[p]
+                if c < 33 or c > 126 or c == 44 or c == 61:
+                    return new_buf(int, 0)
+                p += 1
+    let index = reach_index(&lw.lib)
+    for n in 0..lw.lib.nf:
+        let id = lw.lib.f_id[n]
+        if id < 0 or index[id] != n or lw.ext_slot[n] != 0:
+            return new_buf(int, 0)
+    let seen = new_buf(int, lw.lib.nf)
+    if entry.n > 0:
+        let id = lw.names.find(entry)
+        if id < 0 or id >= len(index) or index[id] < 0:
+            return new_buf(int, 0)
+        seen[index[id]] = 1
+    for i in 0..entries.n // 3:
+        let id = lw.names.find_span(spec, entries.b[3 * i], entries.b[3 * i + 1])
+        if id < 0 or id >= len(index) or index[id] < 0:
+            return new_buf(int, 0)
+        seen[index[id]] = 1
+    reach_indexed(lw, &index, &mut seen)
+    if t_on:
+        let skipped = 0
+        for i in 0..lw.lib.nf:
+            if seen[i] == 0:
+                skipped += 1
+        say(f"  DLL codegen: skipped {skipped} of {lw.lib.nf} functions\n")
+    return seen
 
 # A COFF symbol alone carries no signature. Check the ABI while we still
 # have the full IR. The PE linker separately requires a public C definition.

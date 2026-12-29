@@ -4312,7 +4312,12 @@ class Lower:
     # retain object-file export flags. Keep this separate from DLL visibility
     # and pass it explicitly so a reused workspace cannot inherit the mode.
     def generate_entries(mut self, report: bool, host_entries: bool) -> void:
-        # callees first: what a function writes is known when its callers are generated
+        let all = new_buf(int, 0)
+        self.generate_selected(report, host_entries, &all)
+
+    def generate_selected(mut self, report: bool, host_entries: bool, keep: &buf<int>) -> void:
+        # Compute the original callee-first order before filtering. A dead
+        # caller can still affect the relative order of its live callees.
         let order = call_order(&mut self.lib, &self.ext_slot)
         for k in 0..len(order):
             let n = order[k]
@@ -4324,6 +4329,9 @@ class Lower:
                 for q in 0..o.n:
                     say_byte(o.b[q])
             legalize(&mut self.f, &mut self.names)
+            if len(keep) == self.lib.nf and keep[n] == 0:
+                self.verify_current()
+                continue
             self.mc.cur = self.lib.f_id[n]
             let marked = self.mc.lf_n
             self.put_fun(report, host_entries)
@@ -4331,14 +4339,17 @@ class Lower:
                 self.dump_vars(self.lib.f_id[n], self.mc.lf_n - 1)
             self.mc.cur = -1
 
+    def verify_current(mut self) -> void:
+        let vd = verify(&self.f)
+        if vd.n > 0:
+            self.ver_err = self.ver_err + 1
+            if ir_dump:
+                say(f"verifier: {vd.n} findings in a function, first: code {vd.code[0]} instruction {vd.inst[0]} block {vd.blk[0]}\n")
+
     # The function in `self.f` as machine code; a verifier finding is counted.
     def put_fun(mut self, report: bool, host_entries: bool) -> void:
         if verify_on:
-            let vd = verify(&self.f)
-            if vd.n > 0:
-                self.ver_err = self.ver_err + 1
-                if ir_dump:
-                    say(f"verifier: {vd.n} findings in a function, first: code {vd.code[0]} instruction {vd.inst[0]} block {vd.blk[0]}\n")
+            self.verify_current()
         let code0 = self.mc.a.pos()
         if not gen_function(&mut self.mc, &self.f, &self.rs, &self.names, host_entries):
             self.mc_err = self.mc_err + 1

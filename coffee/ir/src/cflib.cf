@@ -821,9 +821,10 @@ def reach_from(lw: &Lower, id: int, seen: &mut buf<int>) -> void:
 
 # Follow calls from every function already marked in seen.
 def reach_marked(lw: &Lower, seen: &mut buf<int>) -> void:
-    let lib = &lw.lib
-    let work: buf<int> = new_buf(int, lib.nf + 1)
-    let nw = 0
+    let index = reach_index(&lw.lib)
+    reach_indexed(lw, &index, seen)
+
+def reach_index(lib: &Lib) -> buf<int>:
     # the function of each name number (`Lib.find` looks through all of them)
     let top = 0
     for n in 0..lib.nf:
@@ -835,6 +836,13 @@ def reach_marked(lw: &Lower, seen: &mut buf<int>) -> void:
     for n in 0..lib.nf:
         if lib.f_id[n] >= 0 and where_[lib.f_id[n]] < 0:
             where_[lib.f_id[n]] = n
+    return where_
+
+def reach_indexed(lw: &Lower, where_: &buf<int>, seen: &mut buf<int>) -> void:
+    let lib = &lw.lib
+    let work: buf<int> = new_buf(int, lib.nf + 1)
+    let nw = 0
+    for n in 0..lib.nf:
         if seen[n] != 0:
             work[nw] = n
             nw += 1
@@ -863,7 +871,7 @@ def reach_marked(lw: &Lower, seen: &mut buf<int>) -> void:
                     target = fmo
             if target >= 0:
                 let k = -1
-                if target <= top:
+                if target < len(where_):
                     k = where_[target]
                 if k >= 0 and seen[k] == 0:
                     seen[k] = 1

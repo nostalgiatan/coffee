@@ -73,7 +73,13 @@ class PeInterface:
 def pe_blank(c: int) -> bool:
     return c == 32 or c == 9
 
-def pe_def_file(src: &Txt, dll: &Txt, g: &PeGlobals, api: &mut PeInterface) -> bool:
+# Parse once. Each triple holds a half-open name span in src and its
+# ordinal. The driver can root IR with these spans, but only the linker
+# can check the names against actual public COFF definitions.
+def pe_parse_def(src: &Txt, dll: &Txt, entries: &mut Col) -> bool:
+    if src.n <= 0 or src.n > len(src.b) or dll.n <= 0 or dll.n > len(dll.b):
+        return pe_fail("invalid DLL configuration")
+    entries.n = 0
     let p = 0
     let state = 0
     let taken = new_buf(u8, 65536)
@@ -109,9 +115,6 @@ def pe_def_file(src: &Txt, dll: &Txt, g: &PeGlobals, api: &mut PeInterface) -> b
                 else:
                     return pe_fail("expected matching LIBRARY basename or EXPORTS")
             else:
-                let slot = g.names.find_span(src, start, stop)
-                if slot < 0 or api.ordinal[slot] != -1 or slot == api.entry:
-                    return pe_fail("missing, private, entry or duplicate DLL export")
                 if p + 1 >= end or src.b[p] != 64:
                     return pe_fail("expected name @ordinal in DLL exports")
                 let number = 0
@@ -125,15 +128,15 @@ def pe_def_file(src: &Txt, dll: &Txt, g: &PeGlobals, api: &mut PeInterface) -> b
                 if number == 0 or taken[number] != 0:
                     return pe_fail("zero or duplicate DLL ordinal")
                 taken[number] = u8(1)
-                api.ordinal[slot] = number
-                if number > api.highest:
-                    api.highest = number
+                entries.push(start)
+                entries.push(stop)
+                entries.push(number)
         p = following + 1
-    if api.highest == 0:
+    if entries.n == 0:
         return pe_fail("no DLL exports selected")
     return True
 
-def pe_select(obj: &Txt, sec: &mut PeSections, g: &PeGlobals, order: &mut Col, dll: &Txt, entry: &Txt, spec: &Txt, api: &mut PeInterface) -> bool:
+def pe_select(obj: &Txt, sec: &mut PeSections, g: &PeGlobals, order: &mut Col, entries: &Col, entry: &Txt, spec: &Txt, api: &mut PeInterface) -> bool:
     for i in 0..order.n:
         let slot = order.b[i]
         if api.ordinal[slot] != 0:
@@ -144,8 +147,18 @@ def pe_select(obj: &Txt, sec: &mut PeSections, g: &PeGlobals, order: &mut Col, d
         if slot < 0 or api.ordinal[slot] != -1:
             return pe_fail("DLL entry must name a defined exported C function")
         api.entry = slot
-    if spec.n > 0 and not pe_def_file(spec, dll, g, api):
-        return False
+    for i in 0..entries.n // 3:
+        let start = entries.b[3 * i]
+        let stop = entries.b[3 * i + 1]
+        let number = entries.b[3 * i + 2]
+        if start < 0 or start >= stop or stop > spec.n or number <= 0 or number > 65535:
+            return pe_fail("invalid DLL export plan")
+        let slot = g.names.find_span(spec, start, stop)
+        if slot < 0 or api.ordinal[slot] != -1 or slot == api.entry:
+            return pe_fail("missing, private, entry or duplicate DLL export")
+        api.ordinal[slot] = number
+        if number > api.highest:
+            api.highest = number
     # pe_index stored native slots. pe_mark uses this array for imports.
     for i in 2..len(sec.used):
         sec.used[i] = 0
@@ -201,8 +214,17 @@ def link_shared_pe(obj: &Txt, dll: &Txt, libraries: int) -> Txt:
     return link_shared_pe_config(obj, dll, libraries, &new_txt(), &new_txt())
 
 def link_shared_pe_config(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spec: &Txt) -> Txt:
+    let entries = new_col()
+    if spec.n != 0 and not pe_parse_def(spec, dll, &mut entries):
+        return new_txt()
+    return link_shared_pe_plan(obj, dll, libraries, entry, spec, &entries)
+
+# entries and spec are the paired result and input of pe_parse_def.
+def link_shared_pe_plan(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spec: &Txt, entries: &Col) -> Txt:
     if entry.n < 0 or entry.n > len(entry.b) or spec.n < 0 or spec.n > len(spec.b):
         return pe_error("invalid DLL configuration")
+    if entries.n < 0 or entries.n > len(entries.b) or entries.n % 3 != 0 or (entries.n == 0) != (spec.n == 0):
+        return pe_error("invalid DLL export plan")
     if obj.n < 20 or obj.n > len(obj.b) or libraries < 0 or dll.n <= 0 or dll.n > len(dll.b):
         return pe_error("invalid DLL inputs")
     for i in 0..dll.n:
@@ -220,7 +242,7 @@ def link_shared_pe_config(obj: &Txt, dll: &Txt, libraries: int, entry: &Txt, spe
     if not pe_exports(obj, &mut units[0], &g, &mut order):
         return new_txt()
     let api = PeInterface(entry=-1, highest=0, ordinal=new_buf(int, g.owner.n))
-    if not pe_select(obj, &mut units[0], &g, &mut order, dll, entry, spec, &mut api):
+    if not pe_select(obj, &mut units[0], &g, &mut order, entries, entry, spec, &mut api):
         return new_txt()
     let code = new_txt()
     let imp = PeImports(machine=machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)

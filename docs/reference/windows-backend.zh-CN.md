@@ -4,6 +4,8 @@
 
 用完整编译器运行 `coffee2 api.cf --shared --target=x86_64-windows -o api.dll`，从源码或单个可移植库生成 [DLL](../../coffee/ld/tests/pe-shared.md)。为 ARM64 构建时，将目标换成 `aarch64-windows`。DLL 只导出具名 `c def` 函数，不生成导入库。默认没有加载入口。可用 `--dll-entry=NAME` 指定入口，用 `--dll-def=FILE` 选择可见函数并固定导出序号。客户端如何解析函数名，见[运行时加载示例](../../coffee/ld/tests/pe/client.cf)。
 
+从源码构建 x86-64 DLL 并指定 `--dll-def` 时，加上 `--time` 可查看跳过机器码生成的函数数量。编译器会保留导出函数或加载入口能用到的回调、克隆和析构函数。
+
 `--target=x86_64-windows`（别名 `x86_64-windows-gnu`）复用 x86-64 指令选择，采用 Win64 调用约定和 COFF 目标文件。默认由 [Coffee PE 链接器](../../coffee/ld/src/pe.cf)把整编生成的单个 COFF 对象写为 PE32+ 控制台程序。对象名默认为 `prog.cf.o`，可执行文件名为 `a.exe`。
 
 用 `--no-cc` 强制使用内置链接器。在 Linux 上交叉构建时，可加 `--dynamic` 使用 MinGW-w64。要链接其他外部库，也需要外部链接器。Windows 目标拒绝 `--static`。

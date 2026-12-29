@@ -51,7 +51,7 @@ runs are separate CI checks.
 ## Select a loader callback and public ABI
 
 ```bash
-coffee2 coffee/ld/tests/pe/lifecycle.cf --shared --target=x86_64-windows \
+coffee2 coffee/ld/tests/pe/lifecycle.cf -I coffee/ld/tests/pe --shared --target=x86_64-windows \
     --dll-entry=DllMain --dll-def=coffee/ld/tests/pe/lifecycle.def -o lifecycle.dll
 ```
 
@@ -68,11 +68,29 @@ definition file.
 `LIBRARY` must match the output basename. Write `EXPORTS` on a separate
 line followed by one `name @ordinal` per line. Spaces, tabs, CRLF and
 semicolon comments are accepted. Each function must already be a public
-C definition. Both names and decimal ordinals (1¨C65535) must be unique.
+C definition. Both names and decimal ordinals (1â€“65535) must be unique.
 There must be at least one export. Only these functions and the optional
 entry serve as linker roots. Omitted dependencies remain callable internally.
 The address table retains gaps as zeros while the name table stays sorted.
 Hosts should only query assigned ordinals or use named lookup.
+
+### What the compiler skips
+
+When building an x86-64 Windows DLL from source, the driver reads the
+definition file once. After type, ownership and optimization passes, it
+starts from the selected functions and any loader callback. It follows
+direct calls, function addresses, clone and drop glue, and implicit
+runtime calls. Every body still goes through legalization. The compiler
+verifies omitted bodies and skips their machine code. The linker checks
+the actual COFF exports and resolves references as usual.
+
+Use `--time` to see how many functions skipped code generation. ARM64,
+portable library inputs, builds without an export list and full diagnostic
+modes such as `--stats` keep the full backend path. So do ambiguous or
+incomplete function maps. The test script compares a one-export DLL with
+the full `--stats` build byte for byte. The loader test also calls two
+callbacks from another source file and checks their enclosing objects
+were dropped exactly once.
 
 ## Reproduction
 
@@ -94,7 +112,5 @@ exports, unsupported directives, a path in place of a basename, an
 invalid library selection and an unknown import. Expect negative-case
 diagnostics followed by `PE shared AMD64=0 ARM64=0`.
 
-The test retains `x86_64-probe.dll` and `aarch64-probe.dll`. On a matching
-Windows host, a future loader check can resolve `alpha` and `zebra`.
-The expected signed 64-bit results are 42 for `alpha()`, 10 for
-`zebra(3)` and then 14 for `zebra(4)` in the same loaded instance.
+The test retains `x86_64-probe.dll` and `aarch64-probe.dll`. For live
+loader checks on Windows, build and run `pe-client.exe` as described above.
