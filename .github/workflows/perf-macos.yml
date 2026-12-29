@@ -4,6 +4,9 @@ on:
   push:
     branches: ['perf/**']
     paths:
+      - 'coffee/tea/toolchain/**'
+      - 'coffee/jit/include/**'
+      - 'coffee/jit/tools/perf/scope.c'
       - 'coffee/ld/src/**'
       - 'coffee/ir/src/**'
       - 'coffee/driver/src/**'
@@ -19,17 +22,14 @@ on:
       - 'coffee/jit/tools/perf/cold.*'
       - '.github/workflows/perf-macos.yml'
 
+# v0.13.0, immutable even if a tag moves.
+env:
+  BASE: 1a56dc479ace25c75a82f42ac42d65ea8a6faad1
 permissions:
   contents: read
 
 jobs:
   cross:
-    strategy:
-      fail-fast: false
-      matrix:
-        baseline: ${{ fromJSON(startsWith(github.ref, 'refs/heads/perf/release/') && '["dev1","dev2"]' || '["dev2"]') }}
-    env:
-      BASE: ${{ matrix.baseline == 'dev1' && '62bea9b0232b7f66817975ff95d998b8f27cfd1d' || '9b7a0b5fb26803946fed255b824eaa62f986ad14' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -41,7 +41,7 @@ jobs:
         run: bash coffee/jit/tools/perf/macos/build.sh "$RUNNER_TEMP/objects" "$BASE"
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.baseline == 'dev1' && 'dev1-' || '' }}darwin-objects
+          name: darwin-objects
           path: ${{ runner.temp }}/objects/
           retention-days: 3
           if-no-files-found: error
@@ -52,7 +52,6 @@ jobs:
       fail-fast: false
       matrix:
         round: [1, 2]
-        baseline: ${{ fromJSON(startsWith(github.ref, 'refs/heads/perf/release/') && '["dev1","dev2"]' || '["dev2"]') }}
         runner: [macos-26, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -62,7 +61,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.baseline == 'dev1' && 'dev1-' || '' }}darwin-objects
+          name: darwin-objects
           path: ${{ runner.temp }}/objects
       - name: Check native ABI and run ten alternating pairs
         run: |
@@ -71,7 +70,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ matrix.baseline == 'dev1' && 'dev1-' || '' }}runtime-${{ matrix.runner }}-${{ matrix.round }}
+          name: runtime-${{ matrix.runner }}-${{ matrix.round }}
           path: ${{ runner.temp }}/results/
           retention-days: 14
           if-no-files-found: error

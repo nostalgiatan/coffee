@@ -33,7 +33,7 @@ order=(previous candidate)
 if [[ $round == 2 ]]; then order=(candidate previous); fi
 printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do
-    "$side/scope" "$side/contention.cflib" > "$out/$side-scope.csv"
+    "$side/scope" "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     python3 -B "$perf/demand.py" "$side/coffee2" "$side/libcfjit.so" "$out/$side-demand.json"
 done
 python3 -B "$perf/churn.py" "$out/churn.csv" "$round" --compiler candidate/coffee2

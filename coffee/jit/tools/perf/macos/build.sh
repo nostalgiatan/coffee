@@ -50,5 +50,5 @@ build() {
         fi
     done
 }
-build previous "${2:-9b7a0b5fb26803946fed255b824eaa62f986ad14}"
+build previous "${2:-1a56dc479ace25c75a82f42ac42d65ea8a6faad1}"
 build candidate HEAD

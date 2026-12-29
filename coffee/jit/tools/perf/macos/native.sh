@@ -31,7 +31,7 @@ for side in previous candidate; do
     cp "$side/SHA256SUMS" "$out/$side.sha256"
     cp "$side/compiler.sha256" "$out/$side-compiler.sha256"
     obj="$side/cfjit.$target.o"
-    bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib"
+    bash "$jit/portable/test-macos.sh" "$obj" "$side/first.$target.cflib" "$side/second.$target.cflib" "$side/posix/jit_posix.c"
     support=("$here/setup.c" "$jit/portable/io.c" "$side/posix/jit_posix.c" "$obj" -pthread)
     nm -g "$obj" > "$side/symbols"
     if ! grep -q ' _cfjit_materialize$' "$side/symbols"; then support+=(-DCFJIT_LEGACY_OBJECT); fi
@@ -57,7 +57,7 @@ if [[ $round == 2 ]]; then order=(candidate previous); fi
 cmp previous/contention.cflib candidate/contention.cflib
 printf '%s\n' "${order[@]}" > "$out/demand-order.txt"
 for side in "${order[@]}"; do
-    "$side/scope" "$side/contention.cflib" > "$out/$side-scope.csv"
+    "$side/scope" "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     options=("$side" "$side/libcfjit.dylib" "$out/$side-sparse.csv")
     if [[ $side != candidate ]]; then options+=(--baseline); fi
     python3 -B "$perf/sparse.py" "${options[@]}"

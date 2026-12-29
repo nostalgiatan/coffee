@@ -105,8 +105,74 @@ static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n) {
     }
 }
 
+/* Use the same two-argument arithmetic for the indirect C call and the
+ * checked Coffee paths. Charge one scope acquisition per group of rows.
+ * A volatile function pointer prevents inlining the native control. */
+typedef int64_t (*product_fn)(int64_t, int64_t);
+static int64_t product(int64_t a, int64_t b) { return a * b; }
+static product_fn volatile native_product = product;
+
+static void product_scalar(cfjit_scope token, void *user) {
+    int rows = *(const int *)user;
+    for (int i = 0; i < rows; ++i)
+        CHECK(!cfjit_scope_i64v(token, inputs + 2*i, 2, outputs + i));
+}
+
+static void product_bulk(cfjit_scope token, void *user) {
+    CHECK(!cfjit_scope_batch_i64(token, inputs, 2, *(const int *)user, outputs));
+}
+
+static void group_cost(cfjit_ctx ctx, int64_t module, const char *path) {
+    FILE *csv = fopen(path, "w");
+    CHECK(csv);
+    fprintf(csv, "rows,path,samples,calls_per_sample,ns_p50,ns_p95,ns_p99\n");
+    const char *methods[] = {"native", "bound", "scope", "batch"};
+    cfjit_bound_i64 key;
+    CHECK(!cfjit_bind_i64(ctx, "product", 2, &key, NULL, 0));
+    for (int rows = 1; rows <= CALLS; rows *= 8) {
+        double ns[4][SAMPLES];
+        for (int sample = -4; sample < SAMPLES; ++sample) {
+            for (int i = 0; i < rows; ++i) {
+                inputs[2*i] = (sample + 1) * 53 - i;
+                inputs[2*i + 1] = i * 3 + 11;
+                expected[i] = inputs[2*i] * inputs[2*i + 1];
+            }
+            for (int k = 0; k < 4; ++k) {
+                int variant = (sample + k + 4) % 4;
+                memset(outputs, 0x80, sizeof outputs);
+                product_fn ref = native_product;
+                int64_t start = now();
+                for (int j = 0; j < CALLS; j += rows) {
+                    if (!variant) {
+                        for (int i = 0; i < rows; ++i)
+                            outputs[i] = ref(inputs[2*i], inputs[2*i+1]);
+                    } else if (variant == 1) {
+                        for (int i = 0; i < rows; ++i)
+                            CHECK(!cfjit_call_bound_i64v(ctx, &key, inputs + 2*i, 2,
+                                                        outputs + i, NULL, 0));
+                    } else {
+                        CHECK(!cfjit_with_scope(ctx, module, "product", cfjit_scope_i64(2),
+                            variant == 2 ? product_scalar : product_bulk, &rows, NULL, 0));
+                    }
+                }
+                int64_t elapsed = now() - start;
+                CHECK(!memcmp(expected, outputs, sizeof(int64_t) * rows));
+                if (sample >= 0) ns[variant][sample] = scale * elapsed / CALLS;
+            }
+        }
+        for (int k = 0; k < 4; ++k) {
+            double *v = ns[k];
+            qsort(v, SAMPLES, sizeof *v, compare);
+            CHECK(v[0] > 0);
+            CHECK(fprintf(csv, "%d,%s,%d,%d,%.3f,%.3f,%.3f\n", rows, methods[k],
+                          SAMPLES, CALLS, (v[49]+v[50])/2, v[94], v[98]) > 0);
+        }
+    }
+    CHECK(!fclose(csv));
+}
+
 int main(int argc, char **argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 3);
 #ifdef _WIN32
     LARGE_INTEGER frequency;
     CHECK(QueryPerformanceFrequency(&frequency));
@@ -130,6 +196,7 @@ int main(int argc, char **argv) {
     measure(ctx, module, "sum_eight", 8);
     CHECK(!cfjit_with_scope(ctx, module, "wide_affine", cfjit_scope_i64(1),
                             check_wide, NULL, NULL, 0));
+    if (argc == 3) group_cost(ctx, module, argv[2]);
     CHECK(!cfjit_close(ctx));
     return fflush(stdout) || ferror(stdout);
 }

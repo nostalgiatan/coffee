@@ -103,7 +103,7 @@ foreach ($side in $order) {
     $out = "$Root/$side"
     Push-Location $out
     try {
-        Invoke-CheckedProgram .\scope.exe contention.cflib | Set-Content "$reports/$side-scope.csv" -Encoding ascii
+        Invoke-CheckedProgram .\scope.exe contention.cflib "$reports/$side-groups.csv" | Set-Content "$reports/$side-scope.csv" -Encoding ascii
         $sparseArgs = @()
         if ($side -ne 'candidate') { $sparseArgs += '--baseline' }
         Invoke-CheckedProgram python.exe -B "$PSScriptRoot/../sparse.py" $compiler "$out/cfjit.dll" "$reports/$side-sparse.csv" @sparseArgs

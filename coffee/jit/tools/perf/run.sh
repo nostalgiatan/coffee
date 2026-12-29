@@ -4,9 +4,7 @@ set -euo pipefail
 [[ $(uname -sm) == "Linux x86_64" ]]
 out=$(realpath -m "${1:?output directory}")
 round=${2:-1}
-# Harness-only commits should still compare two different implementations.
-runtime=$(git log -1 --format=%H -- coffee/jit/src coffee/jit/posix coffee/jit/bindings/rust/src coffee/ir/src coffee/driver/src)
-previous=${3:-$runtime^}
+previous=${3:-1a56dc479ace25c75a82f42ac42d65ea8a6faad1}
 [[ $round == 1 || $round == 2 ]]
 mkdir "$out"
 root=$PWD
@@ -110,7 +108,7 @@ for side in "${order[@]}"; do
     # Local comparisons can include revisions older than the scope API.
     if [[ $side == candidate ]] || grep -q 'cfjit_scope_batch_i64(' "$side/src/coffee/jit/include/cfjit.h"; then
         cc -std=c11 -Wall -Wextra -Werror -O2 -pthread "$perf/scope.c" "$side/libcfjit.a" -o scope
-        ./scope "$side/contention.cflib" > "$out/$side-scope.csv"
+        ./scope "$side/contention.cflib" "$out/$side-groups.csv" > "$out/$side-scope.csv"
     fi
     options=()
     if [[ $side != candidate ]]; then options+=(--baseline); fi

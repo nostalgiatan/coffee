@@ -14,6 +14,7 @@ if (folder / "demand-order.txt").read_text().splitlines() != order[::1 if sys.ar
 reports = []
 for side in order:
     scope_matrix(folder / f"{side}-scope.csv")
+    scope_matrix(folder / f"{side}-groups.csv", groups=True)
     reports.append(json.loads((folder / f"{side}-demand.json").read_bytes()))
     trace = reports[-1]["closed_owners"]
     if len(trace) != 9 or trace[0]["cycles"] or trace[-1]["cycles"] != 512:

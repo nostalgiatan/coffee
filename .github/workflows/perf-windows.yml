@@ -4,6 +4,9 @@ on:
   push:
     branches: ['perf/**']
     paths:
+      - 'coffee/tea/toolchain/**'
+      - 'coffee/jit/include/**'
+      - 'coffee/jit/tools/perf/scope.c'
       - 'coffee/ld/src/**'
       - 'coffee/ir/src/**'
       - 'coffee/driver/src/**'
@@ -19,16 +22,13 @@ on:
       - 'coffee/jit/tools/perf/windows/**'
       - 'coffee/jit/tools/perf/kernels/**'
       - '.github/workflows/perf-windows.yml'
+# v0.13.0, immutable even if a tag moves.
+env:
+  BASE: 1a56dc479ace25c75a82f42ac42d65ea8a6faad1
 permissions:
   contents: read
 jobs:
   bootstrap:
-    strategy:
-      fail-fast: false
-      matrix:
-        baseline: ${{ fromJSON(startsWith(github.ref, 'refs/heads/perf/release/') && '["dev1","dev2"]' || '["dev2"]') }}
-    env:
-      BASE: ${{ matrix.baseline == 'dev1' && '62bea9b0232b7f66817975ff95d998b8f27cfd1d' || '9b7a0b5fb26803946fed255b824eaa62f986ad14' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -70,13 +70,11 @@ jobs:
           sha256sum previous.exe candidate.exe *.cflib > SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.baseline == 'dev1' && 'dev1-' || '' }}win64-drivers
+          name: win64-drivers
           path: ${{ runner.temp }}/drivers
           if-no-files-found: error
           retention-days: 3
   native:
-    env:
-      BASE: ${{ matrix.baseline == 'dev1' && '62bea9b0232b7f66817975ff95d998b8f27cfd1d' || '9b7a0b5fb26803946fed255b824eaa62f986ad14' }}
     needs: bootstrap
     runs-on: windows-2025
     timeout-minutes: 25
@@ -84,7 +82,6 @@ jobs:
       fail-fast: false
       matrix:
         round: [1, 2]
-        baseline: ${{ fromJSON(startsWith(github.ref, 'refs/heads/perf/release/') && '["dev1","dev2"]' || '["dev2"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -92,7 +89,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.baseline == 'dev1' && 'dev1-' || '' }}win64-drivers
+          name: win64-drivers
           path: ${{ runner.temp }}/drivers
       - name: Native Win64 correctness tests and paired timings
         shell: pwsh
@@ -101,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ matrix.baseline == 'dev1' && 'dev1-' || '' }}windows-runtime-${{ matrix.round }}
+          name: windows-runtime-${{ matrix.round }}
           path: ${{ runner.temp }}/reports
           retention-days: 14
           if-no-files-found: error

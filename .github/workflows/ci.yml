@@ -387,6 +387,9 @@ jobs:
           target=${{ matrix.cpu }}-macos
           coffee/jit/portable/test-macos.sh objects/cfjit.$target.o objects/first.$target.cflib objects/second.$target.cflib
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Pack and exercise the native macOS SDK outside the checkout
         run: |
           bash coffee/platform/macos/package.sh objects auto "$RUNNER_TEMP/mac-dist"
@@ -396,6 +399,7 @@ jobs:
           tar -xzf *.tar.gz -C extracted
           python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/installed.py" extracted/coffee-*
           python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/editor.py" extracted/coffee-*
+          python3 -B "$GITHUB_WORKSPACE/coffee/tea/toolchain/tests/installed.py" *.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: sdk-macos-${{ matrix.cpu }}
@@ -488,7 +492,7 @@ jobs:
       - name: Build the Windows preview
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 zip unzip
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 llvm zip unzip
           mkdir "$RUNNER_TEMP/bin"
           gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/bin/coffee2"
           chmod +x "$RUNNER_TEMP/bin/coffee2"
@@ -528,6 +532,8 @@ jobs:
           ./coffee/tea/windows/tests/recover.ps1 -Kit recovery
           Expand-Archive coffee-ci-windows-x86_64.zip -DestinationPath .
           ./coffee/platform/windows/tests/native.ps1 -Kit coffee-ci-windows-x86_64 -Waves $env:HTTP_WAVES
+      - name: Verify Win64 nonvolatile registers across AOT and JIT entries
+        run: python -B coffee/jit/tests/win64/check_abi.py coffee-ci-windows-x86_64
       - name: Stop active Win64 worker trees and verify handle recovery
         run: python -B coffee/jit/tests/win64/check_cancel.py coffee-ci-windows-x86_64
       - name: Build and load native Coffee DLLs from source and CFL2

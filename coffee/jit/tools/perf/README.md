@@ -8,11 +8,18 @@ of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
 ## Release comparisons
 
-A push to `perf/release/v*` uses two baselines, dev1 and dev2. Each
-target runs two independent jobs per baseline. Dev1 artifact names start
-with `dev1-`. Extract each set into its own directory, stripping that prefix
-before running `report.py`. The original artifact names remain valid for
-dev2. Do not pool machines or merge the two rounds into one percentile.
+Every performance branch compares against v0.13.0 (1a56dc4). Each of
+five native targets runs two independent jobs in opposite order. Preserve
+artifact directory names. Keep rounds separate when reporting percentiles.
+The original dev1 and dev2 data remain readable with their own revisions.
+
+The product probe in `scope.c` times 4,096 two-argument integer products
+per sample. `*-groups.csv` reports the median, P95 and P99 over 100 per-row
+averages for group widths 1, 8, 64, 512 and 4,096. Each group acquires a
+scope once for scalar or batch calls. The indirect C reference uses a
+volatile function pointer to prevent inlining. The checked bound method
+reserves the generation on each call. All paths validate their results.
+This fixture cannot use the one-argument affine shortcut.
 
 Linux AArch64 has a separate native [driver](arm64.sh) for compiler
 bootstrap, checked FFI, cold and repeated calls, short cycles, resource
@@ -26,7 +33,7 @@ are specific to the x86-64 suite.
 Each Linux x86-64, Windows or Mac job writes `{previous,candidate}-sparse.csv` for 22 fresh-owner
 cases from 10 to 100,000 exports. Each cell times one traversal, starting at
 the last export, with no speculative budget. The 1,000 and 10,000 export
-cases also cover 25% and 50% of entries. Both dev2 and the candidate check decoded
+cases also cover 25% and 50% of entries. Both v0.13.0 and the candidate check decoded
 bodies, generated functions, demand completions, CPU time and live RX bytes
 (including padding) separately from total mapped bytes. An unavailable
 background CPU clock reports -1.
@@ -67,9 +74,9 @@ for each fresh process. Each side runs six times per width, alternating
 order. Compare these with the main probe, where allocator history
 includes smaller modules. Fault counts are unavailable on Windows (NA).
 
-Round 1 runs sparse and demand probes on dev2 first. Round 2 starts with
+Round 1 runs sparse and demand probes on v0.13.0 first. Round 2 starts with
 the candidate. See `demand-order.txt` in each artifact. When comparing to
-dev2, the report merger checks that matching inputs on a given host have
+v0.13.0, the report merger checks that matching inputs on a given host have
 identical SHA-256 digests and byte counts.
 
 The `scales` probe measures one checked bound map over 65,536 signed
@@ -79,7 +86,7 @@ output after each call, outside the timed interval. Keep these 100 samples
 per factor separate from the Rust benchmark, which allocates its output.
 
 `previous-scope.csv` and `candidate-scope.csv` compare named, bound, scoped
-and batched calls against dev2. Each runner measures both sides in the order
+and batched calls against v0.13.0. Each runner measures both sides in the order
 recorded in `demand-order.txt`. Local Linux baselines predating the scope API
 omit that probe. For 0, 1, 4 and 8 integer arguments, the test rotates the
 order of the four paths. It reports percentiles across 100 blocks of 4096
@@ -111,11 +118,10 @@ Use fresh output directories and a trusted checkout. These tests execute
 native code from the selected commits. Each run builds the compiler from
 the committed seed, checks the fixed point, builds static and shared JIT
 libraries and builds each revision's Rust host and driver offline. The
-candidate is HEAD. The default baseline is the parent of the latest
-runtime or compiler source change. Argument three overrides this baseline.
+candidate is HEAD. The default baseline is v0.13.0. Argument three overrides this baseline.
 Argument four adds another comparison with its own ten pairs, starting
-in the opposite order. The public jobs use `9b7a0b5` (dev2) as argument three.
-Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 9b7a0b5` to replay.
+in the opposite order. The public jobs use `1a56dc4` (v0.13.0) as argument three.
+Use `bash coffee/jit/tools/perf/run.sh /tmp/coffee-run 1 1a56dc4` to replay.
 Both jobs verify both committed candidate compiler seeds and
 test the image builder, C embedding ABI, bindings, failures, timeouts
 and cleanup before measurement. To replay the initial four-revision

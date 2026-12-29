@@ -14,6 +14,10 @@ DEV1 = "62bea9b0232b7f66817975ff95d998b8f27cfd1d"
 DEV2 = "9b7a0b5fb26803946fed255b824eaa62f986ad14"
 
 
+STABLE = "1a56dc479ace25c75a82f42ac42d65ea8a6faad1"
+CHECKED = (DEV1, DEV2, STABLE)
+
+
 def rows(path):
     with path.open(newline="", encoding="utf-8-sig") as file:
         return list(csv.DictReader(file))
@@ -26,12 +30,16 @@ def write(path, data):
         writer.writerows(data)
 
 
-def scope_matrix(path):
+def scope_matrix(path, *, groups=False):
     values = rows(path)
-    expected = {(str(n), p) for n in (0, 1, 4, 8) for p in ("named", "bound", "scope", "batch")}
+    if groups:
+        key_field, sizes, first = "rows", (1, 8, 64, 512, 4096), "native"
+    else:
+        key_field, sizes, first = "arity", (0, 1, 4, 8), "named"
+    expected = {(str(n), p) for n in sizes for p in (first, "bound", "scope", "batch")}
     result = {}
     for row in values:
-        key = row["arity"], row["path"]
+        key = row[key_field], row["path"]
         if key not in expected or key in result:
             raise ValueError(f"{path} unexpected scope row {key}")
         if row["samples"] != "100" or row["calls_per_sample"] != "4096":
@@ -70,7 +78,7 @@ def summary(root, out, baseline, candidate):
                      for side in ("previous", "candidate")]
             cycles = any("cycles" in d for d in sides)
             cases = sparse_cases if cycles else legacy
-            if baseline in (DEV1, DEV2) and (baseline == DEV2 or any("packing" in d for d in sides)):
+            if baseline in CHECKED and (baseline in (DEV2, STABLE) or any("packing" in d for d in sides)):
                 expected = ["previous", "candidate"] if number == 1 else ["candidate", "previous"]
                 if (folder / "demand-order.txt").read_text().splitlines()[:2] != expected:
                     raise ValueError(f"{folder} unexpected demand order")
@@ -79,7 +87,7 @@ def summary(root, out, baseline, candidate):
             images = {}
 
             def compare_image(key, record):
-                if baseline in (DEV1, DEV2):
+                if baseline in CHECKED:
                     ident = (record["sha256"], int(record["image_bytes"]))
                     if images.setdefault(key, ident) != ident:
                         raise ValueError(f"{folder} mismatched image for {key}")
@@ -88,7 +96,7 @@ def summary(root, out, baseline, candidate):
                 for group in ("sizes", "cycles"):
                     for size, item in d.get(group, {}).items():
                         compare_image(size, item)
-            if baseline in (DEV1, DEV2) and sides[0]["sizes"].keys() != sides[1]["sizes"].keys():
+            if baseline in CHECKED and sides[0]["sizes"].keys() != sides[1]["sizes"].keys():
                 raise ValueError(f"{folder} mismatched demand sizes")
             for side, rev in [("previous", baseline), ("candidate", candidate)]:
                 if (folder / f"{side}.rev").read_text(encoding="utf-8-sig").strip() != rev:
@@ -156,6 +164,12 @@ def summary(root, out, baseline, candidate):
                 _, old_scope = scope_matrix(folder / "previous-scope.csv")
                 for (arity, method), timing in current_scope.items():
                     record("ffi-" + arity, method, old_scope[arity, method], timing, 100)
+
+            if baseline == STABLE or (folder / "candidate-groups.csv").exists():
+                _, left = scope_matrix(folder / "previous-groups.csv", groups=True)
+                _, right = scope_matrix(folder / "candidate-groups.csv", groups=True)
+                for (width, method), timing in right.items():
+                    record("group-" + width, method, left[width, method], timing, 100)
 
             if any("scales" in d for d in sides):
                 for d in sides:

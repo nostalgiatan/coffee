@@ -1,9 +1,8 @@
 # Native macOS runtime comparisons
 
 The [CI workflow](../../../../../.github/workflows/perf-macos.yml) bootstraps
-`9b7a0b5` (dev2) and HEAD independently on x86-64 Linux. Both builds use the same
-checkout for the Coffee and C test programs. Release branches also compare
-against dev1 in separate jobs. Each compiler produces verified
+`1a56dc4` (v0.13.0) and HEAD independently on x86-64 Linux. Both builds use the same
+checkout for the Coffee and C test programs. Each compiler produces verified
 Mach-O objects and runtime modules for both macOS architectures. The portable
 JIT suite tests both implementations before timing, including failures,
 timeouts and recovery. Its worker runs in a separate process without a sandbox.
