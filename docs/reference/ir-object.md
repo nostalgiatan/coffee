@@ -69,6 +69,46 @@ The check neither resolves external symbols nor executes the module.
 Test calls in the destination host. Portable inputs requiring application
 finalizers need an application link. Use the lowercase `.cflib` suffix with `-I`.
 
+### Read a machine-readable inventory
+
+Add `--json` to either inspection command. Check the exit status first.
+Success writes one UTF-8 JSON object to standard output. A failed check
+keeps the normal text diagnostic and exit status. The reader completes
+the same checksum, target, full decode and requested entry checks before
+writing any report.
+
+```sh
+coffee2 --inspect-lib plugin.cflib --json
+coffee2 --check-lib plugin.cflib --target=x86_64-windows --entry=price --json
+```
+
+| Field | Meaning |
+| --- | --- |
+| `format`, `profile` | `"CFL2"` and either `"runtime"` or `"portable"` |
+| `decode_target` | Target used for this check, including the target selected for a portable file |
+| `version`, `target`, `os`, `cpu`, `abi` | Runtime layout version and the canonical target and ABI derived from the file |
+| `extensions`, `build`, `opt` | Numeric ISA mask, build flags and optimization level from the [runtime header](#runtime-layout) |
+| `features` | Array of build feature names in recorded order. An empty array means the producer recorded no features. |
+| `external_symbols` | Array of explicitly referenced function names with no definition in the runtime module, once per name ID in first-reference order |
+| `functions`, `globals`, `literal_bytes` | Counts from the fully decoded module |
+| `entry`, `signature` | Present with `--entry`. Runtime entries also report `record_bytes` and `local_calls`. |
+
+Portable files report `null` for `version`, `target`, `os`, `cpu`, `abi`,
+`extensions`, `build`, `opt`, `features` and `external_symbols`. In particular,
+`decode_target` does not identify the machine that produced a portable file.
+
+The runtime symbol list covers the whole module even when you select an
+entry. It follows live direct calls, function addresses and named drop or
+clone operations. A symbol must have a nonempty UTF-8 spelling without
+embedded NULs. The reader skips detached instructions and unused names.
+It cannot predict indirect calls, helpers introduced by code generation
+or which shared library will supply a symbol. An empty list therefore
+does not establish that the host can run the module.
+
+Run the [standalone regression test](../../coffee/driver/tests/test_library_json.py)
+from the repository root with
+`python3 -B coffee/driver/tests/test_library_json.py /path/to/coffee2`.
+
 ## Common header
 
 Fixed integers are little-endian. Offsets and sizes count bytes.

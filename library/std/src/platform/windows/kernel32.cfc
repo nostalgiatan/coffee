@@ -9,6 +9,8 @@ c def CreateProcessW(program: object, line: object, pa: object, ta: object, inhe
 c def CloseHandle(handle: int) -> int(4)+:
 c def WaitForSingleObject(handle: int, ms: int(4)) -> int(4):
 c def GetExitCodeProcess(handle: int, status: object) -> int(4)+:
+c def GetProcessTimes(handle: int, created: object, exited: object, kernel: object, user: object) -> int(4)+:
+c def K32GetProcessMemoryInfo(handle: int, counters: object, size: int(4)) -> int(4)+:
 c def GetEnvironmentVariableW(name: object, data: object, cap: int(4)) -> int(4):
 c def SetLastError(code: int(4)) -> void:
 c def GetLastError() -> int(4):

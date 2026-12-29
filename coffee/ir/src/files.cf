@@ -72,6 +72,13 @@ def write_complete(path: &Txt, t: &Txt) -> bool:
     let fd = tool_open(txt_str(path), 577, 420 as object)
     if fd < 0:
         return False
+    let ok = write_fd_complete(fd, t)
+    return close(fd) == 0 and ok
+
+# The caller owns the descriptor. Pipes and files can accept short writes.
+def write_fd_complete(fd: int, t: &Txt) -> bool:
+    if t.n < 0:
+        return False
     let size = t.n
     if size > 65536:
         size = 65536
@@ -86,11 +93,10 @@ def write_complete(path: &Txt, t: &Txt) -> bool:
         while done < size:
             let w = write(fd, (int(buf_ptr(chunk)) + done) as object, size - done)
             if w <= 0:
-                close(fd)
                 return False
             done += w
         pos += size
-    return close(fd) == 0
+    return True
 
 def remove_file(path: &Txt) -> void:
     remove(txt_str(path))

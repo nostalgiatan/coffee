@@ -135,6 +135,12 @@ Archives, COMDAT and weak symbols are unsupported. The standalone ELF tool below
 
 ## Standalone cfld
 
+On Linux, `cfld --shared price.o -o libprice.so` links one Coffee ELF
+object compiled with `--pic --emit-obj`. The x86-64, AArch64 and RV64
+link paths use the same checks as `coffee2 --shared`. A failed write,
+including a missing output directory, returns a nonzero status.
+The static executable and archive examples below target x86-64.
+
 Build the x86-64 command from the repository root after [bootstrap](../driver/README.md#bootstrap-on-linux).
 For the example, use a `prog.cf` whose `main` simply returns an integer.
 

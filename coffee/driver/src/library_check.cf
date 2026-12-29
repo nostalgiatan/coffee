@@ -3,6 +3,7 @@
 from cflib import *
 from files import *
 from cstr import *
+from diag_source import diag_utf8_width, put_diag_quote, put_diag_string
 
 def lib_feature_set(t: &Txt) -> Names:
     let names = new_names()
@@ -39,7 +40,79 @@ def lib_rep(out: &mut Txt, rs: &Reps, rep: int) -> bool:
     put_rep(out, rs, rep)
     return True
 
-def check_library_entry(entry: &Txt, expected: &Txt, src: &Txt, lw: &mut Lower, idx: &RuntimeIndex, portable: bool) -> int:
+# Only IR references have symbol identities here. Do not report every
+# interned name, detached instructions, indirect calls or implicit helpers
+# that a particular backend might introduce while lowering the module.
+def lib_external_json(out: &mut Txt, lw: &Lower, idx: &RuntimeIndex) -> bool:
+    let seen = new_buf(bool, lw.names.cnt)
+    let name = new_txt()
+    let first = True
+    let lib = &lw.lib
+    out.put("[")
+    for i in 0..lib.ni:
+        let op = lib.op[i]
+        if lib.nx[i] < 0 or (op != int(Op.Call) and op != int(Op.CCall) and op != int(Op.FnAddr) and op != int(Op.Drop) and op != int(Op.Clone)):
+            continue
+        let id = lib.aux[i]
+        if id < 0 or id >= lw.names.cnt:
+            return False
+        if seen[id] or idx.lookup(id) >= 0:
+            continue
+        seen[id] = True
+        name.clear()
+        lw.names.put(&mut name, id)
+        if name.n == 0:
+            return False
+        # Diagnostic quoting replaces malformed UTF-8. An inventory must
+        # never silently substitute another spelling for an imported name.
+        let at = 0
+        while at < name.n:
+            if name.b[at] == 0:
+                return False
+            if name.b[at] < 128:
+                at += 1
+            else:
+                let width = diag_utf8_width(&name, at)
+                if width == 0:
+                    return False
+                at += width
+        if not first:
+            out.put(",")
+        first = False
+        put_diag_quote(out, &name)
+    out.put("]")
+    return True
+
+def lib_runtime_json(out: &mut Txt, image: &BuildConfig, lw: &Lower, idx: &RuntimeIndex, target_name: &str) -> bool:
+    out.put("{\"format\":\"CFL2\",\"profile\":\"runtime\",\"version\":")
+    out.put_int(cfl_runtime_version())
+    out.put(",\"target\":")
+    put_diag_string(out, target_name)
+    out.put(",\"os\":")
+    put_diag_string(out, &platform_directory(image.system))
+    out.put(",\"cpu\":")
+    put_diag_string(out, &image.cpu)
+    out.put(",\"abi\":")
+    put_diag_string(out, &image.abi())
+    out.put(",\"extensions\":")
+    out.put_int(idx.extensions)
+    out.put(",\"build\":")
+    out.put_int(idx.build)
+    out.put(",\"opt\":")
+    out.put_int(lw.opt)
+    out.put(",\"features\":[")
+    let start = 0
+    for i in 0..idx.features.n + 1:
+        if i == idx.features.n or idx.features.b[i] == ',':
+            if i > start:
+                if start != 0:
+                    out.put(",")
+                put_diag_quote(out, &slice(&idx.features, start, i))
+            start = i + 1
+    out.put("],\"external_symbols\":")
+    return lib_external_json(out, lw, idx)
+
+def check_library_entry(entry: &Txt, expected: &Txt, src: &Txt, lw: &mut Lower, idx: &RuntimeIndex, portable: bool, report: &mut Txt) -> int:
     let id = lw.names.find(entry)
     let n = idx.lookup(id)
     if portable:
@@ -65,10 +138,21 @@ def check_library_entry(entry: &Txt, expected: &Txt, src: &Txt, lw: &mut Lower, 
     signature.put(")->")
     if not lib_rep(&mut signature, &lw.rs, lib.f_ret[n]):
         scalar = False
-    say(f"entry={txt_str(entry)} signature={txt_str(&signature)}\n")
-    if not portable:
-        let calls = idx.deps_at[n + 1] - idx.deps_at[n]
-        say(f"record_bytes={idx.offsets[n + 1] - idx.offsets[n]} local_calls={calls}\n")
+    if report.n == 0:
+        say(f"entry={txt_str(entry)} signature={txt_str(&signature)}\n")
+        if not portable:
+            let calls = idx.deps_at[n + 1] - idx.deps_at[n]
+            say(f"record_bytes={idx.offsets[n + 1] - idx.offsets[n]} local_calls={calls}\n")
+    else:
+        report.put(",\"entry\":")
+        put_diag_quote(report, entry)
+        report.put(",\"signature\":")
+        put_diag_quote(report, &signature)
+        if not portable:
+            report.put(",\"record_bytes\":")
+            report.put_int(idx.offsets[n + 1] - idx.offsets[n])
+            report.put(",\"local_calls\":")
+            report.put_int(idx.deps_at[n + 1] - idx.deps_at[n])
     if expected.n > 0 and (not scalar or not expected.same(&signature)):
         say("error: CFL2 entry signature mismatch or aggregate requires a typed caller\n")
         return 1
@@ -113,7 +197,8 @@ def inspect_runtime(src: &Txt, lw: &mut Lower, idx: &mut RuntimeIndex, name: &Tx
     select_machine(saved_arch, saved_os, saved_ms, saved_ext)
     return result
 
-def inspect_cflib(src: &Txt, cfg: &BuildConfig, infer: bool, entry: &Txt, signature: &Txt) -> int:
+def inspect_cflib(src: &Txt, cfg: &BuildConfig, infer: bool, entry: &Txt, signature: &Txt, json: bool) -> int:
+    let report = Txt(b=new_buf(int, 0), n=0)
     let lw = reader_lower()
     let idx = new_runtime_index()
     let err = read_cflib_indexed(src, &mut lw, &mut idx)
@@ -134,7 +219,12 @@ def inspect_cflib(src: &Txt, cfg: &BuildConfig, infer: bool, entry: &Txt, signat
         if cfg.features.n > 0:
             say("error: portable CFL2 does not record build features\n")
             return 1
-        say(f"CFL2 portable target={target_name}: decode OK\n")
+        if json:
+            report.put("{\"format\":\"CFL2\",\"profile\":\"portable\",\"version\":null,\"target\":null")
+            report.put(",\"os\":null,\"cpu\":null,\"abi\":null,\"extensions\":null")
+            report.put(",\"build\":null,\"opt\":null,\"features\":null,\"external_symbols\":null")
+        else:
+            say(f"CFL2 portable target={target_name}: decode OK\n")
     else:
         let image = new_build_config()
         let image_name = cfl_target_name(((idx.flags >> 4) & 3) - 1, (idx.flags & cfl_os_mask()) >> 1, idx.abi, idx.extensions)
@@ -170,12 +260,32 @@ def inspect_cflib(src: &Txt, cfg: &BuildConfig, infer: bool, entry: &Txt, signat
         if not image.select(&txt_of(&image_name)):
             say("error: unknown CFL2 runtime target\n")
             return 1
-        say(f"{info}: decode OK\n")
-        say(f"version={cfl_runtime_version()} abi={image.abi()} extensions={idx.extensions} build={idx.build} features=[{txt_str(&idx.features)}]\n")
-    say(f"functions={lw.lib.nf} globals={lw.gl_n} literal_bytes={lw.sbytes.n}")
-    if not portable:
-        say(f" opt={lw.opt}")
-    say(" (decode only, no link)\n")
+        if json:
+            if not lib_runtime_json(&mut report, &image, &lw, &idx, &target_name):
+                say("error: invalid CFL2 external symbol\n")
+                return 1
+        else:
+            say(f"{info}: decode OK\n")
+            say(f"version={cfl_runtime_version()} abi={image.abi()} extensions={idx.extensions} build={idx.build} features=[{txt_str(&idx.features)}]\n")
+    if json:
+        report.put(",\"decode_target\":")
+        put_diag_string(&mut report, &target_name)
+        report.put(",\"functions\":")
+        report.put_int(lw.lib.nf)
+        report.put(",\"globals\":")
+        report.put_int(lw.gl_n)
+        report.put(",\"literal_bytes\":")
+        report.put_int(lw.sbytes.n)
+    else:
+        say(f"functions={lw.lib.nf} globals={lw.gl_n} literal_bytes={lw.sbytes.n}")
+        if not portable:
+            say(f" opt={lw.opt}")
+        say(" (decode only, no link)\n")
     if entry.n > 0:
-        return check_library_entry(entry, signature, src, &mut lw, &idx, portable)
+        if check_library_entry(entry, signature, src, &mut lw, &idx, portable, &mut report) != 0:
+            return 1
+    if json:
+        report.put("}\n")
+        if not write_fd_complete(1, &report):
+            return 1
     return 0

@@ -5,14 +5,17 @@
 # Inputs are read in the order given (an archive only contributes the members that define
 # something still needed). If no input defines `_start`, one that calls `main` is added.
 from exe import *
+from shared_elf import link_shared_elf
+from files import write_output
 from tool_version import tool_version
 from args import *
 from libc import chmod, fflush of c
 
-def usage() -> int:
+def usage(status: int) -> int:
     say("usage: cfld [-g] [-o out] [-L dir]... file.o|file.a|-lname ...\n")
+    say("       cfld --shared [-o lib.so] file.o  (one Coffee --pic ELF object)\n")
     fflush(0)
-    return 2
+    return status
 
 def starts_with(w: &Txt, head: &str) -> bool:
     if w.n < len(head):
@@ -44,14 +47,23 @@ def main() -> int:
     if a.n == 2 and a.get(1).is("--version"):
         say(f"cfld {tool_version()}\n")
         return 0
+    if a.n == 2 and (a.get(1).is("--help") or a.get(1).is("-h")):
+        return usage(0)
     let out = txt_of("a.out")
+    let shared = False
+    let named = False
     let dirs = new_txt()
     let i = 1
     while i < a.n:
         let w = a.get(i)
         if w.is("-o") and i + 1 < a.n:
             out = a.get(i + 1)
+            named = True
             i = i + 1
+        elif w.is("--shared"):
+            if shared:
+                return usage(2)
+            shared = True
         elif w.is("-L") and i + 1 < a.n:
             let d = a.get(i + 1)
             dirs.put_all(&d)
@@ -62,6 +74,32 @@ def main() -> int:
             dirs.put_all(&d)
             dirs.put_byte(10)
         i = i + 1
+    if shared:
+        if not named:
+            out = txt_of("lib.so")
+        let input = new_txt()
+        i = 1
+        while i < a.n:
+            let arg = a.get(i)
+            if arg.is("-o"):
+                i += 1
+                if i >= a.n:
+                    return usage(2)
+            elif not arg.is("--shared"):
+                if starts_with(&arg, "-") or input.n != 0:
+                    return usage(2)
+                input.put_all(&arg)
+            i += 1
+        if input.n == 0 or out.n == 0:
+            return usage(2)
+        let obj = read_file(&input)
+        if obj.n < 0:
+            say(f"ld: cannot read '{txt_str(&input)}'\n")
+            return 1
+        let so = link_shared_elf(&obj)
+        if so.n == 0:
+            return 1
+        return write_output(&out, &so)
     let l = new_linker()
     let seen = 0
     i = 1
@@ -96,7 +134,7 @@ def main() -> int:
             seen = seen + 1
         elif starts_with(&w, "-"):
             say(f"ld: unknown option '{txt_str(&w)}'\n")
-            return usage()
+            return usage(2)
         else:
             let data = read_file(&w)
             if data.n < 0:
@@ -106,10 +144,13 @@ def main() -> int:
             seen = seen + 1
         i = i + 1
     if seen == 0:
-        return usage()
+        return usage(2)
     let exe = link_exe(&mut l)
     if exe.n == 0:
         return 1
-    write_file(&out, &exe)
-    chmod(txt_str(&out), 493)
+    if write_output(&out, &exe) != 0:
+        return 1
+    if chmod(txt_str(&out), 493) != 0:
+        say(f"ld: cannot make '{txt_str(&out)}' executable\n")
+        return 1
     return 0
