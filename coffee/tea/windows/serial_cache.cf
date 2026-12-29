@@ -3,61 +3,9 @@
 from tea_platform import *
 from win_lock import sorted_names
 from std.mem import StrBuf
-from std.strings import ascii_lower, ends_with, contains
+from std.strings import ascii_lower, ends_with
 from std.path import path_join, dirname, basename
 from libc import read, close of c
-
-when target.os == "windows":
-    from host import cf_host_image of c
-    from std.strings import replace
-
-    def serial_image() -> str:
-        let data = new_buf(u8, 98304)
-        if cf_host_image(buf_ptr(data), len(data)) != 0:
-            return ""
-        return replace(&(buf_ptr(data) as str), "\\", "/")
-
-    def serial_compiler(image: &str, name: &str, sibling: bool) -> str:
-        if sibling:
-            return path_join(&dirname(image), name)
-        # CreateProcessW's bare-name search also depends on the parent
-        # executable and system directories. Do not guess its resolution.
-        if dep_absolute(&txt_of(name)) and ends_with(&ascii_lower(name), ".exe"):
-            return clone *name
-        return ""
-else:
-    from tea_host import _NSGetExecutablePath, realpath of c
-    from libc import getenv, access of c
-    from std.strings import split
-
-    def serial_real(path: &str) -> str:
-        let data = new_buf(u8, 4096)
-        if int(realpath(*path, buf_ptr(data))) == 0:
-            return ""
-        return clone (buf_ptr(data) as str)
-
-    def serial_image() -> str:
-        let data = new_buf(u8, 4096)
-        let size = new_buf(int, 1)
-        size[0] = len(data)
-        if _NSGetExecutablePath(buf_ptr(data), buf_ptr(size)) != 0:
-            return ""
-        return serial_real(&(buf_ptr(data) as str))
-
-    def serial_compiler(image: &str, name: &str, sibling: bool) -> str:
-        if contains(name, "/"):
-            if tea_test_path(*name) == 2:
-                return serial_real(name)
-            return ""
-        let env = getenv("PATH")
-        if int(env) == 0:
-            return ""
-        let dirs = split(&(env as str), ":")
-        for i in 0..dirs.len:
-            let path = path_join(&dirs.items[i], name)
-            if access(path, 1) == 0:
-                return serial_real(&path)
-        return ""
 
 # Match the Linux test digest and delimit fields outside the byte range.
 class SerialDigest:
@@ -77,6 +25,9 @@ class SerialDigest:
         let fd = tea_lock_open(*path)
         if fd < 0:
             raise Error(1, "unavailable cache input")
+        self.consume(path, fd)?
+
+    def consume(mut self, path: &str, fd: int) -> void raises Error:
         self.text(path)
         let data = new_buf(u8, 16384)
         let n = read(fd, buf_ptr(data), len(data))
@@ -100,14 +51,25 @@ class SerialDigest:
         for i in 0..names.len:
             let name = names.get(i)
             let path = path_join(dir, &name)
+            let leaf = ascii_lower(&name)
+            let tracked = leaf == "coffee.toml" or ends_with(&leaf, ".cf") or ends_with(&leaf, ".cfc") or ends_with(&leaf, ".cflib") or ends_with(&leaf, ".o") or ends_with(&leaf, ".obj") or ends_with(&leaf, ".lib") or ends_with(&leaf, ".a") or ends_with(&leaf, ".dll") or ends_with(&leaf, ".dylib")
+            when target.os == "windows":
+                # tea_lock_open already checks every prefix and the leaf.
+                # Recheck the kind on failure to distinguish directories.
+                if tracked:
+                    let fd = tea_lock_open(path)
+                    if fd >= 0:
+                        self.consume(&path, fd)?
+                        continue
             let kind = tea_lock_kind(path)
             if kind == 2:
                 self.walk(&path, depth + 1)?
             elif kind != 1:
                 raise Error(1, "unsafe cache input")
-            else:
-                let leaf = ascii_lower(&name)
-                if leaf == "coffee.toml" or ends_with(&leaf, ".cf") or ends_with(&leaf, ".cfc") or ends_with(&leaf, ".cflib") or ends_with(&leaf, ".o") or ends_with(&leaf, ".obj") or ends_with(&leaf, ".lib") or ends_with(&leaf, ".a") or ends_with(&leaf, ".dll") or ends_with(&leaf, ".dylib"):
+            elif tracked:
+                when target.os == "windows":
+                    raise Error(1, "incomplete cache input")
+                else:
                     self.file(&path)?
 
     def library(mut self, root: &str) -> void raises Error:

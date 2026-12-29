@@ -202,7 +202,7 @@ This reference describes Linux unless it says otherwise. The
 - Pass paths to `fmt` or omit them to scan `src/` and `tests/`. On Windows, `test` compiles and runs
   `tests/*.cf` or the relative paths you supply, one at a time. Only
   `-j 1` is supported. Each test process has a 600-second timeout.
-  Test caching and parallel execution are unavailable.
+  Pass `--cache` to reuse verified successes between runs.
 - Static `.cflib` inputs work with `check`, `build`, `run` and `test`. Use `-j 1` on Windows and macOS. `--debug` and shared `.cflib` deployment require Linux.
 
 <a id="命令"></a>

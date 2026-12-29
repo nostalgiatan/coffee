@@ -1,3 +1,7 @@
+from host import cf_host_image of c
+from std.strings import replace
+from std.path import dirname, path_join
+from std.strings import ascii_lower, ends_with
 from tea_win import tea_spawn, tea_dir, tea_same_dir, tea_replace, tea_lock_kind, tea_lock_open, tea_test_path, tea_same_name, tea_clear_result of c
 from std.mem import StrBuf
 
@@ -41,3 +45,18 @@ def test_workdir(dir: &str) -> str:
 
 def test_program(full: &str) -> str:
     return test_binary(full)
+
+def serial_image() -> str:
+    let data = new_buf(u8, 98304)
+    if cf_host_image(buf_ptr(data), len(data)) != 0:
+        return ""
+    return replace(&(buf_ptr(data) as str), "\\", "/")
+
+def serial_compiler(image: &str, name: &str, sibling: bool) -> str:
+    if sibling:
+        return path_join(&dirname(image), name)
+    # CreateProcessW's bare-name search also depends on the parent
+    # executable and system directories. Do not guess its resolution.
+    if dep_absolute(&txt_of(name)) and ends_with(&ascii_lower(name), ".exe"):
+        return clone *name
+    return ""

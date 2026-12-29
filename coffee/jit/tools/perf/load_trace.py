@@ -14,6 +14,10 @@ def collect(lib, image, small, count, output):
     read.argtypes, read.restype = (PTR, I64), I64
     phases = "prepare copy checksum directory schedule image reserve publish exports snapshot cleanup".split()
     buf = ct.create_string_buffer(2048)
+    # Even an invalid first call must neither leak the trace buffer nor
+    # expose a partial sample before any owner has been created.
+    assert lib.load(0, image, len(image), buf, len(buf)) < 0
+    assert read(None, 0) == 0
     with output.open("wb") as stream:
         for index in range(count):
             cycle(lib, image, len(image), index % WIDTH, index - 101)

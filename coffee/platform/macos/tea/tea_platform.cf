@@ -1,3 +1,8 @@
+from tea_host import _NSGetExecutablePath, realpath of c
+from libc import getenv, access of c
+from std.strings import split
+from std.path import path_join
+from std.strings import contains
 from tea_host import tea_spawn, tea_dir, tea_same_dir, tea_replace, tea_lock_kind, tea_lock_open, tea_test_path, tea_same_name, tea_clear_result, tea_input of c
 from std.mem import StrBuf
 
@@ -34,3 +39,32 @@ def test_workdir(dir: &str) -> str:
 
 def test_program(full: &str) -> str:
     return "./bin"
+
+def serial_real(path: &str) -> str:
+    let data = new_buf(u8, 4096)
+    if int(realpath(*path, buf_ptr(data))) == 0:
+        return ""
+    return clone (buf_ptr(data) as str)
+
+def serial_image() -> str:
+    let data = new_buf(u8, 4096)
+    let size = new_buf(int, 1)
+    size[0] = len(data)
+    if _NSGetExecutablePath(buf_ptr(data), buf_ptr(size)) != 0:
+        return ""
+    return serial_real(&(buf_ptr(data) as str))
+
+def serial_compiler(image: &str, name: &str, sibling: bool) -> str:
+    if contains(name, "/"):
+        if tea_test_path(*name) == 2:
+            return serial_real(name)
+        return ""
+    let env = getenv("PATH")
+    if int(env) == 0:
+        return ""
+    let dirs = split(&(env as str), ":")
+    for i in 0..dirs.len:
+        let path = path_join(&dirs.items[i], name)
+        if access(path, 1) == 0:
+            return serial_real(&path)
+    return ""
