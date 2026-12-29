@@ -261,8 +261,8 @@ class Ctx:
     def busy(self) -> bool:
         return self.publishing or self.exclusive or self.readers != 0
 
-    def publish(mut self, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int) -> int:
-        return publish_image(self, im, lw, flags, why, reserved)
+    def publish(mut self, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int, first_page: bool) -> int:
+        return publish_image(self, im, lw, flags, why, reserved, first_page)
 
     def bind_imports(mut self, old: int, lo: int, hi: int, apply: bool, err: object, errn: int) -> bool:
         return rebind(self, old, lo, hi, apply, err, errn)
@@ -698,16 +698,17 @@ def published_image_size(im: &Image, o: &Obj) -> int:
 
 # Publish under the registry lock. The caller turns this private slot
 # into an opaque handle only after checking all imports.
-def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int) -> int:
+def publish_image(c: &mut Ctx, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int, first_page: bool) -> int:
     # A failed link only needs a diagnostic. A successful link reuses this
     # growable buffer for symbol spellings instead of allocating another one.
     let w = Txt(b=new_buf(int, 32), n=0)
     let size = published_image_size(im, &lw.mc.o)
-    when target.os == "macos":
-        # The empty reservation can become the first RX unit. The macOS
-        # JIT uses 16 KiB image boundaries even on Intel's 4 KiB pages.
-        if reserved > 0 and im.total == 0:
-            size = 16384
+    if first_page:
+        # Round past the entire data and literal region. Linux modules can
+        # carry runtime globals even when every function is an independent
+        # leaf. No writable byte in the original image may become executable.
+        let page = primary_page_size()
+        size = image_round(im.total, page) + page
     let base = link_compiled_sized(im, &c.ex, 0, &mut w, &lw.mc.o, size)
     if base == 0:
         if w.n > 0:
@@ -1055,7 +1056,8 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
         put_err(err, errn, &why)
         return status
     if edit == ModuleEdit.Load:
-        let added = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle)
+        let first_page = reserve_first_page(&work, &images[0])
+        let added = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle, first_page)
         if added < 0:
             if work.handle > 0:
                 lazy_cancel(owner, work.handle)
@@ -1063,7 +1065,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
             return added
         let mh = ctxs[s][0].mods[added][0].handle
         if len(work.plans) > 0:
-            install_lazy(s, added, lw, work, &images[0])
+            install_lazy(s, added, lw, work, first_page)
         record_snapshot(ctxs[s][0].handle, mh, data, len_, ctxs[s][0].mods[added][0].base, images[0].data_at, images[0].slot_at - images[0].data_at)
         return mh
     let c = &ctxs[s][0]
@@ -1074,7 +1076,7 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # link without depending on the definitions it is replacing.
     let original = clone c.ex
     ctxs[s][0].ex.drop_owner(lo, hi, n)
-    let id = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle)
+    let id = ctxs[s][0].publish(&mut images[0], &mut lw, &flags, &mut why, work.handle, False)
     if id < 0:
         ctxs[s][0].ex = original
         put_err(err, errn, &why)

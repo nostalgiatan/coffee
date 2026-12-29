@@ -366,18 +366,29 @@ def extend_lazy_exports(s: int, id: int, lw: &Lower, plans: &mut buf<LazyPlan>, 
             ctxs[s][0].mods[id][0].ne += 1
     ctxs[s][0].mods[id][0].trim_index()
 
-def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork, primary: &Image) -> void:
+def primary_page_size() -> int:
+    when target.os == "macos":
+        return 16384
+    else:
+        return 4096
+
+def reserve_first_page(work: &LazyWork, im: &Image) -> bool:
+    if im.rx_end != 0 or im.nimp != 0 or len(work.plans) == 0:
+        return False
+    let p = &work.plans[0]
+    return len(p.directory) > 0 and p.count > 0 and p.directory[0].deps_at[p.count] == 0
+
+def install_lazy(s: int, id: int, take lw: Lower, take work: LazyWork, first_page: bool) -> void:
     let plans = &mut work.plans
     let indexed = len(plans[0].directory) > 0
     let nf = len(plans[0].row)
     if indexed:
         nf = plans[0].count
-        # Linking an entirely empty directory reserves one untouched RW
-        # page. Lend it once to an independent leaf. The module remains
-        # its sole owner, even if sealing fails after protection changes.
-        if primary.total == 0 and primary.nsym == 0 and primary.nimp == 0 and plans[0].directory[0].deps_at[nf] == 0:
+        # Lend the untouched final page once. The module owns it even
+        # when a flush fails after changing the page protection.
+        if first_page:
             let m = &ctxs[s][0].mods[id][0]
-            plans[0].pool_next = m.base
+            plans[0].pool_next = m.base + m.size - primary_page_size()
             plans[0].pool_end = m.base + m.size
     ctxs[s][0].mods[id][0].functions = nf
     let cap = ctxs[s][0].mods[id][0].ne + nf
@@ -455,7 +466,7 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
         if not ctxs[s][0].mods[id][0].work.plans[0].collect_indexed(index, span, lw):
             return -1
         # Use the primary page before allocating any additional pages.
-        if p.pool_next == m.base and p.pool_end > p.pool_next:
+        if p.pool_end == m.base + m.size and p.pool_end > p.pool_next:
             return 1
         # Keep sparse users on individual mappings. Queued neighbours
         # can share a reservation once their code fits in a single slot.
@@ -682,7 +693,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &Image, addre
     ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
     ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
     # The primary page has no independent allocation head to compact.
-    if address == 0 and base != m.base:
+    if address == 0 and (base < m.base or base >= m.base + m.size):
         let width = 0
         if count == span and im.nsym == span:
             width = span

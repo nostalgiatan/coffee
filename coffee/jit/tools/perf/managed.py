@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import sys
 import time
 
 from demand import I64, PTR, Binding, open_library
@@ -347,8 +348,10 @@ def exercise(lib, folder):
         primary = work[3]
         call(b"value_15", -4, 11)
         page = executable(h, mod)
-        # The first independent leaf seals the empty primary mapping.
-        assert primary == page and metrics(h, mod, work) == 0 and work[3] == primary, list(work)
+        # The first leaf seals the reserved tail without touching globals.
+        # Linux carries a runtime string page and a data page as well.
+        expected_primary = (3 if sys.platform.startswith("linux") else 1) * page
+        assert primary == expected_primary and metrics(h, mod, work) == 0 and work[3] == primary, (primary, page, list(work))
         assert lib.budget(h, mod, 63) == 0
         deadline = time.monotonic() + 15
         while True:
@@ -389,7 +392,7 @@ def exercise(lib, folder):
                 assert executable(h, mod) == 17 * page
         assert list(work[:3]) == [78, 78, 78] and work[5] == 16, list(work)
         assert executable(h, mod) == 18 * page
-        assert primary == page and work[3] == 18 * page
+        assert primary == expected_primary and work[3] == primary + 17 * page
         assert not lib.bound(h, ct.byref(key), ct.byref(I64(4)), 1, ct.byref(out), err, len(err))
         assert out.value == 21
         for i in reversed(range(78)):
