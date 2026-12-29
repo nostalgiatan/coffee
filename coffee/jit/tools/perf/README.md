@@ -23,7 +23,7 @@ This fixture cannot use the one-argument affine shortcut.
 
 Linux AArch64 has a separate native [driver](arm64.sh) for compiler
 bootstrap, checked FFI, cold and repeated calls, short cycles, resource
-sampling and fresh-process pairs. Each `devN-arm64-ROUND` artifact includes
+sampling and fresh-process pairs. Each `runtime-arm64-ROUND` artifact includes
 the exact revisions and digests and [validated paired timings](arm-report.py)
 in `paired.csv`. The extended Linux x86-64 Clang and Rust host comparisons
 are specific to the x86-64 suite.

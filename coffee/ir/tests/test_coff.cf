@@ -94,7 +94,14 @@ def main() -> int:
     let exported = function_code("c def api() -> int:\n    return 7\n")
     let local = function_code("def helper() -> int:\n    return 7\n")
     m += expect(24, yes(entry.same(&exported)), 1)
-    m += expect(25, yes(entry.n > local.n), 1)
+    # A constant integer leaf clobbers no nonvolatile registers.
+    m += expect(31, yes(entry.n > 0 and entry.same(&local)), 1)
+    # Keep the stronger frame check for functions with an actual call.
+    let called = function_code("from libc import puts of c\n\ndef main() -> int:\n    puts(\"x\")\n    return 7\n")
+    let api = function_code("from libc import puts of c\n\nc def api() -> int:\n    puts(\"x\")\n    return 7\n")
+    let helper = function_code("from libc import puts of c\n\ndef helper() -> int:\n    puts(\"x\")\n    return 7\n")
+    m += expect(25, yes(called.n > helper.n and helper.n > 0), 1)
+    m += expect(32, yes(called.same(&api)), 1)
     set_coff_source_order(True)
     let nm = new_txt()
     coff_text_prefix(&mut nm, 15)
