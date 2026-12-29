@@ -89,8 +89,9 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
   defaults to a Win64 EXE. Select `--emit-obj`, `--emit-flat` or `--emit-lib=runtime`
   for other outputs. The SDK examples below use explicit output names
   (`-o hello.cflib` and `-o plugin.cflib`). Runtime output otherwise includes
-  the target in its name. Windows can reuse modules with `--link-modules DIR --incremental CACHE`.
-  Source-level incremental builds and multiprocess compilation are unavailable.
+  the target in its name. Use [`--incremental DIR`](cli.md#incremental-cache)
+  for closed native executables or `--link-modules DIR --incremental CACHE`
+  to reuse modules without source. Both modes run in a single process.
 - **Projects and editors.** [Tea](tea.md) supports `init`, `deps`, `fmt`,
   `lock`, `update`, `recover`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
   [cflsp](../../coffee/lsp/README.md) accepts local dependency paths from

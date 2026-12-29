@@ -16,7 +16,7 @@ coffee2 -c header.h [-o output.cfc]
 
 `coffee2` 从一个入口编译程序。[tea](tea.zh-CN.md) 读取 `coffee.toml` 管理本地项目。外部模块通过 `-I` 或项目中的 include 目录查找。目前没有远程包管理。
 
-下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.zh-CN.md)默认生成 Win64 EXE，可选 `--emit-obj`、`--emit-lib=runtime` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，原生 Windows 和 macOS 可用 `--modules` 和带缓存的 `--link-modules`。普通源码增量模式、头文件转换和多进程并行仍需 Linux 宿主。
+下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.zh-CN.md)默认生成 Win64 EXE，可选 `--emit-obj`、`--emit-lib=runtime` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，原生 Windows 和 macOS 可用 `--incremental`、`--modules` 和带缓存的 `--link-modules`。头文件转换和多进程并行仍需 Linux 宿主。
 
 ## 源码诊断
 
@@ -58,7 +58,7 @@ coffee2 -c header.h [-o output.cfc]
 | `--frozen-imports` | 首次用 `--modules dir` 联合构建，在相同命令上加此选项，可用[本地导入记录](../architecture/modular-bootstrap.md#checked-imports)离线修改入口。忽略依赖源码和搜索候选的变化，缺少记录或契约不符时失败。恢复源码并去掉此项即可更新依赖。 |
 | `--modules dir` | 构建自包含的 Linux 静态、Windows PE 或 macOS Mach-O 程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。Windows 和 macOS 宿主使用 `-j 1`。 |
 | `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或在 Linux ELF 回放布局兼容的代码和等长活跃字面量修改。开发模式可复用兼容的 PE 代码布局和 Mach-O 代码区容量。 |
-| `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
+| `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |
 | `--no-cc` | Windows 目标强制使用内置 PE 链接器，无法解析的外部导入会报错。在 Linux x86-64、AArch64 和 RV64 上由 `cfld` 动态链接(`PT_INTERP`、`DT_NEEDED`、导入桩和 GOT、`BIND_NOW`、复制重定位),可用 glibc 和 `.so`。机器上没有 `cc` 时不加这个选项也自动如此。 |
@@ -128,7 +128,9 @@ qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
 
 `--time` 的 `signatures` 统计声明段的检查和恢复，`local AST` 统计在局部语法树上检查的区段，`body symbols` 累计这些区段导入的符号行数，同一声明可被多段导入。`typed bodies` 统计恢复和写入的函数体记录。[本地类型记录](../architecture/compilation-sessions.zh-CN.md#本地类型记录)可重放方法和隐式借用改写，所有权证明单独校验。
 
-`--incremental dir` 对可复用的内置静态链接在展开依赖前检查 `dir/build.manifest`。
+Windows 和 macOS 可连续运行两次 `coffee2 main.cf --incremental cache --verify --time`。目标系统和架构须与编译器宿主一致。驱动使用与 `--modules` 相同的单进程缓存、经校验的库和 `modules.manifest`，只走内置 PE 或 Mach-O 链接器，不回退到 `cc`。可省略 `-j` 或使用 `-j 1`，也可加 `--no-cc` 或 `--function-units --dev-link`。不支持对象、库、展开源码或调试输出、外部库输入、`--static` 和使用外部链接器的 `--dynamic`。`--frozen-imports` 仍需显式使用 `--modules`。切换两种参数写法会改变缓存键。
+
+`--incremental dir` 在展开依赖前检查 `dir/build.manifest`。适用于 Windows 和 macOS 的自包含本机程序，以及 Linux 的内置静态链接。
 自动选择静态链接也适用。编译器内容、工作目录、原始命令行、全部源码、曾经查找失败的路径、
 缓存对象及记录和可执行文件都通过校验时，驱动直接返回，跳过展开、解析、对象键计算和链接。
 `--time` 会显示 `cache hit`。比较两次构建时应保持参数及顺序一致，包括 `-j`、`-o` 和 `--time`。

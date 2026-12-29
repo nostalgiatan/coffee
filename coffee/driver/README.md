@@ -143,7 +143,9 @@ defaults to a Win64 console executable (`a.exe`). Use `--emit-obj`,
 `--emit-lib=runtime` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
 accepts several same-target Coffee objects with `--link-objects --no-cc`.
 A source build supports selected CRT, Kernel32 and
-Shell32 imports and the `cfjit.dll` API. Use `-I` for directories. Incremental builds, header
+Shell32 imports and the `cfjit.dll` API. Use `-I` for directories. For closed
+native applications, `--incremental DIR` uses the same single-process cache
+and built-in linker as `--modules DIR` on Windows and macOS. Header
 generation and parallel workers remain Linux features. The
 [SDK](../platform/windows/README.md) includes Tea, cflsp, the JIT executable,
 DLL and two host examples.
@@ -189,7 +191,7 @@ when LLD or an emulator is missing. See the [acceptance notes](../../docs/archit
 
 ## Reusing the parsed program
 
-[Incremental builds](INCREMENTAL.md) validate the static build manifest before
+[Incremental builds](INCREMENTAL.md) validate the build manifest before
 reading module fragments. On a miss the driver can reuse import indexes, [tokens from
 complete spans](src/module_tokens_cache.cf), declaration positions, alias
 rewrites and validated return-borrow summaries. It may omit unchanged

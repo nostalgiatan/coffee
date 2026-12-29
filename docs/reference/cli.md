@@ -37,9 +37,8 @@ coffee2 -c header.h [-o output.cfc]
 This reference assumes a Linux host. The [Windows preview](../../coffee/platform/windows/README.md)
 produces a Win64 executable by default. It also supports `--emit-obj`,
 `--emit-lib=runtime`, `--emit-flat`, `-I dir`, `--verify` and `-j 1`. Windows and macOS support
-`--modules` and cached `--link-modules` for native applications. Plain
-incremental source builds, C header conversion and parallel compilation
-require a Linux host.
+`--incremental`, `--modules` and cached `--link-modules` for native applications.
+C header conversion and parallel compilation require a Linux host.
 
 <a id="选项"></a>
 
@@ -98,7 +97,7 @@ require a Linux host.
 | `--edit-module PATH` | With `--frozen-imports`, read only a recorded imported file or the recorded imports beneath a directory. The entry and other files stay pinned. A change requiring another unit to rebuild is rejected unless it is also selected. |
 | `--modules dir` | Build a closed Linux static, Windows PE or macOS Mach-O program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. Use `-j 1` on Windows and macOS hosts. |
 | `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay compatible code and equal-length live literal edits on Linux ELF. See `--dev-link` for optional host layout reuse. |
-| `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
+| `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire executable. |
 | `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
 | `-g` | Keep symbols and generate [debug information](#debug-information). |
 | `--lines file` | Write a [source line table](#map-addresses-to-source-lines) for a non-incremental native build. |
@@ -349,8 +348,17 @@ Use `cfjit --help` for program and worker options.
 ## Incremental cache
 
 For eligible builds, `--incremental dir` checks `dir/build.manifest`
-before expanding dependencies. This applies to both explicit and automatic
-static links with the built-in linker.
+before expanding dependencies. This covers explicit and automatic static
+links on Linux and closed native applications on Windows and macOS.
+
+On Windows and macOS, run `coffee2 main.cf --incremental cache --verify --time`
+twice. The target OS and CPU must match the compiler host. The driver uses
+one process and the same checked libraries, `modules.manifest` and built-in
+PE or Mach-O linker as `--modules`. It never falls back to `cc`. Omit `-j`
+or use `-j 1`. You can add `--no-cc` or `--function-units --dev-link`.
+Object, library, flat and debug outputs, external library inputs, `--static`
+and external `--dynamic` links are unsupported. Use explicit `--modules` for
+`--frozen-imports`. Switching between the two spellings changes the cache key.
 
 To reproduce a cache hit, run the same command in the same directory.
 Keep all arguments in the same order, including `-j`, `-o` and `--time`.

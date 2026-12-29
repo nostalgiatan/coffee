@@ -43,7 +43,7 @@ coffee/platform/windows/tests/portable.sh target/win64 target/win64-tests
 apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.exe
 ```
 
-- **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。下文沿用 SDK 的显式输出名（`-o hello.cflib` 和 `-o plugin.cflib`）。省略 `-o` 时，runtime 文件名包含目标平台。Windows 支持 `--link-modules DIR --incremental CACHE` 复用模块，暂不支持直接从源码增量编译和多进程编译。
+- **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。下文沿用 SDK 的显式输出名（`-o hello.cflib` 和 `-o plugin.cflib`）。省略 `-o` 时，runtime 文件名包含目标平台。自包含的本机可执行程序可用 [`--incremental DIR`](cli.zh-CN.md#增量缓存) 从源码增量编译，也可用 `--link-modules DIR --incremental CACHE` 无源码复用模块。两种方式都采用单进程。
 - **项目与编辑器**　[Tea](tea.zh-CN.md) 支持 `init`、`deps`、`fmt`、`lock`、`update`、`recover`、`pack`、`unpack`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.zh-CN.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。`tea.exe lsp --locked` 在启动诊断、定义跳转和补全服务前校验本地依赖。
 - **网络**　[cfserver](../../apps/cfserver/README.zh-CN.md) 通过 `std.net` 调用 Winsock 2，在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CFL2 运行器的宿主函数范围保持原样。
 - **独立执行**　`cfjit.exe hello.cflib` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CFL2 标志](ir-object.md)。

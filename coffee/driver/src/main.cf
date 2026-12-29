@@ -249,6 +249,9 @@ def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
                 cli.edit.put_all(&w)
                 want_edit = False
             elif want_cache:
+                if w.n == 0 and driver_system() == os_macos():
+                    say("error: expected a non-empty build directory\n")
+                    cli.set_bad()
                 cli.cache.put_all(&w)
                 want_cache = False
             elif want_lines:
@@ -499,7 +502,7 @@ def print_usage() -> void:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [--time|--time=trace] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n")
+        say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [--time|--time=trace] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... [--import-lib=NAME] --no-cc [-o output.exe]\n")
         return
     when target.os == "linux":
         say("usage: coffee2 [--session] ")
@@ -647,6 +650,11 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if diag_json and (t_on or cli.lint or cli.stats or ir_dump):
         say("error: --diagnostics=json conflicts with --time, --lint-perf, --stats and --emit-ir\n")
         return 2
+    # Frozen views require explicit --modules. Live native edits use the
+    # same checked units and built-in linker, with the original argv as key.
+    let host_incremental = cli.cache.n > 0 and not cli.modular and not cli.link_modules and (windows_driver() or driver_system() == os_macos())
+    if host_incremental and cli.frozen_at == 0:
+        cli.modular = True
     if dev_link_slots:
         let elf = target_os == os_linux() and target_arch == arch_x86_64() and not cli.dynamic
         let hosted_dev = (target_os == os_windows() or target_os == os_macos()) and (cli.modular or cli.link_modules)
@@ -688,22 +696,24 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if cli.function_units and (cli.cache.n == 0 or cli.debug or cli.link_only or cli.link_modules or cli.emit_only or cli.flat_only or cli.gen_cfc or cli.emit_lib or cli.runtime_lib or cli.shared):
         say("error: --function-units requires a source build with --incremental or --modules and no -g\n")
         return 2
-    if windows_driver() and cli.cache.n > 0 and not cli.modular and not cli.link_modules:
-        say("error: --incremental on Windows requires --link-modules\n")
-        return 2
     if cli.modular or cli.link_modules:
         let linux = target_os == os_linux() and not tg_win64() and not cli.dynamic
         let hosted = False
         when not build.feature("coffee.single"):
             hosted = (target_os == os_windows() or target_os == os_macos()) and not cli.static_link and (not cli.dynamic or use_builtin_dynamic)
         let native = driver_system() == os_linux() or driver_system() == target_os
+        if host_incremental:
+            native = native and fl.cfg.cpu == fl.cfg.host_cpu
         if driver_system() != os_linux():
             if cli.jobs > 1:
                 say("error: native module builds require -j 1 on this host\n")
                 return 2
             cli.jobs = 1
         if not native or not (linux or hosted) or cli.scalar != 0 or cli.wasm or cli.debug or cli.gen_cfc or cli.have_c or cli.link_only or cli.emit_only or cli.flat_only or cli.emit_lib or cli.runtime_lib or cli.shared or cli.lines_path.n > 0 or elf_hide or target_sandbox or fl.static_inputs.n > 0:
-            say("error: module sets require Linux static, Windows PE or macOS Mach-O with the built-in linker\n")
+            if host_incremental:
+                say("error: --incremental requires a native Windows or macOS source executable with the built-in linker\n")
+            else:
+                say("error: module sets require Linux static, Windows PE or macOS Mach-O with the built-in linker\n")
             return 2
         if cli.link_modules:
             if cli.modular or cli.output.n == 0 or fl.dirs.n > 0 or is_cflib_path(&cli.output) or cli.output.same(&unit_manifest_path(&cli.input)):
@@ -804,10 +814,9 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if cli.scalar == 0 and ((cli.emit_only and (cli.flat_only or cli.runtime_lib)) or (cli.flat_only and cli.runtime_lib)):
         say("error: select only one output mode\n")
         return 1
-    if driver_system() == os_macos():
-        if (cli.cache.n > 0 and not cli.modular) or (not (cli.emit_only or cli.flat_only or cli.runtime_lib or cli.wasm) and target_os == os_linux() and cli.scalar == 0):
-            say("error: the macOS driver requires --modules or --link-modules for caching and cannot host Linux links\n")
-            return 1
+    if driver_system() == os_macos() and not (cli.emit_only or cli.flat_only or cli.runtime_lib or cli.wasm) and target_os == os_linux() and cli.scalar == 0:
+        say("error: the macOS driver cannot host Linux links\n")
+        return 1
     if windows_driver():
         if not (cli.emit_only or cli.flat_only or cli.runtime_lib or cli.wasm) and (target_os != os_windows() or cli.scalar != 0):
             say("error: the Windows host only links Win64 executables\n")
@@ -1013,7 +1022,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         say("error: --static has no meaning for Windows: the program imports the Windows C runtime\n")
         return 1
     if target_os == os_windows() and not cli.emit_only and ((cli.cache.n != 0 and not cli.modular) or target_sandbox):
-        say("error: Windows executables do not support incremental builds or sandbox mode\n")
+        say("error: cross-compiling Windows executables with --incremental or using sandbox mode is unsupported\n")
         return 1
     if fl.static_inputs.n == 0 and not cli.emit_only and not cli.dynamic and target_os == os_linux() and not fl.needs_host and fl.static_objs_complete():
         # nothing the built-in C library lacks is imported: no `cc` needed

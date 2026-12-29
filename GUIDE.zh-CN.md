@@ -211,7 +211,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `coffee2 --inspect-lib plugin.cflib --json` | 读取[模块信息](docs/reference/ir-object.md#read-a-machine-readable-inventory)，runtime 模块还会列出显式引用的外部符号 |
 | `coffee2 --check-lib plugin.cflib --target=x86_64-windows --json` | 部署前按目标平台完整检查函数。退出码为零时读取 JSON |
 | `cfprof --json report.json -- ./prog` | 在 Linux x86-64、AArch64 或 RV64 上把采样报告写入新文件。采样器和被测程序的架构须一致 |
-| `coffee2 input.cf --incremental target/obj -j 1` | 在 Linux 按源文件增量编译，复用未变化的目标文件 |
+| `coffee2 input.cf --incremental target/obj -j 1` | 按源文件复用有效对象，适用于 Linux 和 Windows、macOS 上自包含的本机程序 |
 | `coffee2 input.cf --modules target/units -j 1 -o app` | 为 Linux、Windows 或 macOS 保存[模块集合](docs/architecture/modular-bootstrap.md) |
 | `coffee2 --link-modules target/units --incremental target/slots -o restored` | 从模块集合无源码重建同目标程序 |
 | `coffee2 -c header.h` | 从 C 头文件生成 `.cfc` 声明 |
@@ -329,7 +329,7 @@ coffee2 answer.cf --target=aarch64-none --emit-obj --verify -o answer.o
 ## 当前限制
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
-- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。直接从源码增量编译、机器码验证和静态运行时仍限 Linux。Windows 和 macOS 可用 `--link-modules DIR --incremental CACHE` 复用模块的机器码。Windows 沙盒使用 Job Object。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
+- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持同目标的多个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。机器码验证和静态运行时仍限 Linux。Windows 和 macOS 支持[本机源码增量编译](docs/reference/cli.zh-CN.md#增量缓存)，也可用 `--link-modules DIR --incremental CACHE` 复用模块的机器码。Windows 沙盒使用 Job Object。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。
 - [可移植目标](docs/reference/portable-targets.zh-CN.md)包括带整数宿主接口、字符串和缓冲区的 WebAssembly 模块。Windows ARM64 可从源码构建编译器、Tea、LSP 和可信嵌入式 JIT。macOS 可用 `--no-cc` 直接链接可写全局变量和 [53 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入需要 Apple 的链接工具。FreeBSD 和裸机目标需要外部链接器和启动环境。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。
 

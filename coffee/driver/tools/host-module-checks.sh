@@ -64,6 +64,10 @@ CF
         "$compiler" split.cf "${flags[@]}" "$@" --function-units --modules units --time -o direct.exe > build.log 2>&1 || { cat build.log; exit 1; }
         grep -F 'function units: 2 split' build.log
         "$compiler" split.cf "${flags[@]}" "$@" --function-units --modules dev --dev-link --time -o dev.exe > dev.log 2>&1 || { cat dev.log; exit 1; }
+        if [[ $# == 0 ]]; then
+            "$compiler" split.cf "${flags[@]}" --function-units --incremental local --dev-link --time -o local.exe
+            cmp dev.exe local.exe
+        fi
         "$compiler" --link-modules dev "${flags[@]}" "$@" --incremental dev-slots --dev-link --time -o saved.exe > dev-slots.log 2>&1 || { cat dev-slots.log; exit 1; }
         cmp dev.exe saved.exe
         if [[ $value == 39 ]]; then
@@ -91,6 +95,63 @@ CF
         test "$rc" = 42
     fi
 )
+# Exercise the native source spelling without --no-cc or an explicit job count.
+native_incremental() (
+    cp -R src live
+    cd live
+    build=(entry.cf --incremental "source cache" --verify --time -o live.exe)
+    rebuild() {
+        PATH="$PWD" "$compiler" "${build[@]}" > live.log 2>&1 || { cat live.log; exit 1; }
+        grep -E "^incremental: $1" live.log || { cat live.log; exit 1; }
+    }
+    rebuild '2 compiled, 0 reused'
+    cmp ../direct.exe live.exe
+    test -s "source cache/modules.manifest"
+    rebuild '0 compiled, 2 reused \(manifest hit\)'
+
+    # A damaged module must invalidate a hit even with a good executable.
+    member=("source cache"/score_*.cflib)
+    cp "${member[0]}" original.cflib
+    printf 'broken' > "${member[0]}"
+    rebuild '1 compiled, 1 reused'
+    cmp original.cflib "${member[0]}"
+    rebuild '0 compiled, 2 reused \(manifest hit\)'
+
+    sed 's/= 39/= 40/' score.cf > changed
+    mv changed score.cf
+    rebuild '[12] compiled,'
+    "$compiler" entry.cf "${flags[@]}" --modules fresh -o fresh.exe
+    cmp fresh.exe live.exe
+    rebuild '0 compiled, 2 reused \(manifest hit\)'
+    check_image live.exe
+    rc=0
+    ./live.exe || rc=$?
+    test "$rc" = 43
+
+    reject_source() {
+        local reason=$1 status=0
+        shift
+        "$compiler" entry.cf --incremental bad "$@" -o reject.exe > reject.log 2>&1 || status=$?
+        if [[ $status != 2 || -e reject.exe || -e bad ]] || ! grep -Fq -- "$reason" reject.log; then
+            cat reject.log >&2
+            echo "Expected --incremental rejection for $*, got status $status" >&2
+            exit 1
+        fi
+    }
+    if [[ $(uname -s) == Darwin ]]; then
+        other=aarch64-macos
+        if [[ $(uname -m) == arm64 ]]; then other=x86_64-macos; fi
+    else
+        other=aarch64-windows
+        if [[ $PE_MACHINE == aa64 ]]; then other=x86_64-windows; fi
+    fi
+    for option in --emit-obj --emit-flat --emit-lib --emit-lib=runtime --shared --dynamic --static -g --sandbox --target=x86_64-linux --target="$other"; do
+        reject_source 'error: --incremental requires' "$option"
+    done
+    reject_source '--frozen-imports requires --modules' --frozen-imports
+    reject_source 'choose one build directory' --modules units
+    reject_source '-j 1' -j 2
+)
 if [[ ${3:-} == --native ]]; then
     check_image() {
         if [[ $(uname -s) == Darwin ]]; then
@@ -113,6 +174,7 @@ if [[ ${3:-} == --native ]]; then
     done
     grep -F '(manifest hit)' build.log
     check_image direct.exe
+    native_incremental
     cp "unit cache/"{*.cflib,modules.manifest} dist/
     mv src offline
     mv "unit cache" offline/units

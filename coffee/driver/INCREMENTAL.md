@@ -18,13 +18,15 @@
 
 ## 导出可重新链接的库
 
-Windows PE 和 macOS Mach-O 的封闭程序也可使用 `--modules DIR` 和 `--link-modules DIR`。非 Linux 宿主使用 `-j 1`。无源码链接可以校验和复用本机对象、命中或恢复镜像。默认在库变化后重新布局。加 `--dev-link` 可复用 PE 代码区或 Mach-O 的单元容量。普通 `--incremental DIR` 源码构建仍限 Linux。
+Windows PE 和 macOS Mach-O 的封闭程序也可使用 `--modules DIR` 和 `--link-modules DIR`。非 Linux 宿主使用 `-j 1`。无源码链接可以校验和复用本机对象、命中或恢复镜像。默认在库变化后重新布局。加 `--dev-link` 可复用 PE 代码区或 Mach-O 的单元容量。
+
+在 Windows 和 macOS 上，`coffee2 main.cf --incremental DIR --verify --time` 为宿主系统和架构生成可执行程序，默认单进程。它沿用 `--modules` 的对象、CFL2 库与清单校验，仅使用内置链接器。原始命令行参与缓存键，切换参数写法后需重新验证。冻结导入仍须显式使用 `--modules`。见[本机回归](tools/host-module-checks.sh)。
 
 `--modules DIR` 复用增量单元划分、借用检查和静态链接回放。它另存各单元优化后的 CFL2 和清单，因此不会只依靠可执行文件跳过库校验。对象缺失时可直接从库生成。用 `--link-modules DIR -o app` 在不提供源码或对象的目录重新链接。传入 `--incremental cache` 时，`units.link` 记录摘要和可选的 ELF 布局，`units.image` 只保留一份可替换的镜像。输出缺失可核验后恢复，一个或多个对象变动且布局兼容时可回放。[多对象回放](tests/test_unit_relink_many.md)按链接顺序核对每个旧对象摘要，在输出目录暂存完整结果，校验后再重命名。输出损坏或布局不兼容则重新链接。参见[模块化自举](../../docs/architecture/modular-bootstrap.md)。
 
 ## 哪些构建能跳过链接
 
-驱动在读取入口并处理 C 头文件选项后、展开依赖前检查 `DIR/build.manifest`。清单只记录本次实际成功的内置静态链接。自动静态链接也适用。带外部库、需要主机库、动态链接或回退到系统链接器的构建继续走正常链接流程。`--emit-obj`、`--emit-flat`、`--emit-lib=runtime`、`--have-c`、`--lines`、`--stats`、`--lint-perf` 和 `--emit-ir` 等额外输出不能由该清单代替。
+驱动在读取入口并处理 C 头文件选项后、展开依赖前检查 `DIR/build.manifest`。清单可记录 Linux 内置静态链接（包括自动静态链接）和内置的 PE、Mach-O 模块链接。Linux 下带外部库、需要主机库、动态链接或回退到系统链接器的构建继续走正常链接流程。`--emit-obj`、`--emit-flat`、`--emit-lib=runtime`、`--have-c`、`--lines`、`--stats`、`--lint-perf` 和 `--emit-ir` 等额外输出不能由该清单代替。
 
 `--time` 显示 `cache hit` 时，本次构建只检查了输入与产物，没有展开、解析、计算对象键或链接。日志保留 `incremental: 0 compiled, N reused`，N 沿用原有统计口径，包含按需使用的数字格式化运行时，不含 minrt。
 
