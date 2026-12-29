@@ -24,7 +24,8 @@ for side in previous candidate; do
     bash "$src/coffee/jit/tools/build-lib.sh" "$dst/coffee2" "$dst"
     client=http_fresh_client
     if [[ $side == candidate ]]; then client=http_pool_client; fi
-    "$dst/coffee2" "$perf/../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --static -o "$dst/pool-client"
+    cp "$perf/../../../../library/std/tools/$client.cf" "$src/pool-probe.cf"
+    (cd "$src" && "$dst/coffee2" pool-probe.cf -I library -j 1 --verify --static -o "$dst/pool-client")
     "$dst/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$dst/contention.cflib"
     "$dst/coffee2" --check-lib "$dst/contention.cflib" --target=aarch64-linux
     scope_direct=0

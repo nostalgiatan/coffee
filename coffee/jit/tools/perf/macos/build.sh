@@ -35,7 +35,8 @@ build() {
         python3 -B "$perf/demand.py" "$bin/coffee2" "$dir" --prepare "$target"
         client=http_fresh_client
         if [[ $name == candidate ]]; then client=http_pool_client; fi
-        "$bin/coffee2" "$perf/../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --no-cc --target="$target" -o "$dir/pool-client"
+        cp "$perf/../../../../library/std/tools/$client.cf" "$src/pool-probe.cf"
+        (cd "$src" && "$bin/coffee2" pool-probe.cf -I library -j 1 --verify --no-cc --target="$target" -o "$dir/pool-client")
         "$bin/coffee2" "$perf/contention.cf" --target="$target" -j 1 -O1 --verify --emit-lib=runtime -o "$dir/contention.cflib"
         if [[ $name == candidate ]]; then
             python3 -B "$perf/../hybrid/check.py" "$bin/coffee2" "$dir" --prepare "$target"

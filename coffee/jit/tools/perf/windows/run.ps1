@@ -81,7 +81,13 @@ foreach ($side in 'previous','candidate') {
         }
         Invoke-CheckedProgram $compiler "$PSScriptRoot/../contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o contention.cflib
         $client = if ($side -eq 'candidate') { 'http_pool_client' } else { 'http_fresh_client' }
-        Invoke-CheckedProgram $compiler "$PSScriptRoot/../../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --no-cc -o pool-client.exe
+        Copy-Item -LiteralPath "$PSScriptRoot/../../../../../library/std/tools/$client.cf" -Destination "$src/pool-probe.cf"
+        Push-Location $src
+        try {
+            Invoke-CheckedProgram $compiler pool-probe.cf -I library -j 1 --verify --no-cc -o "$out/pool-client.exe"
+        } finally {
+            Pop-Location
+        }
         $scopeFlags = @()
         if ($side -eq 'candidate') { $scopeFlags += '/DCFJIT_PERF_DIRECT' }
         Invoke-CheckedProgram cl.exe /nologo /std:c11 /O2 /MT /D_CRT_SECURE_NO_WARNINGS @scopeFlags "$PSScriptRoot/../scope.c" cfjit.lib /Fe:scope.exe

@@ -91,11 +91,15 @@ def run(client, mode):
             server.listen()
             sel.register(server, selectors.EVENT_READ, (i, 0))
             ports.append(server.getsockname()[1])
-        command = [str(client.resolve()), str(ports[0])]
+        # The v0.13.0 Darwin SDK has no argv adapter. Use the same input
+        # transport on both sides, outside the timed request loop.
+        params = str(ports[0])
         if mode != "baseline":
-            command.extend((str(ports[1]), mode))
-        with subprocess.Popen(command, stdout=log) as proc:
+            params += f" {ports[1]} {mode}"
+        with subprocess.Popen([str(client.resolve())], stdin=subprocess.PIPE, stdout=log) as proc:
             try:
+                proc.stdin.write(params.encode("ascii"))
+                proc.stdin.close()
                 expected = serve(sel, proc, mode, ports)
                 if proc.wait(5):
                     raise RuntimeError((mode, proc.returncode))

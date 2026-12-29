@@ -28,7 +28,8 @@ build() {
     bash "$src/coffee/jit/tools/build-lib.sh" "$dst/coffee2" "$dst"
     client=http_fresh_client
     if [[ $rev == candidate ]]; then client=http_pool_client; fi
-    "$dst/coffee2" "$perf/../../../../library/std/tools/$client.cf" -I "$src/library" -j 1 --verify --static -o "$dst/pool-client"
+    cp "$perf/../../../../library/std/tools/$client.cf" "$src/pool-probe.cf"
+    (cd "$src" && "$dst/coffee2" pool-probe.cf -I library -j 1 --verify --static -o "$dst/pool-client")
     local binding=$src/coffee/jit/bindings/rust
     mkdir -p "$binding/examples"
     cp "$perf/consumer.rs" "$binding/examples/perf.rs"
