@@ -404,7 +404,45 @@ The client only reuses fully framed responses. A close or upgrade signal,
 an EOF-delimited body, a protocol error or an I/O error retires the socket.
 The client probes idle sockets before sending and never retries a write.
 A peer can still close after that probe, so handle request errors even on
-a warm connection. DNS and HTTPS calls do not use this pool.
+a warm connection.
+
+### One owner for DNS, HTTP and HTTPS
+
+Keep a synchronous [WebClient](src/web.cf) per caller. The constructor takes
+the HTTP socket capacity, idle time in milliseconds and number of positive
+DNS cache slots (1–4096). The example assumes a local DNS server for
+`service.test` and a local HTTP service.
+
+```coffee
+from std.web import WebClient
+from std.dns import dns_a
+
+let client = WebClient.new(8, 30000, 64)?
+let local = client.get("127.0.0.1", 8080, "/health", 5000)?
+let named = client.get_name("service.test", 80, "/health", dns_a, "127.0.0.1", 53, 5000)?
+let data = client.download("https://example.org/", 1048576)?
+client.clear()
+```
+
+`get` and `post` accept the same arguments as on `HttpPool`. For named HTTP,
+`get_name` and `request_name` match `http_dns_get` and `http_dns_request`.
+The DNS lookup and HTTP exchange share one deadline. The client checks
+the DNS cache before choosing an idle socket. Only the same original Host,
+address, port, record type and resolver can reuse it. A TCP connect failure
+can advance to the next address before any request bytes are sent.
+
+`download` has the same limit, TLS verification, resolver and platform
+timeouts as `std.https.download`. It keeps a separate libcurl handle or
+WinHTTP session, so the backend can reuse verified connections. The HTTP
+socket count does not bound that backend cache. The client retires the
+session on a transfer failure and checks for session inactivity at the next
+download. `clear()` releases both transports and the DNS entries. It retains
+the configuration. Drop the owner or clear it when replacing trust files.
+
+On Linux and macOS, `WebClient.with_ca(8, 30000, 64, &path)?` sets libcurl's
+CA file to an absolute PEM path. Other system trust sources depend on the
+TLS backend. Windows uses its trust store and rejects this constructor.
+For static Linux HTTP-only programs use `HttpPool` or `std.http_dns` directly.
 
 For hostnames, import the corresponding calls from [std.http_dns](src/http_dns.cf).
 Use `dns_a` or `dns_aaaa` from `std.dns` and pass the DNS server IP and port

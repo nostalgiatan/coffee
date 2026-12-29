@@ -217,7 +217,28 @@ pool.clear()
 
 `get`、`post` 和 `request` 的参数与上表对应函数相同。连接池串行处理 HTTP/1.1 请求，每组完全匹配的 IP 字面量和端口最多保留一条连接。不同客户端应各自持有连接池。容量可设为 1 至 256，空闲上限为 1 至 2,147,483,647 毫秒。每次请求时关闭过期连接，池满且没有匹配项时淘汰最久未使用的连接。`clear()` 关闭全部连接后仍可继续使用该池。池离开作用域时也会关闭连接。
 
-只有完整接收且边界明确的响应才能复用连接。收到关闭或升级信号、靠 EOF 结束的正文，或遇到协议和读写错误时，客户端会关闭连接。客户端在发送前探测空闲连接，开始写入后不会自动重试。对端仍可能在探测后断开，调用方须处理错误。DNS 和 HTTPS 接口不使用此池。
+只有完整接收且边界明确的响应才能复用连接。收到关闭或升级信号、靠 EOF 结束的正文，或遇到协议和读写错误时，客户端会关闭连接。客户端在发送前探测空闲连接，开始写入后不会自动重试。对端仍可能在探测后断开，调用方须处理错误。
+
+### 统一管理 DNS、HTTP 和 HTTPS
+
+每个调用方可以保留一个同步 [WebClient](src/web.cf)。构造参数依次是 HTTP 套接字容量、空闲毫秒数和 DNS 正向缓存槽数（1 至 4096）。下面的示例假设本机 DNS 能解析 `service.test`，且本机运行着 HTTP 服务。
+
+```coffee
+from std.web import WebClient
+from std.dns import dns_a
+
+let client = WebClient.new(8, 30000, 64)?
+let local = client.get("127.0.0.1", 8080, "/health", 5000)?
+let named = client.get_name("service.test", 80, "/health", dns_a, "127.0.0.1", 53, 5000)?
+let data = client.download("https://example.org/", 1048576)?
+client.clear()
+```
+
+`get` 和 `post` 与 `HttpPool` 的同名方法参数一致。按域名访问 HTTP 时，`get_name` 和 `request_name` 的参数分别与 `http_dns_get` 和 `http_dns_request` 一致。解析和请求共用同一截止时间。客户端先检查 DNS 缓存，只有原始 Host、目标地址、端口、记录类型和解析服务器全部匹配才会复用连接。只有建立 TCP 连接失败且尚未发送请求时，才能尝试下一个地址。
+
+`download` 沿用 `std.https.download` 的响应上限、证书和主机名校验、系统解析器及平台超时设置。HTTPS 单独持有 libcurl 句柄或 WinHTTP 会话，由后端复用连接，后端缓存不受 HTTP 套接字容量限制。传输失败会释放会话，下次下载前检查会话是否已空闲过久。`clear()` 释放连接、会话和 DNS 缓存，保留配置。替换信任文件时应先清空或销毁客户端。
+
+Linux 和 macOS 可用 `WebClient.with_ca(8, 30000, 64, &path)?` 将 libcurl 的 CA 文件设为 PEM 绝对路径，其他系统信任来源取决于 TLS 后端。Windows 使用系统信任库并拒绝此构造方法。Linux 静态程序若只需明文 HTTP，可直接使用 `HttpPool` 或 `std.http_dns`。
 
 按域名请求时，从 [std.http_dns](src/http_dns.cf) 导入对应接口。`qtype` 选用 `std.dns` 的 `dns_a` 或 `dns_aaaa`。DNS 服务器 IP 和端口与 HTTP 端口分开传入。
 

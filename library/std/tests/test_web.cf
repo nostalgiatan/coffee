@@ -1,0 +1,45 @@
+from std.web import WebClient
+from std.dns import dns_a
+from std import eprintln
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let client = WebClient.new(2, 30000, 4)
+    try:
+        let bad = client.get_name("bad/name", 80, "/", dns_a, "127.0.0.1", 53, 1)
+        return 2
+    except Error as err:
+        if err.code != 1:
+            return 3
+    try:
+        let bad = client.download("http://localhost/", 32)
+        return 4
+    except Error as err:
+        if err.code != 1:
+            return 5
+    try:
+        let bad = WebClient.with_ca(1, 1, 1, "relative.pem")
+        return 6
+    except Error as err:
+        if err.code != 1:
+            return 7
+    try:
+        let bad = client.get("127.0.0.1", 80, "/", 0)
+        return 8
+    except Error as err:
+        if err.code != 1:
+            return 9
+    when target.os != "windows":
+        let custom = WebClient.with_ca(1, 100, 1, "/tmp/coffee-ca.pem")
+        custom.clear()
+        if custom.ca_file != "/tmp/coffee-ca.pem" or len(custom.secure) != 0:
+            return 11
+    client.clear()
+    client.clear()
+    if len(client.secure) != 0 or len(client.http.slots) != 2 or len(client.dns.slots) != 4:
+        return 10
+    return 0

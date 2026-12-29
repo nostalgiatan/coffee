@@ -1,0 +1,101 @@
+# One synchronous owner for DNS, HTTP and the platform HTTPS cache.
+from std.dns_cache import DnsCache
+from std.http_pool import HttpPool
+from std.http_dns import http_dns_host, http_cached_lookup
+from std.http_client import HttpHeaders, HttpResponse, http_deadline, http_build_wire
+from std.https import valid_https_url
+from std.platform.https import HttpsSession
+from std.reactor import Reactor
+from std.time import monotonic_ns
+from std.sys import sys_path_has_nul
+
+class WebClient:
+    dns: DnsCache
+    http: HttpPool
+    secure: buf<HttpsSession>
+    idle_since: int
+    ca_file: str
+    active_ca: str
+
+    def new(capacity: int, idle_ms: int, dns_slots: int) -> WebClient raises Error:
+        let http = HttpPool.new(capacity, idle_ms)?
+        let dns = DnsCache.new(dns_slots)?
+        return WebClient(dns=take dns, http=take http, secure=new_buf(HttpsSession, 0), idle_since=0, ca_file="", active_ca="")
+
+    # Select the CA file when constructing the owner, never mid-transfer.
+    def with_ca(capacity: int, idle_ms: int, dns_slots: int, ca_file: &str) -> WebClient raises Error:
+        when target.os == "windows":
+            raise Error(1, "WinHTTP uses the Windows trust store")
+        else:
+            if len(ca_file) == 0 or ca_file[0] != '/' or sys_path_has_nul(ca_file):
+                raise Error(1, "expected an absolute HTTPS CA file path")
+            let client = WebClient.new(capacity, idle_ms, dns_slots)?
+            client.ca_file = clone *ca_file
+            return client
+
+    def clear(mut self) -> void:
+        self.http.clear()
+        self.dns.clear()
+        self.secure = new_buf(HttpsSession, 0)
+        self.idle_since = 0
+        self.active_ca = ""
+
+    def get(mut self, ip: str, port: int, target: str, timeout_ms: int) -> HttpResponse raises Error:
+        return self.http.get(ip, port, target, timeout_ms)?
+
+    def post(mut self, ip: str, port: int, target: str, content_type: str, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+        return self.http.post(ip, port, target, content_type, body, timeout_ms)?
+
+    def get_name(mut self, name: str, port: int, target: str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
+        return self.request_name("GET", name, port, target, HttpHeaders.new(), "", qtype, server, server_port, timeout_ms)?
+
+    def request_name(mut self, method: str, name: str, port: int, target: str, headers: HttpHeaders, body: &str, qtype: int, server: str, server_port: int, timeout_ms: int) -> HttpResponse raises Error:
+        let deadline = http_deadline(timeout_ms)?
+        let host = http_dns_host(name, port)?
+        let request = http_build_wire(method, host, target, headers, body, True)?
+        # Resolve before selecting idle sockets. An expired answer cannot
+        # keep an obsolete address alive through the connection cache.
+        let answer = http_cached_lookup(&mut self.dns, name, qtype, server, server_port, deadline)?
+        for j in 0..answer.addresses.len:
+            let ip = answer.addresses.get(j)
+            # Exact authority and resolver identity, disjoint from IP keys.
+            let key = f"dns/{name}/{ip}/{qtype}/{server_port}/{server}"
+            let i = self.http.select_slot(&key, port, monotonic_ns()?)
+            let reactor = Reactor.new(1)?
+            try:
+                self.http.slots[i].prepare(&mut reactor, ip, port, &key, deadline)
+            except Error as err:
+                self.http.slots[i].stream.close()
+                if err.code == 3 and j + 1 < answer.addresses.len:
+                    continue
+                raise err
+            # A partial send cannot be replayed, even on a later address.
+            try:
+                return self.http.slots[i].send(&mut reactor, &request, deadline)
+            except Error as err:
+                self.http.slots[i].stream.close()
+                raise err
+        raise Error(23, "no matching DNS address")
+
+    # Keep DNS, SNI and certificate verification together in the TLS backend.
+    # Never substitute the result of a plaintext DNS query into this URL.
+    def download(mut self, url: &str, limit: int) -> str raises Error:
+        if limit < 0 or not valid_https_url(url):
+            raise Error(1, "expected an HTTPS URL and nonnegative response limit")
+        let now = monotonic_ns()?
+        # Even direct edits to the public configuration cannot reuse a
+        # connection verified with a different CA path.
+        if self.ca_file != self.active_ca or now < self.idle_since or now - self.idle_since >= self.http.idle_ns:
+            self.secure = new_buf(HttpsSession, 0)
+        if len(self.secure) == 0:
+            let session = HttpsSession.new()?
+            self.secure = new_buf(HttpsSession, 1)
+            self.secure[0] = take session
+            self.active_ca = clone self.ca_file
+        try:
+            let data = self.secure[0].fetch(url, limit, &self.ca_file)
+            self.idle_since = monotonic_ns()
+            return data
+        except Error as err:
+            self.secure = new_buf(HttpsSession, 0)
+            raise err

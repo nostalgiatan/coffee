@@ -63,12 +63,15 @@ def http_cached_get(mut cache: DnsCache, name: str, port: int, target: str, qtyp
     let deadline = http_deadline(timeout_ms)?
     let host = http_dns_host(name, port)?
     let request = build_request("GET", host, target, HttpHeaders.new(), "")?
+    let answer = http_cached_lookup(cache, name, qtype, server, server_port, deadline)?
+    return http_dns_send(answer, port, &request, deadline)?
+
+def http_cached_lookup(mut cache: DnsCache, name: str, qtype: int, server: str, server_port: int, deadline: int) -> DnsAnswer raises Error:
     let left = deadline - monotonic_ns()?
     if left <= 0:
         raise Error(408, "HTTP request timed out")
     try:
-        let answer = cache.resolve(name, qtype, server, server_port, (left - 1) // 1000000 + 1)
-        return http_dns_send(answer, port, &request, deadline)
+        return cache.resolve(name, qtype, server, server_port, (left - 1) // 1000000 + 1)
     except Error as err:
         if err.code == 25:
             raise Error(408, "HTTP request timed out")

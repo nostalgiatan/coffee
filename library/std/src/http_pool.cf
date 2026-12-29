@@ -13,6 +13,11 @@ class HttpIdle:
 
     def exchange(mut self, ip: str, port: int, request: &str, deadline: int) -> HttpResponse raises Error:
         let reactor = Reactor.new(1)?
+        self.prepare(&mut reactor, ip, port, &ip, deadline)?
+        return self.send(&mut reactor, request, deadline)?
+
+    # A failed prepare has sent no bytes, so DNS address fallback remains safe.
+    def prepare(mut self, mut reactor: Reactor, ip: str, port: int, key: &str, deadline: int) -> void raises Error:
         if self.stream.fd != -1:
             # No request is outstanding. Readable here means EOF or unwanted
             # bytes, either of which makes this socket unsafe for reuse.
@@ -25,13 +30,15 @@ class HttpIdle:
                 reactor.cancel(0)?
                 self.stream.close()
         if self.stream.fd == -1:
-            self.stream = http_connect(&mut reactor, ip, port, deadline)?
-            self.ip = clone ip
+            self.stream = http_connect(reactor, ip, port, deadline)?
+            self.ip = clone *key
             self.port = port
+
+    def send(mut self, mut reactor: Reactor, request: &str, deadline: int) -> HttpResponse raises Error:
         # Both connect and the idle probe leave write readiness in slot 0.
         # Never reconnect after the first attempted send, even for GET.
         let parser = HttpResponseParser.new()
-        let response = http_exchange(&mut reactor, self.stream, request, deadline, &mut parser)?
+        let response = http_exchange(reactor, self.stream, request, deadline, &mut parser)?
         reactor.cancel(0)?
         if parser.keep_alive:
             self.idle_since = monotonic_ns()?

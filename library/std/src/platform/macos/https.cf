@@ -1,4 +1,4 @@
-from curl import curl_easy_init, curl_easy_cleanup, curl_easy_setopt, curl_easy_getinfo, curl_easy_perform of c
+from curl import curl_easy_init, curl_easy_cleanup, curl_easy_reset, curl_easy_setopt, curl_easy_getinfo, curl_easy_perform of c
 from std.curl_buffer import coffee_https_write, finish_https_body
 from std.strings import starts_with
 
@@ -41,3 +41,25 @@ def https_get(url: &str, limit: int) -> str raises Error:
     let ok = https_transfer(handle, url, buf_ptr(state))
     curl_easy_cleanup(handle)
     return finish_https_body(&state, ok)?
+
+class HttpsSession:
+    handle: int
+
+    def new() -> HttpsSession raises Error:
+        let handle = curl_easy_init()
+        if int(handle) == 0:
+            raise Error(2, "could not initialize HTTPS client")
+        return HttpsSession(handle=int(handle))
+
+    def __drop__(self) -> void:
+        if self.handle != 0:
+            curl_easy_cleanup(self.handle as object)
+
+    def fetch(mut self, url: &str, limit: int, ca: &str) -> str raises Error:
+        let state = new_buf(int, 4)
+        state[3] = limit
+        let configured = len(ca) == 0 or curl_easy_setopt(self.handle as object, 10065, ca as object) == 0
+        let ok = configured and https_transfer(self.handle as object, url, buf_ptr(state))
+        # Detach WRITEDATA, retaining the cached connections.
+        curl_easy_reset(self.handle as object)
+        return finish_https_body(&state, ok)?

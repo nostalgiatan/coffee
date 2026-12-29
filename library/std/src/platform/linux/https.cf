@@ -87,3 +87,23 @@ def https_get(url: &str, limit: int) -> str raises Error:
     state[3] = limit
     let ok = linux_transfer(url, buf_ptr(state))?
     return finish_https_body(&state, ok)?
+
+# One easy handle per owner. Reset detaches the borrowed write buffer
+# before it is freed, while libcurl retains its verified connection cache.
+class HttpsSession:
+    curl: LinuxCurl
+    reset: int
+
+    def new() -> HttpsSession raises Error:
+        let client = LinuxCurl(library=open_curl()?, global_cleanup=0, easy=0, cleanup=0, options=0, perform=0, info=0)
+        let reset = client.resolve("curl_easy_reset")?
+        client.connect()?
+        return HttpsSession(curl=take client, reset=reset)
+
+    def fetch(mut self, url: &str, limit: int, ca: &str) -> str raises Error:
+        let state = new_buf(int, 4)
+        state[3] = limit
+        let configured = len(ca) == 0 or self.curl.option(10065, int((*ca) as object))
+        let ok = configured and self.curl.transfer(url, buf_ptr(state))
+        call_addr(self.reset, self.curl.easy)
+        return finish_https_body(&state, ok)?

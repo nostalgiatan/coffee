@@ -49,14 +49,15 @@ class HttpsRequest:
         # ICU_REJECT_USERPWD and INTERNET_SCHEME_HTTPS.
         if i32(call_addr(parse, buf_ptr(input), 0, 0x4000, buf_ptr(parts))) == 0 or (parts[2] >> 32) != 2 or (parts[4] & 0xffffffff) == 0:
             raise Error(1, "invalid HTTPS URL")
-        let agent = wide_text("coffee")
-        let start = self.api("WinHttpOpen")?
-        self.session = call_addr(start, buf_ptr(agent), 4, 0, 0, 0)
         if self.session == 0:
-            raise Error(1, "cannot open WinHTTP session")
-        let timeout = self.api("WinHttpSetTimeouts")?
-        if i32(call_addr(timeout, self.session, 10000, 15000, 30000, 30000)) == 0:
-            raise Error(1, "cannot set HTTPS timeouts")
+            let agent = wide_text("coffee")
+            let start = self.api("WinHttpOpen")?
+            self.session = call_addr(start, buf_ptr(agent), 4, 0, 0, 0)
+            if self.session == 0:
+                raise Error(1, "cannot open WinHTTP session")
+            let timeout = self.api("WinHttpSetTimeouts")?
+            if i32(call_addr(timeout, self.session, 10000, 15000, 30000, 30000)) == 0:
+                raise Error(1, "cannot set HTTPS timeouts")
         let dial = self.api("WinHttpConnect")?
         self.connection = call_addr(dial, self.session, buf_ptr(host), (parts[4] >> 32) & 65535, 0)
         if self.connection == 0:
@@ -139,3 +140,42 @@ def https_get(url: &str, limit: int) -> str raises Error:
     client.connect(url)?
     client.send()?
     return client.body(limit, started)?
+
+# WinHTTP owns the connection cache at the session level. Close each
+# request and connection handle even when a send or body read fails.
+class HttpsSession:
+    owner: HttpsRequest
+
+    def new() -> HttpsSession raises Error:
+        let owner = HttpsRequest(dll=Library.system("winhttp.dll")?, finish=0, session=0, connection=0, request=0)
+        owner.finish = owner.api("WinHttpCloseHandle")?
+        return HttpsSession(owner=take owner)
+
+    def release_request(mut self) -> void:
+        if self.owner.request != 0:
+            call_addr(self.owner.finish, self.owner.request)
+            self.owner.request = 0
+        if self.owner.connection != 0:
+            call_addr(self.owner.finish, self.owner.connection)
+            self.owner.connection = 0
+
+    def fetch(mut self, url: &str, limit: int, ca: &str) -> str raises Error:
+        if len(ca) != 0:
+            raise Error(1, "WinHTTP uses the Windows trust store")
+        let started = monotonic_ns()?
+        try:
+            self.owner.connect(url)
+            # WINHTTP_OPTION_DISABLE_FEATURE / WINHTTP_DISABLE_COOKIES.
+            # Session reuse must not introduce a cookie jar.
+            let option = self.owner.api("WinHttpSetOption")
+            let flag = new_buf(u32, 1)
+            flag[0] = u32(1)
+            if i32(call_addr(option, self.owner.request, 63, buf_ptr(flag), 4)) == 0:
+                raise Error(1, "cannot disable automatic session cookies")
+            self.owner.send()
+            let result = self.owner.body(limit, started)
+            self.release_request()
+            return result
+        except Error as err:
+            self.release_request()
+            raise err
