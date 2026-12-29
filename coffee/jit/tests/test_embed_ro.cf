@@ -244,7 +244,33 @@ def check_selection(m: &mut LoadedModule) -> bool:
     idx.deps_at[3] = 1
     return not v.select_names(m, &idx, 0, 1)
 
+def check_sparse_mappings() -> bool:
+    let slots = new_buf(LazyPlan, 1)
+    let plan = &mut slots[0]
+    plan.count = 29
+    plan.first_slot = plan.count
+    plan.base = new_buf(int, 0)
+    plan.size = new_buf(int, 0)
+    if plan.occupied(0) or plan.occupied(28):
+        return False
+    # A root in the borrowed primary page is published but has no
+    # separate allocation to visit during retirement.
+    plan.record_mapping(28, 4096, 0)
+    if not plan.occupied(28) or len(plan.base) != 0 or len(plan.size) != 0 or plan.end_slot != 0:
+        return False
+    plan.record_mapping(7, 16384, 8192)
+    if not plan.occupied(28) or not plan.occupied(7) or plan.occupied(8):
+        return False
+    if plan.first_slot != 7 or plan.end_slot != 8 or plan.size[7] != 8192 or plan.base[7] != 16384:
+        return False
+    # A pooled interior slot also has zero size, but its address must
+    # remain available for validation and compaction.
+    plan.record_mapping(0, 20480, 0)
+    return plan.occupied(0) and plan.occupied(28) and plan.base[0] == 20480 and plan.size[0] == 0 and plan.first_slot == 0
+
 def main() -> int:
+    if not check_sparse_mappings():
+        return 39
     let rc = check_layout()
     if rc != 0:
         return rc

@@ -73,6 +73,7 @@ class LazyPlan:
     head: buf<int>   # mixed units only
     next: buf<int>   # mixed units only
     row: buf<int>
+    primary_slot: int  # root + 1 borrowing the module's final page
     base: buf<int>
     size: buf<int>
     first_slot: int
@@ -91,6 +92,30 @@ class LazyPlan:
         if len(self.row) > 0:
             return self.row[fn] - 1
         return total - self.count + fn
+
+    # A closed indexed module can finish its first call entirely inside
+    # the primary image. Its owner already covers address checks and
+    # release. Keep just the root ID for duplicate publication checks.
+    def occupied(self, segment: int) -> bool:
+        return self.primary_slot == segment + 1 or (len(self.base) > 0 and self.base[segment] != 0)
+
+    def ensure_mappings(mut self) -> void:
+        if len(self.base) == 0:
+            # Only non-promotable directories defer these columns.
+            self.base = new_buf(int, self.count)
+            self.size = new_buf(int, self.count)
+
+    def record_mapping(mut self, segment: int, addr: int, bytes: int) -> void:
+        if bytes == 0 and len(self.base) == 0:
+            self.primary_slot = segment + 1
+            return
+        self.ensure_mappings()
+        if segment < self.first_slot:
+            self.first_slot = segment
+        if segment >= self.end_slot:
+            self.end_slot = segment + 1
+        self.base[segment] = addr
+        self.size[segment] = bytes
 
     # One writer per generation. Every slot is written and sealed once.
     # The first slot owns the allocation. Interior slots retain a nonzero
@@ -124,7 +149,9 @@ class LazyPlan:
         if bytes > 0:
             self.pool_next = base + page
             self.pool_end = base + bytes
-        self.size[segment] = bytes
+            self.ensure_mappings()
+        if len(self.size) > 0:
+            self.size[segment] = bytes
         return base
 
     # All registry addresses now refer to the sealed destination.
@@ -174,12 +201,19 @@ class LazyPlan:
             return False
         if span > 1 and (self.eligible != 0 or idx.deps_at[self.count] != 0):
             return False
+        # Dense readers already selected the single ordinal under this
+        # registry guard. For a group, name order may differ from body
+        # order, so retain the explicit consecutive vector below.
+        if span == 1 and len(self.view) > 0 and self.view[0].dense and len(self.view[0].order) == 1 and self.view[0].order[0] == index:
+            let decoded = self.decode_selected(&self.view[0].order, lw)
+            self.decoded += lw.lib.nf
+            return decoded
         # The registry serializes selection. Reuse a short vector for
         # consecutive leaves without keeping an entire closure live.
         if len(self.selection) != span:
             self.selection = new_buf(int, span)
         for k in 0..span:
-            if span > 1 and self.base[index + k] != 0:
+            if span > 1 and self.occupied(index + k):
                 return False
             self.selection[k] = index + k
         let ok = self.decode_selected(&self.selection, lw)
@@ -331,7 +365,7 @@ def lazy_partition(lw: &mut Lower, work: &mut LazyWork, owner: int) -> int:
     if eligible > 0:
         slots *= 2
     work.plans = new_buf(LazyPlan, 1)
-    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, blocks=new_buf(PoolBlock, 0), cursor=-1, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), base=new_buf(int, slots), size=new_buf(int, slots), first_slot=slots, end_slot=0, left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
+    work.plans[0] = LazyPlan(selection=new_buf(int, 0), view=new_buf(UnitInputView, 0), snapshot_bytes=new_buf(u8, 0), directory=new_buf(RuntimeIndex, 0), decoded=nf, cache_hits=0, produced=0, mapped=0, executable=0, pool_next=0, pool_end=0, blocks=new_buf(PoolBlock, 0), cursor=-1, source=new_buf(Lower, 1), group=group, head=heads, next=links, row=new_buf(int, nf), primary_slot=0, base=new_buf(int, slots), size=new_buf(int, slots), first_slot=slots, end_slot=0, left=count, count=count, heat=heat, unit=new_buf(int, 0), eligible=eligible, promoted=0, failures=0)
     return 0
 
 # Existing symbols, including host registrations, need the normal
@@ -469,7 +503,7 @@ def collect_unit(h: int, generation: int, key: int, hot: bool, lw: &mut Lower) -
     if hot:
         if p.eligible == 0 or p.base[index] == 0 or p.heat[index] == 0 or p.base[index + p.count] != 0:
             return -1
-    elif p.base[index] != 0:
+    elif p.occupied(index):
         return -1
     if len(p.directory) > 0:
         if len(p.view) != 0 and p.view[0].dense:
@@ -646,7 +680,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
         if depended_on(&ctxs[s][0], id):
             return -1
         segment += p.count
-    if segment >= len(p.base) or p.base[segment] != 0 or (len(p.source) == 0 and len(p.view) == 0):
+    if index >= p.count or (hot and segment >= len(p.base)) or p.occupied(segment) or (len(p.source) == 0 and len(p.view) == 0):
         return -1
     let count = 0
     let root = index
@@ -691,11 +725,13 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
         base = ctxs[s][0].mods[id][0].work.plans[0].seal_page(text, im.text_n, im.rx_end, segment, span)
         if base == 0:
             return -3
-        size = p.size[segment]
+        size = 0
+        if len(p.size) > 0:
+            size = p.size[segment]
     for k in 0..count:
         let row = entries[3 * k]
         let tag = int(m.exp_info[row]) & 63
-        if tag == entry_tag(1, int(Rp.I64)) or tag == entry_tag(0, int(Rp.I64)):
+        if tag == entry_tag(1, int(Rp.I64)) or tag == entry_tag(0, int(Rp.I64)) or tag == entry_tag(2, int(Rp.I64)):
             if count > 1:
                 name.clear()
                 m.append_export(&mut name, row)
@@ -710,14 +746,7 @@ def publish_unit(h: int, generation: int, key: int, hot: bool, im: &UnitLayout, 
         ctxs[s][0].mods[id][0].work.plans[0].produced += im.nsym
     ctxs[s][0].mods[id][0].work.plans[0].mapped += size
     ctxs[s][0].mods[id][0].work.plans[0].executable += im.rx_end
-    # Compaction only changes addresses in already published slots.
-    # Closing a sparse generation need not scan untouched table edges.
-    if segment < p.first_slot:
-        ctxs[s][0].mods[id][0].work.plans[0].first_slot = segment
-    if segment >= p.end_slot:
-        ctxs[s][0].mods[id][0].work.plans[0].end_slot = segment + 1
-    ctxs[s][0].mods[id][0].work.plans[0].base[segment] = base
-    ctxs[s][0].mods[id][0].work.plans[0].size[segment] = size
+    ctxs[s][0].mods[id][0].work.plans[0].record_mapping(segment, base, size)
     # The primary page has no independent allocation head to compact.
     if im.address == 0 and (base < m.base or base >= m.base + m.size):
         let width = 0
