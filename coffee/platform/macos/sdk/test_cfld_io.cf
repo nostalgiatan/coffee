@@ -1,0 +1,28 @@
+# Run in package.sh's private build directory. Move the names between steps
+# so each race has a deterministic outcome on both Darwin architectures.
+from host_io import tool_open, regular_id, checked_open, mark_executable
+from libc import rename, close of c
+
+def main() -> int:
+    let before = regular_id("io-dest", -1)
+    let missing = regular_id("io-output", -1)
+    if len(before) == 0 or len(missing) != 0 or rename("io-next", "io-dest") != 0:
+        return 1
+    if checked_open("io-dest", &before, False, 0) >= 0 or checked_open("io-dest", &before, True, 420) >= 0:
+        return 2
+    if checked_open("io-dest", &missing, True, 420) >= 0:
+        return 3
+    let source = tool_open("io-source", 0, 0 as object)
+    if source < 0 or close(source) != 0 or rename("io-source", "io-dest") != 0:
+        return 4
+    # The source path no longer exists, but its identity is still protected.
+    if tool_open("io-dest", 577, 420 as object) >= 0:
+        return 5
+    let out = tool_open("io-output", 577, 420 as object)
+    if out < 0 or rename("io-output", "io-kept") != 0 or rename("io-dest", "io-output") != 0:
+        return 6
+    if not mark_executable(out) or close(out) != 0:
+        return 7
+    if tool_open("io-output", 0, 0 as object) >= 0:
+        return 8
+    return 0

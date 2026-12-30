@@ -1,20 +1,87 @@
-# The linker only needs the three open modes used by files.cf. Darwin
-# passes the variadic creation mode on the stack on Apple silicon.
-from libc import access, open of c
-from std.platform.files import platform_path_mode
+# The standalone cfld process performs one link. Remember the files actually
+# read, even if their names disappear or move before the output is opened.
+from libc import open, close, dlsym of c
+from System import getattrlist of c
+
+let input_ids = new_buf(int, 16)
+let input_count = 0
+let output_id = new_buf(u32, 0)
+
+# Darwin's packed DEVID, OBJTYPE, FILEID layout is identical on both CPUs.
+# Use only fixed libSystem names via RTLD_DEFAULT, as in the native JIT.
+def regular_id(path: &str, fd: int) -> buf<u32>:
+    let attrs = new_buf(u32, 6)
+    for i in 0..6:
+        attrs[i] = u32(0)
+    attrs[0] = u32(5)
+    attrs[1] = u32(0x0200000a)
+    let info = new_buf(u32, 5)
+    let ok = False
+    if fd < 0:
+        ok = getattrlist(path, buf_ptr(attrs), buf_ptr(info), 20, 0) == 0
+    else:
+        let query = int(dlsym((0 - 2) as object, "fgetattrlist"))
+        ok = query != 0 and i32(call_addr(query, fd, buf_ptr(attrs), buf_ptr(info), 20, 0)) == 0
+    if not ok or info[0] != 20 or info[2] != 1:
+        return new_buf(u32, 0)
+    return info
+
+def same_file(a: &buf<u32>, b: &buf<u32>) -> bool:
+    return len(a) == 5 and len(b) == 5 and a[1] == b[1] and a[3] == b[3] and a[4] == b[4]
+
+# No O_TRUNC. O_NONBLOCK covers a switch to a FIFO between lookup and open.
+# If lookup failed, O_EXCL only permits a genuinely new output.
+def checked_open(path: &str, before: &buf<u32>, writing: bool, mode: int) -> int:
+    let fd = -1
+    if len(before) == 0:
+        if not writing:
+            return -1
+        fd = open(path, 0x0a05, i32(mode))  # O_EXCL | O_CREAT | O_NONBLOCK | O_WRONLY
+    elif writing:
+        fd = open(path, 5)
+    else:
+        fd = open(path, 4)
+    if fd < 0:
+        return -1
+    let actual = regular_id(path, fd)
+    if len(actual) == 0 or (len(before) != 0 and not same_file(before, &actual)):
+        close(fd)
+        return -1
+    let dev = int(actual[1])
+    let ino = int(actual[3]) | (int(actual[4]) << 32)
+    if writing:
+        for i in 0..input_count:
+            if input_ids[i * 2] == dev and input_ids[i * 2 + 1] == ino:
+                close(fd)
+                return -1
+        let truncate = int(dlsym((0 - 2) as object, "ftruncate"))
+        if truncate == 0 or i32(call_addr(truncate, fd, 0)) != 0:
+            close(fd)
+            return -1
+        output_id = take actual
+    elif len(output_id) != 0:
+        # files.file_matches must read back the object we wrote.
+        if not same_file(&output_id, &actual):
+            close(fd)
+            return -1
+    else:
+        let n = input_count * 2
+        if n == len(input_ids):
+            input_ids = buf_resize(input_ids, n * 2)
+        input_ids[n] = dev
+        input_ids[n + 1] = ino
+        input_count += 1
+    return fd
 
 def tool_open(path: str, flags: int, mode: object) -> int:
-    # cfld reads to EOF and verifies its output by reopening it. A FIFO can
-    # block either open, and a device can supply an unbounded input stream.
-    # Follow ordinary symlinks. O_NONBLOCK also covers a late switch to a FIFO.
-    if flags != 577 or access(path, 0) == 0:
-        if platform_path_mode(&path) != 0x8000:
-            return -1
-    if flags == 0 or flags == 1:
-        return open(path, flags | 4)
-    if flags == 577:
-        return open(path, 0x0605, i32(int(mode)))
-    return -1
+    if flags != 0 and flags != 577:
+        return -1
+    let before = regular_id(&path, -1)
+    return checked_open(&path, &before, flags == 577, int(mode))
+
+def mark_executable(fd: int) -> bool:
+    let change = int(dlsym((0 - 2) as object, "fchmod"))
+    return change != 0 and i32(call_addr(change, fd, 493)) == 0
 
 def tool_clock_id() -> int:
     return 6

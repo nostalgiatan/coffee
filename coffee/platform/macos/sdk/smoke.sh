@@ -56,6 +56,16 @@ test ! -e rejected
 /bin/ln -s first.o input-link.o
 PATH='' ./standalone input-link.o -o through-link
 expect 42 ./through-link
+# Preserve valid output symlinks and truncate the previously longer file.
+/bin/cp expected.o existing.o
+printf 'tail' >> existing.o
+/bin/ln -s existing.o output-link.o
+PATH='' ./standalone first.o 'extra file.o' --emit-obj -o output-link.o
+test -L output-link.o
+/usr/bin/cmp expected.o existing.o
+/bin/ln -s missing-output dangling.out
+expect 1 ./standalone first.o -o dangling.out
+test ! -e missing-output
 PATH='' ./standalone first.o 'extra file.o' --emit-obj --time > times
 /usr/bin/grep -Eq '^  cli +[0-9]+ ms$' times
 /usr/bin/grep -Eq '^  link +[0-9]+ ms$' times

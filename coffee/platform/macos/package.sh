@@ -67,14 +67,22 @@ shasum -a 256 "$work/mac/coffee2-$cpu.o" "$work/native.o"
 stage_host_ir "$work/cfld-ir" "$repo/coffee/ir/src" "$src/builtin"
 (
     cd "$work"
-    PATH='' "$cc2" "$src/sdk/cfld.cf" -I "$work/cfld-ir" -I "$repo/library" \
-        -I "$repo/library/std/src/platform/macos" -I "$repo/coffee/ld/src" \
-        -I "$repo/coffee/driver/src" -I "$repo/coffee/lexer/src" "${emit[@]}" -o cfld.o
+    ldinc=(-I "$work/cfld-ir" -I "$repo/library" -I "$repo/library/std/src/platform/macos"
+           -I "$repo/coffee/ld/src" -I "$repo/coffee/driver/src" -I "$repo/coffee/lexer/src")
+    PATH='' "$cc2" "$src/sdk/cfld.cf" "${ldinc[@]}" "${emit[@]}" -o cfld.o
     PATH='' "$cc2" --target="$target" --link-objects cfld.o --no-cc -o "$sdk/bin/cfld"
     lipo "$sdk/bin/cfld" -verify_arch "$arch"
     codesign --verify --strict "$sdk/bin/cfld"
     PATH='' "$sdk/bin/cfld" cfld.o -o relinked
     cmp "$sdk/bin/cfld" relinked
+    # Force path replacements at the exact lookup/open boundary, without timing loops.
+    PATH='' "$cc2" "$src/sdk/test_cfld_io.cf" "${ldinc[@]}" "${emit[@]}" -o check-io.o
+    PATH='' "$sdk/bin/cfld" check-io.o -o check-io
+    printf original > io-source
+    printf other > io-dest
+    printf replacement > io-next
+    PATH='' ./check-io
+    [[ $(<io-output) == original && ! -x io-output && -x io-kept ]]
 )
 
 # Stage the loader beside the target-specific image gate. This CLI runs
