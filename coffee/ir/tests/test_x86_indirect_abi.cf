@@ -31,5 +31,66 @@ def indirect_case(vector: bool) -> int:
         return 1
     return 0
 
+# Check both ABIs and odd stack counts. The load chain may only be
+# consumed when every word is used once, in order, without intervening
+# effects. An unused result must still reserve the outgoing frame.
+def word_case(win: bool, n: int, mode: int) -> int:
+    set_win64(win)
+    let r = int(Rp.I64)
+    let f = new_fun("words", r)
+    f.set_block(f.new_block())
+    let addr = f.param(0, int(Rp.Ptr), -1)
+    let base = f.param(0, r, -1)
+    let values = new_buf(int, n)
+    values[0] = f.load(r, -1, base)
+    for k in 1..n:
+        if mode == 1 and k == 1:
+            f.store(base, f.cint(r, 42))
+        let disp = k * 8
+        if mode == 2 and k == 1:
+            disp = 2147483648
+        let offset = f.cint(r, disp)
+        let p = f.bin(int(Op.Add), base, offset)
+        values[k] = f.load(r, -1, p)
+    for k in 0..n:
+        if mode == 3:
+            f.arg(values[n - 1 - k])
+        else:
+            f.arg(values[k])
+    let call = f.calli(r, -1, addr)
+    if mode == 4:
+        f.ret_v(values[0])
+    elif mode == 5:
+        f.ret_v(base)
+    else:
+        f.ret_v(call)
+    let g = new_gen()
+    g.a.acc.sbx = mode == 6
+    let rs = new_reps()
+    block_orders(&f, &mut g.ord, &mut g.emit)
+    let reserved = g_alloc_regs(&mut g, &f, &rs)
+    let mark = g.ra_dset[g.did[values[0]]]
+    if mode != 0 and mode != 5:
+        if mark < 0 or reserved != 0:
+            return 1
+        return 0
+    let expected = 0
+    if win:
+        expected = 32
+    if n > tg_int_args():
+        expected += ((n - tg_int_args() + 1) // 2) * 16
+    if reserved != expected or mark != -1 - call:
+        return 1
+    for k in 0..n:
+        if g.home[values[k]] >= 0:
+            return 1
+    return 0
+
 def main() -> int:
-    return indirect_case(False) + indirect_case(True)
+    let errors = indirect_case(False) + indirect_case(True)
+    for n in 2..13:
+        for mode in 0..7:
+            errors += word_case(False, n, mode)
+            errors += word_case(True, n, mode)
+    set_win64(False)
+    return errors

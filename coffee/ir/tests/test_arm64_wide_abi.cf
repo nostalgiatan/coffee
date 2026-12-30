@@ -226,12 +226,66 @@ def rejects_error_slot(params: str, args: str, opt: int) -> bool:
                 return lw.f.rep[slot] == int(Rp.Ptr) and not portable_arm_calls(&mut lw.mc, &lw.f)
     return False
 
+# Generate a callback from IR so the checks cover both register banks
+# independently of how the source frontend represents a float load.
+def check_row(mixed: bool, repeat: bool) -> int:
+    let word = int(Rp.I64)
+    let f = new_fun("row", word)
+    f.set_block(f.new_block())
+    let cb = f.param(0, int(Rp.Ptr), -1)
+    let p = f.param(0, word, -1)
+    let args = new_buf(int, 8)
+    for k in 0..8:
+        let addr = p
+        if k > 0:
+            addr = f.bin(int(Op.Add), p, f.cint(word, 8 * k))
+        let r = word
+        if mixed and k % 2 == 1:
+            r = int(Rp.F64)
+        args[k] = f.load(r, -1, addr)
+    for k in 0..8:
+        f.arg(args[k])
+    let result = f.calli(word, 8, cb)
+    if repeat:
+        result = f.bin(int(Op.Add), result, args[0])
+    f.ret_v(result)
+    let g = new_gen()
+    let rs = new_reps()
+    let sy = new_names()
+    if not ga_gen_fun(&mut g, &f, &rs, &sy):
+        return 1
+    # The extra use crosses the call, so x0 would lose the loaded word.
+    if repeat and g.home[args[0]] >= 0 and g.home[args[0]] < 8:
+        return 1
+    let found = 0
+    for j in 0..g.a.pos() // 4:
+        let w = a64_get(&g.a, j * 4)
+        if w == 0xd63f0200:  # blr x16
+            if found == 255 or (repeat and found == 254):
+                return 0
+            break
+        let k = (w >> 10) & 4095
+        if k < 8 and ((w >> 5) & 31) == g.home[p]:
+            let op = 0xf9400000  # ldr x
+            let reg = k
+            if mixed:
+                reg = k // 2
+                if k % 2 == 1:
+                    op = 0xfd400000  # ldr d
+            if w == (op | (k << 10) | (g.home[p] << 5) | reg):
+                found = found | (1 << k)
+    say(f"MISS callback loads mixed={mixed} repeat={repeat} mask={found}\n")
+    return 1
+
 def check_target(name: str) -> int:
     if set_target(&txt_word(name)) != 0:
         return 1
     let base = "a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int"
     let args8 = "1, 2, 3, 4, 5, 6, 7, 8"
     let m = 0
+    m += check_row(False, False)
+    m += check_row(True, False)
+    m += check_row(True, True)
     # The source builtin caps call_addr at eight. Check the IR guard too.
     let f = new_fun("indirect", int(Rp.Void))
     f.set_block(f.new_block())

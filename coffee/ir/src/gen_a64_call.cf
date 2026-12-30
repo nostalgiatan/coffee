@@ -25,7 +25,10 @@ def ga_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool
     let ret = f.rep[i]
     let sret = ret >= rp_first_agg()
     # where each argument goes: 0 an integer register, 1 a float register, 2 the stack
-    let cls: buf<int> = new_buf(int, g.nav + 1)
+    # Reuse the per-generator argument workspace. Every active slot is
+    # assigned below, including stack arguments and Darwin varargs.
+    if len(g.al) < g.nav:
+        g.al = new_buf(int, g.nav * 2)
     let ni = 0
     let nx = 0
     let on_stack = 0
@@ -37,20 +40,20 @@ def ga_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool
     for k in 0..g.nav:
         let r = f.rep[g_res(g, f, g.av[k])]
         if k >= fixed:
-            cls[k] = 2
+            g.al[k] = 2
             on_stack = on_stack + 1
         elif r >= rp_first_agg() or g_is_int_class(g, r):
             if ni < ta_nint_args():
                 ni = ni + 1
-                cls[k] = 0
+                g.al[k] = 0
             else:
-                cls[k] = 2
+                g.al[k] = 2
                 on_stack = on_stack + 1
         elif nx < ta_nfloat_args():
             nx = nx + 1
-            cls[k] = 1
+            g.al[k] = 1
         else:
-            cls[k] = 2
+            g.al[k] = 2
             on_stack = on_stack + 1
     let sbytes = (on_stack * 8 + 15) // 16 * 16
     if g.a.acc.sbx and (sbytes > 0 or sym < 0):
@@ -61,7 +64,7 @@ def ga_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool
         a64_addsub_ri(&mut g.a, True, 31, 31, sbytes)
     let j = 0
     for k in 0..g.nav:
-        if cls[k] == 2:
+        if g.al[k] == 2:
             let x = g_res(g, f, g.av[k])
             if f.rep[x] >= rp_first_agg():
                 ga_agg_addr(g, f, 9, x)
@@ -77,13 +80,13 @@ def ga_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool
         let v = g.av[k]
         let x = g_res(g, f, v)
         let r = f.rep[x]
-        if cls[k] == 0:
+        if g.al[k] == 0:
             if r >= rp_first_agg():
                 ga_agg_addr(g, f, ta_int_arg(ci), x)
             else:
                 ga_ld(g, ta_int_arg(ci), f, v)
             ci = ci + 1
-        elif cls[k] == 1:
+        elif g.al[k] == 1:
             ga_fmove(g, f, cx, v)
             cx = cx + 1
     if sym < 0:

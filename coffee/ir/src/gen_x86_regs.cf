@@ -381,10 +381,13 @@ def g_live_ranges(g: &mut Gen, f: &Fun, rs: &Reps, hoist: LoopHoist) -> int:
     return nd
 
 # Chooses a register for the values that deserve one: `home` of every value (-1 for the frame).
-def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
+# Return the outgoing area reserved below the locals for folded calls.
+def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> int:
+    g_count_uses(g, f)
     let nd = g_live_ranges(g, f, rs, LoopHoist.Floats)
     if nd == 0:
-        return
+        return 0
+    let outgoing = 0
     # linear scan, by start
     let order = lscan_order(g, nd)
     # the caller-saved registers first (r10, then r8 and r9, the registers of the fifth and sixth
@@ -409,6 +412,20 @@ def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     let allow: buf<int> = new_buf(int, nd + 1)
     for k in 0..nd:
         let d = order[k]
+        let i = g.dv[d]
+        if f.op[i] == int(Op.CallI) and g_word_call(g, f, i):
+            let bytes = tg_shadow()
+            if f.b[i] > tg_int_args():
+                bytes += ((f.b[i] - tg_int_args() + 1) & ~1) * 8
+            if bytes > outgoing:
+                outgoing = bytes
+            # Liveness has finished with the 0/1 definition marks.
+            # A negative mark records the folded call at its first load.
+            let x = f.pool[f.a[i]]
+            g.ra_dset[g.did[x]] = -1 - i
+            while x != i:
+                skip[g.did[x]] = 1
+                x = f.nx[x]
         let rd = f.rep[g.dv[d]]
         if (rd == int(Rp.F32) or rd == int(Rp.F64)) and not g_crosses(g, g.ra_lo[d], g.ra_hi[d]):
             let fr_x = -1
@@ -462,6 +479,7 @@ def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
         if used[r] == 1 and r >= tg_ncaller():
             g.saved[g.nsaved] = regs[r]
             g.nsaved = g.nsaved + 1
+    return outgoing
 
 # Gives every value its place; the size of the frame.
 def g_layout(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
