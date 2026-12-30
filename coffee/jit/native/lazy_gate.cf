@@ -3,16 +3,47 @@
 from lazy_dispatch import cfjit_sched_start, cfjit_sched_wait, cfjit_sched_heat, cfjit_sched_stop, cfjit_sched_cancel, cfjit_sched_pause, cfjit_sched_resume, cfjit_dispatch_f64 of c
 from lazy_dispatch import cfjit_sched_pack, cfjit_sched_budget, cfjit_sched_stats of c
 from fork_gate import *
-from lazy_dispatch import cfjit_map_affine, cfjit_scope_run, cfjit_scope_invalidate, cfjit_scope_apply_checked of c
+from lazy_dispatch import cfjit_map_affine, cfjit_scope_slot, cfjit_scope_apply_checked of c
 
 def map_affine(src: object, dst: object, n: int, multiplier: int, bias: int) -> void:
     cfjit_map_affine(src, dst, n, multiplier, bias)
 
 def scope_run(token: int, signature: int, addr: int, callback: object, user: object, affine: int, multiplier: int, bias: int) -> void:
-    cfjit_scope_run(token, signature, addr, callback, user, affine, multiplier, bias)
+    # Slot layout is checked by scope_dispatch.h. The suspended frame lives
+    # on this call's stack, including its busy flag and any prior revocation.
+    let slot = int(cfjit_scope_slot())
+    let parent = peek64(slot)
+    let parent_sig = peek64(slot + 8)
+    let parent_addr = peek64(slot + 16)
+    let parent_mul = peek64(slot + 24)
+    let parent_bias = peek64(slot + 32)
+    let parent_plan = peek64(slot + 40)
+    let parent_busy = peek64(slot + 48)
+    poke64(slot, token)
+    poke64(slot + 8, signature)
+    poke64(slot + 16, addr)
+    poke64(slot + 24, multiplier)
+    poke64(slot + 32, bias)
+    poke64(slot + 40, affine)
+    poke64(slot + 48, 0)
+    # The validated host callback is synchronous and returns void.
+    call_addr(int(callback), token, int(user))
+    poke64(slot, parent)
+    poke64(slot + 8, parent_sig)
+    poke64(slot + 16, parent_addr)
+    poke64(slot + 24, parent_mul)
+    poke64(slot + 32, parent_bias)
+    poke64(slot + 40, parent_plan)
+    poke64(slot + 48, parent_busy)
 
 def scope_invalidate(token: int) -> int:
-    return cfjit_scope_invalidate(token)
+    let slot = int(cfjit_scope_slot())
+    if token <= 0 or peek64(slot) != token:
+        return -2
+    if peek64(slot + 48) != 0:
+        return -6
+    poke64(slot, 0)
+    return 0
 
 def scope_apply(token: int, kind: int, args: object, argc: int, rows: int, out: object) -> int:
     return cfjit_scope_apply_checked(token, kind, args, argc, rows, out)
@@ -55,6 +86,66 @@ def lazy_pause(block: int) -> bool:
 
 def lazy_resume() -> void:
     cfjit_sched_resume()
+
+# The gate narrows a pinned address to its verified prototype once. The
+# typed callback ABI carries floating-point arguments and results, without
+# integer conversion. Read all arguments before borrowing the output.
+def scope_float_at(p: int) -> float:
+    let arg = (p as object) as &float
+    return *arg
+
+c def cfjit_scope_f64_rows0(cb: def() -> float, src: int, rows: int, dst: int) -> void:
+    let q = dst
+    let end = q + rows * 8
+    while q != end:
+        let value = cb()
+        let result = (q as object) as &mut float
+        *result = value
+        q += 8
+
+c def cfjit_scope_f64_rows1(cb: def(float) -> float, src: int, rows: int, dst: int) -> void:
+    let p = src
+    let q = dst
+    let end = q + rows * 8
+    while q != end:
+        let value = cb(scope_float_at(p))
+        let result = (q as object) as &mut float
+        *result = value
+        p += 8
+        q += 8
+
+c def cfjit_scope_f64_rows2(cb: def(float, float) -> float, src: int, rows: int, dst: int) -> void:
+    let p = src
+    let q = dst
+    let end = q + rows * 8
+    while q != end:
+        let value = cb(scope_float_at(p), scope_float_at(p + 8))
+        let result = (q as object) as &mut float
+        *result = value
+        p += 16
+        q += 8
+
+c def cfjit_scope_f64_rows3(cb: def(float, float, float) -> float, src: int, rows: int, dst: int) -> void:
+    let p = src
+    let q = dst
+    let end = q + rows * 8
+    while q != end:
+        let value = cb(scope_float_at(p), scope_float_at(p + 8), scope_float_at(p + 16))
+        let result = (q as object) as &mut float
+        *result = value
+        p += 24
+        q += 8
+
+c def cfjit_scope_f64_rows4(cb: def(float, float, float, float) -> float, src: int, rows: int, dst: int) -> void:
+    let p = src
+    let q = dst
+    let end = q + rows * 8
+    while q != end:
+        let value = cb(scope_float_at(p), scope_float_at(p + 8), scope_float_at(p + 16), scope_float_at(p + 24))
+        let result = (q as object) as &mut float
+        *result = value
+        p += 32
+        q += 8
 
 # Threaded gates validate the signature and reserve the TLS frame before
 # entering here. Select the arity once per span. Read the complete row

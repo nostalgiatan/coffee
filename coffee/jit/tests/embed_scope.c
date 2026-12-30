@@ -3,6 +3,7 @@
 #include "cfjit.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -225,6 +226,20 @@ static void check_float_rows(cfjit_scope token, void *p) {
             CHECK(!cfjit_f64_binary_call(sub, args[i*2], args[i*2+1], &scalar));
             CHECK(scalar == out[i]);
         }
+        if (n) {
+            /* A single result may overwrite the last input of this row. */
+            double *last = args + (i + 1) * n - 1;
+            CHECK(!cfjit_scope_batch_f64(token, args + i*n, n, 1, last));
+            CHECK(*last == out[i]);
+        }
+    }
+    if (n == 1) {
+        /* fp1 is an identity. No conversion may canonicalize its bits. */
+        const uint64_t bits[] = {UINT64_C(0x8000000000000000), 1,
+                                 UINT64_C(0x7ff800000000cafe)};
+        memcpy(args, bits, sizeof bits);
+        CHECK(!cfjit_scope_batch_f64(token, args, 1, 3, out));
+        CHECK(!memcmp(out, bits, sizeof bits));
     }
 }
 
@@ -237,7 +252,7 @@ static void digits(cfjit_scope token, void *p) {
 }
 
 static void floating(cfjit_scope token, void *p) {
-    (void)p;
+    struct state *s = p;
     double args[] = {1.25, -0.5, 4.0, 0.125}, value = 0;
     CHECK(!cfjit_scope_f64v(token, args, 4, &value) && value == 7.125);
     CHECK(cfjit_scope_f64v(token, NULL, 4, &value) == -1 && value == 7.125);
@@ -245,6 +260,14 @@ static void floating(cfjit_scope token, void *p) {
     CHECK(!cfjit_scope_f64_4(token, 3., 1., 0.5, -2., &value) && value == -1.);
     int64_t out = 99, input[4] = {0};
     CHECK(cfjit_scope_i64v(token, input, 4, &out) == -2 && out == 99);
+    /* Revoking the inner integer frame must restore the floating frame.
+     * Entering again after revocation must not revive the outer token. */
+    s->outer = token;
+    CHECK(!cfjit_with_scope(s->ctx, s->module, "zero", cfjit_scope_i64(0), nested, s, NULL, 0));
+    CHECK(!cfjit_scope_batch_f64(token, args, 4, 1, &value) && value == 7.125);
+    CHECK(!cfjit_scope_revoke(token));
+    CHECK(!cfjit_with_scope(s->ctx, s->module, "zero", cfjit_scope_i64(0), nested, s, NULL, 0));
+    CHECK(cfjit_scope_batch_f64(token, args, 4, 1, &value) == -2 && value == 7.125);
 }
 
 static void effect_rows(cfjit_scope token, void *p) {
@@ -336,7 +359,14 @@ int main(int argc, char **argv) {
     CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 39);
     CHECK(!cfjit_with_scope(s.ctx, s.module, "counted_pair", cfjit_scope_i64(2), counted_pair, NULL, err, sizeof err));
     CHECK(!cfjit_call_i64v(s.ctx, "bump", &x, 1, &value, err, sizeof err) && value == 43);
-    CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", cfjit_scope_f64(4), floating, NULL, err, sizeof err));
+    /* The floating call may reserve s exclusively. Nest through a separate
+     * owner to test thread-local restoration independently of that policy. */
+    struct state other = {cfjit_owner_new(), 0, 0, n, data};
+    CHECK(other.ctx > 0);
+    other.module = cfjit_load(other.ctx, data, n, err, sizeof err);
+    CHECK(other.module > 0);
+    CHECK(!cfjit_with_scope(s.ctx, 0, "fp4", cfjit_scope_f64(4), floating, &other, err, sizeof err));
+    CHECK(!cfjit_close(other.ctx));
     CHECK(!cfjit_close(s.ctx));
     rejected(s.outer);
     free(data);

@@ -36,9 +36,15 @@ static void cycle(const char *path) {
     CHECK(!dlsym(lib, "cfjit_materialize"));
     CHECK(!dlsym(lib, "cfjit_dispatch_f64"));
     CHECK(!dlsym(lib, "cfjit_scope_run"));
+    CHECK(!dlsym(lib, "cfjit_scope_slot"));
     CHECK(!dlsym(lib, "cfjit_scope_apply"));
     CHECK(!dlsym(lib, "cfjit_scope_apply_checked"));
     CHECK(!dlsym(lib, "cfjit_scope_wide_rows"));
+    CHECK(!dlsym(lib, "cfjit_scope_f64_rows0"));
+    CHECK(!dlsym(lib, "cfjit_scope_f64_rows1"));
+    CHECK(!dlsym(lib, "cfjit_scope_f64_rows2"));
+    CHECK(!dlsym(lib, "cfjit_scope_f64_rows3"));
+    CHECK(!dlsym(lib, "cfjit_scope_f64_rows4"));
     CHECK(!dlsym(lib, "cfjit_scope_invalidate"));
 
     /* Closing the last context must leave this library usable and must

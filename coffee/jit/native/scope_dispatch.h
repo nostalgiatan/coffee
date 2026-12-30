@@ -15,9 +15,16 @@
 struct scope_frame {
     int64_t token, signature, address;
     uint64_t multiplier, bias;
-    int plan;
-    int busy;
+    int64_t plan, busy;
 };
+_Static_assert(offsetof(struct scope_frame, token) == 0 &&
+               offsetof(struct scope_frame, signature) == 8 &&
+               offsetof(struct scope_frame, address) == 16 &&
+               offsetof(struct scope_frame, multiplier) == 24 &&
+               offsetof(struct scope_frame, bias) == 32 &&
+               offsetof(struct scope_frame, plan) == 40 &&
+               offsetof(struct scope_frame, busy) == 48,
+               "scope_frame must match lazy_gate.cf");
 #ifdef _WIN32
 #define SCOPE_LOCAL
 /* Export by name and ordinal via cfjit.def. */
@@ -32,25 +39,10 @@ static __declspec(thread) struct scope_frame scope_top;
 static _Thread_local struct scope_frame scope_top;
 #endif
 
-SCOPE_LOCAL void cfjit_scope_run(int64_t token, int64_t signature, int64_t address,
-                                 void (*callback)(int64_t, void *), void *user,
-                                 int64_t affine, int64_t multiplier, int64_t bias) {
-    /* cfjit_with_scope selects the plan for the pinned signature before
-     * unlocking. Linked entries always receive the generic plan. */
-    struct scope_frame frame = {token, signature, address,
-                                (uint64_t)multiplier, (uint64_t)bias, (int)affine, 0};
-    struct scope_frame parent = scope_top;
-    scope_top = frame;
-    callback(token, user);
-    scope_top = parent;
-}
-
-SCOPE_LOCAL int64_t cfjit_scope_invalidate(int64_t token) {
-    struct scope_frame *f = &scope_top;
-    if (token <= 0 || f->token != token) return -2;
-    if (f->busy) return -6;
-    f->token = 0;
-    return 0;
+/* Only the native TLS address is platform-specific. Coffee owns the
+ * synchronous push, restoration and revocation of the current frame. */
+SCOPE_LOCAL struct scope_frame *cfjit_scope_slot(void) {
+    return &scope_top;
 }
 
 /* Only for the proven unary chain. Keep all arithmetic modulo 2^64.
@@ -181,6 +173,11 @@ static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n)
 
 /* Private Coffee callback, never an exported raw-address API. */
 extern SCOPE_LOCAL void cfjit_scope_wide_rows(int64_t, intptr_t, int64_t, int64_t, intptr_t);
+extern SCOPE_LOCAL void cfjit_scope_f64_rows0(double (*)(void), intptr_t, int64_t, intptr_t);
+extern SCOPE_LOCAL void cfjit_scope_f64_rows1(double (*)(double), intptr_t, int64_t, intptr_t);
+extern SCOPE_LOCAL void cfjit_scope_f64_rows2(double (*)(double, double), intptr_t, int64_t, intptr_t);
+extern SCOPE_LOCAL void cfjit_scope_f64_rows3(double (*)(double, double, double), intptr_t, int64_t, intptr_t);
+extern SCOPE_LOCAL void cfjit_scope_f64_rows4(double (*)(double, double, double, double), intptr_t, int64_t, intptr_t);
 
 /* Check the current frame before accessing any host buffer. The entry
  * point is selected at pin time, and the pin cannot expire until the
@@ -378,16 +375,15 @@ SCOPE_LOCAL int64_t cfjit_scope_apply_checked(int64_t token, int64_t kind, const
         case 2: SCOPE_ROWS(I, 2, (I,I), a[0],a[1]); break;
         default: cfjit_scope_wide_rows(f->address, (intptr_t)args, argc, rows, (intptr_t)out); break;
         }
-    } else if (!argc) {
-        double (*invoke)(void) = (double (*)(void))(uintptr_t)f->address;
-        for (int64_t i = 0; i < rows; ++i) ((double *)out)[i] = invoke();
     } else {
-        typedef double D;
+        uintptr_t code = (uintptr_t)f->address;
+        intptr_t src = (intptr_t)args, dst = (intptr_t)out;
         switch (argc) {
-        case 1: SCOPE_ROWS(D, 1, (D), a[0]); break;
-        case 2: SCOPE_ROWS(D, 2, (D,D), a[0],a[1]); break;
-        case 3: SCOPE_ROWS(D, 3, (D,D,D), a[0],a[1],a[2]); break;
-        case 4: SCOPE_ROWS(D, 4, (D,D,D,D), a[0],a[1],a[2],a[3]); break;
+        case 0: cfjit_scope_f64_rows0((double (*)(void))code, src, rows, dst); break;
+        case 1: cfjit_scope_f64_rows1((double (*)(double))code, src, rows, dst); break;
+        case 2: cfjit_scope_f64_rows2((double (*)(double, double))code, src, rows, dst); break;
+        case 3: cfjit_scope_f64_rows3((double (*)(double, double, double))code, src, rows, dst); break;
+        case 4: cfjit_scope_f64_rows4((double (*)(double, double, double, double))code, src, rows, dst); break;
         }
     }
     f->busy = 0;
