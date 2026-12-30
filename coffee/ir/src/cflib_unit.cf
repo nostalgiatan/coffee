@@ -35,6 +35,26 @@ def rd_runtime_finish<T>(t: &buf<T>, lw: &mut Lower, idx: &mut RuntimeIndex) -> 
         return cfl_bad_section()
     return rd_all_records(t, lw, idx, True, ni, nb, ne, np, nn)
 
+# The name table already supplies the expected bytes. Their nonnegative
+# ZigZag encodings have exactly one or two octets. Compare the canonical
+# representation directly, including both continuation and termination.
+def rd_packed_name<T>(t: &buf<T>, at: int, end: int, names: &buf<int>, lo: int, n: int) -> bool:
+    let pos = at
+    for k in 0..n:
+        if pos >= end:
+            return False
+        let byte = names[lo + k]
+        let first = peek8(&t[pos])
+        pos += 1
+        if byte < 64:
+            if first != byte * 2:
+                return False
+        else:
+            if first != (128 | ((byte & 63) << 1)) or pos >= end or peek8(&t[pos]) != (byte >> 6):
+                return False
+            pos += 1
+    return True
+
 # Check every record envelope against its descriptor and the six totals.
 # Column values are decoded and checked only when their unit is selected.
 def rd_record_headers<T>(t: &buf<T>, lw: &Lower, idx: &RuntimeIndex, ni: int, nb: int, ne: int, np: int, nn: int) -> bool:
@@ -57,11 +77,15 @@ def rd_record_headers<T>(t: &buf<T>, lw: &Lower, idx: &RuntimeIndex, ni: int, nb
             return False
         if name != lw.names.off[id + 1] - lw.names.off[id] or name + ins * 6 + ((ins + 7) // 8) * 7 + blocks * 5 + edges * 4 + pool > r.left():
             return False
-        for k in 0..name:
-            if rd_var(&mut r, t) != lw.names.b[lw.names.off[id] + k]:
+        if sizeof(T) == 1:
+            if not rd_packed_name(t, r.at, r.end, &lw.names.b, lw.names.off[id], name):
                 return False
-        if r.bad != 0:
-            return False
+        else:
+            for k in 0..name:
+                if rd_var(&mut r, t) != lw.names.b[lw.names.off[id] + k]:
+                    return False
+            if r.bad != 0:
+                return False
         left_i -= ins
         left_b -= blocks
         left_e -= edges

@@ -166,8 +166,38 @@ def checked_spelling() -> bool:
         return False
     return defer_name("freezer") and defer_name("fmox") and defer_name("cf_syscal")
 
+def packed_names() -> bool:
+    let names = new_buf(int, 3)
+    let data = new_buf(u8, 4)
+    for value in 0..256:
+        names[1] = value
+        let encoded = value * 2
+        let end = 2
+        data[1] = u8(encoded & 127)
+        data[2] = u8(encoded >> 7)
+        if encoded >= 128:
+            data[1] = u8((encoded & 127) | 128)
+            end = 3
+        if not rd_packed_name(&data, 1, end, &names, 1, 1) or rd_packed_name(&data, 1, end - 1, &names, 1, 1):
+            return False
+        for i in 1..end:
+            let old = data[i]
+            for bit in 0..8:
+                data[i] = u8(int(old) ^ (1 << bit))
+                if rd_packed_name(&data, 1, end, &names, 1, 1):
+                    return False
+            data[i] = old
+        # Non-canonical encoding with a redundant terminating zero.
+        data[end - 1] = u8(int(data[end - 1]) | 128)
+        data[end] = u8(0)
+        if rd_packed_name(&data, 1, end + 1, &names, 1, 1):
+            return False
+    return True
+
 def main() -> int:
     set_target(&txt_word("x86_64-linux"))
+    if not packed_names():
+        return 86
     if not checked_spelling():
         return 85
     for level in 0..4:

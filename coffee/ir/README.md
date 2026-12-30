@@ -13,6 +13,9 @@ It compares competing spellings in place and rejects a shadowed ID for
 deferred execution. The registry never borrows this scratch table.
 The [unit reader tests](tests/test_cflib_unit.cf) cover duplicate names,
 hash collisions, reserved names and validation of selected bodies.
+Packed records compare each spelling against its canonical ZigZag bytes.
+The tests cover all 256 byte values, truncations, single-bit changes and
+overlong encodings. The checksum and descriptor checks still run first.
 
 For the passes needed after escape analysis, see [Optimizer re-entry](OPT_REENTRY.md).
 For library constraints, see [format and limits](../../docs/architecture/cflib.md).
