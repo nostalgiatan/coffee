@@ -194,6 +194,53 @@ The held interval includes detach, stop, images and drop. A barrier
 does not guarantee simultaneous acquisition attempts. These diagnostic
 builds add clock reads and must stay separate from production A/B timings.
 
+### Wide integer and floating-point calls
+
+The native scope host also reads a separate `scope_abi.cflib`. Adding
+these functions to `contention.cf` would change how the runtime loads
+the original eight functions. Both compilers must emit identical bytes
+for each input before the harness compares their libraries.
+
+* `callable-wide.csv` compares scoped scalar and batch calls with three
+  through eight integer arguments. Each row has a distinct stride and
+  each argument position contributes a different weight.
+* `callable-f64.csv` covers checked lookup, scoped scalar calls and
+  scoped batches with zero through four double arguments. The expected
+  values use exactly representable fractions.
+
+Each file contains six alternating process pairs, 100 measured samples
+per path and 4,096 results per sample after four warmups. Divide wall
+time by the call count for a per-result mean. Its P99 describes batches,
+not individual calls. A CPU time of -1 means unavailable. The harness
+checks every result outside the timed region.
+
+#### Round 15 measurements
+
+The first Coffee implementation of the 3–8 argument integer batch loop
+cost more than the previous C loop. Comparing `c5d555f` with `01720b9`
+on two runners per platform, the median change in eight-argument batch
+P50 was **+28.7%**. Nine of ten runs slowed down. The corresponding
+scalar P50 was flat. Keep the two paths separate in regression reports.
+
+| Win64, eight arguments, ns per result | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| First runner, C → Coffee | 4.54 → 6.08 | 4.59 → 6.35 | 8.30 → 9.86 |
+| Second runner, C → Coffee | 4.76 → 6.23 | 4.88 → 6.40 | 7.81 → 10.25 |
+
+In the Win64 object, the loop spills the first three arguments and
+reloads them into RCX, RDX and R8. It also reloads the output cursor
+after each call. Inspect `g_do_call` in `coffee/ir/src/gen_x86_call.cf`
+and the register allocator before changing the ABI. Any optimization
+must read the full input row before overwriting an aliased output.
+
+Raw comparisons are available for
+[Linux](https://github.com/nostalgiatan/coffee/actions/runs/52725795645),
+[Windows](https://github.com/nostalgiatan/coffee/actions/runs/52725795678)
+and [macOS](https://github.com/nostalgiatan/coffee/actions/runs/52725795660)
+while the workflow artifacts are retained.
+
+### Concurrent close
+
 `close-owners.json` records a separate contention test on the same 512-function
 image. Each of four threads loads, calls and closes 100 independent owners.
 The test rejects stale calls and repeated close attempts while other owners
