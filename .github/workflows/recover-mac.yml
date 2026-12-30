@@ -1,0 +1,273 @@
+name: Replay unassigned macOS slots mac
+on:
+  push:
+    branches: [build/compare16]
+    paths: ['.github/workflows/recover-mac.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  pair-a1:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d367906d324e39176fbcef34725ab660ec81c713
+          persist-credentials: false
+      - name: Check original assignment for stable
+        id: statestable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732963901/jobs --jq '.jobs[] | select(.name=="native (1, macos-26)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.statestable.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732963901'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-stable
+      - name: Check native ABI and run stable alternating pairs
+        if: steps.statestable.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-stable" "$RUNNER_TEMP/results-stable" "macos-26" "1"
+      - uses: actions/upload-artifact@v7
+        if: steps.statestable.outputs.missing == 'yes'
+        with:
+          name: stable-runtime-macos-26-1
+          path: ${{ runner.temp }}/results-stable/
+          retention-days: 14
+          if-no-files-found: error
+  pair-a2:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d367906d324e39176fbcef34725ab660ec81c713
+          persist-credentials: false
+      - name: Check original assignment for r15
+        id: stater15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732976093/jobs --jq '.jobs[] | select(.name=="native (2, macos-26)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.stater15.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732976093'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-r15
+      - name: Check native ABI and run r15 alternating pairs
+        if: steps.stater15.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-r15" "$RUNNER_TEMP/results-r15" "macos-26" "2"
+      - uses: actions/upload-artifact@v7
+        if: steps.stater15.outputs.missing == 'yes'
+        with:
+          name: r15-runtime-macos-26-2
+          path: ${{ runner.temp }}/results-r15/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Check original assignment for r14
+        id: stater14
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732975963/jobs --jq '.jobs[] | select(.name=="native (2, macos-26)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.stater14.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732975963'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-r14
+      - name: Check native ABI and run r14 alternating pairs
+        if: steps.stater14.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-r14" "$RUNNER_TEMP/results-r14" "macos-26" "2"
+      - uses: actions/upload-artifact@v7
+        if: steps.stater14.outputs.missing == 'yes'
+        with:
+          name: r14-runtime-macos-26-2
+          path: ${{ runner.temp }}/results-r14/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Check original assignment for stable
+        id: statestable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732963901/jobs --jq '.jobs[] | select(.name=="native (2, macos-26)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.statestable.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732963901'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-stable
+      - name: Check native ABI and run stable alternating pairs
+        if: steps.statestable.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-stable" "$RUNNER_TEMP/results-stable" "macos-26" "2"
+      - uses: actions/upload-artifact@v7
+        if: steps.statestable.outputs.missing == 'yes'
+        with:
+          name: stable-runtime-macos-26-2
+          path: ${{ runner.temp }}/results-stable/
+          retention-days: 14
+          if-no-files-found: error
+  pair-x2:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d367906d324e39176fbcef34725ab660ec81c713
+          persist-credentials: false
+      - name: Check original assignment for r15
+        id: stater15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732976093/jobs --jq '.jobs[] | select(.name=="native (2, macos-15-intel)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.stater15.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732976093'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-r15
+      - name: Check native ABI and run r15 alternating pairs
+        if: steps.stater15.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-r15" "$RUNNER_TEMP/results-r15" "macos-15-intel" "2"
+      - uses: actions/upload-artifact@v7
+        if: steps.stater15.outputs.missing == 'yes'
+        with:
+          name: r15-runtime-macos-15-intel-2
+          path: ${{ runner.temp }}/results-r15/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Check original assignment for r14
+        id: stater14
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732975963/jobs --jq '.jobs[] | select(.name=="native (2, macos-15-intel)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.stater14.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732975963'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-r14
+      - name: Check native ABI and run r14 alternating pairs
+        if: steps.stater14.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-r14" "$RUNNER_TEMP/results-r14" "macos-15-intel" "2"
+      - uses: actions/upload-artifact@v7
+        if: steps.stater14.outputs.missing == 'yes'
+        with:
+          name: r14-runtime-macos-15-intel-2
+          path: ${{ runner.temp }}/results-r14/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Check original assignment for stable
+        id: statestable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732963901/jobs --jq '.jobs[] | select(.name=="native (2, macos-15-intel)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.statestable.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732963901'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-stable
+      - name: Check native ABI and run stable alternating pairs
+        if: steps.statestable.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-stable" "$RUNNER_TEMP/results-stable" "macos-15-intel" "2"
+      - uses: actions/upload-artifact@v7
+        if: steps.statestable.outputs.missing == 'yes'
+        with:
+          name: stable-runtime-macos-15-intel-2
+          path: ${{ runner.temp }}/results-stable/
+          retention-days: 14
+          if-no-files-found: error
+  pair-x1:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d367906d324e39176fbcef34725ab660ec81c713
+          persist-credentials: false
+      - name: Check original assignment for r14
+        id: stater14
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api repos/nostalgiatan/coffee/actions/runs/52732975963/jobs --jq '.jobs[] | select(.name=="native (1, macos-15-intel)") | (.conclusion // .status)')
+          case "$status" in
+            queued|cancelled|skipped) echo "missing=yes" >> "$GITHUB_OUTPUT" ;;
+            success|in_progress) echo "missing=no" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unexpected status $status" >&2; exit 1 ;;
+          esac
+      - uses: actions/download-artifact@v8
+        if: steps.stater14.outputs.missing == 'yes'
+        with:
+          name: darwin-objects
+          run-id: '52732975963'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/objects-r14
+      - name: Check native ABI and run r14 alternating pairs
+        if: steps.stater14.outputs.missing == 'yes'
+        run: bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects-r14" "$RUNNER_TEMP/results-r14" "macos-15-intel" "1"
+      - uses: actions/upload-artifact@v7
+        if: steps.stater14.outputs.missing == 'yes'
+        with:
+          name: r14-runtime-macos-15-intel-1
+          path: ${{ runner.temp }}/results-r14/
+          retention-days: 14
+          if-no-files-found: error
