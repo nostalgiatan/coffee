@@ -327,6 +327,15 @@ Run `tea test -j 1 tests/test_cim.cf` from `coffee/jit` with `coffee2` on PATH. 
 
 The image is laid out in pages with their own rights: the code and the stubs of the external functions (read, execute), the rodata (read), the data and the slots the stubs jump through (read, write). Nothing is writable and executable at once. A call of a function the module does not define goes through a stub and a slot; the loader fills the slots with addresses from a table of names (`Exports` in `src/loader.cf`), which holds what the modules loaded before define.
 
+On macOS the [image host](portable/macos/image_host.cf) protects the full
+16 KiB-aligned executable region before publication. A fresh image needs
+instruction-cache maintenance through the last copied instruction or import
+stub. A full cached copy covers the entire executable region. When the
+[lazy pool](src/lazy.cf) compacts a partial block, the untouched tail of the
+new page stays outside the flush range. The old mappings remain live until
+the new page is sealed and their entries have moved. A failed seal releases
+the unpublished mapping. See the [Darwin mapping tests](portable/test_macos.cf).
+
 The [export registry](src/export_names.cf) checks the full name after a hash
 match. The first live definition wins. Dense tables use the row number as
 the name ID. Removing a middle entry or rebinding out of order creates a

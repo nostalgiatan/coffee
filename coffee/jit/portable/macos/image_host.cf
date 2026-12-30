@@ -35,12 +35,21 @@ def darwin_seal_text(base: int, extent: int, used: int) -> bool:
     return True
 
 def image_seal(base: int, code: int, ro: int, n: int) -> bool:
+    return darwin_seal_image(base, code, ro, n, code)
+
+# The first copy contains text and all import stubs. For a complete
+# cached image it can extend through the read-only and writable regions.
+def darwin_seal_image(base: int, code: int, ro: int, n: int, copied: int) -> bool:
     # Require the same 16 KiB image boundaries on Intel and Apple Silicon.
     # Rounding a 4 KiB layout here could make adjacent data executable.
-    if code % 16384 != 0 or ro != code or n % 16384 != 0:
+    if code < 0 or n < 0 or code % 16384 != 0 or ro != code or n % 16384 != 0:
+        return False
+    if copied < 0 or (code > 0 and copied == 0):
         return False
     if n > 0 and mprotect(base + ro, n, 1) != 0:
         return False
     if code > 0:
+        if copied < code:
+            return darwin_seal_text(base, code, copied)
         return darwin_seal_text(base, code, code)
     return True

@@ -87,4 +87,28 @@ def main() -> int:
     fail_prot = 5
     if darwin_seal_text(result, 16384, dirty) or trace != 4:
         return 13
+    # Fresh text with import stubs. Protect the complete RX and RO pages
+    # but stop cache maintenance at the end of the last copied stub.
+    trace = 0
+    fail_prot = 0
+    code_size = 16384
+    dirty = 80
+    if not darwin_seal_image(result, code_size, code_size, 16384, dirty) or trace != 345:
+        return 14
+    # A full cached copy also includes RO and RW bytes.
+    trace = 0
+    dirty = code_size
+    if not darwin_seal_image(result, code_size, code_size, 16384, 49152) or trace != 345:
+        return 15
+    trace = 0
+    if darwin_seal_image(result, code_size, code_size, 16384, 0) or trace != 0:
+        return 16
+    fail_prot = 5
+    if darwin_seal_image(result, code_size, code_size, 16384, 80) or trace != 34:
+        return 17
+    trace = 0
+    fail_prot = 0
+    dirty = 3 * (code_size // 16)
+    if not darwin_seal_text(result, code_size, dirty) or trace != 45:
+        return 18
     return bad

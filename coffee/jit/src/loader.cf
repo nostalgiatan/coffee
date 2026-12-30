@@ -285,7 +285,11 @@ def link_segments(im: &Image, syms: &Exports, want: int, missing: &mut Txt, code
             return 0
         poke64(base + im.imp_slot[k], a)
     # the code and the stubs: read and execute; the rodata: read; the data and the slots stay read and write
-    if not image_seal(base, im.rx_end, im.ro_at, im.ro_end - im.ro_at):
+    when target.os == "macos":
+        let sealed = darwin_seal_image(base, im.rx_end, im.ro_at, im.ro_end - im.ro_at, code_end)
+    else:
+        let sealed = image_seal(base, im.rx_end, im.ro_at, im.ro_end - im.ro_at)
+    if not sealed:
         image_release(base, size)
         return 0
     return base

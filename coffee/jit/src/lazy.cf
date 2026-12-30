@@ -596,7 +596,10 @@ def fold_pool(s: int, id: int, page: int, first: int, count: int) -> void:
         for i in 0..block.slots:
             let pos = (b - first) * 16 + i
             memcpy((fresh + pos * stride) as object, (block.base + i * step) as object, stride)
-    if not image_seal(fresh, page, page, 0):
+    # A final partial block leaves an untouched suffix in this fresh
+    # mapping. In a multi-block merge validation requires every slot.
+    let used = ((count - 1) * 16 + p.blocks[first + count - 1].slots) * stride
+    if not seal_unit_text(fresh, page, used):
         image_release(fresh, page)
         return
     # All entries have been validated, and the new page is sealed.
