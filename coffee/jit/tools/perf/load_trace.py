@@ -1,4 +1,4 @@
-"""Exercise one diagnostic Win64 DLL and save complete indexed load samples."""
+"""Exercise a single-coordinator diagnostic library and save indexed load samples."""
 import argparse
 import ctypes as ct
 from pathlib import Path
@@ -53,7 +53,8 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("load trace validation requires assertions")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("compiler", type=Path)
+    parser.add_argument("input", type=Path, help="compiler or directory of prepared demand images")
+    parser.add_argument("--prepared", action="store_true", help="use target images from the cross build")
     parser.add_argument("dll", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--count", type=int, default=1200)
@@ -62,9 +63,10 @@ if __name__ == "__main__":
     if args.count < 1:
         parser.error("--count must be positive")
     with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp).resolve()
-        for width in (1, WIDTH):
-            compile_image(args.compiler.resolve(), work, width)
+        work = args.input.resolve() if args.prepared else Path(tmp).resolve()
+        if not args.prepared:
+            for width in (1, WIDTH):
+                compile_image(args.input.resolve(), work, width)
         collect(open_library(args.dll.resolve()), image_path(work, WIDTH).read_bytes(),
                 image_path(work, 1).read_bytes(), args.count, args.output)
     if args.reader:

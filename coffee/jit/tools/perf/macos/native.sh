@@ -88,3 +88,8 @@ python3 -B "$perf/phase_report.py" candidate/phase-report --reports "$out"
 python3 -B "$perf/source_owners.py" candidate/libcfjit.dylib "$out/source-owners.json" --reader candidate/phase-report
 # Run last so a shared allocator cannot affect the fresh-process measurements.
 python3 -B "$perf/interleaved.py" "$out" "$round"
+# A new process and a separately linked image keep clock reads out of the A/B samples.
+clang "${flags[@]}" -dynamiclib "$here/setup.c" "$jit/portable/io.c" candidate/posix/jit_posix.c \
+    "candidate/load-trace.$target.o" -pthread -o candidate/load-trace.dylib
+python3 -B "$perf/load_trace.py" candidate candidate/load-trace.dylib \
+    "$out/indexed-load.cftrace" --reader candidate/phase-report --prepared

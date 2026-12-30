@@ -1,6 +1,10 @@
-# Diagnostic DLL only. One host coordinator times a managed indexed load.
+# Diagnostic builds only. One host coordinator times a managed indexed load.
 # Keep formatting and allocations outside the measured interval.
-from kernel32 import QueryPerformanceCounter, QueryPerformanceFrequency of c
+when target.os == "windows":
+    from kernel32 import QueryPerformanceCounter, QueryPerformanceFrequency of c
+else:
+    from libc import clock_gettime of c
+    let load_clock = new_buf(int, 0)
 from phase_trace import phase_record
 
 let load_ticks: buf<int> = new_buf(int, 0)
@@ -9,9 +13,19 @@ let load_step = 0
 def load_trace_mark(index: int) -> void:
     if load_step == index:
         let tick = 0
-        if QueryPerformanceCounter(&mut tick) == 0:
-            load_step = -1
-            return
+        when target.os == "windows":
+            if QueryPerformanceCounter(&mut tick) == 0:
+                load_step = -1
+                return
+        else:
+            # CLOCK_MONOTONIC is 6 on Darwin and 1 on Linux.
+            let clock = 1
+            when target.os == "macos":
+                clock = 6
+            if clock_gettime(clock, buf_ptr(load_clock)) != 0:
+                load_step = -1
+                return
+            tick = load_clock[0] * 1000000000 + load_clock[1]
         load_ticks[index] = tick
         load_step += 1
 
@@ -20,6 +34,8 @@ def load_trace_begin() -> void:
         boot_prepared()
     if len(load_ticks) == 0:
         load_ticks = new_buf(int, 12)
+        when target.os != "windows":
+            load_clock = new_buf(int, 2)
     load_step = 0
     load_trace_mark(0)
 
@@ -35,9 +51,10 @@ c def cfjit_trace_read(out: object, capacity: int) -> int:
         return -1
     if load_step != 12:
         return 0
-    let hz = 0
-    if QueryPerformanceFrequency(&mut hz) == 0 or hz <= 0 or hz > 9223372036:
-        return -1
+    let hz = 1000000000
+    when target.os == "windows":
+        if QueryPerformanceFrequency(&mut hz) == 0 or hz <= 0 or hz > 9223372036:
+            return -1
     # Round shared endpoints once. Child durations sum to the root.
     let dt = new_buf(int, 12)
     let previous = 0

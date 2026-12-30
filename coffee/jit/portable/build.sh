@@ -55,6 +55,10 @@ for target in "$@"; do
     "$cc" "$stage/threaded.cf" --features=cfjit.source "${extra[@]}" "${inc[@]}" --target="$target" -j 1 --verify --emit-obj \
         -o "$stage/cfjit.$target.o"
     mv "$stage/cfjit.$target.o" "$out/"
+    if [[ ${CFJIT_DIAGNOSTIC_LOAD:-0} == 1 && $target == *-macos ]]; then
+        "$cc" "$stage/threaded.cf" --features=cfjit.source,cfjit.loadtrace "${inc[@]}" \
+            --target="$target" -j 1 --verify --emit-obj -o "$out/load-trace.$target.o"
+    fi
     for fixture in first second; do
         source="$jit/tests/win64/$fixture.cf"
         if [[ $fixture == first ]]; then source="$here/probe.cf"; fi

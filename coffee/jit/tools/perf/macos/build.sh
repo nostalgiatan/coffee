@@ -19,7 +19,9 @@ build() {
         mkdir -p "$dir"
         git rev-parse "$rev^{commit}" > "$dir/revision"
         (cd "$bin" && sha256sum coffee2 > "$dir/compiler.sha256")
-        bash "$src/coffee/jit/portable/build.sh" "$bin/coffee2" "$dir" "$target"
+        local diagnostic=0
+        if [[ $name == candidate ]]; then diagnostic=1; fi
+        CFJIT_DIAGNOSTIC_LOAD=$diagnostic bash "$src/coffee/jit/portable/build.sh" "$bin/coffee2" "$dir" "$target"
         for input in "$perf/kernels/work.cf" "$perf/cold.cf"; do
             local stem
             stem=$(basename "$input" .cf)

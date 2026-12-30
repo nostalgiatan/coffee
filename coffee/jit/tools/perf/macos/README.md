@@ -1,5 +1,12 @@
 # Native macOS runtime comparisons
 
+After the timed runs, a separate candidate library records 1,200 indexed
+loads of the same 512-function image in `indexed-load.cftrace`. The native
+cfprof reader verifies all eleven child phases and their sum. Use the
+trace to locate expensive phases within that build. Its clock reads and
+single coordinator make it unsuitable for comparing absolute latency
+against the uninstrumented baseline. The SDK does not export this probe.
+
 The [CI workflow](../../../../../.github/workflows/perf-macos.yml) bootstraps
 `c817d1f` (v0.13.1) and HEAD independently on x86-64 Linux. Both builds use the same
 checkout for the Coffee and C test programs. Each compiler produces verified
