@@ -247,6 +247,26 @@ doubles and two integers to Coffee and checks the values sent back to C
 in a different order, including both spilled doubles and the return value.
 It also passes the C function as a typed callback to `wide_callback`.
 
+### Loads feeding indirect calls
+
+On x86-64, the [call selector](src/gen_x86_call.cf) recognizes a run
+of single-use 64-bit integer loads from one base in argument order.
+The first load reads the base address directly. Later loads use constant
+displacements. A store, a second use or a reordered argument prevents
+selection. The allocator marks the first load only after reserving enough
+outgoing space for the entire call, including Win64 shadow space. The
+emitter uses the same mark even when the return value is discarded.
+Win64 saves XMM6–15 outside that area. SysV still requires the vector
+argument count in AL. See the [two-ABI tests](tests/test_x86_indirect_abi.cf).
+
+On AArch64, [register allocation](src/gen_a64_regs.cf) can place a
+suffix of single-use loads directly in the integer or floating-point
+argument registers. It walks backwards within the block, checking each
+link against forward evaluation order. A stale link cannot skip an
+intervening call. The [instruction selector](src/gen_a64_isel.cf)
+folds aligned offsets into adjacent scalar loads when the address has
+one use. Both targets keep the ordinary lowering path for sandboxed code.
+
 ### Native double callbacks
 
 Run `python3 -B coffee/ir/tests/check_f64_callbacks.py /path/to/coffee2`

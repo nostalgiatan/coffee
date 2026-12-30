@@ -239,6 +239,38 @@ Raw comparisons are available for
 and [macOS](https://github.com/nostalgiatan/coffee/actions/runs/52725795660)
 while the workflow artifacts are retained.
 
+#### Round 16 measurements
+
+Candidate `d367906d` uses the [indirect call selectors](../../../ir/README.md#loads-feeding-indirect-calls).
+Each baseline ran twice on Linux x86-64 and ARM64, Windows x86-64 and
+both macOS architectures. Each cell is the median of ten within-job
+time changes. Negative values mean less time. Batch percentiles describe
+the cost per result in groups of 4,096, while close percentiles describe
+400 individual closes across four threads per job.
+
+| Baseline | i64 × 8 P50 | P95 | P99 | f64 × 4 P50 | Close P95 | Close P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.13.1 | +0.57% | -0.30% | -8.65% | +12.02% | +2.49% | -10.87% |
+| Round 14 | -0.05% | +2.14% | +5.64% | +6.92% | +14.95% | +12.61% |
+| Round 15 | -20.46% | -17.67% | -18.17% | +17.44% | -1.83% | +0.85% |
+
+All ten jobs improved integer batch P50 over round 15. On Linux ARM64
+the same path still cost about 4% more than round 14. The typed Coffee
+four-double loop cost about 22% more than round 15 on Linux ARM64.
+
+Linux ARM64 close P95 increased 23% and 67% against round 15. On Intel
+macOS the first close P99 was flat and the second rose from 580 to
+2,295 µs. The candidate-only contention trace for the latter job had a
+205 µs P99. It did not reproduce the spike. Compare the same workload
+with both builds instrumented before attributing that change to the lock.
+
+[Linux](https://github.com/nostalgiatan/coffee/actions/runs/52732976276),
+[Windows](https://github.com/nostalgiatan/coffee/actions/runs/52732976073),
+[macOS](https://github.com/nostalgiatan/coffee/actions/runs/52732976093)
+and [macOS recovery](https://github.com/nostalgiatan/coffee/actions/runs/52736152051)
+contain the round 15 comparisons. Recovery reused the original objects.
+For each slot, prefer the original if both results are available at audit time.
+
 ### Concurrent close
 
 `close-owners.json` records a separate contention test on the same 512-function
