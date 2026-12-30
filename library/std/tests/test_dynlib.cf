@@ -1,6 +1,29 @@
 from std.dynlib import Library
 from std.tls import ThreadKey
 
+def tls_status(err: Error) -> int:
+    return -err.code
+
+@catch(tls_status)
+def nested_word(key: &ThreadKey, arg: int) -> int:
+    if key.get() != 0 or arg != 43:
+        return -1
+    # Even a callback that writes its own value and returns a failure
+    # status must leave its caller's binding intact.
+    if key.replace(-1) != 0 or key.get() != -1:
+        return -2
+    return -43
+
+@catch(tls_status)
+def outer_word(key: &ThreadKey, arg: int) -> int:
+    if key.get() != -7:
+        return -3
+    if key.with_word(0, nested_word, arg + 1) != -43:
+        return -4
+    if key.get() != -7:
+        return -5
+    return arg
+
 def scoped_key(word: int, fail: bool) -> bool raises Error:
     let key = ThreadKey.create()?
     if key.get()? != 0:
@@ -22,6 +45,8 @@ def check_keys() -> bool raises Error:
     a.set(0x123456789abcdef)?
     b.set(-7)?
     if a.get()? != 0x123456789abcdef or b.get()? != -7:
+        return False
+    if a.with_word(-7, outer_word, 42)? != 42 or a.get()? != 0x123456789abcdef:
         return False
     a.set(0)?
     if a.get()? != 0:
@@ -45,6 +70,12 @@ def check_keys() -> bool raises Error:
     if replacement.get()? != 0:
         return False
     replacement.set(42)?
+    try:
+        let stale_scope = a.with_word(-7, outer_word, 42)
+        return False
+    except Error as err:
+        if err.code != 11:
+            return False
     try:
         let stale = a.get()
         return False

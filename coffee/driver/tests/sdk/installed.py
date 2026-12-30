@@ -61,6 +61,9 @@ c def spin() -> int:
     if "target mismatch" not in run(compiler, "--check-lib", "price.cflib", "--target=" + wrong, code=1, env=clean):
         raise RuntimeError("Expected a CFLIB target mismatch")
     run(compiler, "price.cf", "--shared", "-o", shared, env=clean)
+    run(sys.executable, "-B", fixture.parents[2] / "ir/tests/check_f64_callbacks.py",
+        compiler, env=clean)
+    run(sys.executable, "-B", fixture.parents[3] / "library/std/tests/check_tls.py", compiler)
     if not windows and not mac:
         run(compiler, "price.cf", "--pic", "--emit-obj", "-o", "price.o", env=clean)
         linker = binary / "cfld"

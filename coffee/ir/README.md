@@ -247,6 +247,23 @@ doubles and two integers to Coffee and checks the values sent back to C
 in a different order, including both spilled doubles and the return value.
 It also passes the C function as a typed callback to `wide_callback`.
 
+### Native double callbacks
+
+Run `python3 -B coffee/ir/tests/check_f64_callbacks.py /path/to/coffee2`
+on the target host. The [probe](tests/check_f64_callbacks.py) compiles a
+[shared library](tests/portable/typed_f64.cf) at O0 and O1 and calls it
+with live C function pointers supplied by Python's `ctypes`. It varies
+the callee and argument order at arities zero through four. Each call
+must preserve the argument and result bits, including negative zero, a
+quiet NaN payload and the smallest binary64 subnormal.
+
+For the four-argument relay, Win64 counts the callback pointer as the
+first register position. The last double arrives on the stack and must
+become the first floating-point argument to the callback. SysV x86-64,
+AArch64 and hard-float RV64 assign floating-point registers independently.
+The corresponding LLVM rules are in `X86CallingConv.td`,
+`AArch64CallingConvention.td` and `RISCVCallingConv.cpp`.
+
 ## Tests and cross-target CI
 
 After [bootstrapping](../driver/README.md#bootstrap-on-linux), run from the repository root.

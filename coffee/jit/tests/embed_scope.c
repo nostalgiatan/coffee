@@ -185,6 +185,18 @@ static void check_int_rows(cfjit_scope token, void *p) {
     for (int i = 0; i < 3; ++i) {
         CHECK(!cfjit_scope_i64v(token, args + i * n, n, &scalar));
         CHECK(scalar == out[i]);
+        if (n >= 3) {
+            /* Check the scalar gate and the Coffee batch loop against the
+             * fixture, including arguments passed on the Win64 stack. */
+            int64_t expected = 0;
+            for (int j = 0; j < n; ++j) {
+                int64_t x = args[i*n+j];
+                expected = n == 8 ? expected * 10 + x : expected + (j+1) * x;
+            }
+            CHECK(out[i] == expected);
+            CHECK(!cfjit_scope_batch_i64(token, args + i*n, n, 1, args + i*n + n-1));
+            CHECK(args[i*n + n-1] == expected);
+        }
         if (!n) CHECK(!cfjit_direct_i64_0(token, &scalar));
         if (n == 1) CHECK(!cfjit_direct_i64_1(token, args[i], &scalar));
         if (n == 2) CHECK(!cfjit_direct_i64_2(token, args[2*i], args[2*i+1], &scalar));

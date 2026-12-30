@@ -55,3 +55,54 @@ def lazy_pause(block: int) -> bool:
 
 def lazy_resume() -> void:
     cfjit_sched_resume()
+
+# Threaded gates validate the signature and reserve the TLS frame before
+# entering here. Select the arity once per span. Read the complete row
+# before writing its result, including the legal one-row alias case.
+c def cfjit_scope_wide_rows(addr: int, src: int, argc: int, rows: int, dst: int) -> void:
+    let p = src
+    let q = dst
+    let end = dst + rows * 8
+    if argc == 3:
+        while q != end:
+            let y = call_addr(addr, peek64(p), peek64(p + 8), peek64(p + 16))
+            poke64(q, y)
+            p += 24
+            q += 8
+    elif argc == 4:
+        while q != end:
+            let y = call_addr(addr, peek64(p), peek64(p + 8), peek64(p + 16),
+                              peek64(p + 24))
+            poke64(q, y)
+            p += 32
+            q += 8
+    elif argc == 5:
+        while q != end:
+            let y = call_addr(addr, peek64(p), peek64(p + 8), peek64(p + 16),
+                              peek64(p + 24), peek64(p + 32))
+            poke64(q, y)
+            p += 40
+            q += 8
+    elif argc == 6:
+        while q != end:
+            let y = call_addr(addr, peek64(p), peek64(p + 8), peek64(p + 16),
+                              peek64(p + 24), peek64(p + 32), peek64(p + 40))
+            poke64(q, y)
+            p += 48
+            q += 8
+    elif argc == 7:
+        while q != end:
+            let y = call_addr(addr, peek64(p), peek64(p + 8), peek64(p + 16),
+                              peek64(p + 24), peek64(p + 32), peek64(p + 40),
+                              peek64(p + 48))
+            poke64(q, y)
+            p += 56
+            q += 8
+    elif argc == 8:
+        while q != end:
+            let y = call_addr(addr, peek64(p), peek64(p + 8), peek64(p + 16),
+                              peek64(p + 24), peek64(p + 32), peek64(p + 40),
+                              peek64(p + 48), peek64(p + 56))
+            poke64(q, y)
+            p += 64
+            q += 8

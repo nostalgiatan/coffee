@@ -1,0 +1,62 @@
+from std.tls import ThreadKey
+
+# The coordinator creates one key before any worker starts and closes it
+# only after all workers have joined. Workers borrow the same key.
+let keys = new_buf(ThreadKey, 0)
+
+def status(err: Error) -> int:
+    return -err.code
+
+@catch(status)
+def prepare() -> int:
+    keys = new_buf(ThreadKey, 1)
+    keys[0] = ThreadKey.create()
+    return 0
+
+@catch(status)
+def inner(key: &ThreadKey, x: int) -> int:
+    if key.get() != x:
+        return -50
+    if key.replace(-x) != x:
+        return -51
+    return x + 100
+
+@catch(status)
+def outer(key: &ThreadKey, x: int) -> int:
+    if key.get() != x + 1:
+        return -52
+    if key.with_word(x, inner, x) != x + 100:
+        return -53
+    if key.get() != x + 1:
+        return -54
+    return -77
+
+@catch(status)
+def run_thread(x: int) -> int:
+    let key = &keys[0]
+    if key.get() != 0:
+        return -55
+    key.set(x)
+    for i in 0..1000:
+        if key.with_word(x + i + 1, outer, x + i) != -77:
+            return -56
+        if key.get() != x:
+            return -57
+    return key.replace(0)
+
+@catch(status)
+def finish() -> int:
+    if keys[0].get() != 0:
+        return -58
+    keys[0].close()
+    keys = new_buf(ThreadKey, 0)
+    return 0
+
+c def host_open() -> int:
+    return prepare()
+
+c def host_run(x: int) -> int:
+    return run_thread(x)
+
+c def host_close() -> int:
+    return finish()

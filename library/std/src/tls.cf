@@ -59,6 +59,18 @@ class ThreadKey:
         if not tls_ok(call_addr(self.store_word, self.index, word)):
             raise Error(13, "cannot set TLS value")
 
+    def replace(self, word: int) -> int raises Error:
+        let previous = self.get()?
+        self.set(word)?
+        return previous
+
+    # Keep the previous word on this call's stack, never on the shared key.
+    def with_word(self, word: int, body: def(&ThreadKey, int) -> int, arg: int) -> int raises Error:
+        let previous = self.replace(word)?
+        let result = body(&self, arg)
+        self.set(previous)?
+        return result
+
     def close(mut self) -> void raises Error:
         if self.index >= 0:
             if not tls_ok(call_addr(self.release_key, self.index)):

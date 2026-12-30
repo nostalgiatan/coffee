@@ -33,6 +33,13 @@ capability. The [extracted SDK test](../driver/tests/sdk/installed.py)
 checks public symbols against the header, links them through both library
 forms and runs the source and rollback tests without a worker on PATH.
 
+In threaded builds, the scoped batch path for three through eight
+integer arguments now runs a Coffee loop. It chooses the arity once,
+loads each row before writing the result and keeps the generation pinned.
+The native gate still validates the token, signature and busy state.
+Scalar calls, floating-point dispatch and the thread-local scope frame
+still use native adapters. The loop is private to the runtime.
+
 Ordinary loading, binding, lazy compilation and calls stay in the host
 process. Compiler and batch workers are threads. The library only starts
 a child on an explicit process request such as `cfjit_run`, an isolated

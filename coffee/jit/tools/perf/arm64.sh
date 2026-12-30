@@ -26,6 +26,7 @@ for side in previous candidate; do
     cp "$perf/../../../../library/std/tools/$client.cf" "$src/pool-probe.cf"
     (cd "$src" && "$dst/coffee2" pool-probe.cf -I library -j 1 --verify --static -o "$dst/pool-client")
     "$dst/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$dst/contention.cflib"
+    "$dst/coffee2" "$perf/scope_abi.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$dst/scope_abi.cflib"
     "$dst/coffee2" --check-lib "$dst/contention.cflib" --target=aarch64-linux
     scope_direct=1
     cc -O2 -std=c11 -Wall -Wextra -Werror "-DCFJIT_PERF_DIRECT=$scope_direct" "$perf/scope.c" "$dst/libcfjit.a" -pthread -o "$dst/scope"

@@ -71,7 +71,7 @@ static int compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n) {
+static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n, int raw) {
     cfjit_bound_i64 key;
     CHECK(!cfjit_bind_i64(ctx, name, n, &key, NULL, 0));
     const char *methods[] = {"named", "bound", "scope", "batch"};
@@ -84,8 +84,9 @@ static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n) {
                 expected[i] += inputs[n * i + j] * (j + 1);
             }
         }
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < (raw ? 2 : 4); k++) {
             int variant = (k + sample + 4) % 4;
+            if (raw) variant = 2 + variant % 2;
             memset(outputs, 0x80, sizeof outputs);
             int64_t start = now();
             if (variant == 0) {
@@ -100,9 +101,12 @@ static void measure(cfjit_ctx ctx, int64_t module, const char *name, int n) {
             }
             int64_t elapsed = now() - start;
             CHECK(!memcmp(expected, outputs, sizeof expected));
+            if (raw && sample >= 0)
+                printf("%d,%s-%d,%d,%.3f,-1\n", sample, methods[variant], n, CALLS, elapsed * scale);
             if (sample >= 0) ns[variant][sample] = scale * elapsed / CALLS;
         }
     }
+    if (raw) return;
     for (int i = 0; i < 4; i++) {
         double *v = ns[i];
         qsort(v, SAMPLES, sizeof *v, compare);
@@ -249,6 +253,62 @@ static void paired_cost(cfjit_scope token, void *user) {
     }
 }
 
+static double fp_args[4 * CALLS], fp_out[CALLS], fp_expected[CALLS];
+struct fp_mode { int arity, batch; };
+
+static void fp_scope(cfjit_scope token, void *data) {
+    const struct fp_mode *mode = data;
+    int n = mode->arity;
+    if (mode->batch) {
+        CHECK(!cfjit_scope_batch_f64(token, n ? fp_args : NULL, n, CALLS, fp_out));
+    } else {
+        for (int i = 0; i < CALLS; ++i)
+            CHECK(!cfjit_scope_f64v(token, n ? fp_args + n*i : NULL, n, fp_out+i));
+    }
+}
+
+/* Exact binary fractions make register order and row stride observable. */
+static void measure_fp(cfjit_ctx ctx, int64_t module) {
+    const char *methods[] = {"checked", "scope", "batch"};
+    const double weights[] = {1, -2, 3, -4};
+    puts("sample,path,calls,wall_ns,cpu_ns");
+    for (int n = 0; n <= 4; ++n) {
+        char name[] = "fp0";
+        name[2] = (char)('0' + n);
+        for (int s = -4; s < SAMPLES; ++s) {
+            for (int i = 0; i < CALLS; ++i) {
+                fp_expected[i] = 0.25;
+                for (int j = 0; j < n; ++j) {
+                    double x = (i * (j + 1) - 500 + s - 3*j) * 0.125;
+                    fp_args[n*i+j] = x;
+                    fp_expected[i] += weights[j] * x;
+                }
+            }
+            for (int k = 0; k < 3; ++k) {
+                int method = (k + s + 6) % 3;
+                struct fp_mode mode = {n, method == 2};
+                memset(fp_out, 0xff, sizeof fp_out);
+                int64_t cpu = cpu_time();
+                int64_t start = now();
+                if (method == 0) {
+                    for (int i = 0; i < CALLS; ++i)
+                        CHECK(!cfjit_call_f64v(ctx, name, n ? fp_args + n*i : NULL,
+                                               n, fp_out+i, NULL, 0));
+                } else {
+                    CHECK(!cfjit_with_scope(ctx, module, name, cfjit_scope_f64(n),
+                                            fp_scope, &mode, NULL, 0));
+                }
+                int64_t elapsed = now() - start;
+                if (cpu >= 0) cpu = cpu_time() - cpu;
+                CHECK(!memcmp(fp_expected, fp_out, sizeof fp_out));
+                if (s >= 0)
+                    printf("%d,%s-%d,%d,%.3f,%lld\n", s, methods[method], n,
+                           CALLS, elapsed * scale, (long long)cpu);
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2 || argc == 3);
 #ifdef _WIN32
@@ -271,6 +331,11 @@ int main(int argc, char **argv) {
     int64_t module = cfjit_load(ctx, data, n, NULL, 0);
     free(data);
     CHECK(module > 0);
+    if (argc == 3 && !strcmp(argv[2], "--float")) {
+        measure_fp(ctx, module);
+        CHECK(!cfjit_close(ctx));
+        return fflush(stdout) || ferror(stdout);
+    }
     if (argc == 3 && !strncmp(argv[2], "--paired", 8)) {
         struct fixture fixtures[] = {
             {ctx, "product", product},
@@ -284,11 +349,18 @@ int main(int argc, char **argv) {
         CHECK(!cfjit_close(ctx));
         return fflush(stdout) || ferror(stdout);
     }
+    if (argc == 3 && !strcmp(argv[2], "--wide")) {
+        const char *names[] = {"sum_three", "sum_four", "sum_five", "sum_six", "sum_seven", "sum_eight"};
+        puts("sample,path,calls,wall_ns,cpu_ns");
+        for (int n = 3; n <= 8; ++n) measure(ctx, module, names[n-3], n, 1);
+        CHECK(!cfjit_close(ctx));
+        return fflush(stdout) || ferror(stdout);
+    }
     puts("path,arity,samples,calls_per_sample,ns_p50,ns_p95,ns_p99");
-    measure(ctx, module, "sum_zero", 0);
-    measure(ctx, module, "sum_one", 1);
-    measure(ctx, module, "sum_four", 4);
-    measure(ctx, module, "sum_eight", 8);
+    measure(ctx, module, "sum_zero", 0, 0);
+    measure(ctx, module, "sum_one", 1, 0);
+    measure(ctx, module, "sum_four", 4, 0);
+    measure(ctx, module, "sum_eight", 8, 0);
     CHECK(!cfjit_with_scope(ctx, module, "wide_affine", cfjit_scope_i64(1),
                             check_wide, NULL, NULL, 0));
     if (argc == 3) group_cost(ctx, module, argv[2]);

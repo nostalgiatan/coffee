@@ -80,6 +80,7 @@ foreach ($side in 'previous','candidate') {
             Invoke-CheckedProgram .\host.exe "$out/cfjit.dll" $first $second "$out/cfjit.exe" $plugin
         }
         Invoke-CheckedProgram $compiler "$PSScriptRoot/../contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o contention.cflib
+        Invoke-CheckedProgram $compiler "$PSScriptRoot/../scope_abi.cf" -j 1 -O1 --verify --emit-lib=runtime -o scope_abi.cflib
         $client = 'http_pool_client'
         Copy-Item -LiteralPath "$PSScriptRoot/../../../../../library/std/tools/$client.cf" -Destination "$src/pool-probe.cf"
         Push-Location $src

@@ -179,6 +179,9 @@ static inline int64_t scope_integer(uintptr_t code, const int64_t *a, int64_t n)
     }
 }
 
+/* Private Coffee callback, never an exported raw-address API. */
+extern SCOPE_LOCAL void cfjit_scope_wide_rows(int64_t, intptr_t, int64_t, int64_t, intptr_t);
+
 /* Check the current frame before accessing any host buffer. The entry
  * point is selected at pin time, and the pin cannot expire until the
  * enclosing synchronous callback has returned. */
@@ -373,12 +376,7 @@ SCOPE_LOCAL int64_t cfjit_scope_apply_checked(int64_t token, int64_t kind, const
         switch (argc) {
         case 1: SCOPE_ROWS(I, 1, (I), a[0]); break;
         case 2: SCOPE_ROWS(I, 2, (I,I), a[0],a[1]); break;
-        case 3: SCOPE_ROWS(I, 3, (I,I,I), a[0],a[1],a[2]); break;
-        case 4: SCOPE_ROWS(I, 4, (I,I,I,I), a[0],a[1],a[2],a[3]); break;
-        case 5: SCOPE_ROWS(I, 5, (I,I,I,I,I), a[0],a[1],a[2],a[3],a[4]); break;
-        case 6: SCOPE_ROWS(I, 6, (I,I,I,I,I,I), a[0],a[1],a[2],a[3],a[4],a[5]); break;
-        case 7: SCOPE_ROWS(I, 7, (I,I,I,I,I,I,I), a[0],a[1],a[2],a[3],a[4],a[5],a[6]); break;
-        case 8: SCOPE_ROWS(I, 8, (I,I,I,I,I,I,I,I), a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]); break;
+        default: cfjit_scope_wide_rows(f->address, (intptr_t)args, argc, rows, (intptr_t)out); break;
         }
     } else if (!argc) {
         double (*invoke)(void) = (double (*)(void))(uintptr_t)f->address;

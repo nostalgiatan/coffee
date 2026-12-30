@@ -102,6 +102,7 @@ for side in "${sides[@]}"; do
     "$side/coffee2" payload.cf -j 1 --verify --emit-lib=runtime -o "$side/payload.cflib"
     test "$(wc -c < "$side/payload.cflib")" -ge 65536
     "$side/coffee2" "$perf/contention.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$side/contention.cflib"
+    "$side/coffee2" "$perf/scope_abi.cf" -j 1 -O1 --verify --emit-lib=runtime -o "$side/scope_abi.cflib"
     ./contention "$side/libcfjit.so" "$side/contention.cflib" > "$out/$side-contention.csv"
 done
 order=("${sides[@]}")
