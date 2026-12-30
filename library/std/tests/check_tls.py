@@ -17,7 +17,7 @@ WORKERS = 12
 
 
 def build(compiler, work, system_link):
-    command = [compiler, HERE / "host_tls.cf", "-I", HERE.parents[1],
+    command = [compiler, HERE.parent / "tools" / "host_tls.cf", "-I", HERE.parents[1],
                "-j", "1", "-O2", "--verify"]
     if sys.platform == "linux" or system_link:
         # Coffee's ELF shared linker currently rejects host imports such as
