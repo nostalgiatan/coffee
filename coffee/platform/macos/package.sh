@@ -106,11 +106,18 @@ for input in "$src/sdk/setup.c" "$jit/portable/io.c" "$jit/posix/jit_posix.c"; d
 done
 lib=$sdk/lib/libcfjit
 ar rcs "$lib.a" "${parts[@]}"
-cc -arch "$arch" -dynamiclib -pthread -Wl,-install_name,@rpath/libcfjit.dylib "${parts[@]}" -o "$lib.dylib"
+# Coffee objects contain private callbacks for the C gates. A visibility
+# attribute on a C declaration cannot hide their Mach-O definitions.
+awk '$1 ~ /^cfjit_/ {print "_" $1}' "$jit/windows/cfjit.def" > "$work/public"
+printf '%s\n' _cfjit_worker_setup _cfjit_portable_run >> "$work/public"
+cc -arch "$arch" -dynamiclib -pthread -Wl,-install_name,@rpath/libcfjit.dylib \
+    -Xlinker -exported_symbols_list -Xlinker "$work/public" "${parts[@]}" -o "$lib.dylib"
 otool -D "$lib.dylib" | grep -Fx '@rpath/libcfjit.dylib'
 cp "$jit/include/cfjit.h" "$sdk/include/"
 cp "$jit/portable/worker.h" "$sdk/include/cfjit_worker.h"
 nm -gU "$lib.dylib" | awk '{sub(/^_/, "", $NF); print $NF}' > "$work/exports"
+sed 's/^_//' "$work/public" | LC_ALL=C sort > "$work/expected"
+LC_ALL=C sort "$work/exports" | diff -u "$work/expected" -
 awk 'NR==FNR {symbols[$1]=1; next}
      $1=="c" && $2=="def" {fn=$3; sub(/[(].*/, "", fn); if (fn in symbols) print}' \
     "$work/exports" "$jit/include/cfjit.cfc" > "$sdk/include/cfjit.cfc"

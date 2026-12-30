@@ -30,6 +30,12 @@ def check(sdk, probe):
     names = exports((sdk if win else sdk / "include") / "cfjit.h")
     path = sdk / ("cfjit.dll" if win else "lib/libcfjit.dylib" if mac else "lib/libcfjit.so")
     dll = ct.CDLL(str(path.resolve(strict=True)))
+    for private in ("cfjit_scope_apply_checked", "cfjit_scope_wide_rows"):
+        if hasattr(dll, private):
+            raise ValueError(f"internal JIT entry exported by {path}: {private}")
+    if mac:
+        for extension in ("cfjit_worker_setup", "cfjit_portable_run"):
+            getattr(dll, extension)
     if win:
         address = ct.WinDLL("kernel32").GetProcAddress
         address.argtypes = [ct.c_void_p, ct.c_void_p]
