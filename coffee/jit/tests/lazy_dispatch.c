@@ -34,9 +34,20 @@ static void pause_test(void) {
 }
 #endif
 #include <stdio.h>
+/* Count real broadcasts under schedule_lock. The assertions below use
+ * dormant generations so there are no asynchronous producers. */
+static unsigned broadcasts;
+#ifdef _WIN32
+#define WakeAllConditionVariable(cv) (++broadcasts, WakeAllConditionVariable(cv))
+#else
+#define pthread_cond_broadcast(cv) (++broadcasts, pthread_cond_broadcast(cv))
+#endif
 #include "../native/lazy_dispatch.h"
 #ifdef _WIN32
 #undef SetWaitableTimer
+#undef WakeAllConditionVariable
+#else
+#undef pthread_cond_broadcast
 #endif
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "lazy_dispatch:%d: %s\n", __LINE__, #c); exit(1); } } while (0)
@@ -625,6 +636,24 @@ static void hot_units(void) {
     CHECK(count == 9 && order[8] == -5);
 }
 
+static void stop_notifications(void) {
+    CHECK(cfjit_sched_start(42, 60, 1));
+    CHECK(cfjit_sched_start(42, 61, 1));
+    CHECK(cfjit_sched_start(43, 60, 1));
+    unsigned before = broadcasts;
+    CHECK(!cfjit_sched_stop(42, 60));
+    CHECK(broadcasts == before + 1);
+    CHECK(!cfjit_sched_stop(42, 60));
+    CHECK(!cfjit_sched_stop(42, 62));
+    CHECK(broadcasts == before + 1);
+    CHECK(!cfjit_sched_stop(42, 0));
+    CHECK(broadcasts == before + 2 && !lookup(43, 60)->stopped);
+    CHECK(!cfjit_sched_cancel(42, 0));
+    CHECK(broadcasts == before + 4); /* Only the two reclaimed slots. */
+    CHECK(!cfjit_sched_cancel(43, 60));
+    CHECK(broadcasts == before + 6); /* Direct cancel still stops and frees. */
+}
+
 static void retirement(void) {
     request first, waiting, cancel, cancel_again;
     count = 0;
@@ -771,6 +800,7 @@ static void deferred_launch(void) {
 
 int main(void) {
     bounds();
+    stop_notifications();
     first_demand();
     pack_budget();
     pack_demand();

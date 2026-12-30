@@ -598,11 +598,19 @@ int64_t cfjit_sched_heat(int64_t ctx, int64_t module, int64_t index) {
 }
 
 static void stop_locked(int64_t ctx, int64_t module) {
+    /* Stop may precede cancel under the registry lock. Wake demand waiters
+     * only on a transition. Join and slot reclamation signal separately. */
+    int newly_stopped = 0;
     for (int i = 0; i < MAX_GROUPS; ++i) {
         generation *g = &groups[i];
-        if (g->blocks && g->ctx == ctx && (!module || g->module == module)) g->stopped = 1;
+        if (!g->blocks || g->ctx != ctx || (module && g->module != module)) continue;
+        if (!g->stopped) {
+            g->stopped = 1;
+            newly_stopped = 1;
+        }
+        if (module) break; /* A nonzero handle pair is unique. */
     }
-    notify();
+    if (newly_stopped) notify();
 }
 
 int64_t cfjit_sched_stop(int64_t ctx, int64_t module) {
