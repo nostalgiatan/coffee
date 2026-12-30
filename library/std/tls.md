@@ -16,14 +16,22 @@ def example() -> int raises Error:
     return value
 ```
 
-Each OS thread starts with zero. A write changes only that thread's word.
-Tasks sharing a thread share its value. Clear it with `set(0)` before
-returning a pooled thread to another caller. The key never frees a stored
-pointer and installs no thread-exit callback. Keep pointees alive until
-the thread clears the value.
+Each new key starts at zero on every OS thread, even when the OS reuses
+a slot. A write changes only the calling thread's word. Tasks on the same
+thread share that word. Before returning a pooled thread to another caller,
+clear it with `set(0)` on that worker, including on error paths. Clearing
+the key on the pool's coordinator leaves the worker's value intact.
+
+The key stores a word and installs no thread-exit callback. If the word
+holds a pointer, keep its target alive while the thread can read it.
+Clear the word before releasing the target. Neither thread exit nor
+key deletion releases the target for you.
 
 Keep one owner and borrow the key while using it. Join users before
 closing or dropping it. Explicit close is idempotent and reports errors.
-Drop attempts release on every remaining open key. Creation, closed-key
-access, read, write and release errors use codes 10 through 14 respectively.
+On normal return or error propagation, scope exit attempts to release
+an open key. Use explicit close when a release failure needs handling.
+
+Creation, closed-key access, read, write and release errors use codes
+10 through 14 respectively.
 Library lookup and unload errors retain their [loader codes](dynlib.md).

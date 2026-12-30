@@ -168,6 +168,8 @@ def callback_layout(a: &Asm, slots: int) -> bool:
 
 def typed_probe(types: str, values: str, result: str, opt: int, slots: int) -> bool:
     let src = f"c def send(cb: def({types}) -> {result}) -> {result}: return cb({values})\n"
+    if result == "void":
+        src = f"c def send(cb: def({types}) -> void) -> void: cb({values})\n"
     let t = new_tys()
     let g = new_globals()
     let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
@@ -179,6 +181,8 @@ def typed_probe(types: str, values: str, result: str, opt: int, slots: int) -> b
         if lw.f.op[i] == int(Op.CallI):
             call = i
     if call < 0 or lw.f.ty[call] != lw.f.b[call]:
+        return False
+    if result == "void" and lw.f.rep[call] != int(Rp.Void):
         return False
     let ok = portable_arm_calls(&mut lw.mc, &lw.f)
     if slots < 0:
@@ -201,6 +205,26 @@ def check_callback(types: str, values: str, result: str, opt: int, slots: int) -
         return 0
     say(f"MISS callback O{opt} def({types}) -> {result}\n")
     return 1
+
+# A ninth declared word plus the hidden error pointer is not a fixed
+# ten-word C signature. Inspect the lowered call before generating code.
+def rejects_error_slot(params: str, args: str, opt: int) -> bool:
+    let src = f"def sink({params}, p: int) -> int raises Error:\n    if p == 0:\n        raise Error(3)\n    return p\n"
+    src += f"def send() -> int raises Error:\n    let cb = sink\n    return cb({args}, 9)?\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
+    if lw.bad != 0:
+        return False
+    for k in 0..lw.lib.nf:
+        lw.lib.restore(k, &mut lw.f)
+        for i in 0..lw.f.ni:
+            if lw.f.op[i] == int(Op.CallI):
+                if lw.f.b[i] != 10 or lw.f.ty[i] != -1:
+                    return False
+                let slot = lw.f.follow(lw.f.pool[lw.f.a[i] + 9])
+                return lw.f.rep[slot] == int(Rp.Ptr) and not portable_arm_calls(&mut lw.mc, &lw.f)
+    return False
 
 def check_target(name: str) -> int:
     if set_target(&txt_word(name)) != 0:
@@ -225,11 +249,15 @@ def check_target(name: str) -> int:
         say("MISS integer target for typed callback\n")
         m += 1
     for opt in 0..2:
+        if not rejects_error_slot(base, args8, opt):
+            say(f"MISS hidden error slot O{opt}\n")
+            m += 1
         let ints = "int, int, int, int, int, int, int, int"
         let doubles = "float, float, float, float, float, float, float, float"
         let nums = "1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0"
         m += check_callback(ints + ", float", args8 + ", 9.0", "float", opt, 0)
         m += check_callback(ints + ", object", args8 + ", 9 as object", "object", opt, 1)
+        m += check_callback(ints + ", int, int, int, int", args8 + ", 9, 10, 11, 12", "void", opt, 4)
         m += check_callback(doubles + ", float, int, float, float", nums + ", 9.0, 10, 11.0, 12.0", "float", opt, 3)
         m += check_callback(ints + ", int(4)+", args8 + ", i32(9)", "int", opt, -1)
         m += check_callback(doubles + ", float(4)", nums + ", 9.0 as float(4)", "int", opt, -1)

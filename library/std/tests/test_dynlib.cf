@@ -1,6 +1,19 @@
 from std.dynlib import Library
 from std.tls import ThreadKey
 
+def scoped_key(word: int, fail: bool) -> bool raises Error:
+    let key = ThreadKey.create()?
+    if key.get()? != 0:
+        return False
+    key.set(word)?
+    if key.get()? != word:
+        return False
+    # Leave the word set. Both exits must drop the key, and a new key
+    # must start empty even if the OS recycles this slot.
+    if fail:
+        raise Error(71, "test TLS scope exit")
+    return True
+
 def check_keys() -> bool raises Error:
     let a = ThreadKey.create()?
     let b = ThreadKey.create()?
@@ -15,13 +28,36 @@ def check_keys() -> bool raises Error:
         return False
     a.close()?
     a.close()?
+    # Exercise more scopes than the native key quotas without depending
+    # on any particular allocation order or numerical slot identity.
+    for i in 0..2048:
+        if not scoped_key(i + 1, False)?:
+            return False
+        try:
+            let unexpected = scoped_key(i + 1, True)
+            return False
+        except Error as err:
+            if err.code != 71:
+                return False
+        if b.get()? != -7:
+            return False
+    let replacement = ThreadKey.create()?
+    if replacement.get()? != 0:
+        return False
+    replacement.set(42)?
+    try:
+        let stale = a.get()
+        return False
+    except Error as err:
+        if err.code != 11:
+            return False
     try:
         a.set(1)
         return False
     except Error as err:
         if err.code != 11:
             return False
-    return b.get()? == -7
+    return b.get()? == -7 and replacement.get()? == 42
 
 when target.os == "windows":
     from std.env import env_or
