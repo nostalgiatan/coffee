@@ -201,7 +201,7 @@ static inline void scope_result(int64_t *out, uint64_t value) {
     memcpy(out, &value, sizeof value);
 }
 
-static inline uint64_t scope_binary_op(int plan, uint64_t x, uint64_t y) {
+static inline uint64_t scope_binary_op(int64_t plan, uint64_t x, uint64_t y) {
 #if defined(__APPLE__) && defined(__x86_64__)
     /* Darwin TLV lookup already requires an indirect call. Group the
      * arithmetic and bitwise operations into small select trees so clang

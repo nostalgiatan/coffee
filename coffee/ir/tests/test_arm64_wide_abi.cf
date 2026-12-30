@@ -277,6 +277,28 @@ def check_row(mixed: bool, repeat: bool) -> int:
     say(f"MISS callback loads mixed={mixed} repeat={repeat} mask={found}\n")
     return 1
 
+# A backlink that skips an intervening call must not make the earlier
+# load look like the argument suffix. Only forward order is authoritative.
+def check_backlink() -> int:
+    let word = int(Rp.I64)
+    let f = new_fun("ordered", word)
+    f.set_block(f.new_block())
+    let cb = f.param(0, int(Rp.Ptr), -1)
+    let p = f.param(0, word, -1)
+    let arg = f.load(word, -1, p)
+    let sy = new_names()
+    f.call(int(Rp.Void), -1, sy.add("barrier"))
+    f.arg(arg)
+    let call = f.calli(word, 1, cb)
+    f.ret_v(call)
+    f.pv[call] = arg
+    let rs = new_reps()
+    let g = new_gen()
+    if not ga_gen_fun(&mut g, &f, &rs, &sy) or g.home[arg] == 0:
+        say("MISS callback crossed a barrier through a stale backlink\n")
+        return 1
+    return 0
+
 def check_target(name: str) -> int:
     if set_target(&txt_word(name)) != 0:
         return 1
@@ -286,6 +308,7 @@ def check_target(name: str) -> int:
     m += check_row(False, False)
     m += check_row(True, False)
     m += check_row(True, True)
+    m += check_backlink()
     # The source builtin caps call_addr at eight. Check the IR guard too.
     let f = new_fun("indirect", int(Rp.Void))
     f.set_block(f.new_block())

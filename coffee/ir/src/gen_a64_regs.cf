@@ -234,8 +234,18 @@ def ga_call_loads(g: &mut Gen, f: &Fun, call: int) -> void:
             return
     if ni > ta_nint_args() or nf > ta_nfloat_args():
         return
-    let i = f.pv[call]
-    while i >= 0 and n > 0:
+    # The forward instruction list defines evaluation order. A decoded
+    # backlink is only a hint and must agree with that list at each step.
+    let block = f.blk[call]
+    if block < 0 or block >= f.nb:
+        return
+    let next = call
+    let left = f.ni
+    while n > 0 and left > 0 and next != f.bfirst[block]:
+        let i = f.pv[next]
+        if i < 0 or i >= f.ni or f.blk[i] != block or f.nx[i] != next:
+            return
+        left -= 1
         let op = f.op[i]
         if op == int(Op.Load):
             n -= 1
@@ -249,7 +259,7 @@ def ga_call_loads(g: &mut Gen, f: &Fun, call: int) -> void:
                 g.xhome[i] = nf
         elif op != int(Op.Const) and op != int(Op.Add):
             return
-        i = f.pv[i]
+        next = i
 
 # Gives the values that deserve one a register (`home`; -1 for the frame), by linear scan over
 # the live ranges of `g_live_ranges`, the least wanted value going to the frame when there are
