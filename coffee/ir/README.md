@@ -13,6 +13,10 @@ It compares competing spellings in place and rejects a shadowed ID for
 deferred execution. The registry never borrows this scratch table.
 The [unit reader tests](tests/test_cflib_unit.cf) cover duplicate names,
 hash collisions, reserved names and validation of selected bodies.
+For packed input the reader hashes each name as it widens the bytes into
+the reserved arena. Chain order must match `Names.reg`, including empty
+names, bucket collisions and duplicate spellings. The word reader still
+uses the ordinary insertion path and serves as the regression oracle.
 Packed records compare each spelling against its canonical ZigZag bytes.
 The tests cover all 256 byte values, truncations, single-bit changes and
 overlong encodings. The checksum and descriptor checks still run first.

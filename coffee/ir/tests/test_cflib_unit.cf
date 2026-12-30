@@ -194,8 +194,46 @@ def packed_names() -> bool:
             return False
     return True
 
+# Compare the packed reader with Names.reg on a nonzero source offset.
+# Single bytes 0 and 64 collide in a 64-bucket table. Repeat both names.
+def packed_chains() -> bool:
+    let bytes = new_buf(u8, 258)
+    for k in 0..256:
+        bytes[k + 1] = u8(k)
+    let decoded = new_names()
+    let reference = new_names()
+    decoded.b = new_buf(int, 260)
+    reference.b = new_buf(int, 260)
+    for q in 0..6:
+        let at = 1 + (q % 2) * 64
+        let n = 1
+        if q == 4:
+            n = 0
+        if q == 5:
+            at = 1
+            n = 256
+        rd_packed_symbol(&mut decoded, &bytes, at, n)
+        rd_copy(&mut reference.b, reference.n, &bytes, at, n)
+        reference.n += n
+        reference.off[q + 1] = reference.n
+        reference.cnt += 1
+        reference.reg()
+        if decoded.cnt != reference.cnt or decoded.n != reference.n or decoded.off[q + 1] != reference.off[q + 1]:
+            return False
+        if decoded.hs[q] != reference.hs[q] or decoded.nn[q] != reference.nn[q]:
+            return False
+        for bucket in 0..len(reference.nh):
+            if decoded.nh[bucket] != reference.nh[bucket]:
+                return False
+    for i in 0..reference.n:
+        if decoded.b[i] != reference.b[i]:
+            return False
+    return runtime_name_id(&decoded, 0) == 2 and runtime_name_id(&decoded, 1) == 3
+
 def main() -> int:
     set_target(&txt_word("x86_64-linux"))
+    if not packed_chains():
+        return 87
     if not packed_names():
         return 86
     if not checked_spelling():

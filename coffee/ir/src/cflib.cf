@@ -636,6 +636,25 @@ def rd_runtime_entry<T>(t: &buf<T>, size: int, lw: &mut Lower, entry: &Txt) -> i
 def rd_runtime_index<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex) -> int:
     return rd_runtime_body(t, size, lw, idx, True, -1)
 
+# Packed names have already reserved both the byte arena and all chains.
+# Hash each widened byte while copying it, preserving Names.reg insertion order.
+def rd_packed_symbol<T>(names: &mut Names, t: &buf<T>, at: int, n: int) -> void:
+    let id = names.cnt
+    let dst = names.n
+    let hash = 1469598103934665603
+    for k in 0..n:
+        let byte = peek8(&t[at + k])
+        names.b[dst + k] = byte
+        hash = (hash ^ byte) * 1099511628211
+    hash = hash & 4611686018427387903
+    let bucket = hash % len(names.nh)
+    names.hs[id] = hash
+    names.nn[id] = names.nh[bucket]
+    names.nh[bucket] = id + 1
+    names.n = dst + n
+    names.off[id + 1] = names.n
+    names.cnt = id + 1
+
 def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeIndex, retain: bool, minimum: int) -> int:
     if size > len(t) or size < 29:
         return cfl_bad_section()
@@ -702,12 +721,15 @@ def rd_runtime_body<T>(t: &buf<T>, size: int, lw: &mut Lower, idx: &mut RuntimeI
         # before copying, even when later length prefixes are missing.
         if r.bad != 0 or nl > capacity - lw.names.n:
             return cfl_bad_section()
-        rd_copy(&mut lw.names.b, lw.names.n, t, r.at, nl)
+        if sizeof(T) == 1:
+            rd_packed_symbol(&mut lw.names, t, r.at, nl)
+        else:
+            rd_copy(&mut lw.names.b, lw.names.n, t, r.at, nl)
+            lw.names.n += nl
+            lw.names.off[q + 1] = lw.names.n
+            lw.names.cnt += 1
+            lw.names.reg()
         r.at += nl
-        lw.names.n += nl
-        lw.names.off[q + 1] = lw.names.n
-        lw.names.cnt += 1
-        lw.names.reg()
     if r.bad != 0 or r.at != r.end:
         return cfl_bad_section()
     if cfl_forbidden_syscall(lw):
