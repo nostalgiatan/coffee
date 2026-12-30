@@ -150,3 +150,5 @@ python3 -B "$perf/../../../tea/tools/check_libtea.py" candidate/coffee2 --matrix
 python3 -B "$perf/phase_report.py" candidate/phase-report --compiler candidate/coffee2 --reports "$out"
 python3 -B "$perf/source_owners.py" candidate/libcfjit.so "$out/source-owners.json" --reader candidate/phase-report
 python3 -B "$perf/../../../prof/tests/check_trace.py" candidate/cfprof "$out/compiler.cftrace" "$out/lifecycle.cftrace"
+bash "$perf/../build-lib.sh" candidate/coffee2 diagnostic --trace-load
+python3 -B "$perf/load_trace.py" candidate/coffee2 diagnostic/libcfjit.so "$out/indexed-load.cftrace" --reader candidate/phase-report

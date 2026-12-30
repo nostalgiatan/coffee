@@ -28,7 +28,11 @@ cp "$D/native/lazy_gate.cf" "$D/native/lazy_dispatch.cfc" "$work/"
 cp "$D/src/lazy_cache.cf" "$D/posix/cache_gate.cf" "$D/posix/cache_io.cfc" "$work/"
 cp "$D/native/say.cf" "$D/native/source_diag.cfc" "$work/"
 printf 'from source_front import *\n' >> "$work/embed.cf"
-compile "$work" "$work/core.o" --features=cfjit.source
+features=cfjit.source
+if [ "${3:-}" = --trace-load ]; then
+    features=cfjit.source,cfjit.loadtrace
+fi
+compile "$work" "$work/core.o" "--features=$features"
 # A cache entry must match this exact embedded compiler, including the
 # serializer, verification and native adapter. Avoid path-dependent IDs.
 cache_id=$(cat "$work/core.o" "$D/posix/jit_posix.c" "$D/posix/unit_cache.h" "$D/native/lazy_dispatch.h" "$D/native/scope_dispatch.h" "$D/native/source_diag.h" "$D/native/f64_dispatch.h" | sha256sum)

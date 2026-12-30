@@ -917,14 +917,26 @@ c def cfjit_free(h: int) -> void:
     cfjit_close(h)
 
 c def cfjit_close(h: int) -> int:
+    when build.feature("cfjit.loadtrace"):
+        if h == traced_owner:
+            load_trace_mark(12)
     when build.feature("cfjit.trace"):
         let before_close = trace_tick()
     let rc = close_context(h)
+    when build.feature("cfjit.loadtrace"):
+        if h == traced_owner:
+            load_trace_mark(15)
+    if rc == 1:
+        rc = lazy_cancel(h, 0)
+    when build.feature("cfjit.loadtrace"):
+        if h == traced_owner:
+            if rc == 0:
+                load_trace_mark(16)
+            elif load_step >= 13 and load_step < 17:
+                load_step = 12
     when build.feature("cfjit.trace"):
         if rc == 0:
             trace_close_end(before_close)
-    if rc == 1:
-        return lazy_cancel(h, 0)
     return rc
 
 def close_context(h: int) -> int:
@@ -937,6 +949,9 @@ def close_context(h: int) -> int:
     # Zero selects all snapshots and callbacks for this context. Detach them
     # together before unmapping any data that a snapshot reader could copy.
     drop_snapshot(h, 0)
+    when build.feature("cfjit.loadtrace"):
+        if h == traced_owner:
+            load_trace_mark(13)
     let c = &ctxs[s][0]
     let join = 0
     when build.feature("cfjit.trace"):
@@ -950,6 +965,9 @@ def close_context(h: int) -> int:
             m.release_images()
     when build.feature("cfjit.trace"):
         trace_images_end()
+    when build.feature("cfjit.loadtrace"):
+        if h == traced_owner:
+            load_trace_mark(14)
     ctxs[s] = new_buf(Ctx, 0)
     return join
 
@@ -1001,7 +1019,7 @@ enum ModuleEdit:
 
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
     when build.feature("cfjit.loadtrace"):
-        load_trace_begin()
+        load_trace_begin(h)
         let loaded = edit_module(h, ModuleEdit.Load, 0, data, n, err, errn)
         load_trace_end(loaded)
         return loaded

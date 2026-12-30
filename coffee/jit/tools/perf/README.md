@@ -159,6 +159,21 @@ thread between adjacent wall-clock boundaries. These samples include
 timer overhead. Keep them separate from the original two batches. A gap
 between elapsed and CPU time alone cannot identify the cause of a stall.
 
+On Linux, Windows and macOS, the separate diagnostic library records
+`indexed-load.cftrace` and `indexed-load-close.cftrace` after A/B timing.
+Each file has 1,200 roots. The host closes the same owner it just loaded.
+Closing a different owner does not finish that sample. Replay either file
+with `cfprof --trace FILE --json`. The close intervals cover four steps.
+
+* `detach` acquires the registry lock, checks the owner and detaches snapshots.
+* `images` stops scheduling and releases executable mappings.
+* `drop` destroys the context and leaves the registry lock.
+* `cancel` measures final scheduler cancellation, including any worker joins.
+
+The last interval also includes the branch into cancellation. A sample
+does not imply that a worker was running. Compare the phases within each
+slow cycle. Percentiles of different phases need not describe the same cycle.
+
 On macOS, `interleaved.csv` is a separate control for short-term changes
 in runner speed. Both libraries share a process. Each round checks identical
 512-function inputs and distinct entry addresses, warms up 512 pairs, then
