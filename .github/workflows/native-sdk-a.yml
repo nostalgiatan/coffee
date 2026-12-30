@@ -1,0 +1,103 @@
+name: Resume sdk a on the original objects
+on:
+  push:
+    branches: [build/compare16]
+    paths: ['.github/workflows/native-sdk-a.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            host: arm64
+            cpu: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: d367906d324e39176fbcef34725ab660ec81c713
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52732963892
+          name: portable-objects
+          path: objects
+      - name: Call Coffee from the native macOS C toolchain
+        run: |
+          test "$(uname -m)" = "${{ matrix.host }}"
+          cc coffee/driver/tests/portable/check.c objects/combined.${{ matrix.cpu }}-macos.o objects/check.${{ matrix.cpu }}-macos.o -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+          cc -std=c11 -Wall -Wextra -Werror coffee/driver/tests/portable/wide_entry.c objects/wide.${{ matrix.cpu }}-macos.o -o "$RUNNER_TEMP/wide"
+          "$RUNNER_TEMP/wide"
+      - name: Link and run the native compiler and language server
+        run: |
+          for app in objects/{direct,binary,boxes,parcels,switches,octets,signed,unsigned,release,calls,callback}.${{ matrix.cpu }}-macos; do
+            chmod +x "$app"
+            codesign --verify --strict --verbose "$app"
+            rc=0
+            "$app" > "$RUNNER_TEMP/mac.out" || rc=$?
+            test "$rc" = 42
+            if [[ $app == objects/calls.* ]]; then
+              printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
+            fi
+          done
+          failed=0
+          for test in kind modes size modified metadata mkdirs copy remove create rename reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame async_generic_owner async_reborrow async_borrow_generic async_places net net_async tcp_loopback net_ipv6 tcp_ipv6 net_ipv6_scope tcp_ipv6_scope udp udp_ipv6 dns dns_host dns_loopback dns_cache http_dns async_index async_projection reactor http http_client websocket dynlib macos_net; do
+            app="objects/$test-${{ matrix.cpu }}-macos"
+            chmod +x "$app"
+            codesign --verify --strict --verbose "$app"
+            rc=0
+            "$app" || rc=$?
+            if (( rc != 0 )); then
+              echo "::error::$test exited $rc on ${{ matrix.cpu }}-macos"
+              failed=1
+            fi
+          done
+          test "$failed" = 0
+          sh objects/mac/link.sh
+          sh objects/mac/smoke.sh
+          python3 coffee/ld/tests/test_mach_shared.py "$PWD/objects/mac/coffee2"
+          bash coffee/driver/tools/host-module-checks.sh objects/mac/coffee2 "$RUNNER_TEMP/modules" --native
+      - name: Link Tea and exercise a local package
+        run: |
+          sh objects/tea/link.sh
+          export PATH="$PWD/objects/mac:$PATH"
+          sh objects/tea/smoke.sh
+          python3 -B coffee/tea/tools/check_libtea.py --tea objects/tea/tea objects/mac/coffee2
+          bash objects/tea/check-host-cflib.sh objects/tea/tea "$RUNNER_TEMP"
+          bash coffee/tea/tests/check-host-fmt.sh objects/tea/tea "$RUNNER_TEMP"
+      - name: Exercise trusted C embedding and live replacement
+        if: ${{ !cancelled() }}
+        run: |
+          target=${{ matrix.cpu }}-macos
+          coffee/jit/portable/test-macos.sh objects/cfjit.$target.o objects/first.$target.cflib objects/second.$target.cflib
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Pack and exercise the native macOS SDK outside the checkout
+        run: |
+          bash coffee/platform/macos/package.sh objects auto "$RUNNER_TEMP/mac-dist"
+          cd "$RUNNER_TEMP/mac-dist"
+          shasum -a 256 -c *.sha256
+          mkdir extracted
+          tar -xzf *.tar.gz -C extracted
+          version=$(extracted/coffee-*/bin/coffee2 --version)
+          python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/images.py" extracted/coffee-* "${{ matrix.cpu }}-macos" "${version#coffee2 }"
+          python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/installed.py" extracted/coffee-*
+          python3 -B "$GITHUB_WORKSPACE/coffee/driver/tests/sdk/editor.py" extracted/coffee-*
+          python3 -B "$GITHUB_WORKSPACE/coffee/tea/toolchain/tests/installed.py" *.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-macos-${{ matrix.cpu }}
+          path: |
+            ${{ runner.temp }}/mac-dist/*.tar.gz
+            ${{ runner.temp }}/mac-dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7

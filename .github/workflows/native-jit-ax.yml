@@ -1,0 +1,38 @@
+name: Resume jit ax on the original objects
+on:
+  push:
+    branches: [build/compare16]
+    paths: ['.github/workflows/native-jit-ax.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  macos-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            host: arm64
+            cpu: aarch64
+          - runner: macos-15-intel
+            host: x86_64
+            cpu: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: d367906d324e39176fbcef34725ab660ec81c713
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52732964251
+          name: macos-jit-objects
+          path: objects
+      - name: Run native macOS JIT test suite
+        run: |
+          test "$(uname -m)" = "${{ matrix.host }}"
+          target=${{ matrix.cpu }}-macos
+          coffee/jit/portable/test-macos.sh "objects/cfjit.$target.o" "objects/first.$target.cflib" "objects/second.$target.cflib"
