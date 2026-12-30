@@ -115,10 +115,11 @@ def darwin_arm_varargs(f: &Fun, i: int) -> bool:
             return False
     return True
 
-# Fixed C arguments 9..12 can use the existing eight-byte stack slots
-# on both Darwin and Windows. Darwin packs narrower fixed arguments.
+# Fixed calls use independent x0..x7 and d0..d7 banks. Overflow from
+# either bank fits the same eight-byte stack slots on Darwin and Windows.
+# Darwin packs narrower fixed arguments, so keep them out of wide calls.
 def arm_c_word(r: int) -> bool:
-    return r == int(Rp.I64) or r == int(Rp.Ptr)
+    return r == int(Rp.I64) or r == int(Rp.Ptr) or r == int(Rp.F64)
 
 def wide_arm_entry(f: &Fun) -> bool:
     if f.npar[0] > 12 or (f.ret != int(Rp.Void) and not arm_c_word(f.ret)):
@@ -168,7 +169,7 @@ def gen_function(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, host_entries: bool
             if target_os == os_macos() or target_os == os_windows():
                 if not portable_arm_calls(g, f):
                     if target_os == os_macos():
-                        say("error: unsupported ARM64 macOS C signature (9-12 fixed arguments require 64-bit integers or pointers, variadic calls require up to eight fixed arguments and promoted scalar varargs)\n")
+                        say("error: unsupported ARM64 macOS C signature (9-12 fixed arguments require 64-bit integers, pointers or doubles, variadic calls require up to eight fixed arguments and promoted scalar varargs)\n")
                     else:
                         say("error: unsupported ARM64 C signature or argument count for this target\n")
                     return False

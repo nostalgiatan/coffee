@@ -7,6 +7,17 @@ typedef int64_t word;
 extern word wide_nine(word, word, word, word, word, word, word, word, word);
 extern word wide_twelve(word, word, word, word, word, word, word, word,
                         const word *, word, word, word *);
+extern double wide_mixed(double, word, double, double, double, double,
+                         double, double, double, double, word, double);
+
+double verify_mixed(word tag, double j, double i, double h, double g, double f,
+                    double e, double d, double c, double b, word n, double a) {
+    if (tag != INT64_C(4294967297) + n || a != (double)n + 0.5 ||
+        b != -2.5 || c != 3.5 || d != -4.5 || e != 5.5 || f != -6.5 ||
+        g != 7.5 || h != -8.5 || i != 9.5 || j != -(double)n - 10.5)
+        return -1.0;
+    return a;
+}
 
 int main(void) {
     for (word n = 1; n <= 32; ++n) {
@@ -23,6 +34,9 @@ int main(void) {
         if (output[1] != expected + 10 * j + 11 * k ||
             output[0] != 13 || output[2] != 37 || input != INT64_C(4294967297) + n)
             return 3;
+        if (wide_mixed((double)n + 0.5, n, -2.5, 3.5, -4.5, 5.5, -6.5,
+                       7.5, -8.5, 9.5, input, -(double)n - 10.5) != (double)n + 0.75)
+            return 4;
     }
     puts("PASS native C caller and Coffee 9/12-word entries");
     return 0;

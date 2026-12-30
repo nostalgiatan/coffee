@@ -81,6 +81,73 @@ def check_pair(params: str, values: str, result: str, body: str, opt: int, count
         m += 1
     return m
 
+# Forward each argument once. Count the two register banks independently,
+# and check overflow slots on both sides of the frame.
+def mixed_layout(a: &Asm, ints: int, doubles: int) -> bool:
+    if a.pos() < 4 or a.nrl != 1 or a.rl_ty[0] != r_a64_call26():
+        return False
+    let call = a.rl_at[0]
+    let frame = (a64_get(a, 0) >> 10) & 4095
+    let nr = ints
+    let nd = doubles
+    if nr > 8:
+        nr = 8
+    if nd > 8:
+        nd = 8
+    let slots = ints + doubles - nr - nd
+    let size = (slots * 8 + 15) // 16 * 16
+    let loads = 0
+    let stores = 0
+    let xin = 0
+    let xout = 0
+    let din = 0
+    let dout = 0
+    let reserve = 0
+    for i in 1..call // 4:
+        let w = a64_get(a, 4 * i)
+        let src = (w >> 5) & 31
+        let dst = w & 31
+        if (w & 0xfffffc00) == 0x1e604000:  # fmov dD, dS
+            if src < 8:
+                din = din | (1 << src)
+            if dst < 8:
+                dout = dout | (1 << dst)
+        if (w & 0xffe0ffe0) == 0xaa0003e0:  # mov xD, xS
+            let reg = (w >> 16) & 31
+            if reg < 8:
+                xin = xin | (1 << reg)
+            if dst < 8:
+                xout = xout | (1 << dst)
+        if (w & 0xffc003ff) == 0xd10003ff:
+            reserve += (w >> 10) & 4095
+        let offset = ((w >> 10) & 4095) * 8
+        if (w & 0xffc003e0) == 0xf94003a0 and offset >= frame:
+            if offset != frame + 8 * loads:
+                return False
+            loads += 1
+        if (w & 0xffc003e0) == 0xf90003e0:
+            if reserve != size or offset != 8 * stores:
+                return False
+            stores += 1
+    if xin != (1 << nr) - 1 or xout != xin or din != (1 << nd) - 1 or dout != din:
+        return False
+    if frame % 16 != 0 or reserve != size or loads != slots or stores != slots:
+        return False
+    return slots == 0 or (call + 8 <= a.pos() and a64_get(a, call + 4) == (0x910003ff | (size << 10)))
+
+def check_mixed(params: str, values: str, opt: int, ints: int, doubles: int) -> int:
+    let decl = f"c def sink({params}) -> float:\n"
+    let src = f"from probe import sink of c\nc def send({params}) -> float: return sink({values})\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), opt, decl, &mut t, &mut g)
+    if lw.bad == 0 and lw.lib.nf == 1:
+        lw.generate()
+        if lw.mc_err == 0 and lw.ver_err == 0 and mixed_layout(&lw.mc.a, ints, doubles) and lw.object().n > 0:
+            return 0
+    say(f"MISS mixed O{opt} {params}\n")
+    return 1
+
 def check_target(name: str) -> int:
     if set_target(&txt_word(name)) != 0:
         return 1
@@ -108,10 +175,16 @@ def check_target(name: str) -> int:
         m += check_pair(params + ", p13: int", values + ", 13", "int", "p13", opt, -1)
         m += check_pair(base + ", p: object", args8 + ", 9 as object", "object", "p", opt, 9)
         m += check_pair(base + ", p: int", args8 + ", 9", "void", "", opt, 9)
-        m += check_pair("x: float, " + base, "1.0, " + args8, "int", "a", opt, -1)
-        m += check_pair(base + ", x: float", args8 + ", 9.0", "int", "a", opt, -1)
+        let names = "a, b, c, d, e, f, g, h"
+        let fp = "a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float"
+        m += check_mixed(base + ", x: float", names + ", x", opt, 8, 1)
+        m += check_mixed("x: float, " + base + ", y: object", "x, " + names + ", y", opt, 9, 1)
+        m += check_mixed(fp + ", x: float, y: int, z: float", names + ", x, y, z", opt, 1, 10)
+        m += check_mixed(fp + ", i: float, j: float, k: float, l: float", names + ", i, j, k, l", opt, 0, 12)
+        m += check_pair("x: float(4), " + base, "(1.0 as float(4)), " + args8, "int", "a", opt, -1)
+        m += check_pair(base + ", x: float(4)", args8 + ", (9.0 as float(4))", "int", "a", opt, -1)
         m += check_pair(base + ", x: int(4)+", args8 + ", i32(9)", "int", "a", opt, -1)
-        m += check_pair(base + ", x: int", args8 + ", 9", "float", "1.0", opt, -1)
+        m += check_pair(base + ", x: int", args8 + ", 9", "float(4)", "1.0 as float(4)", opt, -1)
     if m != 0:
         say(f"{name}: {m} failures\n")
     return m

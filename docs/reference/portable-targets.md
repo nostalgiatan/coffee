@@ -128,13 +128,15 @@ On Windows ARM64 the built-in linker emits a console executable. Use
 `--emit-obj` for a COFF object instead.
 
 On ARM64 macOS and Windows, a public C entry or direct C call can have
-9–12 fixed arguments when each is a 64-bit integer or pointer and the result
-is a 64-bit integer, pointer or void. Arguments 1–8 use x0–x7. Each remaining
-word occupies eight bytes on the stack, starting at the incoming stack pointer.
+9–12 fixed arguments when each is a 64-bit integer, pointer or double
+(Coffee `float`). The result may be one of these types or void. Integers
+and pointers use x0–x7, while doubles independently use d0–d7. When either
+bank fills, additional values of that class occupy consecutive eight-byte
+slots on the stack, starting at the incoming stack pointer.
 The caller keeps the stack 16-byte aligned. This extension does not apply to
 indirect calls, the sandbox, variadic calls or the JIT vector API.
 The [native C caller](../../coffee/driver/tests/portable/wide_entry.c) exercises
-both stack layouts against [Coffee entries](../../coffee/driver/tests/portable/wide_entry.cf).
+integer and mixed calls in both directions with [Coffee entries](../../coffee/driver/tests/portable/wide_entry.cf).
 
 On macOS the backend also supports
 [scalar variadic arguments](../../coffee/ir/tests/darwin_varargs.md) on the stack. Windows ARM64 rejects frames of 4096 bytes

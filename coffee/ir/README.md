@@ -206,22 +206,29 @@ See [object and ABI limits](../../docs/architecture/scalar-objects.md) and
 ### ARM64 fixed C arguments on macOS and Windows
 
 Public C entries and direct C calls with 9 through 12 fixed arguments
-require 64-bit integers or pointers in every position. The result can be
-a 64-bit integer, a pointer or void. The [target check](src/target.cf)
+accept 64-bit integers, pointers and doubles (Coffee `float`) in any order.
+The result can be one of these types or void. The [target check](src/target.cf)
 keeps the eight-argument limit for indirect calls and sandboxed C calls.
 [Darwin variadic calls](tests/darwin_varargs.md) have separate rules.
 
-The [caller](src/gen_a64_call.cf) uses x0 through x7 and consecutive
-eight-byte slots starting at the call-time sp. It rounds the outgoing
+The [caller](src/gen_a64_call.cf) assigns integers and pointers to x0
+through x7 and doubles independently to d0 through d7. An argument spills
+only when its own bank is full. For example, eight integers followed by
+a double still fit in registers. Overflow uses consecutive eight-byte
+slots starting at the call-time sp. The caller rounds the outgoing
 area up to 16 bytes and releases it after the call. The
 [callee](src/gen_a64_fun.cf) reads the first stack argument at x29 plus
 its frame size. Darwin can pack narrower fixed arguments more tightly
-than Windows, so these signatures exclude narrow integers. The relevant
+than Windows, so wide signatures exclude narrow integers and single
+precision floats. The relevant
 LLVM rules are `CC_AArch64_DarwinPCS` and `CC_AArch64_Win64PCS` in
 `lib/Target/AArch64/AArch64CallingConvention.td`.
 
 The [host regression](tests/test_arm64_wide_abi.cf) checks generated
-instructions and rejection cases for both targets at O0 and O1.
+instructions and rejection cases for both targets at O0 and O1. The
+[native caller](../driver/tests/portable/wide_entry.c) also sends ten
+doubles and two integers to Coffee and checks the values sent back to C
+in a different order, including both spilled doubles and the return value.
 
 ## Tests and cross-target CI
 
