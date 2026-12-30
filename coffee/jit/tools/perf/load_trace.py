@@ -39,7 +39,7 @@ def collect(lib, image, small, count, output, close_output):
             lines = buf.value.splitlines(keepends=True)
             for root, names, part, dest in (
                 ("jit.load", phases, slice(0, 12), stream),
-                ("jit.close", ["detach", "images", "drop", "cancel"], slice(12, None), closes),
+                ("jit.close", ["detach", "stop", "images", "drop", "modules", "cancel"], slice(12, None), closes),
             ):
                 sample = records[part]
                 assert [(row[2], row[4]) for row in sample] == [
@@ -89,6 +89,6 @@ if __name__ == "__main__":
         root, = (row for row in rows if row["path"] == "jit.load")
         assert root["self_ns"] == 0
         rows = report(args.reader.resolve(), close_output, close_output.with_suffix(".json"))["rows"]
-        assert len(rows) == 5 and all(row["count"] == args.count for row in rows)
+        assert len(rows) == 7 and all(row["count"] == args.count for row in rows)
         root, = (row for row in rows if row["path"] == "jit.close")
         assert root["self_ns"] == 0

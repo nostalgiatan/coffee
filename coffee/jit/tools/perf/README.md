@@ -166,13 +166,22 @@ Closing a different owner does not finish that sample. Replay either file
 with `cfprof --trace FILE --json`. The close intervals cover four steps.
 
 * `detach` acquires the registry lock, checks the owner and detaches snapshots.
-* `images` stops scheduling and releases executable mappings.
-* `drop` destroys the context and leaves the registry lock.
+* `stop` reaches the first deferred module and stops scheduling.
+* `images` releases workspaces and executable mappings.
+* `drop` detaches the module table, drops the context and leaves the registry lock.
+* `modules` synchronously drops the retired table outside the lock.
 * `cancel` measures final scheduler cancellation, including any worker joins.
 
 The last interval also includes the branch into cancellation. A sample
 does not imply that a worker was running. Compare the phases within each
 slow cycle. Percentiles of different phases need not describe the same cycle.
+
+`close-owners.json` records a separate contention test on the same 512-function
+image. Each of four threads loads, calls and closes 100 independent owners.
+The test rejects stale calls and repeated close attempts while other owners
+reuse registry slots. The times include Python dispatch and scheduling.
+Run `python3 -B close_owners.py LIBRARY IMAGE --threads 8 --rounds 500`
+to exercise a larger cohort outside the matrix.
 
 On macOS, `interleaved.csv` is a separate control for short-term changes
 in runner speed. Both libraries share a process. Each round checks identical

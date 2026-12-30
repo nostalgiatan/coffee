@@ -35,7 +35,7 @@ def load_trace_begin(h: int) -> void:
     if booted == 0:
         boot_prepared()
     if len(load_ticks) == 0:
-        load_ticks = new_buf(int, 17)
+        load_ticks = new_buf(int, 19)
         when target.os != "windows":
             load_clock = new_buf(int, 2)
     load_step = 0
@@ -51,14 +51,14 @@ def load_trace_end(result: int) -> void:
 c def cfjit_trace_read(out: object, capacity: int) -> int:
     if load_step == -1:
         return -1
-    if load_step != 12 and load_step != 17:
+    if load_step != 12 and load_step != 19:
         return 0
     let hz = 1000000000
     when target.os == "windows":
         if QueryPerformanceFrequency(&mut hz) == 0 or hz <= 0 or hz > 9223372036:
             return -1
     # Round shared endpoints once. Child durations sum to the root.
-    let dt = new_buf(int, 17)
+    let dt = new_buf(int, 19)
     let previous = 0
     let origin = 0
     let loaded = 0
@@ -89,11 +89,13 @@ c def cfjit_trace_read(out: object, capacity: int) -> int:
     text += phase_record("jit.load.snapshot", dt[10], 1)
     text += phase_record("jit.load.cleanup", dt[11], 1)
     text += phase_record("jit.load", loaded, 0)
-    if load_step == 17:
+    if load_step == 19:
         text += phase_record("jit.close.detach", dt[13], 1)
-        text += phase_record("jit.close.images", dt[14], 1)
-        text += phase_record("jit.close.drop", dt[15], 1)
-        text += phase_record("jit.close.cancel", dt[16], 1)
+        text += phase_record("jit.close.stop", dt[14], 1)
+        text += phase_record("jit.close.images", dt[15], 1)
+        text += phase_record("jit.close.drop", dt[16], 1)
+        text += phase_record("jit.close.modules", dt[17], 1)
+        text += phase_record("jit.close.cancel", dt[18], 1)
         text += phase_record("jit.close", previous, 0)
     let size = len(text)
     if int(out) != 0 and capacity > size:

@@ -147,6 +147,15 @@ def compare(out, round_id, compiler):
                 test = Path(__file__).resolve().parents[2] / "tests/check_prepared.py"
                 subprocess.run([sys.executable, "-B", test, Path("candidate").resolve() / library,
                                 path], timeout=120, check=True)
+                # Separate processes keep the contention control out of the
+                # measured churn batches. Reverse library order on round two.
+                concurrent = {}
+                for side in (("previous", "candidate") if round_id == 1 else ("candidate", "previous")):
+                    concurrent[side] = json.loads(subprocess.check_output([
+                        sys.executable, "-B", Path(__file__).with_name("close_owners.py"),
+                        Path(side).resolve() / library, path], timeout=120))
+                with out.with_name("close-owners.json").open("x") as results:
+                    json.dump(dict(sha256=digest, runs=concurrent), results)
             control = reuse(path, count, round_id)
             if control["sha256"] != digest:
                 raise ValueError("changed reuse input")
