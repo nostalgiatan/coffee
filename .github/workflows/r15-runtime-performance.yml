@@ -1,0 +1,54 @@
+name: R15 vs R16 runtime-performance
+on:
+  push:
+    branches: [build/compare16]
+    paths: ['.github/workflows/r15-runtime-performance.yml']
+env:
+  BASE: cf231c2c16b92bdecbfeafca9a1d8a4e9ac03fa1
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d9a800543592d540076f7c94eb3eb4e7ab8bad31
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and compare trusted revisions
+        run: bash coffee/jit/tools/perf/run.sh "$RUNNER_TEMP/results" ${{ matrix.round }} "$BASE"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runtime-${{ matrix.round }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: error
+
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d9a800543592d540076f7c94eb3eb4e7ab8bad31
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the native AArch64 bootstrap, FFI and module lifecycle
+        run: bash coffee/jit/tools/perf/arm64.sh "$RUNNER_TEMP/results" "$BASE" ${{ matrix.round }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-arm64-${{ matrix.round }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: error

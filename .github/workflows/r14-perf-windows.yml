@@ -1,0 +1,84 @@
+name: R14 vs R16 perf-windows
+on:
+  push:
+    branches: [build/compare16]
+    paths: ['.github/workflows/r14-perf-windows.yml']
+env:
+  BASE: c5d555fb12ca5634fb770ec236be9889a473bcc2
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: d9a800543592d540076f7c94eb3eb4e7ab8bad31
+          persist-credentials: false
+      - name: Build both Win64 compilers from the committed seeds
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/drivers"
+          mkdir "$dest"
+          for side in previous candidate; do
+            rev=$BASE
+            if [[ $side == candidate ]]; then rev=d9a800543592d540076f7c94eb3eb4e7ab8bad31; fi
+            src="$RUNNER_TEMP/$side"
+            mkdir "$src"
+            git archive "$rev" coffee library | tar -x -C "$src"
+            bash "$src/coffee/driver/tools/build-from-seed.sh" "$src/bootstrap"
+            cmp "$src/bootstrap/seed" "$src/bootstrap/coffee2"
+            cmp "$src/bootstrap/committed-aarch64" "$src/bootstrap/seed-aarch64"
+            bash "$src/coffee/driver/tools/build-win64.sh" "$src/bootstrap/coffee2" "$src/win64"
+            cp "$src/win64/coffee2.exe" "$dest/$side.exe"
+            if [[ $side == candidate ]]; then
+              # Decode on Linux before transferring the Windows artifacts.
+              tests="$src/coffee/jit/tests/win64"
+              for name in first second worker_plugin; do
+                cp "$tests/$name.cf" "$dest/"
+                "$src/bootstrap/coffee2" "$dest/$name.cf" -I "$tests" -j 1 --verify \
+                  --target=x86_64-windows --emit-lib=runtime
+                "$src/bootstrap/coffee2" --check-lib "$dest/$name.runtime.x86_64-windows.cflib" \
+                  --target=x86_64-windows
+              done
+            fi
+          done
+          cd "$dest"
+          sha256sum previous.exe candidate.exe *.cflib > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win64-drivers
+          path: ${{ runner.temp }}/drivers
+          if-no-files-found: error
+          retention-days: 3
+  native:
+    needs: bootstrap
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: d9a800543592d540076f7c94eb3eb4e7ab8bad31
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: win64-drivers
+          path: ${{ runner.temp }}/drivers
+      - name: Native Win64 correctness tests and paired timings
+        shell: pwsh
+        run: |
+          ./coffee/jit/tools/perf/windows/run.ps1 -Root "$env:RUNNER_TEMP" -Baseline $env:BASE -Round ${{ matrix.round }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-runtime-${{ matrix.round }}
+          path: ${{ runner.temp }}/reports
+          retention-days: 14
+          if-no-files-found: error

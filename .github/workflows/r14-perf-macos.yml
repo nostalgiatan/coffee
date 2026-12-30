@@ -1,0 +1,58 @@
+name: R14 vs R16 perf-macos
+on:
+  push:
+    branches: [build/compare16]
+    paths: ['.github/workflows/r14-perf-macos.yml']
+env:
+  BASE: c5d555fb12ca5634fb770ec236be9889a473bcc2
+permissions:
+  contents: read
+
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d9a800543592d540076f7c94eb3eb4e7ab8bad31
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Bootstrap both revisions and cross-compile Mach-O and CFL2
+        run: bash coffee/jit/tools/perf/macos/build.sh "$RUNNER_TEMP/objects" "$BASE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: darwin-objects
+          path: ${{ runner.temp }}/objects/
+          retention-days: 3
+          if-no-files-found: error
+
+  native:
+    needs: cross
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: d9a800543592d540076f7c94eb3eb4e7ab8bad31
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: darwin-objects
+          path: ${{ runner.temp }}/objects
+      - name: Check native ABI and run ten alternating pairs
+        run: |
+          bash coffee/jit/tools/perf/macos/native.sh "$RUNNER_TEMP/objects" "$RUNNER_TEMP/results" \
+            "${{ matrix.runner }}" "${{ matrix.round }}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runtime-${{ matrix.runner }}-${{ matrix.round }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 14
+          if-no-files-found: error
