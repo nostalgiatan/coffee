@@ -633,6 +633,15 @@ if (next > 0) {
   `cfjit_swap`, unload and close. Stop admitting calls before final close.
   Retry a busy close after all calls have returned and jobs are reaped.
 
+[Scoped calls](src/scope.cf) select an integer plan under the registry
+lock. Coffee also checks batch sizes and buffer overlap. One row
+may reuse its input. Multiple rows with arguments require disjoint input
+and output spans, which may touch at their endpoints. The [native gate](native/scope_dispatch.h)
+checks the thread-local token, busy state and signature before reporting
+a bad span or touching either buffer. It restores the parent frame after
+nested callbacks. Rebuild the gate and Coffee object together because the
+private batch entry now requires checked spans. See the [scope tests](tests/embed_scope.c).
+
 The standalone Coffee object has one coordinator and returns 0 from
 `cfjit_owner_new()`. Use `cfjit_caps()` to query platform capabilities at runtime.
 The threaded [portable objects](portable/build.sh) share this owner protocol.

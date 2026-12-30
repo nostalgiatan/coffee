@@ -64,7 +64,7 @@ c def cfjit_with_scope(h: int, generation: int, name: object, signature: int, ca
         if kind == 1 and argc <= 2:
             let plan = &m.affine
             let off = row * 3
-            if off >= 0 and off < len(plan):
+            if off >= 0 and off + 2 < len(plan):
                 let tag = plan[off]
                 if (argc == 1 and tag == 1) or (argc == 0 and tag == 2) or (argc == 2 and tag >= 3 and tag <= 8):
                     affine = tag
@@ -85,10 +85,28 @@ c def cfjit_with_scope(h: int, generation: int, name: object, signature: int, ca
 c def cfjit_scope_revoke(token: int) -> int:
     return scope_invalidate(token)
 
-# The scalar entries live next to the thread-local frame in threaded
-# runtimes. The standalone embed gate supplies their unsupported stubs.
+# Only compare addresses here. Pass zero for a bad span so the TLS gate
+# checks token, busy state and signature before reporting a buffer error.
+def scope_rows(args: object, argc: int, rows: int, out: object) -> int:
+    let limit = 0x7fffffffffffffff // 8
+    if rows < 1 or rows > limit or argc < 0 or argc > isolated_arg_limit():
+        return 0
+    if rows == 1 or argc == 0:
+        return rows
+    if rows > limit // argc:
+        return 0
+    # Compare unsigned distances without forming a past-the-end pointer.
+    let src = u64(int(args))
+    let dst = u64(int(out))
+    if dst >= src:
+        if dst - src < u64(rows * argc * 8):
+            return 0
+    elif src - dst < u64(rows * 8):
+        return 0
+    return rows
+
 c def cfjit_scope_batch_i64(token: int, args: object, argc: int, rows: int, out: object) -> int:
-    return scope_apply(token, 1, args, argc, rows, out)
+    return scope_apply(token, 1, args, argc, scope_rows(args, argc, rows, out), out)
 
 c def cfjit_scope_batch_f64(token: int, args: object, argc: int, rows: int, out: object) -> int:
-    return scope_apply(token, 2, args, argc, rows, out)
+    return scope_apply(token, 2, args, argc, scope_rows(args, argc, rows, out), out)

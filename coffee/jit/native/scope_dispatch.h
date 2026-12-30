@@ -35,11 +35,8 @@ static _Thread_local struct scope_frame scope_top;
 SCOPE_LOCAL void cfjit_scope_run(int64_t token, int64_t signature, int64_t address,
                                  void (*callback)(int64_t, void *), void *user,
                                  int64_t affine, int64_t multiplier, int64_t bias) {
-    if (signature == 258) {
-        if (affine < 3 || affine > 8) affine = 0;
-    } else if (!((signature == 256 && affine == 2) || (signature == 257 && affine == 1))) {
-        affine = 0;
-    }
+    /* cfjit_with_scope selects the plan for the pinned signature before
+     * unlocking. Linked entries always receive the generic plan. */
     struct scope_frame frame = {token, signature, address,
                                 (uint64_t)multiplier, (uint64_t)bias, (int)affine, 0};
     struct scope_frame parent = scope_top;
@@ -335,18 +332,13 @@ SCOPE_PUBLIC int64_t cfjit_scope_f64v(int64_t token, const double *args,
     for (int64_t i = 0; i < rows; ++i, a += (N)) dst[i] = invoke(__VA_ARGS__); \
 } while (0)
 
-SCOPE_LOCAL int64_t cfjit_scope_apply(int64_t token, int64_t kind, const void *args,
-                                     int64_t argc, int64_t rows, void *out) {
+SCOPE_LOCAL int64_t cfjit_scope_apply_checked(int64_t token, int64_t kind, const void *args,
+                                             int64_t argc, int64_t rows, void *out) {
     struct scope_frame *f = &scope_top;
     int rc = scope_check(f, token, kind, args, argc, out);
     if (rc) return rc;
-    if (rows < 1 || rows > INT64_MAX / 8 ||
-        (argc && rows > INT64_MAX / 8 / argc)) return -1;
-    if (argc && rows > 1) {
-        uintptr_t in = (uintptr_t)args, dst = (uintptr_t)out;
-        if (dst >= in ? dst - in < (uintptr_t)rows * argc * 8 :
-                        in - dst < (uintptr_t)rows * 8) return -1;
-    }
+    /* scope_rows passes zero for overflow or forbidden overlap. */
+    if (rows < 1) return -1;
     if (kind == 1 && argc == 2 && f->plan) {
         scope_binary_rows(f, args, out, rows);
         return 0;

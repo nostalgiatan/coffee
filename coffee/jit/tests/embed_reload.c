@@ -37,6 +37,7 @@ static void cycle(const char *path) {
     CHECK(!dlsym(lib, "cfjit_dispatch_f64"));
     CHECK(!dlsym(lib, "cfjit_scope_run"));
     CHECK(!dlsym(lib, "cfjit_scope_apply"));
+    CHECK(!dlsym(lib, "cfjit_scope_apply_checked"));
     CHECK(!dlsym(lib, "cfjit_scope_invalidate"));
 
     /* Closing the last context must leave this library usable and must
