@@ -34,7 +34,6 @@ $features = 'cfjit.source'
 $traceExports = @()
 if ($TraceLoad) {
     $features += ',cfjit.loadtrace'
-    Copy-Item -LiteralPath "$jit/src/load_trace.cf" -Destination $stage
     Get-Content "$src/../library/std/src/platform/windows/kernel32.cfc" |
         Where-Object { $_.StartsWith('c def QueryPerformance') } |
         Add-Content "$stage/kernel32.cfc" -Encoding Ascii
