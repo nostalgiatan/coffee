@@ -148,6 +148,60 @@ def check_mixed(params: str, values: str, opt: int, ints: int, doubles: int) -> 
     say(f"MISS mixed O{opt} {params}\n")
     return 1
 
+def callback_layout(a: &Asm, slots: int) -> bool:
+    let size = (slots * 8 + 15) // 16 * 16
+    let stores = 0
+    let reserve = 0
+    for i in 1..a.pos() // 4:
+        let w = a64_get(a, 4 * i)
+        if (w & 0xffc003ff) == 0xd10003ff:
+            reserve += (w >> 10) & 4095
+        if (w & 0xffc003e0) == 0xf90003e0:
+            if reserve != size or ((w >> 10) & 4095) != stores:
+                return False
+            stores += 1
+        if w == 0xd63f0200:  # blr x16
+            if reserve != size or stores != slots or a.nrl != 0:
+                return False
+            return size == 0 or (4 * i + 8 <= a.pos() and a64_get(a, 4 * i + 4) == (0x910003ff | (size << 10)))
+    return False
+
+def typed_probe(types: str, values: str, result: str, opt: int, slots: int) -> bool:
+    let src = f"c def send(cb: def({types}) -> {result}) -> {result}: return cb({values})\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
+    if lw.bad != 0 or lw.lib.nf != 1:
+        return False
+    lw.lib.restore(0, &mut lw.f)
+    let call = -1
+    for i in 0..lw.f.ni:
+        if lw.f.op[i] == int(Op.CallI):
+            call = i
+    if call < 0 or lw.f.ty[call] != lw.f.b[call]:
+        return False
+    let ok = portable_arm_calls(&mut lw.mc, &lw.f)
+    if slots < 0:
+        return not ok
+    if not ok:
+        return False
+    lw.mc.a.acc.sbx = True
+    if portable_arm_calls(&mut lw.mc, &lw.f):
+        return False
+    lw.mc.a.acc.sbx = False
+    lw.f.ty[call] -= 1
+    if portable_arm_calls(&mut lw.mc, &lw.f):
+        return False
+    lw.f.ty[call] += 1
+    lw.generate()
+    return lw.mc_err == 0 and lw.ver_err == 0 and callback_layout(&lw.mc.a, slots) and lw.object().n > 0
+
+def check_callback(types: str, values: str, result: str, opt: int, slots: int) -> int:
+    if typed_probe(types, values, result, opt, slots):
+        return 0
+    say(f"MISS callback O{opt} def({types}) -> {result}\n")
+    return 1
+
 def check_target(name: str) -> int:
     if set_target(&txt_word(name)) != 0:
         return 1
@@ -160,12 +214,27 @@ def check_target(name: str) -> int:
     let addr = f.param(0, int(Rp.Ptr), -1)
     for k in 0..9:
         f.arg(addr)
-    f.calli(int(Rp.I64), -1, addr)
+    let raw = f.calli(int(Rp.I64), -1, addr)
     let g = new_gen()
     if portable_arm_calls(&mut g, &f):
-        say("MISS wide indirect call\n")
+        say("MISS untyped wide indirect call\n")
+        m += 1
+    f.ty[raw] = 9
+    f.c[raw] = f.cint(int(Rp.I64), 1)
+    if portable_arm_calls(&mut g, &f):
+        say("MISS integer target for typed callback\n")
         m += 1
     for opt in 0..2:
+        let ints = "int, int, int, int, int, int, int, int"
+        let doubles = "float, float, float, float, float, float, float, float"
+        let nums = "1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0"
+        m += check_callback(ints + ", float", args8 + ", 9.0", "float", opt, 0)
+        m += check_callback(ints + ", object", args8 + ", 9 as object", "object", opt, 1)
+        m += check_callback(doubles + ", float, int, float, float", nums + ", 9.0, 10, 11.0, 12.0", "float", opt, 3)
+        m += check_callback(ints + ", int(4)+", args8 + ", i32(9)", "int", opt, -1)
+        m += check_callback(doubles + ", float(4)", nums + ", 9.0 as float(4)", "int", opt, -1)
+        m += check_callback(ints + ", int", args8 + ", 9", "float(4)", opt, -1)
+        m += check_callback(ints + ", int, int, int, int, int", args8 + ", 9, 10, 11, 12, 13", "int", opt, -1)
         let params = base + ""
         let values = args8 + ""
         for n in 9..13:

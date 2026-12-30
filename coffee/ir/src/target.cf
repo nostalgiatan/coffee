@@ -134,13 +134,18 @@ def wide_arm_entry(f: &Fun) -> bool:
 def wide_arm_call(f: &Fun, i: int) -> bool:
     if f.b[i] > 12 or (f.rep[i] != int(Rp.Void) and not arm_c_word(f.rep[i])):
         return False
+    if f.op[i] == int(Op.CallI):
+        if f.ty[i] != f.b[i] or f.c[i] < 0 or f.c[i] >= f.ni or f.rep[f.follow(f.c[i])] != int(Rp.Ptr):
+            return False
+    # Both call forms store just the arguments in the pool. For CallI
+    # val_at(i, 0) would include the callee and miss the last argument.
     for k in 0..f.b[i]:
-        if not arm_c_word(f.rep[f.follow(f.val_at(i, k))]):
+        if not arm_c_word(f.rep[f.follow(f.pool[f.a[i] + k])]):
             return False
     return True
 
-# Private Coffee calls retain their own layout. Indirect calls still
-# require register arguments and Darwin variadics have a separate rule.
+# Private direct Coffee calls retain their own layout. Darwin variadics
+# have a separate rule.
 def portable_arm_calls(g: &mut Gen, f: &Fun) -> bool:
     if f.npar[0] > 8:
         let name = new_txt()
@@ -156,7 +161,7 @@ def portable_arm_calls(g: &mut Gen, f: &Fun) -> bool:
                     return False
             elif f.b[i] > 8 and (g.a.acc.sbx or not wide_arm_call(f, i)):
                 return False
-        if f.op[i] == int(Op.CallI) and f.b[i] > 8:
+        if f.op[i] == int(Op.CallI) and f.b[i] > 8 and (g.a.acc.sbx or not wide_arm_call(f, i)):
             return False
     return True
 

@@ -9,6 +9,9 @@ extern word wide_twelve(word, word, word, word, word, word, word, word,
                         const word *, word, word, word *);
 extern double wide_mixed(double, word, double, double, double, double,
                          double, double, double, double, word, double);
+typedef double (*mixed_callback)(word, double, double, double, double, double,
+                                 double, double, double, double, word, double);
+extern double wide_callback(mixed_callback, word, word);
 
 double verify_mixed(word tag, double j, double i, double h, double g, double f,
                     double e, double d, double c, double b, word n, double a) {
@@ -37,6 +40,8 @@ int main(void) {
         if (wide_mixed((double)n + 0.5, n, -2.5, 3.5, -4.5, 5.5, -6.5,
                        7.5, -8.5, 9.5, input, -(double)n - 10.5) != (double)n + 0.75)
             return 4;
+        if (wide_callback(verify_mixed, n, input) != (double)n + 0.75)
+            return 5;
     }
     puts("PASS native C caller and Coffee 9/12-word entries");
     return 0;

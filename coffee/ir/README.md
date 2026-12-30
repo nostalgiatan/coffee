@@ -205,11 +205,20 @@ See [object and ABI limits](../../docs/architecture/scalar-objects.md) and
 
 ### ARM64 fixed C arguments on macOS and Windows
 
-Public C entries and direct C calls with 9 through 12 fixed arguments
+Public C entries, direct C calls and typed callbacks with 9 through 12 fixed arguments
 accept 64-bit integers, pointers and doubles (Coffee `float`) in any order.
-The result can be one of these types or void. The [target check](src/target.cf)
-keeps the eight-argument limit for indirect calls and sandboxed C calls.
+The result can be one of these types or void. Raw `call_addr` and sandboxed
+C calls retain the eight-argument limit.
 [Darwin variadic calls](tests/darwin_varargs.md) have separate rules.
+
+For a wide `def(...)` callback, [lowering](src/lower.cf) records the
+declared parameter count in `CallI.ty` only for calls without a hidden
+error slot. The [target check](src/target.cf) requires a pointer target,
+a matching count and supported representations for every argument.
+The callee lives in `CallI.c`, outside the argument pool. The emitter
+loads its address into x16 after placing arguments and uses `blr x16`.
+The C host must supply a live function pointer with the declared signature.
+Rebuild older libraries that contain wide callbacks without this metadata.
 
 The [caller](src/gen_a64_call.cf) assigns integers and pointers to x0
 through x7 and doubles independently to d0 through d7. An argument spills
@@ -229,6 +238,7 @@ instructions and rejection cases for both targets at O0 and O1. The
 [native caller](../driver/tests/portable/wide_entry.c) also sends ten
 doubles and two integers to Coffee and checks the values sent back to C
 in a different order, including both spilled doubles and the return value.
+It also passes the C function as a typed callback to `wide_callback`.
 
 ## Tests and cross-target CI
 

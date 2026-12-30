@@ -127,14 +127,17 @@ coffee2 "$src/binary.cf" -I host.cflib --target=x86_64-windows --no-cc -o app.ex
 On Windows ARM64 the built-in linker emits a console executable. Use
 `--emit-obj` for a COFF object instead.
 
-On ARM64 macOS and Windows, a public C entry or direct C call can have
+On ARM64 macOS and Windows, public C entries, direct C calls and typed
+function pointer calls can have
 9–12 fixed arguments when each is a 64-bit integer, pointer or double
 (Coffee `float`). The result may be one of these types or void. Integers
 and pointers use x0–x7, while doubles independently use d0–d7. When either
 bank fills, additional values of that class occupy consecutive eight-byte
 slots on the stack, starting at the incoming stack pointer.
-The caller keeps the stack 16-byte aligned. This extension does not apply to
-indirect calls, the sandbox, variadic calls or the JIT vector API.
+The caller keeps the stack 16-byte aligned. For a callback, declare a
+matching `def(...)` signature without a hidden error parameter. Raw
+`call_addr`, the sandbox, variadic calls and the JIT vector API retain
+their existing limits.
 The [native C caller](../../coffee/driver/tests/portable/wide_entry.c) exercises
 integer and mixed calls in both directions with [Coffee entries](../../coffee/driver/tests/portable/wide_entry.cf).
 
