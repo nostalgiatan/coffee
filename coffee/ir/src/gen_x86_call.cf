@@ -20,6 +20,62 @@ def g_push_arg(g: &mut Gen, v: int) -> void:
 def g_is_int_class(g: &Gen, r: int) -> bool:
     return r != int(Rp.F32) and r != int(Rp.F64)
 
+# A run of single-use word loads can go straight into the indirect
+# call's ABI locations. Require the entire run in evaluation order;
+# no intervening effect, shared value, or checked address may be folded.
+def g_word_call(g: &Gen, f: &Fun, call: int) -> bool:
+    if g.a.acc.sbx or f.op[call] != int(Op.CallI) or f.rep[call] != int(Rp.I64) or f.b[call] < 2:
+        return False
+    let first = f.pool[f.a[call]]
+    if f.op[first] != int(Op.Load) or f.rep[first] != int(Rp.I64) or g.did[first] < 0:
+        return False
+    let base = f.a[first]
+    if f.rep[base] != int(Rp.I64) or g.nuse[first] != 1:
+        return False
+    let i = f.nx[first]
+    for k in 1..f.b[call]:
+        if i < 0 or f.op[i] != int(Op.Add) or f.a[i] != base or f.rep[i] != int(Rp.I64):
+            return False
+        if g.did[i] < 0 or g.nuse[i] != 1 or not g_small_imm(g, f, f.b[i]):
+            return False
+        let v = f.nx[i]
+        if v < 0 or f.op[v] != int(Op.Load) or f.a[v] != i or f.rep[v] != int(Rp.I64):
+            return False
+        if g.did[v] < 0 or g.nuse[v] != 1 or f.pool[f.a[call] + k] != v:
+            return False
+        i = f.nx[v]
+    return i == call
+
+def g_emit_word_call(g: &mut Gen, f: &Fun, i: int) -> void:
+    let start = f.a[i]
+    let base = f.a[f.pool[start]]
+    let reg = g.home[g_res(g, f, base)]
+    # Only preserved homes survive target setup and all argument loads.
+    # RAX is outside the pool and free until the SysV vector count.
+    if reg < 0 or tg_is_caller_saved(reg):
+        g_ld(g, 0, f, base)
+        reg = 0
+    let target = g.home[g_res(g, f, f.c[i])]
+    if target < 0 or tg_is_caller_saved(target):
+        g_ld(g, 11, f, f.c[i])
+        target = 11
+    let nr = tg_int_args()
+    for k in 0..f.b[i]:
+        let off = 0
+        if k > 0:
+            let addr = f.a[f.pool[start + k]]
+            off = f.aux[g_res(g, f, f.b[addr])]
+        if k < nr:
+            g.a.load(int_reg(k), reg, off, 8)
+        else:
+            g.a.load(10, reg, off, 8)
+            g.a.store(4, tg_shadow() + (k - nr) * 8, 10, 8)
+    if not tg_win64():
+        g.a.mov_ri(0, 0)
+    g.a.call_reg(target)
+    if f.uses[i] != 0:
+        g_st(g, i, 0)
+
 # The call to the symbol `sym` (or the address in r11 when `sym` < 0) with the values queued
 # in `av`; the result of instruction `i` is stored.
 def g_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) -> void:

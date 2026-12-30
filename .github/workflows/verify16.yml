@@ -1,0 +1,36 @@
+name: Rebuild and verify compiler fixed points
+on:
+  push:
+    branches: [build/seed16]
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Refresh from the existing seeds and repeat in a clean directory
+        run: |
+          set -euo pipefail
+          coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/first" --refresh
+          coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/second"
+          cd "$RUNNER_TEMP/second"
+          cmp seed coffee2
+          cmp gen1 gen2
+          cmp committed-aarch64 seed-aarch64
+          cmp ../first/coffee2 coffee2
+          cmp ../first/seed-aarch64 seed-aarch64
+          ./coffee2 --version | grep -Fx 'coffee2 0.13.1'
+          ./tea --version | grep -Fx 'tea 0.13.1'
+          sha256sum seed gen1 gen2 coffee2 seed-aarch64
+          cd "$GITHUB_WORKSPACE/coffee/driver/seed"
+          sha256sum coffee2-*.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-seeds
+          path: coffee/driver/seed/coffee2-*.gz
+          if-no-files-found: error
+          retention-days: 2

@@ -50,7 +50,10 @@ def ga_fcmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
 def ga_select_mem(g: &mut Gen, f: &Fun, x: int, n: int) -> void:
     let base = x
     let disp = 0
-    if g_folds(g, f, x):
+    if f.op[x] == int(Op.Add) and ga_load_offset(g, f, x):
+        base = g_res(g, f, f.a[x])
+        disp = f.aux[g_res(g, f, f.b[x])]
+    elif g_folds(g, f, x):
         base = g_res(g, f, f.a[x])
         if f.op[x] == int(Op.Index) and not g_near_const(g, f, f.b[x]):
             g.am_base = ga_src(g, f, base, ta_a0())
@@ -135,10 +138,25 @@ def ga_mask_bytes(g: &Gen, f: &Fun, v: int) -> int:
             return 4
     return 0
 
+# A word address used only by the immediately following scalar load.
+# No instruction can overwrite the base between the add and the load.
+def ga_load_offset(g: &Gen, f: &Fun, i: int) -> bool:
+    if g.a.acc.sbx or g.nuse[i] != 1 or f.fwd[i] >= 0 or f.rep[i] != int(Rp.I64):
+        return False
+    let u = f.nx[i]
+    if u < 0 or f.op[u] != int(Op.Load) or g_res(g, f, f.a[u]) != i:
+        return False
+    if f.rep[u] != int(Rp.I64) and f.rep[u] != int(Rp.F64):
+        return False
+    let k = g_res(g, f, f.b[i])
+    return f.op[k] == int(Op.Const) and f.aux[k] >= 0 and f.aux[k] < 32768 and f.aux[k] % 8 == 0
+
 def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
     if op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.OwnMove) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):
+        return
+    if op == int(Op.Add) and ga_load_offset(g, f, i):
         return
     if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
         if op == int(Op.And):

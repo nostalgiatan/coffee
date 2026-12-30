@@ -214,6 +214,43 @@ def ga_edge_copy(g: &mut Gen, f: &Fun, rs: &Reps, e: int) -> void:
 def ga_pool_reg(r: int) -> int:
     return ta_saved_first() + r
 
+# Keep a suffix of single-use loads in the argument registers of an
+# indirect call. Neither bank belongs to the allocator. Walk backwards
+# within this block, stopping at anything that could clobber an argument.
+# Each accepted load stays at its original position, even for aliases.
+def ga_call_loads(g: &mut Gen, f: &Fun, call: int) -> void:
+    let n = f.b[call]
+    if f.rep[call] >= rp_first_agg() or n < 1 or n > ta_nint_args() + ta_nfloat_args():
+        return
+    let ni = 0
+    let nf = 0
+    for k in 0..n:
+        let r = f.rep[g_res(g, f, f.pool[f.a[call] + k])]
+        if r == int(Rp.I64):
+            ni += 1
+        elif r == int(Rp.F64):
+            nf += 1
+        else:
+            return
+    if ni > ta_nint_args() or nf > ta_nfloat_args():
+        return
+    let i = f.pv[call]
+    while i >= 0 and n > 0:
+        let op = f.op[i]
+        if op == int(Op.Load):
+            n -= 1
+            if f.fwd[i] >= 0 or g.nuse[i] != 1 or i != g_res(g, f, f.pool[f.a[call] + n]):
+                return
+            if f.rep[i] == int(Rp.I64):
+                ni -= 1
+                g.home[i] = ta_int_arg(ni)
+            else:
+                nf -= 1
+                g.xhome[i] = nf
+        elif op != int(Op.Const) and op != int(Op.Add):
+            return
+        i = f.pv[i]
+
 # Gives the values that deserve one a register (`home`; -1 for the frame), by linear scan over
 # the live ranges of `g_live_ranges`, the least wanted value going to the frame when there are
 # no more registers. Floats go to v8..v15 (kept by a callee) when they live across a call, else to v16..v31.
@@ -222,6 +259,13 @@ def ga_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     g.nsaved = 0
     if nd == 0:
         return
+    if not g.a.acc.sbx:
+        for b in 0..f.nb:
+            let i = f.bfirst[b]
+            while i >= 0:
+                if f.op[i] == int(Op.CallI):
+                    ga_call_loads(g, f, i)
+                i = f.nx[i]
     let npool = ta_nsaved_regs()
     if g.a.acc.sbx:
         # x27 is the shadow frame pointer of sandbox code
@@ -241,6 +285,9 @@ def ga_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
         allow[d] = (1 << npool) - 1
         let v = g.dv[d]
         let rd = f.rep[v]
+        if g.home[v] >= 0 or g.xhome[v] >= 0:
+            skip[d] = 1
+            continue
         if rd == int(Rp.F32) or rd == int(Rp.F64):
             skip[d] = 1
             # v8..v15 (slots 0 to 7) are kept by a callee, v16..v31 (slots 8 to 23) are not: those take

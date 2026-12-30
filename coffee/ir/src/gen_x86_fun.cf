@@ -55,12 +55,12 @@ def g_alloc_frame(g: &mut Gen, n: int) -> void:
 def g_save_xmm(g: &mut Gen) -> void:
     if g.xsave > 0:
         for k in 0..10:
-            g.a.movups_st(5, 0 - g.frame + 16 * k, 6 + k)
+            g.a.movups_st(5, 0 - g.xsave + 16 * k, 6 + k)
 
 def g_restore_xmm(g: &mut Gen) -> void:
     if g.xsave > 0:
         for k in 0..10:
-            g.a.movups_ld(6 + k, 5, 0 - g.frame + 16 * k)
+            g.a.movups_ld(6 + k, 5, 0 - g.xsave + 16 * k)
 
 # The saved registers come back by pop, from below the frame's locals.
 def g_epilogue(g: &mut Gen) -> void:
@@ -99,8 +99,7 @@ def g_gen_entry(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, host_entries: bool)
     # the registers are given along the plain order (a header before its loop), the code is
     # written in the rotated one
     block_orders(f, &mut g.ord, &mut g.emit)
-    g_alloc_regs(g, f, rs)
-    g_count_uses(g, f)
+    let outgoing = g_alloc_regs(g, f, rs)
     g.xsave = 0
     if g_win_entry(g, &nm, host_entries) and not g_win_plain_leaf(g, f):
         if len(g.saved) < g.nsaved + 2:
@@ -110,7 +109,10 @@ def g_gen_entry(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, host_entries: bool)
         g.nsaved = g.nsaved + 2
         g.xsave = 160
     g_layout(g, f, rs)
-    g.frame = g.frame + g.xsave
+    if g.xsave > 0:
+        g.frame += g.xsave
+        g.xsave = g.frame
+    g.frame += outgoing
     let start = g.a.pos()
     for b in 0..f.nb:
         g.a.new_label()
@@ -214,6 +216,11 @@ def g_gen_entry(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, host_entries: bool)
                 # The selected value is already in the join parameter.
                 oi = oi + 2
                 break
+            if f.op[i] == int(Op.Load) and g.did[i] >= 0 and g.ra_dset[g.did[i]] < 0:
+                let call = -1 - g.ra_dset[g.did[i]]
+                g_emit_word_call(g, f, call)
+                i = f.nx[call]
+                continue
             let nxt = -1
             if f.nx[i] < 0 and oi + 1 < f.nb:
                 nxt = g.emit[oi + 1]
