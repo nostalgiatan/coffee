@@ -1,14 +1,42 @@
 # The sink is private to this thread and installed only during lowering.
-from source_diag import cfjit_diag_start, cfjit_diag_end, cfjit_diag_write, cfjit_diag_byte of c
+from source_diag import cfjit_diag_slot of c
 
 def capture_source_errors(err: object, n: int) -> void:
-    cfjit_diag_start(err, n)
+    let slot = int(cfjit_diag_slot())
+    poke64(slot, int(err))
+    poke64(slot + 8, 0)
+    poke64(slot + 16, 0)
+    if int(err) != 0 and n > 0:
+        poke64(slot + 8, n)
+        poke8(int(err), 0)
 
 def finish_source_errors() -> int:
-    return cfjit_diag_end()
+    let slot = int(cfjit_diag_slot())
+    let written = peek64(slot + 16)
+    poke64(slot, 0)
+    poke64(slot + 8, 0)
+    poke64(slot + 16, 0)
+    return written
 
 def say_byte(c: int) -> void:
-    cfjit_diag_byte(c)
+    let slot = int(cfjit_diag_slot())
+    let used = peek64(slot + 16)
+    if used < peek64(slot + 8) - 1:
+        let dest = peek64(slot) + used
+        poke8(dest, c)
+        poke8(dest + 1, 0)
+        poke64(slot + 16, used + 1)
 
 def say(s: str) -> void:
-    cfjit_diag_write(s as object, len(s))
+    let slot = int(cfjit_diag_slot())
+    let used = peek64(slot + 16)
+    let room = peek64(slot + 8) - used - 1
+    let n = len(s)
+    if n > room:
+        n = room
+    if n > 0:
+        let dest = peek64(slot) + used
+        for i in 0..n:
+            poke8(dest + i, s[i])
+        poke8(dest + n, 0)
+        poke64(slot + 16, used + n)

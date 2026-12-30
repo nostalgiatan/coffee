@@ -651,6 +651,13 @@ a bad span or touching either buffer. It restores the parent frame after
 nested callbacks. Rebuild the gate and Coffee object together because the
 private batch entry now requires checked spans. See the [scope tests](tests/embed_scope.c).
 
+The compiler's [diagnostic sink](native/say.cf) manages its borrowed buffer,
+byte count, truncation and cleanup in Coffee. The [host adapter](native/source_diag.h)
+supplies three zero-initialized words per thread. Rebuild both together.
+Diagnostics and the synchronous scope gate use fixed native TLS so neither
+path needs a fallible key allocation during a callback. Hosts needing
+dynamic keys can use [std.tls](../../library/std/tls.md).
+
 The standalone Coffee object has one coordinator and returns 0 from
 `cfjit_owner_new()`. Use `cfjit_caps()` to query platform capabilities at runtime.
 The threaded [portable objects](portable/build.sh) share this owner protocol.

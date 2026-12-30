@@ -49,6 +49,8 @@ Windows 使用 WinHTTP，macOS 链接系统 libcurl。Linux 用 `--no-cc` 构建
 
 [std.dynlib](dynlib.md) 支持按绝对路径或系统库文件名加载。使用符号时必须保持库句柄有效。
 
+[std.tls](tls.md) 提供原生线程键，每个操作系统线程独立保存一个机器字。关闭键之前须等待所有使用者退出。
+
 [离线处理报文](tests/test_dns.cf)可用 `dns_build_query(name, qtype, id)?` 和 `dns_parse_response(&data, name, qtype, id)?`，当前应答须含匹配地址。`dns_nameserver(&config)?` 选择首个有效的 IP 格式 `nameserver`。[`system_nameserver()?`](tests/test_dns_host.cf) 在 Linux 和 macOS 上读取 `/etc/resolv.conf`，在 Windows 上检查 `GetNetworkParams` 返回的首个 IPv4 DNS 条目。可按需调用，不会回退到公共 DNS。
 
 ### 阻塞 TCP

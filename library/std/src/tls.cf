@@ -1,0 +1,71 @@
+# A key owns the OS slot. Each thread owns its word, including any pointee.
+# Join all users before closing the key. No implicit thread or destructor.
+from std.dynlib import Library
+when target.os == "windows":
+    from kernel32 import GetLastError of c
+
+def tls_ok(code: int) -> bool:
+    when target.os == "windows":
+        return i32(code) != 0
+    else:
+        return i32(code) == 0
+
+class ThreadKey:
+    library: Library
+    index: int
+    load_word: int
+    store_word: int
+    release_key: int
+
+    def create() -> ThreadKey raises Error:
+        when target.os == "windows":
+            let lib = Library.system("kernel32.dll")?
+            let allocate = lib.symbol("TlsAlloc")?
+            let load = lib.symbol("TlsGetValue")?
+            let store = lib.symbol("TlsSetValue")?
+            let release = lib.symbol("TlsFree")?
+            let key = int(u32(call_addr(allocate)))
+            if key == 0xffffffff:
+                raise Error(10, "cannot allocate TLS key")
+        else:
+            when target.os == "macos":
+                let lib = Library.system("libSystem.B.dylib")?
+            else:
+                let lib = Library.system("libpthread.so.0")?
+            let allocate = lib.symbol("pthread_key_create")?
+            let load = lib.symbol("pthread_getspecific")?
+            let store = lib.symbol("pthread_setspecific")?
+            let release = lib.symbol("pthread_key_delete")?
+            # pthread_key_t is 32 bits on glibc and 64 bits on Darwin.
+            let slot = new_buf(int, 1)
+            slot[0] = 0
+            if i32(call_addr(allocate, buf_ptr(slot), 0)) != 0:
+                raise Error(10, "cannot allocate TLS key")
+            let key = slot[0]
+        return ThreadKey(library=take lib, index=key, load_word=load, store_word=store, release_key=release)
+
+    def get(self) -> int raises Error:
+        if self.index < 0:
+            raise Error(11, "TLS key is closed")
+        let word = call_addr(self.load_word, self.index)
+        when target.os == "windows":
+            if word == 0 and GetLastError() != 0:
+                raise Error(12, "cannot read TLS value")
+        return word
+
+    def set(self, word: int) -> void raises Error:
+        if self.index < 0:
+            raise Error(11, "TLS key is closed")
+        if not tls_ok(call_addr(self.store_word, self.index, word)):
+            raise Error(13, "cannot set TLS value")
+
+    def close(mut self) -> void raises Error:
+        if self.index >= 0:
+            if not tls_ok(call_addr(self.release_key, self.index)):
+                raise Error(14, "cannot release TLS key")
+            self.index = -1
+            self.library.close()?
+
+    def __drop__(self) -> void:
+        if self.index >= 0:
+            call_addr(self.release_key, self.index)

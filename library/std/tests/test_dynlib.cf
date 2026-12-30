@@ -1,4 +1,28 @@
 from std.dynlib import Library
+from std.tls import ThreadKey
+
+def check_keys() -> bool raises Error:
+    let a = ThreadKey.create()?
+    let b = ThreadKey.create()?
+    if a.get()? != 0 or b.get()? != 0:
+        return False
+    a.set(0x123456789abcdef)?
+    b.set(-7)?
+    if a.get()? != 0x123456789abcdef or b.get()? != -7:
+        return False
+    a.set(0)?
+    if a.get()? != 0:
+        return False
+    a.close()?
+    a.close()?
+    try:
+        a.set(1)
+        return False
+    except Error as err:
+        if err.code != 11:
+            return False
+    return b.get()? == -7
+
 when target.os == "windows":
     from std.env import env_or
 
@@ -50,6 +74,8 @@ def fail_library(err: Error) -> int:
 
 @catch(fail_library)
 def main() -> int:
+    if not check_keys():
+        return 14
     when target.os == "windows":
         let name = "kernel32.dll"
         let symbol = "GetCurrentProcessId"

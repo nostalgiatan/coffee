@@ -95,8 +95,37 @@ def check(path):
         source = b"c def unit_0(x: int) -> int: return x * 7\n"
         assert load(plain, source, len(source), None, 0) > 0
         assert load(plain, b"?", 1, None, 0) == -101
+        # A short diagnostic may touch only its borrowed span. The next
+        # compilation on this thread must start with an empty sink.
+        invalid = b"c def bad() -> int: return missing\n"
+        full = ct.create_string_buffer(512)
+        assert load(plain, invalid, len(invalid), full, len(full)) == -101
+        assert b"scope error" in full.value
+        for size in (1, 5, 0, 17):
+            guard = ct.create_string_buffer(b"!" * 20, 20)
+            assert load(plain, invalid, len(invalid), ct.byref(guard, 1), size) == -101
+            prefix = full.value[:size - 1] + b"\0" if size else b""
+            assert guard.raw == (b"!" + prefix).ljust(20, b"!")
         assert load(plain, source, 1048577, None, 0) == -1
         invoke(plain, 0, 0)
+        # A token is usable only on its callback thread and expires on return.
+        scoped = bind("with_scope", i, i, p, i, p, p, p, i)
+        direct = bind("direct_i64_1", i, i, p)
+        seen = []
+
+        def probe(token):
+            result = i(123)
+            status = direct(token, 6, ct.byref(result))
+            return status, result.value
+
+        with ThreadPoolExecutor(max_workers=1) as other:
+            @ct.CFUNCTYPE(None, i, p)
+            def callback(token, user):
+                seen.append((token, other.submit(probe, token).result(), probe(token)))
+
+            assert scoped(plain, 0, b"unit_0", 257, callback, None, None, 0) == 0
+        assert len(seen) == 1 and seen[0][1:] == ((-2, 123), (0, 42)), seen
+        assert probe(seen[0][0]) == (-2, 123)
     finally:
         assert close(plain) == 0
 

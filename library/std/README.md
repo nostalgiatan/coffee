@@ -118,6 +118,9 @@ HTTP still opens a new connection and keeps the original Host header.
 [std.dynlib](dynlib.md) opens native libraries by absolute path or by
 system filename. Keep the library alive while using its symbols.
 
+[std.tls](tls.md) owns a native thread key for storing one machine word
+per OS thread. Join all users before closing the key.
+
 For [offline packets](tests/test_dns.cf), use `dns_build_query(name, qtype, id)?`
 and `dns_parse_response(&data, name, qtype, id)?`. The parser needs a matching
 address in that reply. `dns_nameserver(&config)?` selects the first valid
