@@ -50,6 +50,10 @@ def submit_job(h: int, name: object, args: object, argc: int, ret: int, err: obj
     let pin = entry_pin()
     if not find_entry(&ctxs[s][0], -1, &w, argc, ret, &mut pin):
         return entry_mismatch(argc, ret == int(Rp.Void), err, errn)
+    # Only explicit Linux submissions need reply slots. Allocate them
+    # in the single-threaded parent before its first fork for this job.
+    if len(ctxs[s][0].jobs) == 0:
+        ctxs[s][0].jobs = new_buf(JobSlot, 16)
     let j = 0
     while j < len(ctxs[s][0].jobs) and len(ctxs[s][0].jobs[j]) > 0:
         j += 1

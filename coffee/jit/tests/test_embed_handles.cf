@@ -20,9 +20,8 @@ def load_copy(h: int, data: &buf<u8>) -> int:
 # Consume intervening process-wide handles to force a chain in a small
 # context. Unlink its middle and reuse that slot without changing the owner.
 def collision(h: int, bucket: int, data: &buf<u8>) -> int:
-    let s = ctx_slot(h)
     for i in 0..128:
-        if ctxs[s][0].handle_bucket(last_handle + 1) == bucket:
+        if ((((last_handle + 1) * 2654435761) >> 20) & 7) == bucket:
             return load_copy(h, data)
         fresh_handle()
     return -1
@@ -34,8 +33,13 @@ def collisions(data: &buf<u8>) -> int:
     if cfjit_register(h, "host" as object, 1 as object) != 0:
         return 21
     let first = load_copy(h, data)
-    let bucket = ctxs[s][0].handle_bucket(first)
+    if len(ctxs[s][0].handles) != 0 or ctxs[s][0].index_of(first) != 0 or len(ctxs[s][0].jobs) != 0:
+        return 23
+    # The second live module promotes the singleton to eight buckets.
+    let bucket = ((first * 2654435761) >> 20) & 7
     let middle = collision(h, bucket, data)
+    if len(ctxs[s][0].handles) != 8 or ctxs[s][0].handle_bucket(first) != bucket:
+        return 24
     let head = collision(h, bucket, data)
     if first <= 0 or middle <= first or head <= middle:
         return 1
@@ -128,6 +132,16 @@ def compact_on_return(data: &buf<u8>) -> int:
 def main() -> int:
     boot_native()
     let data = fixture("c def value(x: int) -> int:\n    return x + 1\n", "")
+    let h = cfjit_owner_new()
+    let s = ctx_slot(h)
+    let first = load_copy(h, &data)
+    if first <= 0 or cfjit_unload(h, first) != 0 or ctxs[s][0].index_of(first) != -1:
+        return 25
+    let next = load_copy(h, &data)
+    if next <= first or ctxs[s][0].index_of(first) != -1 or ctxs[s][0].index_of(next) != 0:
+        return 26
+    if cfjit_close(h) != 0:
+        return 27
     let rc = collisions(&data)
     if rc != 0:
         return rc

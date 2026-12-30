@@ -33,12 +33,21 @@ capability. The [extracted SDK test](../driver/tests/sdk/installed.py)
 checks public symbols against the header, links them through both library
 forms and runs the source and rollback tests without a worker on PATH.
 
-In threaded builds, the scoped batch path for three through eight
-integer arguments now runs a Coffee loop. It chooses the arity once,
-loads each row before writing the result and keeps the generation pinned.
-The native gate still validates the token, signature and busy state.
-Scalar calls, floating-point dispatch and the thread-local scope frame
-still use native adapters. The loop is private to the runtime.
+In threaded builds, Coffee installs the active scope in a native
+thread-local slot. A nested callback saves the entire previous frame
+on its stack and restores it on return, including revocation and busy
+state. The native gate checks the token and signature before it borrows
+the host buffers. Coffee runs the integer batch loop for three through
+eight arguments and typed floating-point loops for zero through four.
+Each loop reads the full row before writing the result. The generation
+stays pinned through the callback. Scalar dispatch, selection of a C
+function prototype and access to the TLS slot still use native adapters.
+
+An owner with one module checks its generation directly. A second live
+module creates the handle index, including the first module. Unloading
+and reusing the single slot never reuses a generation handle. Linux
+allocates its 16 job slots on the first explicit submission. Closing
+still drops the context under the registry lock.
 
 Ordinary loading, binding, lazy compilation and calls stay in the host
 process. Compiler and batch workers are threads. The library only starts

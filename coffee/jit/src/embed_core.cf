@@ -306,6 +306,12 @@ class Ctx:
     def index_of(self, key: int) -> int:
         if key <= 0:
             return -1
+        # The common single-module owner needs no hash table. Never
+        # infer a match from the slot alone after an unload or replacement.
+        if len(self.handles) == 0:
+            if len(self.mods[0]) != 0 and self.mods[0][0].handle == key:
+                return 0
+            return -1
         let i = self.handles[self.handle_bucket(key)] - 1
         while i >= 0:
             let m = &self.mods[i][0]
@@ -591,16 +597,21 @@ class Ctx:
         while i < len(self.mods) and len(self.mods[i]) != 0:
             i += 1
         if i == len(self.mods):
-            self.mods = buf_resize(self.mods, i * 2)
+            let capacity = i * 2
+            if capacity < 8:
+                capacity = 8
+            self.mods = buf_resize(self.mods, capacity)
             self.rebuild_handles()
         self.mods[i] = new_buf(LoadedModule, 1)
         self.mods[i][0] = m
-        self.link_handle(i)
+        if len(self.handles) > 0:
+            self.link_handle(i)
         self.nm += 1
         return i
 
     def remove(mut self, id: int) -> void:
-        self.unlink_handle(id)
+        if len(self.handles) > 0:
+            self.unlink_handle(id)
         let base = self.mods[id][0].base
         let size = self.mods[id][0].size
         drop_snapshot(self.handle, self.mods[id][0].handle)
@@ -904,12 +915,12 @@ def new_context(managed: bool) -> int:
             ctxs[s] = new_buf(Ctx, 1)
             when build.feature("cfjit.trace"):
                 ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0,
-                    safe_hosts=new_buf(Names, 0), jobs=new_buf(JobSlot, 16), pending=0, handle=key,
+                    safe_hosts=new_buf(Names, 0), jobs=new_buf(JobSlot, 0), pending=0, handle=key,
                     before_exports=TraceBoundary(index=0), ex=new_exports(), after_exports=TraceBoundary(index=1),
-                    mods=new_buf(ModuleSlot, 8), after_modules=TraceBoundary(index=2),
-                    handles=new_buf(int, 8), nm=0, walk=graph_walk(0))
+                    mods=new_buf(ModuleSlot, 1), after_modules=TraceBoundary(index=2),
+                    handles=new_buf(int, 0), nm=0, walk=graph_walk(0))
             else:
-                ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_buf(Names, 0), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), handles=new_buf(int, 8), nm=0, walk=graph_walk(0))
+                ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_buf(Names, 0), jobs=new_buf(JobSlot, 0), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 1), handles=new_buf(int, 0), nm=0, walk=graph_walk(0))
             return key
     return 0
 
