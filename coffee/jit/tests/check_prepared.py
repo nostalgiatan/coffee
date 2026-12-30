@@ -93,11 +93,37 @@ def check(library, module):
         parked.set()
         observed.append(resume.wait(30))
 
+    # A second pin must survive the first callback's return. Keep its token
+    # live across replacement and check it from both the right and wrong TLS.
+    live, finish = threading.Event(), threading.Event()
+    calls = []
+
+    def probe(token):
+        arg, out = integer(5), integer(77)
+        rc = scoped_call(token, ct.byref(arg), 1, ct.byref(out))
+        return rc, out.value
+
+    @ct.CFUNCTYPE(None, integer, pointer)
+    def keep(token, unused):
+        calls.append(token)
+        live.set()
+        if finish.wait(30):
+            calls.append(probe(token))
+
     owner, old = owners[0], generations[0]
-    with ThreadPoolExecutor(max_workers=1) as pool:
+
+    def live_scope():
+        rc = scope(owner, old, b"demand_entry_00123", 256 + 1, keep, None, None, 0)
+        assert rc == 0 and calls[1:] == [(0, 7 * 5 + 123 + 1)], calls
+        # Check expiration on the very thread that owned the token.
+        assert probe(calls[0]) == (-2, 77)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
         held = pool.submit(scope, owner, old, b"demand_entry_00123", 256 + 1, hold, None, None, 0)
         try:
             assert parked.wait(30) and observed == [(0, -2, 77)], observed
+            active = pool.submit(live_scope)
+            assert live.wait(30) and probe(calls[0]) == (-2, 77)
             assert drain(owner) == 0 and close(owner) == -6
             current = replace(owner, old, data, n, err, len(err))
             assert current > 0 and current != old, err.value
@@ -105,9 +131,17 @@ def check(library, module):
             for peer in owners[1:]:
                 assert close(peer) == 0
             assert drain(owner) == -6 and close(owner) == -6
+            resume.set()
+            assert held.result(timeout=30) == 0 and observed[-1] is True
+            assert drain(owner) == -6 and close(owner) == -6
+            # Materialize cold entries in the new generation while its
+            # predecessor is still pinned, after peer workspaces are gone.
+            invoke(owner, 257)
+            invoke(owner, 511)
         finally:
             resume.set()
-        assert held.result(timeout=30) == 0 and observed[-1] is True
+            finish.set()
+        active.result(timeout=30)
     assert drain(owner) == 0 and close(owner) == 0
     assert drain(owner) == -1 and close(owner) == -1
 

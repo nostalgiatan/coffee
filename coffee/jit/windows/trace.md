@@ -66,10 +66,13 @@ python -B coffee/jit/tools/perf/load_trace.py ./coffee2.exe out/load/cfjit.dll o
 ```
 
 This diagnostic DLL also exports `cfjit_trace_read` at ordinal 55. Use one
-host thread, one owner at a time and no concurrent calls. Never distribute
+coordinator for all loads and trace reads. Never distribute
 this build. Only a successful indexed `cfjit_load` records a sample.
 The next `cfjit_load` clears the sample, including on eager or failed loads.
-There are no call or close records in this mode.
+The traced owner's close appends seven phases. The contention control
+closes four distinct owners concurrently after loading them in sequence.
+Only the last owner records timestamps. Join all closers before reading
+or loading again. See the [phase definitions](../tools/perf/README.md).
 
 The eleven children of `jit.load` measure setup, input allocation and copy,
 header and checksum, directory decoding and validation, demand scheduling,

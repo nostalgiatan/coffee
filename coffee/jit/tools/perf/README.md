@@ -163,18 +163,36 @@ On Linux, Windows and macOS, the separate diagnostic library records
 `indexed-load.cftrace` and `indexed-load-close.cftrace` after A/B timing.
 Each file has 1,200 roots. The host closes the same owner it just loaded.
 Closing a different owner does not finish that sample. Replay either file
-with `cfprof --trace FILE --json`. The close intervals cover four steps.
+with `cfprof --trace FILE --json`. The close intervals cover seven steps.
 
-* `detach` acquires the registry lock, checks the owner and detaches snapshots.
+* `wait` measures entry through registry lock acquisition, including scheduling.
+* `detach` checks the owner and detaches snapshots.
 * `stop` reaches the first deferred module and stops scheduling.
 * `images` releases workspaces and executable mappings.
-* `drop` detaches the module table, drops the context and leaves the registry lock.
-* `modules` synchronously drops the retired table outside the lock.
+* `drop` destroys the entire context, including module buffers, under the lock.
+* `unlock` releases the guard and returns from the protected helper.
 * `cancel` measures final scheduler cancellation, including any worker joins.
 
 The last interval also includes the branch into cancellation. A sample
 does not imply that a worker was running. Compare the phases within each
 slow cycle. Percentiles of different phases need not describe the same cycle.
+
+For a contention control, one coordinator loads four independent owners
+and calls one entry per owner. Four threads then meet at a barrier and
+close one owner each. Only the most recently loaded owner writes trace
+ticks. The coordinator rotates submission order and joins all four before
+reading the trace or loading another group. Compare the two reports with
+
+```sh
+python3 -B close_contention.py indexed-load-close.cftrace --count 1200
+python3 -B close_contention.py indexed-load-contended.cftrace --count 1200
+```
+
+Each report selects the slowest 1% by total close time. For those same
+calls, `excess_ns` compares each interval's mean to its overall mean.
+The held interval includes detach, stop, images and drop. A barrier
+does not guarantee simultaneous acquisition attempts. These diagnostic
+builds add clock reads and must stay separate from production A/B timings.
 
 `close-owners.json` records a separate contention test on the same 512-function
 image. Each of four threads loads, calls and closes 100 independent owners.

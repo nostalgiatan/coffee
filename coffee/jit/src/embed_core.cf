@@ -6,7 +6,6 @@
 # `cfjit_register` was given. Build: `jit/tools/build-lib.sh`.
 from cflib import *
 from module_bytes import *
-from libc import memcpy, memset of c
 from image import *
 from ldcore import ld_target_offset
 from loader import *
@@ -245,7 +244,6 @@ class LoadedModule:
             self.trim_index()
 
 type ModuleSlot: buf<LoadedModule>
-type ModuleTable: buf<ModuleSlot>
 
 # A terminal export does not use module slots. Another edge to the same
 # image can still require a full walk through a different, linked export.
@@ -293,15 +291,6 @@ class Ctx:
 
     def busy(self) -> bool:
         return self.publishing or self.exclusive or self.readers != 0
-
-    def detach_modules(mut self) -> buf<ModuleSlot>:
-        # buf_resize would deep-copy the resources. Move only the owning
-        # descriptor, restoring the zero representation of a fresh slot.
-        # No allocation or callback can intervene between these writes.
-        let retired: buf<ModuleSlot>
-        memcpy(&mut retired, &self.mods, sizeof(ModuleTable))
-        memset(&mut self.mods, 0, sizeof(ModuleTable))
-        return take retired
 
     def publish(mut self, im: &mut Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt, reserved: int, first_page: bool) -> int:
         return publish_image(self, im, lw, flags, why, reserved, first_page)
@@ -936,14 +925,14 @@ c def cfjit_close(h: int) -> int:
     let rc = close_context(h)
     when build.feature("cfjit.loadtrace"):
         if h == traced_owner:
-            load_trace_mark(17)
+            load_trace_mark(18)
     if rc == 1:
         rc = lazy_cancel(h, 0)
     when build.feature("cfjit.loadtrace"):
         if h == traced_owner:
             if rc == 0:
-                load_trace_mark(18)
-            elif load_step >= 13 and load_step < 19:
+                load_trace_mark(19)
+            elif load_step >= 13 and load_step < 20:
                 load_step = 12
     when build.feature("cfjit.trace"):
         if rc == 0:
@@ -952,6 +941,9 @@ c def cfjit_close(h: int) -> int:
 
 def close_context(h: int) -> int:
     let guard = lock_registry()
+    when build.feature("cfjit.loadtrace"):
+        if h == traced_owner:
+            load_trace_mark(13)
     let s = ctx_slot(h)
     if s < 0:
         return -1
@@ -962,7 +954,7 @@ def close_context(h: int) -> int:
     drop_snapshot(h, 0)
     when build.feature("cfjit.loadtrace"):
         if h == traced_owner:
-            load_trace_mark(13)
+            load_trace_mark(14)
     let c = &ctxs[s][0]
     let join = 0
     when build.feature("cfjit.trace"):
@@ -975,28 +967,21 @@ def close_context(h: int) -> int:
                 join = 1
                 when build.feature("cfjit.loadtrace"):
                     if h == traced_owner:
-                        load_trace_mark(14)
+                        load_trace_mark(15)
             m.release_images()
     when build.feature("cfjit.trace"):
         trace_images_end()
     when build.feature("cfjit.loadtrace"):
         if h == traced_owner:
             if join == 0:
-                load_trace_mark(14)
-            load_trace_mark(15)
-    if not threaded_embed():
-        ctxs[s] = new_buf(Ctx, 0)
-        return join
-    # The registry still protects snapshot, workspace and mapping removal.
-    # Only private buffers survive the unlock. Destruction stays synchronous.
-    let retired = ctxs[s][0].detach_modules()
+                load_trace_mark(15)
+            load_trace_mark(16)
+    # Drop the whole context before the registry slot can be reused.
     ctxs[s] = new_buf(Ctx, 0)
-    del guard
     when build.feature("cfjit.loadtrace"):
         if h == traced_owner:
-            load_trace_mark(16)
-    # The slot may already belong to another handle. Never read it here.
-    del retired
+            # The guard releases on return, before mark 18 in cfjit_close.
+            load_trace_mark(17)
     return join
 
 # An alias into another context would become dangling when its owner closes.
