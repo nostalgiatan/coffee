@@ -6,6 +6,26 @@ same kernels in C and Coffee and measure load, first call and close for
 portable and runtime CFL2 images built from `cold.cf` at `-O1`. The two sets
 of metrics use the prefixes `profile_portable_` and `profile_runtime_`.
 
+## Check native Actions archives
+
+Download the ten native ZIPs into one directory, preserving the Actions
+artifact names. Check each SHA-256 against GitHub before running the audit.
+Keep build artifacts and earlier candidates in separate directories.
+
+```sh
+python3 -B coffee/jit/tools/perf/audit_native.py archives new-report "$(git rev-parse HEAD)"
+```
+
+The default baseline is the pinned 0.13.1 commit. The audit checks both
+revisions, round order, image identities and sample counts. It reads the
+ZIPs in place and requires a new output directory. Use `--partial` while
+jobs are pending. Missing rounds appear in `coverage.json`. A partial
+report cannot establish five-platform acceptance.
+
+Compare P50, P95 and P99 within each run. A bound call sample is the mean
+of 4096 calls. Churn samples are individual lifecycle timings. Negative
+percentages mean less time. Source measurements have no baseline.
+
 ## In-process source compilation
 
 `source-owners.json` covers 1, 32 and 512 functions with one or four
